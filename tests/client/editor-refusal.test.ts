@@ -65,6 +65,26 @@ describe("editorTargetFor", () => {
     expect(unplaced.sort()).toEqual([...UNDRAWN_TOOL_NOTES].sort());
   });
 
+  // The bug it catches: a rule's pattern the server refused had a mark and no place, so a save
+  // from another tab showed the sentence with no link to the rule.
+  test("a turn review rule's pattern lands on the Turn review section, from any tab", () => {
+    for (const field of [0, 7].map(turnRulePatternField))
+      expect(editorTargetFor(field, { guardrailsEnabled: true })).toEqual({
+        tab: "guardrails",
+        sectionId: "gr-turn-review",
+      });
+    // With the guardrails off the section is not drawn, and the jump goes to their switch.
+    expect(editorTargetFor(turnRulePatternField(0))).toEqual({
+      tab: "guardrails",
+      sectionId: "gr-model",
+    });
+    expect(
+      editorTargetFor("guardrails.turnReview.rules.0.note", {
+        guardrailsEnabled: true,
+      }),
+    ).toBeNull();
+  });
+
   test("the two copy fields the customer reads land on their own sections", () => {
     expect(editorTargetFor("availability.awayMessage")).toEqual({
       tab: "behavior",

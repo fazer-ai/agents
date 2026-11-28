@@ -206,6 +206,7 @@ import {
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   handoffDeclaredSilence,
+  handoffLanded,
   ownerChangedByTurn,
   ownTransfer,
   type TurnState,
@@ -1457,9 +1458,10 @@ async function runTurnBody(
     if (!(await ownershipNow().catch(() => true))) return "taken-over";
     // NOTE: Asked again after that read: no later check can undo the status change below.
     if (await writeCalledOff()) return standDown();
-    // Under the turn's one reservation: a turn that already transferred sends nothing more.
-    const handed =
-      (await transferUnderClaim(handoffState, record, () =>
+    // Under the turn's one reservation: a turn that already transferred sends nothing more, and
+    // a transfer still in flight beside this one is not a transfer yet (`handoffLanded`).
+    const handed = handoffLanded(
+      await transferUnderClaim(handoffState, record, () =>
         applyGuardrailHandoff({
           client,
           conversationId,
@@ -1469,7 +1471,8 @@ async function runTurnBody(
           flow,
           stillWanted: async () => !(await writeCalledOff()),
         }),
-      )) !== "failed";
+      ),
+    );
     if (await writeCalledOff()) return standDown();
     return handed ? "handed" : "failed";
   };
@@ -1497,8 +1500,8 @@ async function runTurnBody(
     // person who took it over meanwhile gets the message unread (docs/graph.md).
     if (!(await ownershipNow().catch(() => true))) return "taken-over-unread";
     if (await writeCalledOff()) return standDown();
-    const handed =
-      (await transferUnderClaim(handoffState, undefined, () =>
+    const handed = handoffLanded(
+      await transferUnderClaim(handoffState, undefined, () =>
         applyTurnLimitHandoff({
           client,
           conversationId,
@@ -1507,7 +1510,8 @@ async function runTurnBody(
           flow,
           stillWanted: async () => !(await writeCalledOff()),
         }),
-      )) !== "failed";
+      ),
+    );
     if (handed)
       await markTurnLimitTripped({
         tenantId,

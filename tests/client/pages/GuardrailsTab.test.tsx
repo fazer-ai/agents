@@ -1107,6 +1107,50 @@ describe("GuardrailsTab turn review rules", () => {
     expect(form?.turnReview.rules).toEqual([saved]);
   });
 
+  // The bug it catches: the refusal was kept by the rule's place, so removing a rule above it
+  // left the refused one unmarked, and hiding the section then kept its refused pattern.
+  test("the server's refusal of a pattern follows its rule when one above it is removed", () => {
+    const first = { name: "a", pattern: "a", unlessTool: null, note: "n" };
+    const second = { name: "b", pattern: "b", unlessTool: null, note: "n" };
+    const c = reviewing();
+    c.turnReview.rules = [first, { ...second, pattern: "b{3}" }];
+    function Refused() {
+      const [g, setG] = useState(c);
+      const stored = useRef<LastWholeTurnRules>([first, second]);
+      form = g;
+      // The editor names the refusal by place and by the value it was said of: once the rules
+      // move, the place it named holds nothing that was refused.
+      const refused = g.turnReview.rules.map((r, i) =>
+        i === 1 && r.pattern === "b{3}"
+          ? "O servidor recusou este padrão."
+          : null,
+      );
+      return (
+        <GuardrailsTab
+          agentId=""
+          guardrails={g}
+          setGuardrails={setG as never}
+          refusals={{ ...NO_REFUSALS, turnRulePatterns: refused }}
+          storedRules={stored}
+          dirty
+          saving={false}
+          onSave={() => {}}
+          onDiscard={() => {}}
+        />
+      );
+    }
+    render(<Refused />);
+    fireEvent.click(at("gr-turn-rule-0-remove"));
+    expect(form?.turnReview.rules.map((r) => r.name)).toEqual(["b"]);
+    expect(
+      screen.queryAllByText("O servidor recusou este padrão."),
+    ).toHaveLength(1);
+    const section = document.getElementById("gr-turn-review") as HTMLElement;
+    fireEvent.click(within(section).getAllByRole("switch")[0] as HTMLElement);
+    // Back to the version the server holds of THAT rule, which moved with it.
+    expect(form?.turnReview.rules).toEqual([second]);
+  });
+
   // The bug it catches: the tab asked for the agent's toolset (which builds it, MCP servers
   // included) whenever turn review was on, for a picker that reads a fixed list.
   test("turn review alone asks for no tool catalog", async () => {

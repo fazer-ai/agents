@@ -291,17 +291,19 @@ export function reserveHandoff(
 }
 
 // A hand-over the runtime makes itself, under the reservation: `send` writes to Chatwoot and
-// says whether the transfer landed. `already`: the turn transferred, or another path of it is
-// transferring right now, and nothing was sent. NOBODY WAITS for a reservation: a path that
-// stood behind another would act, once free, on fences it asked before the wait. If the one in
-// flight fails, this one has already given up, and the end of the turn decides as it always does.
+// says whether the transfer landed. `already`: the turn had transferred, and nothing was sent.
+// `in_flight`: another path of the turn is transferring right now, nothing was sent, and whether
+// the conversation leaves `pending` is not known yet. NOBODY WAITS for a reservation: a path
+// that stood behind another would act, once free, on fences it asked before the wait.
+export type ClaimedTransfer = "handed" | "failed" | "already" | "in_flight";
 export async function transferUnderClaim(
   state: HandoffTurnState,
   record: HandoffRecord | undefined,
   send: () => Promise<boolean>,
-): Promise<"handed" | "failed" | "already"> {
+): Promise<ClaimedTransfer> {
   const claim = reserveHandoff(state);
-  if (claim === "completed" || claim === "in_flight") return "already";
+  if (claim === "completed") return "already";
+  if (claim === "in_flight") return "in_flight";
   try {
     const handed = await send();
     if (handed) claim.complete(record);
@@ -310,6 +312,12 @@ export async function transferUnderClaim(
     claim.release();
   }
 }
+
+// Whether the conversation IS with a person by this turn: this path transferred it, or the turn
+// already had. A transfer still in flight is not one: it can fail, so a caller that read it as
+// done would report a hand-over that never happened and mark the owner as changed by the turn.
+export const handoffLanded = (result: ClaimedTransfer): boolean =>
+  result === "handed" || result === "already";
 
 export function ownerChangedByTurn(state: HandoffTurnState): boolean {
   return state.ownerChanged === true || (state.ownerChangesInFlight ?? 0) > 0;
@@ -859,7 +867,11 @@ function handoffTool(ctx: ToolCtx) {
               teams: await ctx.client.listTeams(),
             };
             const target = matchHandoffTarget(targets, assignTo);
-            if (target?.kind === "agent") {
+            // Asked again after the live read of the targets, which is a wait, and right before
+            // the write: the assignment, or the note that says nobody was found.
+            if (!ctx.handoffTargets && !(await wanted())) {
+              assigned = " Not assigned (the run was called off).";
+            } else if (target?.kind === "agent") {
               await ctx.client.assignToAgent(ctx.conversationId, target.id);
               assigned = ` Assigned to ${target.name}.`;
             } else if (target?.kind === "team") {

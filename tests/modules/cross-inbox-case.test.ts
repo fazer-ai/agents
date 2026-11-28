@@ -3222,7 +3222,9 @@ describe("the tool", () => {
             const paths = [r.first, r.second];
             // The other one says so, and did nothing: a tool as a refusal, the runtime as
             // a turn already transferred.
-            if (paths[lost] === "policy") expect(r.outs[lost]).toBe("already");
+            // A hand-over of the runtime that found the other still running does not call it done.
+            if (paths[lost] === "policy")
+              expect(r.outs[lost]).toBe(interleaved ? "in_flight" : "already");
             else expect(r.outs[lost]).toMatch(LOST);
             if (paths[won] === "policy") expect(r.outs[won]).toBe("handed");
             else expect(r.outs[won]).not.toMatch(LOST);
@@ -3297,7 +3299,7 @@ describe("the tool", () => {
       await policy(),
       String(await handoff?.invoke({ customerMessage: "Outra." })),
     ];
-    expect(beside[0]).toBe("already");
+    expect(beside[0]).toBe("in_flight");
     expect(beside[1]).toContain("still transferring");
     // The turn is withdrawn while the note is being filed, and the first transfer stands down.
     wanted = false;

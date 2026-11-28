@@ -70,6 +70,11 @@ const TEXT_TARGETS: ReadonlyArray<{ match: RegExp } & EditorTarget> = [
     sectionId: "contactAuth",
   },
   {
+    match: /^guardrails\.turnReview\.rules\.\d+\.pattern$/,
+    tab: "guardrails",
+    sectionId: "gr-turn-review",
+  },
+  {
     match: /^guardrails\.customPolicy$/,
     tab: "guardrails",
     sectionId: "gr-policy",

@@ -1114,6 +1114,42 @@ describe("the rules in the gate", () => {
     },
   );
 
+  // The bug it catches: a transfer with a line from BEFORE the rule fired settled the debt the
+  // rule then created, so a redo that ended empty passed and no fallback ran.
+  test.skipIf(!dbUp)(
+    "only a transfer after the refusal settles the reply a rule sent back",
+    async () => {
+      const said = (id: string) => ({
+        name: "handoff_to_human",
+        args: { customerMessage: "Um atendente vai continuar." },
+        id,
+      });
+      const ran = (id: string) => [
+        new AIMessage({ content: "", tool_calls: [said(id)] }),
+        new ToolMessage({
+          content: "ok",
+          tool_call_id: id,
+          name: "handoff_to_human",
+        }),
+      ];
+      const before = [...asked(), ...ran("h1")];
+      const { g } = gate(cfg({ rules: [BANNED], maxAttempts: 2 }));
+      expect(
+        await g?.reviewReply(before, "Posso pedir o reembolso."),
+      ).toBeTruthy();
+      // The earlier transfer answered nothing of this: the reply is still owed, and silence
+      // is one more failed attempt.
+      expect(g?.owes(before)).toBe(true);
+      expect(await g?.reviewReply(before, "")).toBeTruthy();
+      // One that follows the refusal is what settles it.
+      const after = [...before, ...ran("h2")];
+      expect([g?.owes(after), await g?.reviewReply(after, "")]).toEqual([
+        false,
+        null,
+      ]);
+    },
+  );
+
   // The bug it catches, three times over: the calls of a step were judged one by one in the order
   // written, so a silent call admitted before the call that created the debt still ran.
   test.skipIf(!dbUp)(

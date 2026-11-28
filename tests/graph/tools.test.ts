@@ -8,8 +8,11 @@ import {
   buildNativeTools,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
+  handoffLanded,
   NATIVE_TOOL_NAMES,
+  ownTransfer,
   reserveHandoff,
+  transferUnderClaim,
 } from "@/graph/tools/native";
 import { applyToolPreconditions } from "@/graph/tools/precondition";
 import {
@@ -390,6 +393,69 @@ describe("native tools", () => {
       state.transferring = true;
     };
     expect(typeof closed).toBe("function");
+  });
+
+  // The bug it catches: a policy's hand-over that found the model's transfer still in flight was
+  // read as a transfer that happened. The case was reported as handed by the policy and the owner
+  // marked as changed by the turn, and then the model's transfer failed.
+  test("a hand-over beside a transfer still in flight is not a transfer, and marks no owner change", async () => {
+    let fail: (() => void) | null = null;
+    const client = {
+      sendMessage: async () => ({}),
+      sendPrivateNote: async () => ({}),
+      toggleStatus: () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(new Error("chatwoot 502"));
+        }),
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    const first = handoff.invoke({ customerMessage: "Um humano já vem." });
+    await until(
+      "the model's transfer reaching the status change",
+      () => !!fail,
+    );
+    let sent = 0;
+    // As the runtime's bindings call it: the owner changes only on a transfer that landed.
+    const policy = await ownTransfer(
+      handoffState,
+      () =>
+        transferUnderClaim(
+          handoffState,
+          { line: "Do operador.", byOperator: true, silent: false },
+          async () => {
+            sent++;
+            return true;
+          },
+        ),
+      handoffLanded,
+    );
+    expect([policy, handoffLanded(policy), sent]).toEqual([
+      "in_flight",
+      false,
+      0,
+    ]);
+    (fail as unknown as () => void)();
+    await expect(first).rejects.toThrow();
+    expect(handoffState.completed).toBe(false);
+    expect(handoffState.ownerChanged ?? false).toBe(false);
+    expect(handoffState.customerMessage).toBeNull();
+    // A turn that did transfer answers `already`, which is one.
+    expect(
+      handoffLanded(
+        await transferUnderClaim(
+          { customerMessage: "x", completed: true },
+          undefined,
+          async () => true,
+        ),
+      ),
+    ).toBe(true);
   });
 
   // The bug it catches: a second call with an empty line replaced the line the first transfer had
@@ -2950,6 +3016,46 @@ describe("handoff targeting", () => {
       customerMessage: "",
     });
     expect(calls).toContainEqual(["assignToAgent", [5, 9]]);
+  });
+
+  // The live read of the targets is a wait: a turn withdrawn during it is transferred already,
+  // and neither assigned nor told in a note that nobody was found.
+  test("a /reset landing while agent_choice reads the targets stops the assignment and the note", async () => {
+    for (const assignTo of ["maria", "ninguém"]) {
+      const { client, calls } = targetingClient(
+        [{ id: 9, name: "Maria" }],
+        [{ id: 2, name: "Vendas" }],
+      );
+      let wanted = true;
+      const reading = {
+        ...client,
+        listAgents: async () => {
+          wanted = false;
+          return client.listAgents();
+        },
+      } as unknown as ChatwootClient;
+      const tools = buildNativeTools({
+        client: reading,
+        conversationId: 5,
+        stillWanted: async () => wanted,
+        handoff: {
+          mode: "agent_choice",
+          targetAgentId: null,
+          targetTeamId: null,
+          targetInstanceId: null,
+          instructions: null,
+        },
+      });
+      const out = String(
+        await byName(tools, "handoff_to_human").invoke({
+          assignTo,
+          customerMessage: "",
+        }),
+      );
+      expect(out).toContain("Not assigned");
+      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+      expect(calls.map((c) => c[0])).not.toContain("sendPrivateNote");
+    }
   });
 
   // The name the model asked for is quoted in a note, which Chatwoot renders as Liquid.

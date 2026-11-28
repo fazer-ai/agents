@@ -307,12 +307,34 @@ export function GuardrailsTab({
     storedWholeTurnRules(tr.rules),
   );
   const serverRules = storedRules ?? ownStoredRules;
+  // The server's refusal of a pattern, held by the ROW it was said of. The editor names it by the
+  // rule's place (`rules.N.pattern`), and a rule removed above moves every place after it: the
+  // refusal follows its row, until the pattern is edited or the form is saved or discarded.
+  const rowSeq = useRef(0);
+  const rowIds = useRef<number[]>([]);
+  while (rowIds.current.length < tr.rules.length)
+    rowIds.current.push(rowSeq.current++);
+  rowIds.current.length = tr.rules.length;
+  const refusedRows = useRef(
+    new Map<number, { pattern: string; message: string }>(),
+  );
+  if (!dirty) refusedRows.current.clear();
+  refusals.turnRulePatterns.forEach((message, i) => {
+    const row = rowIds.current[i];
+    const pattern = tr.rules[i]?.pattern;
+    if (message && row !== undefined && pattern !== undefined)
+      refusedRows.current.set(row, { pattern, message });
+  });
+  const patternRefusal = (i: number): string | null => {
+    const held = refusedRows.current.get(rowIds.current[i] ?? -1);
+    return held && held.pattern === tr.rules[i]?.pattern ? held.message : null;
+  };
   // The rules as they stand once their fields are hidden (`withoutIncompleteTurnRules`), with
   // the ones whose pattern the server refused.
   const hidingRules = (next: GuardrailsConfig) =>
     withoutIncompleteTurnRules(next, lastWholeRules.current, {
       stored: serverRules.current,
-      refused: refusals.turnRulePatterns.map((r) => r !== null),
+      refused: tr.rules.map((_r, i) => patternRefusal(i) !== null),
     });
   const rulesFull = tr.rules.length >= MAX_TURN_REVIEW_RULES;
   const rulesShown = g.enabled && tr.enabled;
@@ -1734,6 +1756,9 @@ export function GuardrailsTab({
                                       serverRules.current.filter(
                                         (_, j) => j !== i,
                                       );
+                                    rowIds.current = rowIds.current.filter(
+                                      (_, j) => j !== i,
+                                    );
                                     setTurnReview({
                                       rules: tr.rules.filter((_, j) => j !== i),
                                     });
@@ -1767,8 +1792,8 @@ export function GuardrailsTab({
                                       )
                                 }
                                 error={
-                                  refusals.turnRulePatterns[i]
-                                    ? refusals.turnRulePatterns[i]
+                                  patternRefusal(i)
+                                    ? patternRefusal(i)
                                     : problem === "too_long"
                                       ? t(
                                           "editor.guardrails.turnRulePatternTooLong",
@@ -1793,7 +1818,7 @@ export function GuardrailsTab({
                                   }
                                   className="font-mono"
                                   error={
-                                    !!refusals.turnRulePatterns[i] ||
+                                    !!patternRefusal(i) ||
                                     (!!problem && problem !== "invalid")
                                   }
                                   spellCheck={false}

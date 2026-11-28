@@ -728,6 +728,8 @@ export function buildTurnReviewGate(
   // The rule that sent this turn's reply back, until a reply passes the rules. While it stands, the
   // turn may not end in silence (an empty answer, a `skip_reply`), unless the rule's tool ran.
   let owed: TurnReviewRule | null = null;
+  // How many calls the turn had made when the debt was taken: only what came after settles it.
+  let owedAfter = 0;
   let model: BaseChatModel | null | undefined;
   let buildError: string | undefined;
   const resolveModel = (): BaseChatModel | null => {
@@ -1072,8 +1074,30 @@ export function buildTurnReviewGate(
     );
   // One that told the customer something: its line passed the rules before it ran, and it is
   // what the customer got in the reply's place.
+  // Only one AFTER the refusal (`owedAfter`): a transfer from before the rule fired answered
+  // nothing of what the rule then refused.
   const spokeByTransfer = (turn: BaseMessage[]): boolean =>
-    transfers(turn).some((c) => !!transferLine(c));
+    groundingToolCalls(turn, [])
+      .slice(owedAfter)
+      .some(
+        (c) =>
+          c.name === HANDOFF_TOOL_NAME &&
+          !c.notRun &&
+          !c.isError &&
+          !c.noEffect &&
+          !!transferLine(c),
+      );
+  // Takes the debt, at this point of the turn. `step`: the refusal is of a call of the step
+  // being reviewed, whose calls have not run, so the count stops before them: a transfer written
+  // beside the refused call still counts as coming after.
+  const owe = (rule: TurnReviewRule, turn: BaseMessage[], step: boolean) => {
+    if (owed === null)
+      owedAfter = groundingToolCalls(
+        step ? turn.filter((m) => m !== turn.at(-1)) : turn,
+        [],
+      ).length;
+    owed = rule;
+  };
   // The turn already transferred, so another `handoff_to_human` is a call the handler answers
   // without doing anything (one transfer per turn): the line it carries reaches nobody. Asked
   // of the handlers' own state, which also knows a transfer made by another tool.
@@ -1271,7 +1295,7 @@ export function buildTurnReviewGate(
         )
           return turnRuleSilenceWaitNote(had.unlessTool as string);
         if ((await ruleFlag(rule, step, true)) !== "revised") return null;
-        owed = owed ?? rule;
+        owe(owed ?? rule, turn, true);
         return turnRuleSilenceNote(rule, call.name);
       }
       // The line a transfer carries is a reply by another door: once the transfer completes
@@ -1281,7 +1305,7 @@ export function buildTurnReviewGate(
       if (fired && fired !== "failed" && !stopped) {
         const outcome = await ruleFlag(fired, step, true, true);
         if (outcome === "revised") {
-          owed = fired;
+          owe(fired, turn, true);
           return turnRuleLineNote(fired, call.name);
         }
         if (outcome === "exhausted") return null;
@@ -1324,7 +1348,7 @@ export function buildTurnReviewGate(
         } else if (fired) {
           const outcome = await ruleFlag(fired, step, canRedo);
           if (outcome === "revised") {
-            owed = fired;
+            owe(fired, turn, false);
             return turnRuleFeedback(reply, fired);
           }
           if (outcome === "exhausted")

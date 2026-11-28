@@ -174,6 +174,7 @@ import {
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   handoffDeclaredSilence,
+  handoffLanded,
   ownerChangedByTurn,
   ownTransfer,
   transferUnderClaim,
@@ -1896,24 +1897,26 @@ async function runAgentNudgeBody(
                 const handed = await ownTransfer(
                   handoffState,
                   async () =>
-                    (await transferUnderClaim(
-                      handoffState,
-                      {
-                        line: d.reply,
-                        byOperator: true,
-                        silent: d.reply === null,
-                      },
-                      () =>
-                        applyGuardrailHandoff({
-                          client,
-                          conversationId,
-                          instanceId,
-                          handoff: nudgeCfg.handoffConfig,
-                          direction: "output",
-                          flow,
-                          stillWanted: toolFence,
-                        }),
-                    )) !== "failed",
+                    handoffLanded(
+                      await transferUnderClaim(
+                        handoffState,
+                        {
+                          line: d.reply,
+                          byOperator: true,
+                          silent: d.reply === null,
+                        },
+                        () =>
+                          applyGuardrailHandoff({
+                            client,
+                            conversationId,
+                            instanceId,
+                            handoff: nudgeCfg.handoffConfig,
+                            direction: "output",
+                            flow,
+                            stillWanted: toolFence,
+                          }),
+                      ),
+                    ),
                   (r) => r,
                 );
                 // Not landing is a failed transfer, not a dropped line (see the reactive binding).
@@ -3073,8 +3076,8 @@ async function runAgentNudgeBody(
         return refused("silent");
       }
       if (decision.kind === "handed-off" && canMessagePost) {
-        const handed =
-          (await transferUnderClaim(handoffState, undefined, () =>
+        const handed = handoffLanded(
+          await transferUnderClaim(handoffState, undefined, () =>
             applyGuardrailHandoff({
               client,
               conversationId,
@@ -3084,7 +3087,8 @@ async function runAgentNudgeBody(
               flow,
               stillWanted,
             }),
-          )) !== "failed";
+          ),
+        );
         // The transfer is one or two requests, and the send below is still ahead.
         if (!(await stillWanted())) return refused(standDown());
         // A transfer that did not land sends no line promising a person, and the ladder's resolve

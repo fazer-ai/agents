@@ -35,6 +35,7 @@ import {
 import { readImageDimensions } from "./convert/dimensions";
 import { isDecorativeImage } from "./decorative";
 import { visionAcceptsDocuments } from "./document-support";
+import { playgroundEndUserId, visionEndUserId } from "./end-user";
 import {
   imageLimitsFor,
   normalizeMediaType,
@@ -42,6 +43,7 @@ import {
 } from "./media-conversion";
 import {
   getVisionProvider,
+  sendsEndUserId,
   type VisionKind,
   type VisionProvider,
   type VisionRequest,
@@ -660,6 +662,16 @@ async function extractInboundOnce(
     return skip("spend_ceiling");
   }
 
+  // Looked up only for an endpoint that takes the id: each read holds a transaction for it, and a
+  // message reads up to eight files at once.
+  const endUserId = sendsEndUserId(cfg.provider, entry.baseUrl ?? cfg.baseURL)
+    ? await visionEndUserId({
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        conversationId: params.conversationId,
+        base,
+      })
+    : null;
   let extracted: VisionResult;
   const readStartedAt = performance.now();
   try {
@@ -683,6 +695,7 @@ async function extractInboundOnce(
         fetchImpl: params.deps?.fetchImpl ?? fetch,
         maxOutputTokens: cfg.maxOutputTokens,
         reasoningEffort: cfg.reasoningEffort,
+        endUserId,
       },
     });
   } catch (e) {
@@ -904,6 +917,7 @@ export async function extractPlaygroundFile(
         fetchImpl: params.deps?.fetchImpl ?? fetch,
         maxOutputTokens: cfg.maxOutputTokens,
         reasoningEffort: cfg.reasoningEffort,
+        endUserId: playgroundEndUserId(params.ctx.tenantId as bigint),
       },
     });
     if (params.flow && extracted.usage) {

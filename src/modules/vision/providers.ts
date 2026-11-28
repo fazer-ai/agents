@@ -5,7 +5,11 @@
 import logger from "@/api/lib/logger";
 import { clipText } from "@/lib/text";
 import { reportedCostFromUsage } from "@/modules/pricing/reported";
-import { mediaSubtype, normalizeMediaType } from "./media-conversion";
+import {
+  isVendorEndpoint,
+  mediaSubtype,
+  normalizeMediaType,
+} from "./media-conversion";
 export type VisionKind = "image" | "document";
 
 import {
@@ -42,6 +46,23 @@ export interface VisionRequest {
   // The opaque id of the end user behind the read (./end-user), sent in the field the provider reads
   // for abuse attribution. Absent = the request carries no such field.
   endUserId?: string | null;
+}
+
+// Where the end-user id goes, by the host that documents the field. Keyed by the provider AND gated on
+// the resolved endpoint: a credential's own base URL wins over the provider (service.ts), so an
+// `openai` read can post to a self-hosted server, and a server that refuses an unknown field would
+// leave the file unread. A regional subdomain of the vendor's host is the same API.
+const END_USER_ID_HOSTS: Readonly<Record<string, string>> = {
+  anthropic: "api.anthropic.com",
+  openai: "api.openai.com",
+  openrouter: "openrouter.ai",
+};
+
+export function sendsEndUserId(
+  provider: string,
+  baseURL: string | null,
+): boolean {
+  return isVendorEndpoint(END_USER_ID_HOSTS[provider] ?? null, baseURL);
 }
 
 function visionSignal(req: VisionRequest): AbortSignal {
@@ -271,9 +292,10 @@ async function chatCompletionsExtract(
       req.maxOutputTokens;
   if (req.reasoningEffort != null) body.reasoning_effort = req.reasoningEffort;
   // NOTE: The end-user id goes under the name each endpoint documents: OpenAI's `safety_identifier`,
-  // OpenRouter's `user`. `openai-compatible` is any server at all, some answer 400 to a field they
-  // do not know, and a refused call leaves the file unread, so it gets none.
-  if (req.endUserId) {
+  // OpenRouter's `user`, and only on that vendor's own host (sendsEndUserId). `openai-compatible` is
+  // any server at all, some answer 400 to a field they do not know, and a refused call leaves the
+  // file unread, so it gets none.
+  if (req.endUserId && sendsEndUserId(providerName, req.baseURL)) {
     if (providerName === "openai") body.safety_identifier = req.endUserId;
     else if (providerName === "openrouter") body.user = req.endUserId;
   }
@@ -451,7 +473,8 @@ async function anthropicExtract(req: VisionRequest): Promise<VisionResult> {
   // NOTE: Current Claude models think adaptively by default, and the effort is what bounds it.
   // `none` is the switch instead of a level, and each model spells "off" differently (see
   // anthropicThinkingOff). Unset sends neither key.
-  if (req.endUserId) body.metadata = { user_id: req.endUserId };
+  if (req.endUserId && sendsEndUserId("anthropic", req.baseURL))
+    body.metadata = { user_id: req.endUserId };
   if (req.reasoningEffort === "none")
     Object.assign(body, anthropicThinkingOff(req.model));
   else if (req.reasoningEffort != null)

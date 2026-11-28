@@ -43,6 +43,7 @@ import {
 } from "./media-conversion";
 import {
   getVisionProvider,
+  sendsEndUserId,
   type VisionKind,
   type VisionProvider,
   type VisionRequest,
@@ -661,12 +662,16 @@ async function extractInboundOnce(
     return skip("spend_ceiling");
   }
 
-  const endUserId = await visionEndUserId({
-    tenantId: params.tenantId,
-    instanceId: params.instanceId,
-    conversationId: params.conversationId,
-    base,
-  });
+  // Looked up only for an endpoint that takes the id: each read holds a transaction for it, and a
+  // message reads up to eight files at once.
+  const endUserId = sendsEndUserId(cfg.provider, entry.baseUrl ?? cfg.baseURL)
+    ? await visionEndUserId({
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        conversationId: params.conversationId,
+        base,
+      })
+    : null;
   let extracted: VisionResult;
   const readStartedAt = performance.now();
   try {

@@ -169,7 +169,7 @@ function overLimits(
 
 // A blank base URL is the adapter's own default, the vendor's endpoint. Anything else must be https
 // on the vendor's host; a regional subdomain of it is the same API.
-function isVendorEndpoint(
+export function isVendorEndpoint(
   host: string | null,
   baseURL: string | null,
 ): boolean {

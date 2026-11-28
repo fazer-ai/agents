@@ -196,9 +196,10 @@ function carriesNoAttribute(body: Record<string, unknown>, rawIds: number[]) {
   for (const f of ID_FIELDS) {
     const v = f === "metadata" ? idOf("anthropic", body) : body[f];
     if (v === undefined) continue;
-    // Not a raw id of any kind: neither Chatwoot's nor the agents' own row id, which is a number too.
-    expect(String(v)).not.toMatch(/^\d+$/);
-    for (const raw of rawIds) expect(String(v)).not.toContain(String(raw));
+    // An HMAC, not a raw id of any kind: neither Chatwoot's nor the agents' own row id, which is a
+    // number too. 32 bytes in base64url is 43 characters.
+    expect(String(v)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    for (const raw of rawIds) expect(String(v)).not.toBe(String(raw));
   }
 }
 
@@ -278,6 +279,83 @@ describe.skipIf(!dbUp)("the end-user id on a vision call", () => {
       expect(r.out?.text).toBe("ok");
     });
   }
+
+  // A credential's own base URL wins over the provider, so an `openai` (or `anthropic`, or
+  // `openrouter`) read can post to a self-hosted server that refuses a field it does not know.
+  for (const [provider, baseURL] of [
+    ["openai", "https://llm.internal.example.com/v1"],
+    ["anthropic", "https://proxy.internal.example.com/v1"],
+    ["openrouter", "https://router.internal.example.com/api/v1"],
+  ] as const) {
+    test(`${provider} on an endpoint that is not the vendor's sends no id, and the file is read`, async () => {
+      const strict = (async (_url: string | URL, init?: RequestInit) => {
+        const body = JSON.parse((init?.body as string) ?? "{}");
+        const has =
+          body.safety_identifier !== undefined ||
+          body.user !== undefined ||
+          body.metadata !== undefined;
+        return new Response(
+          JSON.stringify(
+            has ? { error: { message: "unknown field" } } : reply(provider),
+          ),
+          {
+            status: has ? 400 : 200,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }) as unknown as typeof fetch;
+      next += 1;
+      const out = await extractInboundFile({
+        tenantId: a.tenantId,
+        instanceId: a.instanceId,
+        conversationId: 9101,
+        messageId: next,
+        attachmentId: next,
+        dataUrl: `https://files.example.com/${next}.jpg`,
+        cfg: {
+          enabled: true,
+          provider,
+          model: "m",
+          credentialRef: a.keyRef,
+          baseURL,
+          extractionPrompt: "descreva",
+          maxOutputTokens: null,
+          reasoningEffort: null,
+        } as unknown as VisionConfig,
+        base: appDb,
+        deps: { makeClient: client, fetchImpl: strict, sleep: async () => {} },
+      });
+      expect(out?.text).toBe("ok");
+    });
+  }
+
+  test("a regional subdomain of the vendor's host is the vendor's API, and gets the id", async () => {
+    const { bodies, impl } = capture("openai");
+    next += 1;
+    await extractInboundFile({
+      tenantId: a.tenantId,
+      instanceId: a.instanceId,
+      conversationId: 9101,
+      messageId: next,
+      attachmentId: next,
+      dataUrl: `https://files.example.com/${next}.jpg`,
+      cfg: {
+        enabled: true,
+        provider: "openai",
+        model: "m",
+        credentialRef: a.keyRef,
+        baseURL: "https://eu.api.openai.com/v1",
+        extractionPrompt: "descreva",
+        maxOutputTokens: null,
+        reasoningEffort: null,
+      } as unknown as VisionConfig,
+      base: appDb,
+      deps: { makeClient: client, fetchImpl: impl, sleep: async () => {} },
+    });
+    expect(bodies[0]?.safety_identifier).toBe(
+      idOf("openai", (await readAs(a, "openai", 9101)).body),
+    );
+  });
 
   test("the same local contact id under another tenant or instance is another end user", async () => {
     const b = await seedTenant("b");

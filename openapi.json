@@ -36227,12 +36227,12 @@
             "in": "query",
             "required": false,
             "schema": {
-              "default": "true",
+              "default": "false",
               "description": "`true` lists released episodes too. By default only the quarantines in force.",
               "type": "string",
               "enum": [
-                "true",
-                "false"
+                "false",
+                "true"
               ]
             }
           },

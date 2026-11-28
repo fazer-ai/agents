@@ -109,6 +109,9 @@ async function activeQuarantineId(
 interface UnrecordedHold {
   source: QuarantineSource;
   readingAgentId: bigint | null;
+  // What the fallback response already did, carried onto the row once it is written, so its job
+  // does not reopen or reroute a conversation a person may have handled meanwhile.
+  progress?: { openedAt?: Date; handedOffAt?: Date };
 }
 const unrecorded = new Map<string, UnrecordedHold>();
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -116,12 +119,31 @@ export const UNRECORDED_RETRY_MS = 30_000;
 function unrecordedKey(scope: MediaScope): string {
   return `${scope.tenantId}:${scope.instanceId}:${scope.chatwootConversationId}`;
 }
+// A signal's hold before its row is even attempted: the read that raised it holds the conversation
+// in this process from the moment the answer came back. Its row's write drops it, or turns it into
+// an unrecorded hold when the write fails (handle.ts).
+export function holdProvisional(source: QuarantineSource): void {
+  const key = unrecordedKey(source);
+  if (!unrecorded.has(key))
+    unrecorded.set(key, { source, readingAgentId: null });
+}
+export function dropProvisional(source: MediaScope): void {
+  const key = unrecordedKey(source);
+  // Only a provisional one: a hold waiting on the retry timer stays until its row is written.
+  if (unrecorded.get(key)?.progress === undefined && !retrying.has(key))
+    unrecorded.delete(key);
+}
+const retrying = new Set<string>();
+
 export function holdUnrecorded(
   source: QuarantineSource,
   readingAgentId: bigint | null,
   base: PrismaClient = basePrisma,
+  progress: { openedAt?: Date; handedOffAt?: Date } = {},
 ): void {
-  unrecorded.set(unrecordedKey(source), { source, readingAgentId });
+  const key = unrecordedKey(source);
+  retrying.add(key);
+  unrecorded.set(key, { source, readingAgentId, progress });
   if (retryTimer === null) {
     retryTimer = setTimeout(() => {
       retryTimer = null;
@@ -139,8 +161,10 @@ export async function retryUnrecordedHolds(
     try {
       await quarantineMedia(hold.source, base, {
         readingAgentId: hold.readingAgentId,
+        progress: hold.progress,
       });
       unrecorded.delete(key);
+      retrying.delete(key);
     } catch {
       left += 1;
     }
@@ -156,6 +180,7 @@ export async function retryUnrecordedHolds(
 }
 export function _resetUnrecordedHolds(): void {
   unrecorded.clear();
+  retrying.clear();
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
 }
@@ -203,9 +228,22 @@ export async function mediaQuarantineCheck(
       // The process's holds first: one written meanwhile leaves the map only after its row
       // committed, so asking in this order never misses both.
       if (await heldUnrecorded(db, scope, ref)) return "held";
-      return (await activeQuarantineId(db, scope, ref)) !== null
-        ? "held"
-        : "clear";
+      if ((await activeQuarantineId(db, scope, ref)) !== null) return "held";
+      // A conversation whose sender the mirror does not know yet cannot be cleared while any contact
+      // of the instance is held: it may be that contact's. Undecided, it is held as `unknown`.
+      if (ref?.contactId == null) {
+        const contactHeld = await db.mediaQuarantine.findFirst({
+          where: {
+            tenantId: scope.tenantId,
+            chatwootInstanceId: scope.instanceId,
+            releasedAt: null,
+            contactId: { not: null },
+          },
+          select: { id: true },
+        });
+        if (contactHeld) return "unknown";
+      }
+      return "clear";
     });
   } catch {
     return "unknown";
@@ -273,7 +311,10 @@ export function responseJobKey(id: bigint): string {
 export async function quarantineMedia(
   source: QuarantineSource,
   base: PrismaClient = basePrisma,
-  opts: { readingAgentId?: bigint | null } = {},
+  opts: {
+    readingAgentId?: bigint | null;
+    progress?: { openedAt?: Date; handedOffAt?: Date };
+  } = {},
 ): Promise<QuarantineOutcome> {
   return runScopedOn(base, sysCtx(source.tenantId), async (db) => {
     // SERIALIZED on the conversation first, a key that does not move when the mirror learns the
@@ -299,6 +340,8 @@ export async function quarantineMedia(
             signal: source.signal,
             provider: source.provider,
             readingAgentId: opts.readingAgentId ?? null,
+            openedAt: opts.progress?.openedAt ?? null,
+            handedOffAt: opts.progress?.handedOffAt ?? null,
           },
           select: { id: true },
         });

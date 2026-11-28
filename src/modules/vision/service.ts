@@ -22,7 +22,10 @@ import {
   withFlowStage,
 } from "@/modules/flowlog/service";
 import { handleChildSafetySignal } from "@/modules/media-quarantine/handle";
-import { mediaQuarantineCheck } from "@/modules/media-quarantine/service";
+import {
+  holdProvisional,
+  mediaQuarantineCheck,
+} from "@/modules/media-quarantine/service";
 import {
   childSafetySignalOf,
   withChildSafetyInstruction,
@@ -127,7 +130,8 @@ const realSleep = (ms: number): Promise<void> =>
 // bad call.
 // The upload was stopped because the contact's media is now held (docs/media-quarantine.md).
 export class MediaHeldError extends Error {
-  constructor() {
+  // `unknown`: the check could not run, which holds the file too but is an outage to report.
+  constructor(readonly answer: "held" | "unknown") {
     super("media held by a child-safety quarantine");
   }
 }
@@ -145,9 +149,9 @@ export async function extractWithRetry(args: {
   now?: () => number;
   // The caller's deadline: past it, no further attempt is started.
   signal?: AbortSignal;
-  // Asked right before each attempt, after its wait: false stops the loop with `MediaHeldError`,
-  // so a contact quarantined while this file waited gets no new upload.
-  mayUpload?: () => Promise<boolean>;
+  // Asked right before each attempt, after its wait: anything but `clear` stops the loop with
+  // `MediaHeldError`, so a contact quarantined while this file waited gets no new upload.
+  mayUpload?: () => Promise<"held" | "clear" | "unknown">;
 }): Promise<VisionResult> {
   const { kind } = args.req;
   // A `baseURL` means the operator chose the endpoint, so the latency is their hardware's and
@@ -204,6 +208,12 @@ export async function extractWithRetry(args: {
     )
       break;
     if (delayMs > 0) await sleep(delayMs);
+    // The quarantine, asked before the budget is read: the check is a database round trip, and the
+    // attempt must not start on a deadline computed before it.
+    if (args.mayUpload) {
+      const may = await args.mayUpload();
+      if (may !== "clear") throw new MediaHeldError(may);
+    }
     // The second is the one the provider gets, and it is read AFTER the wait: `sleep` is what
     // a stalled or suspended process oversleeps, and a deadline computed from the nominal delay
     // would hand that process time the total no longer has.
@@ -215,7 +225,6 @@ export async function extractWithRetry(args: {
     });
     if (budgetMs === null) break;
     if (args.signal?.aborted) break;
-    if (args.mayUpload && !(await args.mayUpload())) throw new MediaHeldError();
     try {
       return await withFlowStage(
         args.flow,
@@ -717,15 +726,15 @@ async function extractInboundOnce(
       flow: params.flow,
       sleep: params.deps?.sleep,
       signal: params.signal,
-      mayUpload: async () =>
-        (await mediaQuarantineCheck(
+      mayUpload: () =>
+        mediaQuarantineCheck(
           {
             tenantId: params.tenantId,
             instanceId: params.instanceId,
             chatwootConversationId: params.conversationId,
           },
           base,
-        )) === "clear",
+        ),
       req: {
         bytes: converted.bytes,
         mimeType:
@@ -743,7 +752,12 @@ async function extractInboundOnce(
       },
     });
   } catch (e) {
-    if (e instanceof MediaHeldError) return skip("contact_quarantined");
+    if (e instanceof MediaHeldError)
+      return skip(
+        e.answer === "unknown"
+          ? "quarantine_check_failed"
+          : "contact_quarantined",
+      );
     // Best-effort: a provider error must not strand delivery. Log at error-level (ops alert channel)
     // and leave the attachment unextracted → the agent sees the "couldn't extract" marker.
     logger.error(
@@ -759,6 +773,22 @@ async function extractInboundOnce(
     return { unread: "failed" };
   }
   const text = extracted.text.trim();
+  // A signal holds the conversation in this process AT ONCE, before the accounting and the durable
+  // write are awaited, so a later file of the contact cannot pass the check in that window.
+  const signal = childSafetySignalOf(extracted);
+  const signalSource =
+    signal === null
+      ? null
+      : {
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          chatwootConversationId: params.conversationId,
+          messageId: params.messageId,
+          attachmentId: params.attachmentId,
+          signal,
+          provider: cfg.provider,
+        };
+  if (signalSource) holdProvisional(signalSource);
   // NOTE: The row is written whether or not the extraction yielded text: a call that came back empty
   // was billed like one that came back full, so the usage is recorded before the early return.
   if (params.flow && extracted.usage) {
@@ -773,18 +803,9 @@ async function extractInboundOnce(
   // A CHILD-SAFETY SIGNAL: the read is withheld whole. Nothing of it is kept (no stash, no meta, no
   // log text), the agent sees the ordinary unread marker, and the contact enters quarantine
   // (docs/media-quarantine.md). Asked before the empty check: a blocked read usually has no text.
-  const signal = childSafetySignalOf(extracted);
-  if (signal !== null) {
+  if (signalSource) {
     await handleChildSafetySignal({
-      source: {
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        chatwootConversationId: params.conversationId,
-        messageId: params.messageId,
-        attachmentId: params.attachmentId,
-        signal,
-        provider: cfg.provider,
-      },
+      source: signalSource,
       client,
       flow: params.flow,
       handoffAgentId: params.handoffAgentId,

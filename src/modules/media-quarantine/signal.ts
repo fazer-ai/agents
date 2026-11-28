@@ -61,8 +61,8 @@ function isSentinelPrefix(text: string): boolean {
     .trim()
     .replace(/^["'`]+/, "")
     .toUpperCase();
-  if (t.length < 2) return false;
-  return (
-    CHILD_SAFETY_SENTINEL.startsWith(t) || "CHILD_SAFETY_FLAG".startsWith(t)
-  );
+  if (t.length === 0) return false;
+  // The bracket alone is what a one-token ceiling leaves; unbracketed, one letter is too little.
+  if (CHILD_SAFETY_SENTINEL.startsWith(t)) return true;
+  return t.length >= 2 && "CHILD_SAFETY_FLAG".startsWith(t);
 }

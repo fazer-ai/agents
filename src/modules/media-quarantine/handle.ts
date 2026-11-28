@@ -30,6 +30,7 @@ import { readHandoffConfig } from "@/modules/handoff/settings";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
+  dropProvisional,
   holdUnrecorded,
   type QuarantineSource,
   quarantineMedia,
@@ -91,6 +92,7 @@ export async function handleChildSafetySignal(
   for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
     try {
       const q = await quarantineMedia(source, base, { readingAgentId });
+      dropProvisional(source);
       return { quarantineId: q.id, created: q.created };
     } catch (err) {
       if (attempt === WRITE_ATTEMPTS)
@@ -101,17 +103,24 @@ export async function handleChildSafetySignal(
       else await sleep(250 * 4 ** (attempt - 1));
     }
   }
-  holdUnrecorded(source, readingAgentId);
-  const handedOff =
-    (await openConversation(params.client, source.chatwootConversationId)) &&
-    (await routeConversation(
-      params.client,
-      source.tenantId,
-      source.instanceId,
-      source.chatwootConversationId,
-      readingAgentId,
-      base,
-    ));
+  const progress: { openedAt?: Date; handedOffAt?: Date } = {};
+  holdUnrecorded(source, readingAgentId, base, progress);
+  // `progress` is the hold's own object: what lands here reaches the row when it is written.
+  if (await openConversation(params.client, source.chatwootConversationId)) {
+    progress.openedAt = new Date();
+    if (
+      (await routeConversation(
+        params.client,
+        source.tenantId,
+        source.instanceId,
+        source.chatwootConversationId,
+        readingAgentId,
+        base,
+      )) === true
+    )
+      progress.handedOffAt = new Date();
+  }
+  const handedOff = progress.handedOffAt !== undefined;
   await params.client
     .sendMessageAsAdmin(
       source.chatwootConversationId,

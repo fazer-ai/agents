@@ -7,8 +7,10 @@ import {
   test,
 } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { Elysia } from "elysia";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
+import { LIST_QUERY } from "@/api/v1/media-quarantine.controller";
 import {
   clearMediaAnnotations,
   mediaAnnotationFor,
@@ -27,6 +29,7 @@ import {
 } from "@/modules/media-quarantine/handle";
 import {
   _resetUnrecordedHolds,
+  holdProvisional,
   isConversationMediaQuarantined,
   isMediaQuarantined,
   listMediaQuarantines,
@@ -1495,6 +1498,11 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     );
     expect(childSafetySignalOf({ text: "[CHILD_SA" })).toBeNull();
     expect(childSafetySignalOf({ text: "Foto", truncated: true })).toBeNull();
+    // A one-token ceiling leaves the bracket alone.
+    expect(childSafetySignalOf({ text: "[", truncated: true })).toBe(
+      "model_sentinel",
+    );
+    expect(childSafetySignalOf({ text: "C", truncated: true })).toBeNull();
   });
 
   test("the child-safety alert links to the quarantine list and its log, never to the conversation", () => {
@@ -1511,5 +1519,142 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(links.map((l) => l.label)).toEqual(["Media quarantine", "View log"]);
     expect(links.some((l) => l.url.includes("/conversations/"))).toBeFalse();
     expect(links[0]?.url).toContain("section=media-quarantine");
+  });
+
+  test("an omitted includeReleased lists only the quarantines in force", async () => {
+    const app = new Elysia().get("/", ({ query }) => query, {
+      query: LIST_QUERY,
+    });
+    const res = await app.handle(new Request("http://localhost/"));
+    expect(await res.json()).toMatchObject({ includeReleased: "false" });
+  });
+
+  test("a conversation whose sender is not mirrored is not cleared while a contact is held", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_ORPHAN },
+        appDb,
+      ),
+    ).toBe("unknown");
+    const r = await read({ conv: CONV_ORPHAN });
+    expect(r.fake.seen).toHaveLength(0);
+  });
+
+  test("a signal holds the conversation before its accounting and its write are awaited", async () => {
+    const source = {
+      tenantId,
+      instanceId,
+      chatwootConversationId: CONV_B,
+      messageId: 1,
+      attachmentId: 10,
+      signal: "model_sentinel" as const,
+      provider: "openai",
+    };
+    holdProvisional(source);
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_B },
+        appDb,
+      ),
+    ).toBe("held");
+    // Its write lands: the hold leaves the process and the row holds instead.
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await handleChildSafetySignal({
+      source,
+      client: (await clientOf(calls)) as never,
+      base: appDb,
+    });
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    await releaseMediaQuarantine(
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      row.id,
+      appDb,
+    );
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_B },
+        appDb,
+      ),
+    ).toBe("clear");
+  });
+
+  test("a hold written late keeps the handoff its fallback already made", async () => {
+    const broken = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("database unavailable");
+        },
+      },
+    ) as PrismaClient;
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await handleChildSafetySignal({
+      source: {
+        tenantId,
+        instanceId,
+        chatwootConversationId: CONV_B,
+        messageId: 1,
+        attachmentId: 10,
+        signal: "model_sentinel",
+        provider: "openai",
+      },
+      client: (await clientOf(calls)) as never,
+      base: broken,
+      sleep: async () => {},
+    });
+    expect(calls.opened).toEqual([CONV_B]);
+    expect(await retryUnrecordedHolds(appDb)).toBe(0);
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.openedAt).not.toBeNull();
+    expect(row.handedOffAt).not.toBeNull();
+    await respond(calls);
+    // Not opened again by the job.
+    expect(calls.opened).toEqual([CONV_B]);
+  });
+
+  test("the read that raised the signal holds the contact while its accounting is still being written", async () => {
+    let during = null as Promise<string> | null;
+    const watched = new Proxy(appDb, {
+      get(target, prop, receiver) {
+        // The first touch of the accounting's database: the check runs right then.
+        during ??= mediaQuarantineCheck(
+          { tenantId, instanceId, chatwootConversationId: CONV_A2 },
+          appDb,
+        );
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }) as PrismaClient;
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const fake = providerFake("openai", () => "refusal");
+    await readInboundFile({
+      tenantId,
+      instanceId,
+      conversationId: CONV_A1,
+      messageId: 98_001,
+      attachmentId: 980_010,
+      dataUrl: "https://chat.example.com/blobs/98001.png",
+      cfg: cfgFor("openai"),
+      base: appDb,
+      flow: {
+        tenantId,
+        turnId: crypto.randomUUID(),
+        source: "inbox",
+        agentId,
+        base: watched,
+      },
+      deps: {
+        makeClient: fakeClient(calls),
+        fetchImpl: fake.impl,
+        sleep: async () => {},
+      },
+    });
+    expect(during).not.toBeNull();
+    expect(await during).toBe("held");
   });
 });

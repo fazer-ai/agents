@@ -20,6 +20,24 @@ function ctxOrThrow(ctx: TenantContext | null): TenantContext {
   return ctx;
 }
 
+// The list's query. Exported so a test can read what an omitted `includeReleased` arrives as: the
+// default is the quarantines in force, never the released ones.
+export const LIST_QUERY = t.Object({
+  includeReleased: t.Optional(
+    t.UnionEnum(["false", "true"], {
+      default: "false",
+      description:
+        "`true` lists released episodes too. By default only the quarantines in force.",
+    }),
+  ),
+  before: t.Optional(
+    t.String({
+      description:
+        "The `nextBefore` of the previous page: lists the older episodes.",
+    }),
+  ),
+});
+
 export const mediaQuarantineController = new Elysia({
   prefix: "/v1/media-quarantines",
   tags: ["Conversations"],
@@ -36,20 +54,7 @@ export const mediaQuarantineController = new Elysia({
       })),
     }),
     {
-      query: t.Object({
-        includeReleased: t.Optional(
-          t.UnionEnum(["true", "false"], {
-            description:
-              "`true` lists released episodes too. By default only the quarantines in force.",
-          }),
-        ),
-        before: t.Optional(
-          t.String({
-            description:
-              "The `nextBefore` of the previous page: lists the older episodes.",
-          }),
-        ),
-      }),
+      query: LIST_QUERY,
       detail: doc(
         "List media quarantines",
         "The contacts whose files are not sent to any vision provider, newest first, 100 per page (`nextBefore` asks for the next one): when, which signal (`provider_refusal`, `provider_safety_block`, `model_sentinel`), and the conversation, message and attachment it came from. A signal is a suspicion, not a confirmed detection. No content is ever stored or returned.",

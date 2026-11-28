@@ -168,6 +168,7 @@ async function routeConversation(
   conversationId: number,
   agentId: bigint | null,
   base: PrismaClient,
+  stillWanted?: () => Promise<boolean>,
 ): Promise<boolean> {
   let settings: unknown = null;
   if (agentId != null) {
@@ -192,6 +193,7 @@ async function routeConversation(
     instanceId,
     handoff: readHandoffConfig(settings),
     logLabel: "child safety handoff",
+    stillWanted,
   }).catch(() => "failed" as const);
   return assigned !== "failed";
 }
@@ -206,15 +208,15 @@ export function childSafetyNoteFor(id: bigint): string {
 }
 
 // Whether this episode's note is already in the conversation, read from the flagged message on,
-// page by page, so newer traffic cannot push it out of view. Bounded: past the last page read, a
-// note that was there is posted again, which beats a note that is never posted.
+// page by page, so newer traffic cannot push it out of view. Bounded, and the bound is not an
+// answer: past the last page read it says `unknown`, and the caller does not post on that.
 const NOTE_LOOKUP_PAGES = 20;
 async function noteLanded(
   client: ChildSafetyClient,
   conversationId: number,
   afterMessageId: number,
   note: string,
-): Promise<boolean> {
+): Promise<"yes" | "no" | "unknown"> {
   let after = afterMessageId;
   for (let page = 0; page < NOTE_LOOKUP_PAGES; page++) {
     const got = (await client.getMessages(conversationId, { after })) as {
@@ -227,17 +229,18 @@ async function noteLanded(
           content?: unknown;
         }>)
       : [];
-    if (rows.some((m) => m.private === true && m.content === note)) return true;
+    if (rows.some((m) => m.private === true && m.content === note))
+      return "yes";
     const last = Math.max(
       ...rows.map((m) =>
         typeof m.id === "number" ? m.id : Number.NEGATIVE_INFINITY,
       ),
     );
     if (rows.length === 0 || !Number.isFinite(last) || last <= after)
-      return false;
+      return "no";
     after = last;
   }
-  return false;
+  return "unknown";
 }
 
 async function alertQueued(
@@ -359,6 +362,7 @@ export async function mediaQuarantineResponseHandler(
           conversationId,
           row.readingAgentId,
           base,
+          mayWrite,
         )
       ) {
         await stamp({ handedOffAt: new Date() });
@@ -371,15 +375,21 @@ export async function mediaQuarantineResponseHandler(
     const note = childSafetyNoteFor(id);
     try {
       const landed =
-        row.noteAttemptedAt !== null &&
-        (await noteLanded(client, conversationId, row.messageId - 1, note));
-      if (!landed) {
-        await stamp({ noteAttemptedAt: new Date() });
-        await client.sendMessageAsAdmin(conversationId, note, {
-          private: true,
-        });
+        row.noteAttemptedAt === null
+          ? "no"
+          : await noteLanded(client, conversationId, row.messageId - 1, note);
+      if (landed === "unknown") failed.push("note");
+      else {
+        // Asked again right before the post: the lookup can take a while, and a release in that
+        // time must not get a note promising a block that is gone.
+        if (landed === "no" && (await mayWrite())) {
+          await stamp({ noteAttemptedAt: new Date() });
+          await client.sendMessageAsAdmin(conversationId, note, {
+            private: true,
+          });
+          await stamp({ notedAt: new Date() });
+        } else if (landed === "yes") await stamp({ notedAt: new Date() });
       }
-      await stamp({ notedAt: new Date() });
     } catch (err) {
       logger.warn(
         { err, conversationId: String(conversationId) },

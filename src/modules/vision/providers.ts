@@ -286,6 +286,17 @@ const MODERATION_ERROR_CODES = new Set([
   "content_filter",
   "content_policy_violation",
 ]);
+// A prefix that parses whole is the whole envelope, whether or not the read reached EOF: a body of
+// exactly the cap is conclusive, not cut.
+function isWholeJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isModerationRejection(status: number, prefix: string): boolean {
   if (status !== 400 && status !== 403) return false;
   let body: {
@@ -402,7 +413,11 @@ async function chatCompletionsExtract(
     // A 400 or 403 cut before its envelope ended (past the cap, or stalled) cannot be told apart from
     // a moderation answer, and its message may quote the flagged input. It counts as a block: a
     // check that cannot conclude holds the contact, and an administrator releases a false one.
-    if (!prefix.complete && (res.status === 400 || res.status === 403))
+    if (
+      !prefix.complete &&
+      !isWholeJson(prefix.text) &&
+      (res.status === 400 || res.status === 403)
+    )
       return { text: "", usage: null, safety: "blocked" };
     throw await failure(providerName, res, prefix.text);
   }

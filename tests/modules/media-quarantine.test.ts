@@ -1099,6 +1099,35 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(result).toMatchObject({ text: "", safety: "blocked" });
   });
 
+  test("a whole ordinary 400 of exactly the read cap is a failed read, not a block", async () => {
+    const head = '{"error":{"code":"invalid_value","message":"';
+    const tail = '"}}';
+    const body = head + "x".repeat(16_384 - head.length - tail.length) + tail;
+    expect(new TextEncoder().encode(body).byteLength).toBe(16_384);
+    const exact = (async () =>
+      new Response(body, {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    const caught = await getVisionProvider("openai")
+      ?.extract({
+        bytes: PNG_AB,
+        mimeType: "image/png",
+        kind: "image",
+        prompt: "x",
+        model: "m",
+        apiKey: "k",
+        baseURL: null,
+        fetchImpl: exact,
+        timeoutMs: 5_000,
+      })
+      .then(
+        (r) => r,
+        (e: unknown) => e,
+      );
+    expect(caught).toBeInstanceOf(Error);
+  });
+
   test("a 400 that stalls before its envelope ends is not read as finished", async () => {
     const stalled = (async () =>
       new Response(

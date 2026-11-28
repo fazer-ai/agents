@@ -550,6 +550,10 @@ export interface TurnReviewGateParams {
   signal?: AbortSignal;
   persistUsage?: UsagePersist;
   langfuseCfg: LangfuseConfig | null;
+  // Whether this turn already handed the conversation to a person, as the handlers recorded it
+  // (`handoffState.completed`): by `handoff_to_human`, or by a case that failed to open and
+  // transferred. Absent where no such state exists (the playground), and the thread is read.
+  transferred?: () => boolean;
 }
 
 export interface TurnReviewGate {
@@ -1071,9 +1075,11 @@ export function buildTurnReviewGate(
   const spokeByTransfer = (turn: BaseMessage[]): boolean =>
     transfers(turn).some((c) => !!transferLine(c));
   // The turn already transferred, so another `handoff_to_human` is a call the handler answers
-  // without doing anything (one transfer per turn): the line it carries reaches nobody.
+  // without doing anything (one transfer per turn): the line it carries reaches nobody. Asked
+  // of the handlers' own state, which also knows a transfer made by another tool.
   const transferSpent = (turn: BaseMessage[], c: { name: string }): boolean =>
-    c.name === HANDOFF_TOOL_NAME && transfers(turn).length > 0;
+    c.name === HANDOFF_TOOL_NAME &&
+    (p.transferred ? p.transferred() : transfers(turn).length > 0);
   // Whether the reply a rule refused is still owed: not once the rule's tool ran, nor once a
   // transfer delivered a line in its place. Neither excuses text written later: the debt is
   // what is settled, and a reply that follows is read by the rules like any other.

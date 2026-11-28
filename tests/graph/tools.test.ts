@@ -6,6 +6,7 @@ import { modelVisibleLabels, SHOWN_LABELS_MAX } from "@/graph/tools/label-view";
 import {
   applyLabelDelta,
   buildNativeTools,
+  completeHandoff,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   NATIVE_TOOL_NAMES,
@@ -329,6 +330,52 @@ describe("native tools", () => {
     });
     expect(handoffState.customerMessage).not.toBeNull();
     expect(handoffState.completed).toBe(true);
+  });
+
+  // Every path that hands the conversation over records through `completeHandoff`, and the first
+  // one to land is the turn's. The bug it catches: a later transfer of the same turn (a second
+  // call, a case's fallback, a policy's hand-over) writing over a line still to be delivered.
+  test("the first transfer recorded is the turn's, and nothing records over it", () => {
+    const state: HandoffTurnState = { customerMessage: null, completed: false };
+    const first = {
+      line: "Um atendente vai continuar.",
+      byOperator: false,
+      silent: false,
+    };
+    expect(completeHandoff(state, first)).toBe(true);
+    const recorded = { ...state };
+    expect([
+      completeHandoff(state, { line: null, byOperator: false, silent: true }),
+      completeHandoff(state, {
+        line: "Do operador.",
+        byOperator: true,
+        silent: false,
+      }),
+      completeHandoff(state),
+    ]).toEqual([false, false, false]);
+    expect(state).toEqual(recorded);
+    expect(state).toMatchObject({
+      customerMessage: first.line,
+      completed: true,
+      declinedToSpeak: false,
+      lineByOperator: false,
+    });
+    // With no record it marks the transfer and leaves the line as it was.
+    const bare: HandoffTurnState = { customerMessage: null, completed: false };
+    expect(completeHandoff(bare)).toBe(true);
+    expect(bare).toEqual({ customerMessage: null, completed: true });
+    // The fields are closed to every other writer: these lines stop compiling when one opens.
+    const closed = () => {
+      // @ts-expect-error written by completeHandoff alone
+      state.customerMessage = "x";
+      // @ts-expect-error written by completeHandoff alone
+      state.completed = false;
+      // @ts-expect-error written by completeHandoff alone
+      state.declinedToSpeak = true;
+      // @ts-expect-error written by completeHandoff alone
+      state.lineByOperator = true;
+    };
+    expect(typeof closed).toBe("function");
   });
 
   // The bug it catches: a second call with an empty line replaced the line the first transfer had

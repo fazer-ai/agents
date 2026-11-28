@@ -122,11 +122,11 @@ import {
 } from "@/modules/decisions/config";
 import { isFullDetailWindowOpen } from "@/modules/flowlog/settings";
 import {
+  chatKeyBesideDecisionsInput,
   GUARDRAILS_DEFAULTS,
   type GuardrailsConfig,
   guardrailCredentialRef,
   guardrailsKeyUsed,
-  turnReviewJudges,
 } from "@/modules/guardrails/settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import type { MonitoringEngine } from "@/modules/observe/settings";
@@ -210,6 +210,7 @@ import {
   type LastWholeTurnRules,
   playgroundGuardrailsUsable,
   readGuardrailsFormState,
+  storedWholeTurnRules,
 } from "./guardrailsFormState";
 import { grantsToSave } from "./hiddenGrants";
 import { KnowledgeTab } from "./KnowledgeTab";
@@ -1239,6 +1240,12 @@ function AgentEditor() {
   const [guardrails, setGuardrails] = useState<GuardrailsConfig>(() =>
     structuredClone(GUARDRAILS_DEFAULTS),
   );
+  // The form as the server holds it, with every stored rule as its own last whole version.
+  const loadGuardrails = useCallback((settings: unknown) => {
+    const form = readGuardrailsFormState(settings);
+    guardrailsWholeRules.current = storedWholeTurnRules(form.turnReview.rules);
+    setGuardrails(form);
+  }, []);
   // WhatsApp 24h service window (proactive sends). Mirrors modules/service-window.
   const [serviceWindow, setServiceWindow] = useState<ServiceWindowForm>(() =>
     structuredClone(SERVICE_WINDOW_FORM_DEFAULTS),
@@ -1736,42 +1743,45 @@ function AgentEditor() {
 
   // Full reset of the general + behavior form state from a synced agent. Used on load and discard-all
   // (NOT on a single-section save — that would clobber other tabs' unsaved edits).
-  const applyAgent = useCallback((a: Agent) => {
-    syncedAgentRef.current = a;
-    setName(a.name);
-    setSystemPrompt(a.systemPrompt);
-    setEnabled(a.enabled);
-    setAgentMode(normalizeAgentMode(a.mode));
-    setModel(readModelState(a));
-    const b = readBehaviorState(a);
-    setBusinessHoursId(b.businessHoursId);
-    setAwayEnabled(b.awayEnabled);
-    setAwayMessage(b.awayMessage);
-    setFollowUpHoursId(b.followUpHoursId);
-    setDebounce(b.debounce);
-    setStt(b.stt);
-    setContactAuth(b.contactAuth);
-    setTts(b.tts);
-    setCalls(b.calls);
-    setSplit(b.split);
-    setSignature(b.signature);
-    setServiceWindow(b.serviceWindow);
-    setFollowUp(b.followUp);
-    setSnoozedFollowUp(b.snoozedFollowUp);
-    setVision(b.vision);
-    setLimits(b.limits);
-    setObservability(b.observability);
-    setMemory(b.memory);
-    setObservation(b.observation);
-    setModelFallback(b.modelFallback);
-    setTakeover(b.takeover);
-    setConversationNotes(b.conversationNotes);
-    setOtherInboxes(b.otherInboxes);
-    setAttributeContext(b.attributeContext);
-    setContactFields(b.contactFields);
-    setChannelRedirect(readChannelRedirectState(a));
-    setGuardrails(readGuardrailsFormState(a.settings));
-  }, []);
+  const applyAgent = useCallback(
+    (a: Agent) => {
+      syncedAgentRef.current = a;
+      setName(a.name);
+      setSystemPrompt(a.systemPrompt);
+      setEnabled(a.enabled);
+      setAgentMode(normalizeAgentMode(a.mode));
+      setModel(readModelState(a));
+      const b = readBehaviorState(a);
+      setBusinessHoursId(b.businessHoursId);
+      setAwayEnabled(b.awayEnabled);
+      setAwayMessage(b.awayMessage);
+      setFollowUpHoursId(b.followUpHoursId);
+      setDebounce(b.debounce);
+      setStt(b.stt);
+      setContactAuth(b.contactAuth);
+      setTts(b.tts);
+      setCalls(b.calls);
+      setSplit(b.split);
+      setSignature(b.signature);
+      setServiceWindow(b.serviceWindow);
+      setFollowUp(b.followUp);
+      setSnoozedFollowUp(b.snoozedFollowUp);
+      setVision(b.vision);
+      setLimits(b.limits);
+      setObservability(b.observability);
+      setMemory(b.memory);
+      setObservation(b.observation);
+      setModelFallback(b.modelFallback);
+      setTakeover(b.takeover);
+      setConversationNotes(b.conversationNotes);
+      setOtherInboxes(b.otherInboxes);
+      setAttributeContext(b.attributeContext);
+      setContactFields(b.contactFields);
+      setChannelRedirect(readChannelRedirectState(a));
+      loadGuardrails(a.settings);
+    },
+    [loadGuardrails],
+  );
 
   // Reset ONLY the general section (identity + model) from a synced agent — the post-save sync for the
   // General tab, leaving every other tab's pending edits untouched.
@@ -1841,10 +1851,13 @@ function AgentEditor() {
   }, []);
 
   // Reset ONLY the guardrails section from a synced agent — the post-save sync for the Guardrails tab.
-  const applyGuardrails = useCallback((a: Agent) => {
-    syncedAgentRef.current = a;
-    setGuardrails(readGuardrailsFormState(a.settings));
-  }, []);
+  const applyGuardrails = useCallback(
+    (a: Agent) => {
+      syncedAgentRef.current = a;
+      loadGuardrails(a.settings);
+    },
+    [loadGuardrails],
+  );
 
   const loadHours = useCallback(async () => {
     const { data } = await api.api.v1["business-hours"].get();
@@ -2864,6 +2877,10 @@ function AgentEditor() {
   // t('editor.configIssuePending.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, is referenced but not filled in yet, so the reviewer checks no step (your rules still run).')
   // t('editor.configIssueUnresolved.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, no longer exists, so the reviewer checks no step (your rules still run).')
   // t('editor.configIssueWrongKind.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, is a type that cannot be used as an API key, so the reviewer checks no step (your rules still run). Pick a credential that holds a single key.')
+  // t('editor.configIssue.groundingKey', 'Factual grounding is on and runs on the guardrails chat model, which has no API key set, so no reply is checked against the sources and replies go out unchecked.')
+  // t('editor.configIssuePending.groundingKey', 'The guardrails chat model\'s credential, which factual grounding runs on, is referenced but not filled in yet, so no reply is checked against the sources.')
+  // t('editor.configIssueUnresolved.groundingKey', 'The guardrails chat model\'s credential, which factual grounding runs on, no longer exists, so no reply is checked against the sources.')
+  // t('editor.configIssueWrongKind.groundingKey', 'The guardrails chat model\'s credential, which factual grounding runs on, is a type that cannot be used as an API key, so no reply is checked against the sources. Pick a credential that holds a single key.')
   // t('editor.configIssuePending.guardrails', 'The guardrails credential is referenced but not filled in yet, so no check can run: messages go out unscreened, unless “When a check cannot run” is set to hold them.')
   // t('editor.configIssueUnresolved.guardrails', 'The guardrails credential no longer exists, so no check can run: messages go out unscreened, unless “When a check cannot run” is set to hold them.')
   // t('editor.configIssueGuardrailsFailing', "Guardrails are on, but {{failures}} of the Checks could not run in the last {{hours}} hours (the most recent {{when}}). A check that could not run judged nothing: the message went on unchecked, or was held if “When a check cannot run” is set to hold. Check “Guardrails model”, “Base URL” and “API key”.")
@@ -3039,9 +3056,7 @@ function AgentEditor() {
     guardrailsEnabled: guardrails.enabled,
     guardrailsCredentialRef: guardrailCredentialRef(guardrails) ?? "",
     guardrailsKeyUnused: !guardrailsKeyUsed(guardrails),
-    ...(guardrails.classifier === "decisions" && turnReviewJudges(guardrails)
-      ? { turnReviewCredentialRef: guardrails.credentialRef ?? "" }
-      : {}),
+    ...chatKeyBesideDecisionsInput(guardrails),
     guardrailsFailures: guardrailHealth?.failures,
     guardrailsLastFailureAt: guardrailHealth?.lastAt,
     pendingRefs,
@@ -3509,7 +3524,7 @@ function AgentEditor() {
     settleRefusalFor("guardrails");
     const a = syncedAgentRef.current;
     if (!a) return;
-    setGuardrails(readGuardrailsFormState(a.settings));
+    loadGuardrails(a.settings);
   };
   // Tools and Knowledge share one grant array but own disjoint slices (Tools =
   // non-RAG, Knowledge = RAG), so each discard restores only its slice and

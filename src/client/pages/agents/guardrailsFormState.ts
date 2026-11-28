@@ -7,6 +7,7 @@ import {
   type GuardrailDirectionConfig,
   type GuardrailsConfig,
   groundingHasSources,
+  groundingOnChatKey,
   guardrailCredentialRef,
   readGuardrailsConfig,
   readStoredTurnRules,
@@ -24,8 +25,10 @@ export function guardrailsChatModelShown(g: GuardrailsConfig): boolean {
     g.enabled &&
     (g.classifier !== "decisions" ||
       turnReviewJudges(g) ||
-      // Factual grounding set to "Same as the guardrails" runs on these fields too.
-      (g.factualGrounding.enabled && g.factualGrounding.provider === null))
+      // Factual grounding runs on these fields too when it inherits them: set to "Same as the
+      // guardrails", or on a model of its own on the same provider with no key of its own.
+      (g.factualGrounding.enabled &&
+        (g.factualGrounding.provider === null || groundingOnChatKey(g))))
   );
 }
 
@@ -53,28 +56,41 @@ type TurnRules = GuardrailsConfig["turnReview"]["rules"];
 // edit that left it incomplete is hidden. Kept by the tab as the form changes (`rememberTurnRules`).
 export type LastWholeTurnRules = (TurnRules[number] | undefined)[];
 
+// A rule nobody can vouch for once its fields leave the screen: incomplete, or with a pattern this
+// browser cannot compile. On screen that pattern is the server's to judge, and the save says so
+// under the field. Hidden, a refusal would hold every save with nothing to fix.
+const turnRuleUnsure = (r: TurnRules[number]): boolean =>
+  turnRuleIncomplete(r) || turnRulePatternProblem(r.pattern) === "invalid";
+
+// The rules as loaded from the server, each its own last whole version: what the server stored it
+// accepted, also a pattern this browser cannot compile.
+export function storedWholeTurnRules(rules: TurnRules): LastWholeTurnRules {
+  return rules.map((r) => (turnRuleIncomplete(r) ? undefined : r));
+}
+
 export function rememberTurnRules(
   last: LastWholeTurnRules,
   rules: TurnRules,
 ): LastWholeTurnRules {
-  return rules.map((r, i) => (turnRuleIncomplete(r) ? last[i] : r));
+  return rules.map((r, i) => (turnRuleUnsure(r) ? last[i] : r));
 }
 
 // The form as it stands once the rules' fields leave the screen (turn review or guardrails switched
-// off): the save still sends the whole block, so a rule left incomplete, which nobody can see or fix
-// any more and the server would refuse with the save of every tab, goes back to its last whole
-// version. A rule that never had one (added and not finished) is taken out.
+// off): the save still sends the whole block, so a rule left incomplete or with a pattern the
+// browser cannot vouch for, which nobody can see or fix any more and the server would refuse with
+// the save of every tab, goes back to its last whole version. A rule that never had one (added
+// and not finished) is taken out. A stored rule left as loaded is its own last whole version.
 export function withoutIncompleteTurnRules(
   g: GuardrailsConfig,
   last: LastWholeTurnRules = [],
 ): GuardrailsConfig {
-  if (!turnRulesIncomplete(g.turnReview.rules)) return g;
+  if (!g.turnReview.rules.some(turnRuleUnsure)) return g;
   return {
     ...g,
     turnReview: {
       ...g.turnReview,
       rules: g.turnReview.rules.flatMap((r, i) => {
-        if (!turnRuleIncomplete(r)) return [r];
+        if (!turnRuleUnsure(r)) return [r];
         const whole = last[i];
         return whole ? [whole] : [];
       }),

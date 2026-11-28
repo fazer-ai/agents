@@ -5,6 +5,7 @@ import {
   issueHasAction,
 } from "@/modules/agents/config-health";
 import {
+  chatKeyBesideDecisionsInput,
   guardrailsKeyUsed,
   guardrailsUseModel,
   readGuardrailsConfig,
@@ -1318,6 +1319,72 @@ describe("computeConfigIssues — the guardrails credential", () => {
         turnReviewCredentialRef: "vault:1",
       }).map((i) => i.key),
     ]).toEqual([["turnReview"], []]);
+  });
+
+  // The bug it catches: Decisions screening with nothing to screen and the turn reviewer off,
+  // while factual grounding with a source ran on the chat model's key: a missing key there
+  // left every reply unchecked and the panel clean.
+  test("with Decisions screening, the chat key a grounding check runs on is checked on its own", () => {
+    const decisions = {
+      ...guarded,
+      guardrailsKeyUnused: true,
+      knownRefs: new Set(["vault:1"]),
+    };
+    expect([
+      computeConfigIssues({ ...decisions, groundingChatCredentialRef: "" }).map(
+        (i) => i.key,
+      ),
+      computeConfigIssues({
+        ...decisions,
+        groundingChatCredentialRef: "vault:1",
+      }).map((i) => i.key),
+      computeConfigIssues(decisions).map((i) => i.key),
+    ]).toEqual([["groundingKey"], [], []]);
+    // Which of the two the saved agent and the editor hand over, from the configuration.
+    const g = readGuardrailsConfig({
+      guardrails: {
+        enabled: true,
+        classifier: "decisions",
+        provider: "openai",
+        model: "gpt-4o-mini",
+        credentialRef: "vault:1",
+        input: { enabled: false },
+        output: { enabled: false },
+        turnReview: { enabled: false },
+        factualGrounding: { enabled: true, sourceTools: ["search_knowledge"] },
+      },
+    });
+    const fg = g.factualGrounding;
+    const own = { provider: "anthropic" as const, credentialRef: "vault:2" };
+    expect([
+      chatKeyBesideDecisionsInput(g),
+      // A model of its own on the same provider still runs on the chat key.
+      chatKeyBesideDecisionsInput({
+        ...g,
+        factualGrounding: { ...fg, provider: "openai", model: "gpt-4o" },
+      }),
+      chatKeyBesideDecisionsInput({
+        ...g,
+        factualGrounding: { ...fg, ...own, model: "claude-haiku-5-5" },
+      }),
+      // No source builds no gate, and the turn reviewer's own check comes first.
+      chatKeyBesideDecisionsInput({
+        ...g,
+        factualGrounding: { ...fg, sourceTools: [] },
+      }),
+      chatKeyBesideDecisionsInput({
+        ...g,
+        turnReview: { ...g.turnReview, enabled: true, judge: true },
+      }),
+      chatKeyBesideDecisionsInput({ ...g, classifier: "chat" }),
+    ]).toEqual([
+      { groundingChatCredentialRef: "vault:1" },
+      { groundingChatCredentialRef: "vault:1" },
+      {},
+      {},
+      { turnReviewCredentialRef: "vault:1" },
+      {},
+    ]);
   });
 
   test("flags a guardrails credential whose entry is gone", () => {

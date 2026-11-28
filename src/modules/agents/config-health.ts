@@ -78,6 +78,7 @@ export type ConfigIssueKey =
   | "guardrails"
   | "guardrailsFailing"
   | "turnReview"
+  | "groundingKey"
   | "contactAuth"
   // Not a missing credential: two switches that cancel each other out. The unlock flow needs the
   // conversation to still be the bot's when the code arrives, and the handoff gives it away on the
@@ -272,6 +273,8 @@ export interface ConfigHealthInput {
   // The turn reviewer's own credential, set only when it is not the screening one: turn review on
   // while Decisions screens, since the reviewer always runs on the chat model's key.
   turnReviewCredentialRef?: string;
+  // The same key, when it is the factual-grounding reviewer that runs on it under Decisions.
+  groundingChatCredentialRef?: string;
   // What the screen actually DID, read back from the execution log (modules/guardrails/health.ts):
   // how many analyses could not run in the recent window, and when the last one was. Configuration
   // alone cannot see this half. A model id the vendor retired, a parameter it rejects on every call
@@ -942,6 +945,16 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
       Boolean(input.guardrailsEnabled) &&
         input.turnReviewCredentialRef !== undefined,
       input.turnReviewCredentialRef ?? "",
+      "apiKey",
+      vault,
+    ),
+  );
+  push(
+    { key: "groundingKey", tab: "guardrails", sectionId: "gr-model" },
+    credIssue(
+      Boolean(input.guardrailsEnabled) &&
+        input.groundingChatCredentialRef !== undefined,
+      input.groundingChatCredentialRef ?? "",
       "apiKey",
       vault,
     ),

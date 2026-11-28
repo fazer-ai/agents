@@ -74,6 +74,7 @@ import {
   guardrailsChatModelShown,
   type LastWholeTurnRules,
   rememberTurnRules,
+  storedWholeTurnRules,
   turnRulesIncomplete,
   withoutIncompleteTurnRules,
 } from "./guardrailsFormState";
@@ -293,7 +294,9 @@ export function GuardrailsTab({
   // its fields leave the screen. Followed on every render, so a form replaced from outside (a
   // discard, a reload) is followed too. Removing a rule takes its place out first. The editor
   // holds it beside the draft, since this tab unmounts on a tab switch and the draft does not.
-  const ownWholeRules = useRef<LastWholeTurnRules>([]);
+  const ownWholeRules = useRef<LastWholeTurnRules>(
+    storedWholeTurnRules(tr.rules),
+  );
   const lastWholeRules = wholeRules ?? ownWholeRules;
   lastWholeRules.current = rememberTurnRules(lastWholeRules.current, tr.rules);
   const rulesFull = tr.rules.length >= MAX_TURN_REVIEW_RULES;

@@ -203,6 +203,7 @@ function gate(
     matchRules?: typeof firstTurnRuleMatch;
     reports?: GuardrailReport[];
     signal?: AbortSignal;
+    transferred?: () => boolean;
   } = {},
 ) {
   const f = flow();
@@ -228,6 +229,7 @@ function gate(
       makeModel: o.make,
       matchRules: o.matchRules,
       signal: o.signal,
+      transferred: o.transferred,
       langfuseCfg: null,
     }),
   };
@@ -1069,6 +1071,16 @@ describe("the rules in the gate", () => {
       );
       expect(await retry?.reviewCall(turnAfter(true), again)).toBeNull();
       expect(retry?.halted()).toBe(true);
+      // Where the handlers' own state is given it decides, whatever the thread shows: a case
+      // that failed to open and transferred answers as a failure, and the turn did transfer.
+      const byState = (transferred: boolean, failed: boolean) =>
+        gate(cfg({ rules: [BANNED], maxAttempts: 1 }), {
+          transferred: () => transferred,
+        }).g?.reviewCall(turnAfter(failed), again);
+      expect([await byState(true, true), await byState(false, false)]).toEqual([
+        null,
+        turnRuleLineNote(BANNED, "handoff_to_human"),
+      ]);
     },
   );
 

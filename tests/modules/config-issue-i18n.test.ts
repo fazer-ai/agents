@@ -36,6 +36,7 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   guardrails: true,
   guardrailsFailing: true,
   turnReview: true,
+  groundingKey: true,
   contactAuth: true,
   contactAuthUnlockHandoff: true,
   contactAuthSilentRefusal: true,

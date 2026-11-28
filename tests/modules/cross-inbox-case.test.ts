@@ -3074,6 +3074,44 @@ describe("the tool", () => {
     expect(out).toContain("do not repeat it");
   });
 
+  // The bug it catches: the turn had already transferred with a line the rules accepted, still
+  // waiting to be delivered, and the fallback of a case that failed to open wrote over it: with
+  // no `handoff_message` the customer was told nothing.
+  test("a failed opening after this turn's transfer leaves that transfer's line and status alone", async () => {
+    const f = fakeChatwoot({ failOn: new Set(["createConversation"]) });
+    const handoffState = { customerMessage: null, completed: false };
+    const { t, toggles } = toolFor(f, { handoffState });
+    const [handoff] = buildNativeTools(
+      { client: f.client as never, conversationId: 7, handoffState },
+      ["handoff_to_human"],
+    );
+    await handoff?.invoke({ customerMessage: "Um atendente vai continuar." });
+    const transferred = { ...handoffState };
+    expect(transferred).toMatchObject({
+      customerMessage: "Um atendente vai continuar.",
+      completed: true,
+    });
+    const outs = [
+      String(await t.invoke({ reason: "sem linha" })),
+      String(await t.invoke({ reason: "x", handoff_message: "Outra frase." })),
+    ];
+    for (const out of outs) {
+      expect(out).toContain("Could not open the case");
+      expect(out).toContain("already handed off");
+      expect(out).not.toContain("will be delivered");
+    }
+    expect(handoffState).toEqual(transferred);
+    // The team is still told why, twice, and the status is not changed again.
+    expect(toggles).toEqual([]);
+    expect(
+      f.calls.filter(
+        (c) =>
+          c.fn === "sendPrivateNote" &&
+          String(c.args[1]).includes("Não consegui abrir o caso"),
+      ),
+    ).toHaveLength(2);
+  });
+
   test("a failed opening with no line is a silent transfer", async () => {
     // Without the silence mark the model's next reply could still go out.
     const f = fakeChatwoot({ failOn: new Set(["createConversation"]) });

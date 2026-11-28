@@ -21,6 +21,7 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   guardrails: "blocking",
   guardrailsFailing: "blocking",
   turnReview: "blocking",
+  groundingKey: "blocking",
   contactAuth: "blocking",
   contactAuthNoUrl: "blocking",
   stt: "degraded",

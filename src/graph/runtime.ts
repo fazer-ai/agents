@@ -202,6 +202,8 @@ import { ToolFlowLogger } from "./tool-flowlog";
 import type { McpLoadDeps } from "./tools/mcp";
 import {
   buildNativeTools,
+  completeHandoff,
+  type HandoffRecord,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   handoffDeclaredSilence,
@@ -1185,16 +1187,18 @@ async function runTurnBody(
         if (d.kind !== "handed-off") return "drop";
         const handed = await ownTransfer(
           handoffState,
-          () => handOverForGuardrail("output"),
+          () =>
+            handOverForGuardrail("output", {
+              line: d.reply,
+              byOperator: true,
+              silent: d.reply === null,
+            }),
           (r) => r === "handed",
         );
         // NOTE: A transfer that did not land is not a dropped line: the case must not open (nor
         // `resolveOrigin` close the origin) as if no person had been asked for.
         if (handed === "failed") return "failed";
         if (handed !== "handed") return "drop";
-        handoffState.customerMessage = d.reply;
-        handoffState.lineByOperator = true;
-        handoffState.declinedToSpeak = d.reply === null;
         return "handed";
       },
     },
@@ -1263,6 +1267,7 @@ async function runTurnBody(
     signal: params.signal,
     persistUsage: params.deps?.persistUsage,
     langfuseCfg: loaded.langfuseCfg,
+    transferred: () => handoffState.completed,
   });
   const graph = await buildModelAndGraph(loaded, tools, {
     // A write after a completed transfer is still reviewed: the graph goes on, and the ownership
@@ -1432,8 +1437,10 @@ async function runTurnBody(
   // two racing transfers are harmless, and only the line takes the claim, where it is sent. The
   // resolve falls with the verdict, and a landed transfer is marked so the silence hand-over does
   // not write a second note.
+  // `record`: the line the transfer leaves for the customer, when the caller has one.
   const handOverForGuardrail = async (
     direction: "input" | "output",
+    record?: HandoffRecord,
   ): Promise<
     | "handed"
     | "failed"
@@ -1459,7 +1466,7 @@ async function runTurnBody(
       flow,
       stillWanted: async () => !(await writeCalledOff()),
     });
-    handoffState.completed = handed;
+    if (handed) completeHandoff(handoffState, record);
     if (await writeCalledOff()) return standDown();
     return handed ? "handed" : "failed";
   };
@@ -1495,7 +1502,7 @@ async function runTurnBody(
       flow,
       stillWanted: async () => !(await writeCalledOff()),
     });
-    handoffState.completed = handed;
+    if (handed) completeHandoff(handoffState);
     if (handed)
       await markTurnLimitTripped({
         tenantId,

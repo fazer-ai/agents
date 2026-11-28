@@ -171,6 +171,7 @@ import {
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "./thread-state";
 import {
   buildNativeTools,
+  completeHandoff,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   handoffDeclaredSilence,
@@ -1903,14 +1904,14 @@ async function runAgentNudgeBody(
                     }),
                   (r) => r,
                 );
-                handoffState.completed = handed;
-                if (handed) {
-                  handoffState.customerMessage = d.reply;
-                  handoffState.lineByOperator = true;
-                  // A policy with no line is a SILENT transfer: said so, as the reactive binding does, or
-                  // the model's own next reply could still reach the customer before the mirror catches up.
-                  handoffState.declinedToSpeak = d.reply === null;
-                }
+                // A policy with no line is a SILENT transfer: said so, as the reactive binding does, or
+                // the model's own next reply could still reach the customer before the mirror catches up.
+                if (handed)
+                  completeHandoff(handoffState, {
+                    line: d.reply,
+                    byOperator: true,
+                    silent: d.reply === null,
+                  });
                 // Not landing is a failed transfer, not a dropped line (see the reactive binding).
                 return handed ? "handed" : "failed";
               },
@@ -3077,7 +3078,7 @@ async function runAgentNudgeBody(
           flow,
           stillWanted,
         });
-        handoffState.completed = handed;
+        if (handed) completeHandoff(handoffState);
         // The transfer is one or two requests, and the send below is still ahead.
         if (!(await stillWanted())) return refused(standDown());
         // A transfer that did not land sends no line promising a person, and the ladder's resolve

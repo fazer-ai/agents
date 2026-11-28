@@ -296,6 +296,50 @@ export const turnReviewJudges = (g: {
   turnReview: Pick<GuardrailTurnReviewConfig, "enabled" | "judge">;
 }): boolean => g.enabled && g.turnReview.enabled && g.turnReview.judge;
 
+// Whether the factual-grounding reviewer runs on the guardrails chat model's KEY, by the same
+// resolution the runtime makes (`resolveGroundingReviewer`): nothing of its own set, or its own
+// model on the same provider with no key of its own. A keyless compatible endpoint has no key.
+export function groundingOnChatKey(g: GuardrailsConfig): boolean {
+  const fg = g.factualGrounding;
+  if (!g.enabled || !fg.enabled) return false;
+  const r = resolveModelOverride(
+    {
+      provider: fg.provider,
+      model: fg.model,
+      credentialRef: fg.credentialRef,
+      baseURL: fg.baseURL,
+    },
+    { provider: g.provider, model: g.model, baseURL: g.baseURL },
+  );
+  return (
+    r.runnable &&
+    r.credential === "agent" &&
+    !(r.provider === "openai-compatible" && !g.credentialRef)
+  );
+}
+
+// The chat key a reviewer needs while the Decisions classifier screens on its own key, which is
+// then not the one the screening's check covers: the turn reviewer's, or the grounding's when it
+// has a source and runs on that key. `null` when neither does.
+export function chatKeyBesideDecisions(
+  g: GuardrailsConfig,
+): "turnReview" | "grounding" | null {
+  if (g.classifier !== "decisions") return null;
+  if (turnReviewJudges(g)) return "turnReview";
+  return groundingRuns(g) && groundingOnChatKey(g) ? "grounding" : null;
+}
+
+// That key as the configuration health reads it, saved agent and editor alike.
+export function chatKeyBesideDecisionsInput(g: GuardrailsConfig): {
+  turnReviewCredentialRef?: string;
+  groundingChatCredentialRef?: string;
+} {
+  const who = chatKeyBesideDecisions(g);
+  const ref = g.credentialRef ?? "";
+  if (who === "turnReview") return { turnReviewCredentialRef: ref };
+  return who === "grounding" ? { groundingChatCredentialRef: ref } : {};
+}
+
 // An endpoint the operator runs that judges a reply before it is delivered (./external.ts). Active
 // when guardrails are on and `url` is set; a block fires the output direction's action.
 export interface GuardrailExternalConfig {

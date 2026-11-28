@@ -32,10 +32,10 @@ import {
   readGuardrailHealth,
 } from "@/modules/guardrails/health";
 import {
+  chatKeyBesideDecisionsInput,
   guardrailCredentialRef,
   guardrailsKeyUsed,
   readGuardrailsConfig,
-  turnReviewJudges,
 } from "@/modules/guardrails/settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
@@ -281,9 +281,7 @@ export async function readAgentConfigHealth(
     guardrailsEnabled: guardrails.enabled,
     guardrailsCredentialRef: guardrailCredentialRef(guardrails) ?? "",
     guardrailsKeyUnused: !guardrailsKeyUsed(guardrails),
-    ...(guardrails.classifier === "decisions" && turnReviewJudges(guardrails)
-      ? { turnReviewCredentialRef: guardrails.credentialRef ?? "" }
-      : {}),
+    ...chatKeyBesideDecisionsInput(guardrails),
     guardrailsFailures: guardrailHealth?.failures,
     guardrailsLastFailureAt: guardrailHealth?.lastAt,
     pendingRefs,

@@ -200,24 +200,25 @@ export interface TurnState {
 
 // Isolated from TurnState on purpose: reactive turns and proactive nudges share handoff delivery,
 // while resolve/image post-actions have different semantics on those two paths.
+// The four fields a transfer records are `readonly`: `completeHandoff` below is their one writer.
 export interface HandoffTurnState {
   // The closing line the model wants the customer to read before the transfer. RECORDED here, never
   // sent from the tool: the runtime is the single writer of customer-facing text, so this line goes
   // out through the same output guardrail, the same modality choice and the same pacing as any other
   // reply. Null when the model supplied none.
-  customerMessage: string | null;
+  readonly customerMessage: string | null;
   // The conversation left `pending`, so the human queue owns it and the bot is done talking.
-  completed: boolean;
+  readonly completed: boolean;
   // The model was OFFERED the argument and passed it EMPTY, which is how it says "this case
   // receives no reply at all". Distinct from `customerMessage === null`, which is also
   // what a muted turn and a transfer that threw leave behind: this one is a decision, and the
   // runtime honours it by sending nothing rather than falling back to the model's own next text.
   // Optional because the turn-state shape is spelled out by hand at five call sites that build the
   // toolset, and absent is exactly what it means: nobody declared anything.
-  declinedToSpeak?: boolean;
+  readonly declinedToSpeak?: boolean;
   // `customerMessage` is the operator's hand-over message, set by an output check that handed the
   // conversation over, not a line the model wrote: it keeps Chatwoot's Liquid instead of being escaped.
-  lineByOperator?: boolean;
+  readonly lineByOperator?: boolean;
   // THIS turn changed the conversation's owner itself: its transfer, or the nudge's IMMEDIATE close
   // (the reactive turn defers its close past the graph). Two marks, because they answer different
   // things: `ownerChanged` is set when a change LANDED and never cleared, and `ownerChangesInFlight`
@@ -231,6 +232,36 @@ export interface HandoffTurnState {
   // A `handoff_to_human` of this turn is on its way: taken before its first wait and given back
   // if it fails, so of two transfers written in one step only one runs.
   transferring?: boolean;
+}
+
+// What a transfer leaves for the caller to deliver: the line, whose it is, and whether no line was
+// a decision (`declinedToSpeak`).
+export interface HandoffRecord {
+  line: string | null;
+  byOperator: boolean;
+  silent: boolean;
+}
+
+// THE ONE WRITER of a turn's transfer. The first transfer that lands is the turn's: its line is
+// delivered only after the graph, so anything that ran later and wrote here again (a second
+// `handoff_to_human`, the fallback of a case that failed to open, a policy's hand-over) replaced a
+// line the customer was still owed. Once `completed`, nothing changes. Without a record it marks
+// the transfer alone. Returns whether this call was the one that recorded.
+export function completeHandoff(
+  state: HandoffTurnState,
+  record?: HandoffRecord,
+): boolean {
+  if (state.completed) return false;
+  const own = state as {
+    -readonly [K in keyof HandoffTurnState]: HandoffTurnState[K];
+  };
+  if (record) {
+    own.customerMessage = record.line;
+    own.lineByOperator = record.byOperator;
+    own.declinedToSpeak = record.silent;
+  }
+  own.completed = true;
+  return true;
 }
 
 export function ownerChangedByTurn(state: HandoffTurnState): boolean {
@@ -742,10 +773,11 @@ function handoffTool(ctx: ToolCtx) {
           // BOTH fields come from THIS invocation, the one transfer of the turn: a call that threw
           // before this line left nothing behind, so a retry starts clean.
           const spoken = customerLine(customerMessage);
-          ctx.handoffState.customerMessage = spoken || null;
-          ctx.handoffState.lineByOperator = false;
-          ctx.handoffState.declinedToSpeak = speaks && !spoken;
-          ctx.handoffState.completed = true;
+          completeHandoff(ctx.handoffState, {
+            line: spoken || null,
+            byOperator: false,
+            silent: speaks && !spoken,
+          });
         }
 
         // Optional targeting (best-effort: the handoff already happened, so an assignment failure must
@@ -3497,25 +3529,32 @@ function openCaseInInboxTool(ctx: ToolCtx) {
             "Did not hand off (the run was called off while the note was in flight); the note was already filed.",
           );
         }
-        await ownStatusChange(ctx, () =>
-          ctx.client.toggleStatus(ctx.conversationId, "open"),
-        );
-        // NOTE: The customer's line goes through the handoff's own delivery: after the transfer, screened
+        // Already with a person by this turn's own transfer: the note above tells them, and
+        // neither the status nor the line that transfer left for the customer is touched.
+        const already = ctx.handoffState?.completed === true;
+        if (!already)
+          await ownStatusChange(ctx, () =>
+            ctx.client.toggleStatus(ctx.conversationId, "open"),
+          );
+        // The customer's line goes through the handoff's own delivery: after the transfer, screened
         // by the output check, and not dropped by the ownership recheck the transfer just tripped,
         // which is what happens to the model's next reply here. Without a line a person still sees
         // the conversation; the customer just reads nothing.
-        if (ctx.handoffState) {
-          const line = customerLine(handoff_message);
-          ctx.handoffState.customerMessage = line || null;
-          ctx.handoffState.lineByOperator = false;
-          // NOTE: No line is a SILENT transfer, said so as `handoff_to_human` says it: otherwise the model's
-          // next reply could still go out before the status webhook reaches the mirror.
-          ctx.handoffState.declinedToSpeak = !line;
-          ctx.handoffState.completed = true;
-        }
-        fallback = customerLine(handoff_message)
-          ? ` ${OPEN_CASE_HANDED_MARK} instead, with a note saying why. Your handoff_message will be delivered to the customer; do not repeat it.`
-          : ` ${OPEN_CASE_HANDED_MARK} instead, with a note saying why. No message will reach the customer in this conversation.`;
+        const line = customerLine(handoff_message);
+        // No line is a SILENT transfer, said so as `handoff_to_human` says it: otherwise the model's
+        // next reply could still go out before the status webhook reaches the mirror.
+        const recorded =
+          !ctx.handoffState ||
+          completeHandoff(ctx.handoffState, {
+            line: line || null,
+            byOperator: false,
+            silent: !line,
+          });
+        fallback = !recorded
+          ? " The conversation was already handed off to a human in this turn, and a note now tells them why. The message of that transfer stands; this call's handoff_message is not sent."
+          : line
+            ? ` ${OPEN_CASE_HANDED_MARK} instead, with a note saying why. Your handoff_message will be delivered to the customer; do not repeat it.`
+            : ` ${OPEN_CASE_HANDED_MARK} instead, with a note saying why. No message will reach the customer in this conversation.`;
       } catch (e) {
         ctx.onSideEffectError?.({
           tool: OPEN_CASE_TOOL_NAME,

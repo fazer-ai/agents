@@ -738,27 +738,30 @@ describe("carryCaseAttachments", () => {
     expect(uploads(f.calls)).toHaveLength(0);
     expect(asked).toBe(2);
   });
-  test("a turn called off during the last quarantine lookup copies nothing", async () => {
+  test("a quarantine raised while the turn fence is asked still stops the copy", async () => {
     const f = fake({
       messages: [{ id: 1, createdAt: 10, files: [{ id: 11 }] }],
     });
-    let wanted = true;
+    let held = false;
     let asked = 0;
     const out = await carryCaseAttachments(
       f.client,
       carryInput(
         {},
         {
-          stillWanted: async () => wanted,
+          // Another read flags the sender while the fence after the first lookup waits.
+          stillWanted: async () => {
+            if (asked > 0) held = true;
+            return true;
+          },
           mediaQuarantined: async () => {
-            // The last lookup: a reset lands while it waits on the database.
-            if (++asked > 1) wanted = false;
-            return false;
+            asked += 1;
+            return held;
           },
         },
       ),
     );
-    expect(out).toMatchObject({ carried: 0, calledOff: true });
+    expect(out).toMatchObject({ carried: 0, quarantined: true });
     expect(uploads(f.calls)).toHaveLength(0);
   });
 });

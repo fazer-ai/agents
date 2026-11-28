@@ -6977,14 +6977,22 @@ async function processDelivery(
 
 // The Chatwoot contact the media quarantine is asked about for this message: its own author when the
 // author is a contact, else the conversation's contact (`meta.sender`), which may differ from it.
+// `Message#webhook_data` renders a contact author with NO `type` (only users and agent bots carry
+// one), so an untyped author of an incoming message is a contact; the REST serializer says "contact".
 export function messageSenderContactId(n: {
   message?: {
+    messageType?: string | null;
     sender?: { type?: string | null; id?: number | null } | null;
   } | null;
   contact?: { id?: number | null } | null;
 }): number | null {
   const author = n.message?.sender;
-  if (author?.type?.toLowerCase() === "contact" && author.id != null)
+  const type = author?.type?.toLowerCase() || null;
+  if (
+    author?.id != null &&
+    (type === "contact" ||
+      (type === null && n.message?.messageType === "incoming"))
+  )
     return author.id;
   return n.contact?.id ?? null;
 }

@@ -2115,6 +2115,19 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       }),
     ).toBe(702);
     expect(messageSenderContactId({ message: null, contact: null })).toBeNull();
+    // The webhook serializer renders a contact author untyped.
+    expect(
+      messageSenderContactId({
+        message: { messageType: "incoming", sender: { id: 701 } },
+        contact: { id: 702 },
+      }),
+    ).toBe(701);
+    expect(
+      messageSenderContactId({
+        message: { messageType: "outgoing", sender: { id: 3 } },
+        contact: { id: 702 },
+      }),
+    ).toBe(702);
   });
 
   test("a voice note quarantined between the provider's two uploads is not sent again", async () => {

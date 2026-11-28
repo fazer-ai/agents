@@ -518,26 +518,46 @@ export async function quarantineMedia(
       const ref = await conversationRef(db, source);
       const create = async () => {
         const existing = await activeQuarantineId(db, source, ref, true);
-        if (existing !== null) {
-          // An episode of this conversation whose sender was never known, joined by a read that knows
-          // it: the sender is bound to it, so its other conversations are held too. A contact that
-          // already holds an episode of its own is covered by that one, and the index allows one.
+        // An episode found for a named sender must cover it once this transaction commits. One of
+        // this conversation whose sender was never known is bound to it (two signals racing under
+        // different locks may bind it to the other sender first, and then this one is not covered).
+        const covers = async (id: bigint): Promise<boolean> => {
           const contactId = ref?.contactId ?? null;
           const chatwootContactId = ref?.chatwootContactId ?? null;
-          if (contactId !== null || chatwootContactId !== null)
-            await db.$executeRaw`
-              UPDATE media_quarantines mq
-                 SET contact_id = ${contactId}::bigint,
-                     chatwoot_contact_id = ${chatwootContactId}::int
-               WHERE mq.id = ${existing}
-                 AND mq.tenant_id = ${source.tenantId}
-                 AND mq.contact_id IS NULL
-                 AND mq.chatwoot_contact_id IS NULL
-                 AND (${contactId}::bigint IS NULL OR NOT EXISTS (
-                   SELECT 1 FROM media_quarantines o
-                    WHERE o.tenant_id = mq.tenant_id
-                      AND o.contact_id = ${contactId}::bigint
-                      AND o.released_at IS NULL))`;
+          if (contactId === null && chatwootContactId === null) return true;
+          await db.$executeRaw`
+            UPDATE media_quarantines mq
+               SET contact_id = ${contactId}::bigint,
+                   chatwoot_contact_id = ${chatwootContactId}::int
+             WHERE mq.id = ${id}
+               AND mq.tenant_id = ${source.tenantId}
+               AND mq.contact_id IS NULL
+               AND mq.chatwoot_contact_id IS NULL
+               AND (${contactId}::bigint IS NULL OR NOT EXISTS (
+                 SELECT 1 FROM media_quarantines o
+                  WHERE o.tenant_id = mq.tenant_id
+                    AND o.contact_id = ${contactId}::bigint
+                    AND o.released_at IS NULL))`;
+          const row = await db.mediaQuarantine.findFirst({
+            where: { id, tenantId: source.tenantId },
+            select: { contactId: true, chatwootContactId: true },
+          });
+          if (!row) return false;
+          if (contactId !== null && row.contactId === contactId) return true;
+          if (
+            chatwootContactId !== null &&
+            row.chatwootContactId === chatwootContactId
+          )
+            return true;
+          // A contact that already holds an episode of its own is covered by that one.
+          if (contactId === null) return false;
+          const own = await db.mediaQuarantine.findFirst({
+            where: { tenantId: source.tenantId, contactId, releasedAt: null },
+            select: { id: true },
+          });
+          return own !== null;
+        };
+        if (existing !== null && (await covers(existing))) {
           // What a fallback of this sender already did reaches the episode it joins, field by field.
           const p = opts.progress;
           for (const field of [

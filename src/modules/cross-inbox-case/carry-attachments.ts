@@ -370,18 +370,6 @@ async function carryLocked(
     }
   }
 
-  // Asked again right before the copy: a read of the contact's files can raise the quarantine while
-  // this one paged and downloaded, and the buffered files are dropped then.
-  if (input.mediaQuarantined && (await input.mediaQuarantined()))
-    return {
-      ...outcome,
-      carried: 0,
-      quarantined: true,
-      notCarried: files.map((f) => f.candidate.attachmentId),
-    };
-
-  // The turn fence last, at the upload boundary: a run called off during the quarantine lookup
-  // drops the buffered files.
   if (input.stillWanted && !(await input.stillWanted())) {
     return {
       ...outcome,
@@ -390,6 +378,17 @@ async function carryLocked(
       notCarried: files.map((f) => f.candidate.attachmentId),
     };
   }
+
+  // Asked again right before the copy, after the turn fence and as the last await before the upload:
+  // a read of the contact's files can raise the quarantine while this one paged, downloaded or asked
+  // the fence, and the buffered files are dropped then.
+  if (input.mediaQuarantined && (await input.mediaQuarantined()))
+    return {
+      ...outcome,
+      carried: 0,
+      quarantined: true,
+      notCarried: files.map((f) => f.candidate.attachmentId),
+    };
 
   const originUrl = client.conversationLink(input.originConversationId);
   let posted = false;

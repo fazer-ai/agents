@@ -4,10 +4,18 @@ import { toJSONSchema } from "zod";
 import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
 import {
   customerTextOf,
+  DYNAMIC_ARG_AUDIENCE,
+  HOLDING_MESSAGE_ARG,
   readByRules,
   TOOL_ARG_AUDIENCE,
   TRANSFER_LINE_ARG,
 } from "@/graph/tools/customer-text";
+import { buildDocumentTools } from "@/graph/tools/documents";
+import {
+  ASKS_WAIT_MESSAGE,
+  buildHttpTool,
+  WAIT_MESSAGE_ARG,
+} from "@/graph/tools/http";
 import {
   buildNativeTools,
   buildSimulatedNativeTools,
@@ -152,6 +160,69 @@ describe("the registry of text that reaches the customer", () => {
       handoff_to_human: "customerMessage",
       open_case_in_inbox: "handoff_message",
     });
+  });
+
+  // The bug it catches: the inventory walked only the tools with a fixed name, so the values of
+  // a document and the holding message of a slow request were text the customer reads that
+  // nothing classified.
+  test("a tool the operator defines is classified by its family, and the rules read none of it", () => {
+    const [doc] = buildDocumentTools(
+      [
+        {
+          templateId: 1n,
+          name: "Orçamento",
+          slug: "orcamento",
+          description: null,
+          fields: [
+            { name: "cliente", label: "Cliente", type: "text", required: true },
+            { name: "itens", label: "Itens", type: "lineItems" },
+          ],
+        },
+      ] as never,
+      { tenantId: 1n, simulate: true } as never,
+    );
+    const http = buildHttpTool(
+      {
+        name: "consulta_pedido",
+        method: "GET",
+        urlTemplate: "https://8.8.8.8/pedidos/{{numero}}",
+        allowedHosts: ["8.8.8.8"],
+        headers: {},
+        inputSchema: { numero: { type: "string", description: "Número" } },
+        credentialRef: null,
+        ackMessage: "Um instante, vou consultar.",
+      },
+      { resolveCredential: async () => null },
+    );
+    if (!doc) throw new Error("no document tool was built");
+    expect((http as { [ASKS_WAIT_MESSAGE]?: true })[ASKS_WAIT_MESSAGE]).toBe(
+      true,
+    );
+    expect(HOLDING_MESSAGE_ARG).toBe(WAIT_MESSAGE_ARG);
+    const audience = (
+      t: StructuredToolInterface,
+      family: keyof typeof DYNAMIC_ARG_AUDIENCE,
+    ) =>
+      Object.fromEntries(
+        argsOf(t).map((arg) => [arg, DYNAMIC_ARG_AUDIENCE[family](arg)]),
+      );
+    expect(audience(doc, "document")).toEqual({
+      cliente: "customer",
+      itens: "customer",
+    });
+    expect(audience(http, "http")).toEqual({
+      numero: "internal",
+      [WAIT_MESSAGE_ARG]: "customer",
+    });
+    // Neither has a row of its own, so the rules read no argument of theirs.
+    for (const [t, args] of [
+      [doc, { cliente: "Vou encaminhar seu caso." }],
+      [http, { numero: "1", [WAIT_MESSAGE_ARG]: "Vou encaminhar seu caso." }],
+    ] as const) {
+      expect(TOOL_ARG_AUDIENCE[t.name]).toBeUndefined();
+      expect(readByRules(t.name)).toBe(false);
+      expect(customerTextOf({ name: t.name, args })).toEqual([]);
+    }
   });
 
   // The text is read as the handler delivers it: trimmed, a placeholder read as nothing.

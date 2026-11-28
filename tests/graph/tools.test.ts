@@ -331,6 +331,98 @@ describe("native tools", () => {
     expect(handoffState.completed).toBe(true);
   });
 
+  // The bug it catches: a second call with an empty line replaced the line the first transfer had
+  // queued, and the customer of a turn that promised a person was told nothing.
+  test("a second handoff in the turn changes nothing and says it was already done", async () => {
+    const { client, calls } = recordingClient();
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    await handoff.invoke({
+      customerMessage: "Um humano já vai te atender.",
+      reason: "pediu humano",
+    });
+    const recorded = { ...handoffState };
+    const before = calls.length;
+    for (const args of [
+      { customerMessage: "", reason: "outro motivo" },
+      { customerMessage: "Outra frase." },
+    ]) {
+      const out = await handoff.invoke(args);
+      expect(String(out)).toContain("already handed off");
+    }
+    expect(calls.length).toBe(before);
+    expect(handoffState).toEqual(recorded);
+    expect(handoffState.customerMessage).toBe("Um humano já vai te atender.");
+  });
+
+  // Two calls of one model step run together, so the second arrives before the first has finished.
+  test("two handoffs of the same step transfer once, with the first one's line", async () => {
+    const calls: string[] = [];
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const client = {
+      sendMessage: async () => ({}),
+      sendPrivateNote: async () => ({}),
+      toggleStatus: async () => {
+        calls.push("toggleStatus");
+        await held;
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    const first = handoff.invoke({ customerMessage: "Um humano já vem." });
+    const second = handoff.invoke({ customerMessage: "" });
+    expect(String(await second)).toContain("already handed off");
+    release();
+    await first;
+    expect(calls).toEqual(["toggleStatus"]);
+    expect(handoffState.customerMessage).toBe("Um humano já vem.");
+    expect(handoffState.completed).toBe(true);
+  });
+
+  // A transfer that failed leaves the turn free to try again, with the line of the new attempt.
+  test("a handoff after one that failed transfers and records its own line", async () => {
+    let fail = true;
+    const client = {
+      sendMessage: async () => ({}),
+      sendPrivateNote: async () => ({}),
+      toggleStatus: async () => {
+        if (fail) throw new Error("chatwoot 502");
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    await expect(
+      handoff.invoke({ customerMessage: "Primeira." }),
+    ).rejects.toThrow();
+    fail = false;
+    await handoff.invoke({ customerMessage: "Segunda." });
+    expect(handoffState.customerMessage).toBe("Segunda.");
+    expect(handoffState.completed).toBe(true);
+  });
+
   // toggleStatus is where the conversation actually leaves `pending`, and it is not best-effort: a
   // throw there means nobody was told about a customer the model was about to promise a human to, so
   // the caller must let the model speak again — and the undelivered promise must NOT go out, which is

@@ -3875,11 +3875,11 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     ).toBe(true);
   });
 
-  // Both fields are recorded from the invocation that is running, so a second successful transfer
-  // cannot leave the first one's promise standing next to its own silence. The turn would then hold
-  // a line to deliver AND a declaration not to, and whichever the runtime asked about first would
-  // win. It is the same rule the retry above follows, stated for two calls that both worked.
-  test("a second transfer declaring silence does not deliver the first one's promise", async () => {
+  // One transfer per turn: once the conversation is with a person a second call changes nothing,
+  // so the turn never holds a line to deliver AND a declaration not to. The line of the transfer
+  // that happened is the one the customer reads. The bug it catches: the second call, with an
+  // empty line, replaced the queued one with silence, and the customer was told nothing.
+  test("a second transfer changes nothing, and the first one's line is delivered", async () => {
     await seedConversation(963, null);
     const calls: Array<[string, number, string]> = [];
     const client = {
@@ -3912,9 +3912,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     });
     expect(calls).toEqual([
       ["toggleStatus", 963, "open"],
-      ["toggleStatus", 963, "open"],
+      ["sendMessage", 963, "Um humano já vai te atender."],
     ]);
-    expect(outcome).toBe("empty");
+    expect(outcome).toBe("posted");
   });
 
   // NOTE: A photo the model queued earlier in the same turn is not a second copy of the closing

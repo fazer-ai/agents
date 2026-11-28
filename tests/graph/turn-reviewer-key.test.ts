@@ -191,4 +191,33 @@ describe.skipIf(!dbUp)("the turn reviewer's key at turn prep", () => {
       { runnable: true, apiKey: "sk-test" },
     ]);
   });
+
+  // The bug it catches: the grounding switched on with no source builds no gate, and its key was
+  // still read and decrypted on every turn.
+  test("the grounding's key is resolved only when it has a source to check against", async () => {
+    const grounding = (sourceTools: string[]) => ({
+      provider: "openai",
+      model: "gpt-4o-mini",
+      input: { enabled: false },
+      output: { enabled: false },
+      turnReview: { enabled: false },
+      factualGrounding: {
+        enabled: true,
+        provider: "openai",
+        model: "gpt-4o-mini",
+        credentialRef: `vault:${keyId}`,
+        sourceTools,
+      },
+    });
+    const bare = await load(await agentWith("Sem fonte", grounding([])));
+    const sourced = await load(
+      await agentWith("Com fonte", grounding(["search_knowledge"])),
+    );
+    expect(bare?.guardrails.factualGrounding.enabled).toBe(true);
+    expect(bare?.groundingReviewer ?? null).toBeNull();
+    expect(sourced?.groundingReviewer).toMatchObject({
+      runnable: true,
+      apiKey: "sk-test",
+    });
+  });
 });

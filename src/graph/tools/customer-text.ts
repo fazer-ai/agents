@@ -170,3 +170,16 @@ export const TRANSFER_LINE_ARG: Record<string, string | undefined> = {
   [HANDOFF_TOOL_NAME]: "customerMessage",
   [OPEN_CASE_TOOL_NAME]: "handoff_message",
 };
+
+// The argument of an HTTP tool with an acknowledgement that the customer reads before it runs.
+// The same name as `WAIT_MESSAGE_ARG` in http.ts, which the registry test holds equal.
+export const HOLDING_MESSAGE_ARG = "__wait_message";
+
+// A tool the operator defines has no row above, since its name and its arguments are the
+// operator's. Its family says who reads them: every value of a document is printed on the PDF
+// the customer receives, and of an HTTP request only the holding message leaves the team.
+export const DYNAMIC_ARG_AUDIENCE = {
+  document: (): ArgAudience => "customer",
+  http: (arg: string): ArgAudience =>
+    arg === HOLDING_MESSAGE_ARG ? "customer" : "internal",
+} satisfies Record<string, (arg: string) => ArgAudience>;

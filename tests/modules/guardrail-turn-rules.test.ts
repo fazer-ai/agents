@@ -561,11 +561,9 @@ describe("the matcher", () => {
     });
     const held = queue.active;
     await idle(queue);
-    expect([verdict, held, queue.active]).toEqual([
-      { kind: "timeout", index: 0 },
-      1,
-      0,
-    ]);
+    // Only the kind: on a cold start the budget can end before the thread reports a pattern, and
+    // which one it names is the next test's subject.
+    expect([verdict.kind, held, queue.active]).toEqual(["timeout", 1, 0]);
   });
 
   test("a pattern that backtracks is stopped at the budget, and the answer names it", async () => {

@@ -120,6 +120,7 @@ import {
 import {
   type GroundingReviewerModel,
   type GuardrailsConfig,
+  groundingHasSources,
   guardrailCredentialRef,
   guardrailsKeyUsed,
   readGuardrailsConfig,
@@ -671,7 +672,12 @@ export async function loadAgentConfig(
       ? { key: e.secret, baseUrl: e.baseUrl }
       : { key: "", baseUrl: null };
   };
-  if (guardrails.enabled && guardrails.factualGrounding.enabled) {
+  // With no source it builds no gate (`buildGroundingGate`), so no key is read for it either.
+  if (
+    guardrails.enabled &&
+    guardrails.factualGrounding.enabled &&
+    groundingHasSources(guardrails.factualGrounding)
+  ) {
     const refIds = guardrails.factualGrounding.referenceKnowledgeBaseIds;
     if (refIds.length > 0)
       groundingReference = await loadGroundingReference(db, refIds);

@@ -5038,6 +5038,20 @@ describe.skipIf(!dbUp)("the reading step", () => {
     );
   });
 
+  test("a recovered voice note names its sender to the media quarantine", async () => {
+    let sender: number | null | undefined;
+    const r = await recovering({
+      transcribe: async (p) => {
+        sender = p.chatwootContactId;
+        return "quero meu reembolso";
+      },
+    });
+    await r.media("audio");
+    await r.round({ ...r.a.cfg, recoverMedia: true });
+    // The fixture's incoming messages are sent by Chatwoot contact 1.
+    expect(sender).toBe(1);
+  });
+
   test("a recovery that runs long leaves the reading its own time, and the conversation is read", async () => {
     const r = await recovering();
     const c = await r.media("audio");

@@ -132,7 +132,7 @@ export function MediaQuarantineCard() {
         <p className="text-text-muted mt-0.5 text-sm">
           {t(
             "mediaQuarantine.desc",
-            "Contacts whose files are no longer sent to image reading, after a read raised a child-safety suspicion. Their conversation went to the team with a private note. A suspicion is not a confirmed detection: release a contact only after the team has checked, without opening the file.",
+            "Contacts whose files are no longer sent to image reading or transcription, after a read raised a child-safety suspicion. Each one triggers a handoff to the team with a private note and a critical alert, and a step Chatwoot refuses is retried. A suspicion is not a confirmed detection: release a contact only after the team has checked, without opening the file.",
           )}
         </p>
       </div>

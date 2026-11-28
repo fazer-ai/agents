@@ -2151,6 +2151,7 @@ export async function runEagerMedia(
             dataUrl: audio.dataUrl,
             cfg: sttCfg,
             base,
+            chatwootContactId: n.contact?.id ?? null,
             flow: flow(),
             deps: {
               makeClient: owner.deps?.makeClient,

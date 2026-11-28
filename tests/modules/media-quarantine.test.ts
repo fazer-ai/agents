@@ -35,6 +35,7 @@ import {
   listMediaQuarantines,
   MEDIA_QUARANTINE_PAGE,
   mediaQuarantineCheck,
+  quarantineMedia,
   releaseMediaQuarantine,
   retryUnrecordedHolds,
 } from "@/modules/media-quarantine/service";
@@ -44,6 +45,7 @@ import {
   childSafetySignalOf,
 } from "@/modules/media-quarantine/signal";
 import type { ClaimedJob } from "@/modules/scheduler/service";
+import { transcribeInboundAudio } from "@/modules/stt/service";
 import { getVisionProvider } from "@/modules/vision/providers";
 import { classifyBodyImage, readInboundFile } from "@/modules/vision/service";
 import type { VisionConfig } from "@/modules/vision/settings";
@@ -118,6 +120,11 @@ interface Calls {
   openFails?: boolean;
   // Set to answer the message history with this instead of the notes posted.
   page?: (conv: number, after: number) => unknown;
+  // Run while a download, or the open of a conversation, is in flight.
+  onDownload?: () => Promise<void>;
+  onOpen?: () => Promise<void>;
+  // The conversation's status as Chatwoot reports it (default `pending`).
+  status?: string;
 }
 
 function fakeClient(calls: Calls) {
@@ -125,6 +132,7 @@ function fakeClient(calls: Calls) {
     ({
       downloadAttachment: async () => {
         calls.downloads += 1;
+        await calls.onDownload?.();
         return { bytes: PNG_AB, contentType: "image/png" };
       },
       updateAttachmentMeta: async () => {
@@ -133,6 +141,7 @@ function fakeClient(calls: Calls) {
       },
       toggleStatus: async (conv: number, status: string) => {
         if (calls.openFails) throw new Error("chatwoot unavailable");
+        if (status === "open") await calls.onOpen?.();
         if (status === "open") calls.opened.push(conv);
         return {};
       },
@@ -153,6 +162,7 @@ function fakeClient(calls: Calls) {
       },
       assignToAgent: async () => ({}),
       assignTeam: async () => ({}),
+      getConversation: async () => ({ status: calls.status ?? "pending" }),
     }) as unknown as ChatwootClient) as never;
 }
 
@@ -1857,5 +1867,215 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       where: { tenantId },
     });
     expect(row.noteLookupAfter).toBe(row.messageId - 1 + 20);
+  });
+  test("a quarantined contact's voice note is neither downloaded nor transcribed", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    let sttCalls = 0;
+    const sttFetch = (async () => {
+      sttCalls += 1;
+      return new Response(JSON.stringify({ text: "quero meu reembolso" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const hear = (conv: number, messageId: number) =>
+      transcribeInboundAudio({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        messageId,
+        attachmentId: messageId * 10,
+        dataUrl: `https://chat.example.com/blobs/${messageId}.ogg`,
+        cfg: {
+          enabled: true,
+          provider: "openai",
+          model: "",
+          language: "pt",
+          credentialRef: keyRef,
+          baseURL: null,
+        },
+        base: appDb,
+        deps: { makeClient: fakeClient(calls), fetchImpl: sttFetch },
+      });
+    // The held contact's other conversation: nothing leaves.
+    expect(await hear(CONV_A2, 97_001)).toBeNull();
+    expect(calls.downloads).toBe(0);
+    expect(sttCalls).toBe(0);
+    // Another contact is heard as before.
+    expect(await hear(CONV_B, 97_002)).toBe("quero meu reembolso");
+    expect(sttCalls).toBe(1);
+    // Quarantined while its download ran: downloaded, not sent.
+    calls.onDownload = async () => {
+      calls.onDownload = undefined;
+      await read({ conv: CONV_B, answer: "refusal" });
+    };
+    const downloadsBefore = calls.downloads;
+    expect(await hear(CONV_B, 97_003)).toBeNull();
+    expect(calls.downloads).toBeGreaterThan(downloadsBefore);
+    expect(sttCalls).toBe(1);
+  });
+
+  test("a contact merge does not lift the hold: the flagged conversation and its new contact stay held", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    // Chatwoot merges contact A into B: the flagged conversation now belongs to B.
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: CONV_A1 },
+      data: { contactId: contactB },
+    });
+    try {
+      for (const conv of [CONV_A1, CONV_B])
+        expect(
+          await mediaQuarantineCheck(
+            { tenantId, instanceId, chatwootConversationId: conv },
+            appDb,
+          ),
+        ).toBe("held");
+    } finally {
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: CONV_A1 },
+        data: { contactId: contactA },
+      });
+    }
+  });
+
+  test("a named sender and the conversation's mirror are both asked, and a new episode is the sender's", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    // A held sender's file in a conversation the mirror gives to someone else.
+    expect(
+      await mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          chatwootContactId: 701,
+        },
+        appDb,
+      ),
+    ).toBe("held");
+    // A held conversation's contact, and a message naming another sender.
+    expect(
+      await mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_A2,
+          chatwootContactId: 702,
+        },
+        appDb,
+      ),
+    ).toBe("held");
+    await clearQuarantines();
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await handleChildSafetySignal({
+      source: {
+        tenantId,
+        instanceId,
+        chatwootConversationId: CONV_B,
+        chatwootContactId: 701,
+        messageId: 1,
+        attachmentId: 10,
+        signal: "model_sentinel",
+        provider: "openai",
+      },
+      client: (await clientOf(calls)) as never,
+      base: appDb,
+    });
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.contactId).toBe(contactA);
+    expect(row.chatwootContactId).toBe(701);
+  });
+
+  test("two signals of one unmirrored sender in two conversations open one episode", async () => {
+    const source = (conv: number) => ({
+      tenantId,
+      instanceId,
+      chatwootConversationId: conv,
+      chatwootContactId: 799,
+      messageId: conv,
+      attachmentId: conv * 10,
+      signal: "model_sentinel" as const,
+      provider: "openai",
+    });
+    await Promise.all([
+      quarantineMedia(source(5197), appDb),
+      quarantineMedia(source(5196), appDb),
+    ]);
+    expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(1);
+  });
+
+  test("the retry timer does not write a fallback's hold while its Chatwoot writes are in flight", async () => {
+    const broken = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("database unavailable");
+        },
+      },
+    ) as PrismaClient;
+    let during = -1;
+    const calls: Calls = {
+      downloads: 0,
+      metaWrites: 0,
+      opened: [],
+      notes: [],
+      onOpen: async () => {
+        // The database is back and the timer of another hold fires right now.
+        during = await retryUnrecordedHolds(appDb);
+      },
+    };
+    await handleChildSafetySignal({
+      source: {
+        tenantId,
+        instanceId,
+        chatwootConversationId: CONV_B,
+        messageId: 1,
+        attachmentId: 10,
+        signal: "model_sentinel",
+        provider: "openai",
+      },
+      client: (await clientOf(calls)) as never,
+      base: broken,
+      sleep: async () => {},
+    });
+    expect(during).toBe(0);
+    expect(await retryUnrecordedHolds(appDb)).toBe(0);
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.openedAt).not.toBeNull();
+  });
+  test("an open that may have landed is read back before it is replayed", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    // An open attempted, its stamp lost; a person resolved the conversation since.
+    await suDb.mediaQuarantine.updateMany({
+      where: { tenantId },
+      data: { openAttemptedAt: new Date() },
+    });
+    const calls: Calls = {
+      downloads: 0,
+      metaWrites: 0,
+      opened: [],
+      notes: [],
+      status: "resolved",
+    };
+    expect(await respond(calls)).toEqual(["done"]);
+    expect(calls.opened).toEqual([]);
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.openedAt).not.toBeNull();
+    // Still pending: the open did not land, and it is made.
+    await clearQuarantines();
+    await read({ conv: CONV_B, answer: "refusal" });
+    await suDb.mediaQuarantine.updateMany({
+      where: { tenantId },
+      data: { openAttemptedAt: new Date() },
+    });
+    calls.status = "pending";
+    await respond(calls);
+    expect(calls.opened).toEqual([CONV_B]);
   });
 });

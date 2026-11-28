@@ -840,6 +840,7 @@ export async function fillMissingAudio(args: {
         dataUrl: audio.dataUrl,
         cfg,
         base: args.base,
+        chatwootContactId: m.senderType === "contact" ? m.senderId : null,
         signal: args.fill.signal,
         downloadRetryUntil: args.retryUntil,
         flow: {

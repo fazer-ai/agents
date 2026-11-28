@@ -20,6 +20,7 @@ CREATE TABLE "media_quarantines" (
     "released_at" TIMESTAMP(3),
     "released_by" TEXT,
     "reading_agent_id" BIGINT,
+    "open_attempted_at" TIMESTAMP(3),
     "opened_at" TIMESTAMP(3),
     "handed_off_at" TIMESTAMP(3),
     "note_attempted_at" TIMESTAMP(3),

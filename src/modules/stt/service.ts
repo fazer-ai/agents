@@ -23,6 +23,7 @@ import {
   type FlowContext,
   withFlowStage,
 } from "@/modules/flowlog/service";
+import { mediaQuarantineCheck } from "@/modules/media-quarantine/service";
 import { assertClientSpendCeiling } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
 import { getSttProvider, type SttResult } from "./providers";
@@ -97,6 +98,9 @@ export interface TranscribeInboundParams {
   signal?: AbortSignal;
   // Bounds the download's retries only (`AttachmentDownloadOptions.retryUntil`), never the provider.
   downloadRetryUntil?: number;
+  // The Chatwoot id of the message's sender when it is a contact: the media quarantine resolves the
+  // contact by it when the mirror does not know the conversation's (docs/media-quarantine.md).
+  chatwootContactId?: number | null;
 }
 
 // Downloads, transcribes, and writes the transcription back to Chatwoot. Returns the transcription
@@ -210,6 +214,35 @@ async function transcribeOnce(
     return skip("no_base_url");
   }
 
+  // A quarantined contact's voice note is neither downloaded nor sent: asked before the download and
+  // again right before the upload, like the vision read (docs/media-quarantine.md).
+  const quarantine = async (): Promise<null | "held"> => {
+    const held = await mediaQuarantineCheck(
+      {
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        chatwootConversationId: params.conversationId,
+        chatwootContactId: params.chatwootContactId,
+      },
+      base,
+    );
+    if (held === "clear") return null;
+    if (params.flow)
+      emitFlowEvent(params.flow, {
+        stage: "stt",
+        level: held === "held" ? "info" : "warn",
+        status: "skipped",
+        provider: cfg.provider,
+        detail: {
+          reason:
+            held === "held" ? "contact_quarantined" : "quarantine_check_failed",
+        },
+      });
+    stashMediaAnnotation(target, { transcriptionUnavailable: false });
+    return "held";
+  };
+  if (await quarantine()) return null;
+
   const client = await loadChatwootClient(params.tenantId, params.instanceId, {
     base,
     makeClient: params.deps?.makeClient,
@@ -255,6 +288,7 @@ async function transcribeOnce(
       ?.transcriptionUnavailable
   )
     stashMediaAnnotation(target, { transcriptionUnavailable: false });
+  if (await quarantine()) return null;
   const result = await withFlowStage(
     params.flow,
     "stt",

@@ -30,6 +30,7 @@ import { readHandoffConfig } from "@/modules/handoff/settings";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
+  armUnrecorded,
   dropProvisional,
   holdUnrecorded,
   type QuarantineSource,
@@ -58,6 +59,7 @@ export type ChildSafetyClient = Pick<
   | "assignToAgent"
   | "assignTeam"
   | "getMessages"
+  | "getConversation"
 >;
 
 export interface ChildSafetyHandling {
@@ -104,21 +106,26 @@ export async function handleChildSafetySignal(
     }
   }
   const progress: { openedAt?: Date; handedOffAt?: Date } = {};
-  holdUnrecorded(source, readingAgentId, base, progress);
-  // `progress` is the hold's own object: what lands here reaches the row when it is written.
-  if (await openConversation(params.client, source.chatwootConversationId)) {
-    progress.openedAt = new Date();
-    if (
-      (await routeConversation(
-        params.client,
-        source.tenantId,
-        source.instanceId,
-        source.chatwootConversationId,
-        readingAgentId,
-        base,
-      )) === true
-    )
-      progress.handedOffAt = new Date();
+  // Held at once, armed for the retry timer only after the open and the routing below: `progress`
+  // is the hold's own object, and what lands here reaches the row when it is written.
+  holdUnrecorded(source, readingAgentId, base, progress, { armed: false });
+  try {
+    if (await openConversation(params.client, source.chatwootConversationId)) {
+      progress.openedAt = new Date();
+      if (
+        (await routeConversation(
+          params.client,
+          source.tenantId,
+          source.instanceId,
+          source.chatwootConversationId,
+          readingAgentId,
+          base,
+        )) === true
+      )
+        progress.handedOffAt = new Date();
+    }
+  } finally {
+    armUnrecorded(source, base);
   }
   const handedOff = progress.handedOffAt !== undefined;
   await params.client
@@ -154,6 +161,21 @@ export async function handleChildSafetySignal(
     },
   );
   return { quarantineId: null, created: true };
+}
+
+// The conversation's status as Chatwoot has it, or null when it could not be read.
+async function conversationStatus(
+  client: ChildSafetyClient,
+  conversationId: number,
+): Promise<string | null> {
+  try {
+    const conv = (await client.getConversation(conversationId)) as {
+      status?: unknown;
+    } | null;
+    return typeof conv?.status === "string" ? conv.status : null;
+  } catch {
+    return null;
+  }
 }
 
 async function openConversation(
@@ -357,10 +379,24 @@ export async function mediaQuarantineResponseHandler(
   let routed = row.handedOffAt !== null;
   if (client && !routed) {
     if (!opened && (await mayWrite())) {
-      if (await openConversation(client, conversationId)) {
+      // An open that may have landed unstamped (a lost response, a stop before the stamp) is read
+      // back before it is replayed: still pending, it did not land; open, it did; resolved or
+      // snoozed, a person settled the conversation after it, and it is not reopened.
+      const prior =
+        row.openAttemptedAt === null
+          ? "pending"
+          : await conversationStatus(client, conversationId);
+      if (prior === null) failed.push("handoff");
+      else if (prior !== "pending") {
         await stamp({ openedAt: new Date() });
         opened = true;
-      } else failed.push("handoff");
+      } else {
+        await stamp({ openAttemptedAt: new Date() });
+        if (await openConversation(client, conversationId)) {
+          await stamp({ openedAt: new Date() });
+          opened = true;
+        } else failed.push("handoff");
+      }
     }
     if (opened && !failed.includes("handoff") && (await mayWrite())) {
       const route = await routeConversation(

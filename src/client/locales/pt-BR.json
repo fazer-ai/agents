@@ -4221,7 +4221,7 @@
     "confirmTitle": "Liberar este contato?",
     "contactId": "Contato #{{id}}",
     "conversation": "Conversa #{{id}}",
-    "desc": "Contatos cujos arquivos não vão mais para a leitura de imagens, depois que uma leitura levantou suspeita envolvendo menor. A conversa foi para a equipe com uma nota privada. Suspeita não é detecção confirmada: libere um contato só depois de a equipe conferir, sem abrir o arquivo.",
+    "desc": "Contatos cujos arquivos não vão mais para a leitura de imagens nem para a transcrição, depois que uma leitura levantou suspeita envolvendo menor. Cada caso pede a passagem da conversa para a equipe, com uma nota privada e um alerta crítico, e o passo que o Chatwoot recusar é tentado de novo. Suspeita não é detecção confirmada: libere um contato só depois de a equipe conferir, sem abrir o arquivo.",
     "empty": "Nenhum contato em quarentena.",
     "loadError": "Não foi possível ler a quarentena de mídia.",
     "loadMore": "Mostrar mais antigas",

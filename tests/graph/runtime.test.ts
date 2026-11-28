@@ -5253,6 +5253,56 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     expect(await unexplainedWarned(98851)).toBe(false);
   });
 
+  // The issue's own shape: the final answer is `handoff_to_human`'s arguments as text. The customer
+  // never receives the object, the retry's answer is what goes out, and the line says what was held
+  // back at `warn`, so it can page whoever watches the alerts.
+  test("a tool's arguments written as the reply are held back, and the retry's answer goes out (issue #1833)", async () => {
+    await seedConversation(18331, null);
+    const calls: Array<[string, number, string]> = [];
+    const written = JSON.stringify({
+      customerMessage: "Vou te passar para a recepção.",
+      reason: "pedido de remarcação",
+    });
+    const model = new ScriptedSilenceModel([
+      { text: written },
+      { text: "Claro! Para remarcar, me diga o melhor dia." },
+    ]);
+    const outcome = await runAgentTurn({
+      tenantId,
+      instanceId,
+      agentBotId: 9,
+      event: incoming({ conversationId: 18331 }),
+      base: appDb,
+      deps: {
+        makeModel: () => model as unknown as BaseChatModel,
+        makeClient: makeResolveClient(calls),
+        checkpointer: new MemorySaver(),
+      },
+    });
+    expect(outcome).toBe("posted");
+    expect(calls.filter(([op]) => op === "sendMessage")).toEqual([
+      ["sendMessage", 18331, "Claro! Para remarcar, me diga o melhor dia."],
+    ]);
+    expect(await silenceRetryLine(18331)).toEqual({ silenceRetry: "answered" });
+    const warned = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: {
+        tenantId,
+        stage: "generate",
+        level: "warn",
+        threadId: `${tenantId}:${instanceId}:18331`,
+      },
+      select: { detail: true },
+    });
+    expect(
+      warned.some(
+        (r) =>
+          (r.detail as Record<string, unknown> | null)
+            ?.toolArgumentsHeldBack === "handoff_to_human",
+      ),
+    ).toBe(true);
+  });
+
   test("a reply whose replayed thinking blocks the provider dropped is logged with the count", async () => {
     await seedConversation(91684, null);
     const calls: Array<[string, number, string]> = [];

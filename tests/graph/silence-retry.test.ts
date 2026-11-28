@@ -15,9 +15,10 @@ import {
   replyWrittenThisTurn,
   SILENCE_RETRY_MARK,
   type SilenceRetryInfo,
+  TOOL_ARGUMENTS_RETRY_MARK,
 } from "@/graph/graph";
 import { contentToText } from "@/graph/message-text";
-import { SKIP_REPLY_TOOL } from "@/graph/silence";
+import { SKIP_REPLY_TOOL, toolArgumentsWritten } from "@/graph/silence";
 import { buildNativeTools } from "@/graph/tools/native";
 import { ScriptedSilenceModel } from "../utils/scripted-models";
 
@@ -58,6 +59,7 @@ async function run(
   } = {},
 ) {
   const retries: SilenceRetryInfo[] = [];
+  const heldBack: Array<{ tool: string | null }> = [];
   const checkpointer = new MemorySaver();
   const graph = buildAgentGraph({
     primary: { provider: opts.provider ?? "openai", model: "test-model" },
@@ -67,6 +69,7 @@ async function run(
     tools: opts.tools ?? [noopTool, realSkipTool()],
     retrySilence: opts.retrySilence,
     onSilenceRetry: (info) => retries.push(info),
+    onToolArgumentsHeldBack: (info) => heldBack.push(info),
     noReplyChannel: opts.noReplyChannel,
     maxToolCalls: opts.maxToolCalls,
   });
@@ -75,7 +78,7 @@ async function run(
     { messages: opts.history ?? [new HumanMessage("Muito obrigada!")] },
     { configurable: { thread_id: thread } },
   );
-  return { out, retries, messages: out.messages as BaseMessage[] };
+  return { out, retries, heldBack, messages: out.messages as BaseMessage[] };
 }
 
 const lastText = (messages: BaseMessage[]) =>
@@ -504,5 +507,129 @@ describe("a bare-punctuation answer under the factual-grounding review", () => {
     expect(lastText(out.messages as BaseMessage[])).toBe("");
     // An empty rewrite is what makes the caller send its Output template instead.
     expect(revised).toEqual([""]);
+  });
+});
+
+// A final answer that is exactly a granted tool's argument object (`{"customerMessage": …, "reason":
+// …}`) is a call the model wrote out instead of making. The customer cannot use it, so it is never
+// delivered: the turn is asked once more, under the silence retry's one-per-turn budget, to call the
+// tool or write the reply, and arguments written out again end the turn empty.
+describe("a tool's arguments written as the reply (issue #1833)", () => {
+  const handoffTool = tool(async () => "transferido", {
+    name: "handoff_to_human",
+    description: "handoff",
+    schema: z.object({ customerMessage: z.string(), reason: z.string() }),
+  });
+  const ARGS = JSON.stringify({
+    customerMessage: "Vou te passar para a recepção.",
+    reason: "pedido de remarcação",
+  });
+  const tools = [noopTool, realSkipTool(), handoffTool];
+  const carriesArgumentsRetry = (round: BaseMessage[] | undefined) =>
+    (round ?? []).some((m) =>
+      contentToText(m.content).includes(TOOL_ARGUMENTS_RETRY_MARK),
+    );
+
+  test("is asked again with its own instruction, and the call the retry makes is the turn's", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: ARGS },
+      {
+        text: "",
+        calls: [
+          {
+            name: "handoff_to_human",
+            args: JSON.parse(ARGS) as Record<string, string>,
+          },
+        ],
+      },
+      { text: "Vou te passar para a recepção." },
+    ]);
+    const { retries, heldBack, messages } = await run(model, {
+      retrySilence: () => true,
+      tools,
+    });
+    expect(retries).toEqual([{ outcome: "tools" }]);
+    expect(heldBack).toEqual([{ tool: "handoff_to_human" }]);
+    const asked = model.seen[1] ?? [];
+    const late = contentToText(asked.at(-1)?.content ?? "");
+    expect(asked.at(-1)?.getType()).toBe("system");
+    expect(late).toContain(TOOL_ARGUMENTS_RETRY_MARK);
+    expect(late).toContain("`handoff_to_human`");
+    expect(model.seen.filter(carriesArgumentsRetry)).toHaveLength(1);
+    // Neither the written-out call nor the instruction is in the thread.
+    expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
+      false,
+    );
+    expect(lastText(messages)).toBe("Vou te passar para a recepção.");
+  });
+
+  test("inside a code fence it is the same answer", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: `\`\`\`json\n${ARGS}\n\`\`\`` },
+      { text: "Claro, já te passo para a recepção." },
+    ]);
+    const { retries, messages } = await run(model, {
+      retrySilence: () => true,
+      tools,
+    });
+    expect(retries).toEqual([{ outcome: "answered" }]);
+    expect(lastText(messages)).toBe("Claro, já te passo para a recepção.");
+  });
+
+  test("written out again, the turn ends empty and nothing of it is delivered", async () => {
+    const model = new ScriptedSilenceModel([{ text: ARGS }, { text: ARGS }]);
+    const { retries, heldBack, messages } = await run(model, {
+      retrySilence: () => true,
+      tools,
+    });
+    expect(model.seen).toHaveLength(2);
+    expect(retries).toEqual([{ outcome: "empty" }]);
+    expect(heldBack).toEqual([
+      { tool: "handoff_to_human" },
+      { tool: "handoff_to_human" },
+    ]);
+    expect(lastText(messages)).toBe("");
+  });
+
+  test("with no retry to ask (a follow-up, the playground), it is still never delivered", async () => {
+    const model = new ScriptedSilenceModel([{ text: ARGS }]);
+    const { retries, heldBack, messages } = await run(model, { tools });
+    expect(model.seen).toHaveLength(1);
+    expect(retries).toEqual([]);
+    // Reported all the same: this is the case where nothing recovered the turn.
+    expect(heldBack).toEqual([{ tool: "handoff_to_human" }]);
+    expect(lastText(messages)).toBe("");
+  });
+
+  test("a JSON reply with a key no granted tool declares is an ordinary reply", async () => {
+    const reply = JSON.stringify({ customerMessage: "Oi", horario: "10h" });
+    const model = new ScriptedSilenceModel([{ text: reply }]);
+    const { retries, heldBack, messages } = await run(model, {
+      retrySilence: () => true,
+      tools,
+    });
+    expect(model.seen).toHaveLength(1);
+    expect(retries).toEqual([]);
+    expect(heldBack).toEqual([]);
+    expect(lastText(messages)).toBe(reply);
+  });
+
+  test("what counts as a tool's arguments written out", () => {
+    const declared = new Map<string, ReadonlySet<string>>([
+      ["handoff_to_human", new Set(["customerMessage", "reason"])],
+      ["private_note", new Set(["reason", "note"])],
+    ]);
+    const of = (text: string) => toolArgumentsWritten(text, declared);
+    expect(of(ARGS)).toEqual(["handoff_to_human"]);
+    expect(of(`  \`\`\`\n${ARGS}\n\`\`\`  `)).toEqual(["handoff_to_human"]);
+    for (const tag of ["js", "javascript", "JSON", "json5"])
+      expect(of(`\`\`\`${tag}\n${ARGS}\n\`\`\``)).toEqual(["handoff_to_human"]);
+    expect(of('{"reason": "x"}')).toEqual(["handoff_to_human", "private_note"]);
+    expect(of("{}")).toEqual([]);
+    expect(of('[{"reason": "x"}]')).toEqual([]);
+    expect(of('{"reason": "x", "extra": 1}')).toEqual([]);
+    expect(of(`Segue: ${ARGS}`)).toEqual([]);
+    expect(of("{não é json}")).toEqual([]);
+    expect(of("Olá! Como posso ajudar?")).toEqual([]);
   });
 });

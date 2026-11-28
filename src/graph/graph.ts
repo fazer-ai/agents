@@ -82,7 +82,9 @@ import {
   SKIP_REPLY_TOOL,
   saysNothing,
   skipReplyRan,
+  toolArgumentsWritten,
 } from "./silence";
+import { declaredKeysByTool } from "./tool-flowlog";
 import { inCallScope } from "./tools/call-scope";
 import {
   type CallReport,
@@ -227,6 +229,9 @@ export interface BuildAgentGraphParams {
   retrySilence?: () => boolean;
   // Fired once when that retry ran, with what the second answer did, for the turn's trail.
   onSilenceRetry?: (info: SilenceRetryInfo) => void;
+  // Fired each time a final answer that is a tool's arguments written as text is held back, retried
+  // or emptied, with the tool they fit (null when several do), so the caller can report it.
+  onToolArgumentsHeldBack?: (info: { tool: string | null }) => void;
   // The factual-grounding review (modules/guardrails/grounding-gate.ts), asked with the turn as it
   // would end: the history plus the final answer. A note back means "revise": the model is asked once
   // more with it, and only that second answer returns to the thread. Asked at most once per invocation.
@@ -311,6 +316,10 @@ export interface SilenceRetryInfo {
 // The opening of the retry instruction, exported so a test can find it wherever it travels.
 export const SILENCE_RETRY_MARK =
   "[Sistema] Este turno terminou sem mensagem para o cliente";
+
+// The opening of the instruction after a tool's arguments written as text, for the same reason.
+export const TOOL_ARGUMENTS_RETRY_MARK =
+  "[Sistema] A sua resposta final foram os argumentos";
 
 export const DEFAULT_MAX_TOOL_CALLS = 10;
 
@@ -879,6 +888,7 @@ export function buildAgentGraph({
   signal: jobSignal,
   retrySilence,
   onSilenceRetry,
+  onToolArgumentsHeldBack,
   reviewReply,
   revisionPlan,
   onReplyRevised,
@@ -890,6 +900,25 @@ export function buildAgentGraph({
   clientToolNames,
 }: BuildAgentGraphParams) {
   const hasTools = !!tools && tools.length > 0;
+  // The granted tools' parameter names, which tell a call written out as text from a reply.
+  const declaredParams = declaredKeysByTool(tools ?? []);
+  const toolArgumentsOf = (m: BaseMessage): string[] =>
+    ((m as AIMessage).tool_calls?.length ?? 0) > 0
+      ? []
+      : toolArgumentsWritten(contentToText(m.content), declaredParams);
+  // The final answer as it may go out: filler (`—`) and a tool's arguments written as text are
+  // the empty answer for every reader, retried like one, recovered over like one, never delivered.
+  const deliverable = (m: BaseMessage): BaseMessage => {
+    if (fillerOnly(m)) return withoutText(m);
+    const written = toolArgumentsOf(m);
+    if (written.length === 0) return m;
+    logger.warn(
+      "graph: the final answer was the arguments of %s written as text, not delivered",
+      written.join(", "),
+    );
+    onToolArgumentsHeldBack?.({ tool: soleTool(written) });
+    return withoutText(m);
+  };
   // What the turn review judges against: the instructions this graph gave the model for the step
   // (its system prompt, MCP server instructions included, the spoken-reply notice of that round and
   // the turn's standing notices, such as a document waiting on approval), not only the agent's stored
@@ -1414,7 +1443,7 @@ export function buildAgentGraph({
         res = textOnly(res);
       }
       // NOTE: a rewrite that is only a `—` is no rewrite, for the callbacks below and for the thread.
-      if (fillerOnly(res)) res = withoutText(res);
+      res = deliverable(res);
       const reply = customerFacingReply(contentToText(res.content)).text;
       revision = null;
       // The rewrite is the text headed out. A flagged one meets the turn review's fallback, which
@@ -1433,12 +1462,13 @@ export function buildAgentGraph({
     if (revision) return { messages: [await askRevision(revision)] };
 
     // The unexplained silence, asked once more per turn, a blank turn-review redo included. Only an
-    // answer that says nothing (`saysNothing`), with no calls, in a turn that declared no silence
-    // (`calledSkipThisTurn`), with no reply written beside a tool call on `view` (the thread as
-    // delivery reads it), and not at the hard limit, where the tools the instruction names are gone.
-    // The caller's predicate is asked last: it knows what this node cannot (a completed transfer).
-    // `asked`, `removed` and `feedback` are the request the blank answer came from: a redo's note,
-    // the drafts it took out and the reviewer's data travel into the retry too.
+    // answer that says nothing (`saysNothing`) or is a tool's arguments written as text, with no calls,
+    // in a turn that declared no silence (`calledSkipThisTurn`), not at the hard limit, where the tools
+    // the instruction names are gone, and, for a silence only, with no reply written beside a tool call
+    // on `view` (the thread as delivery reads it): written arguments are the final text, so nothing
+    // recovers over them. The caller's predicate is asked last: it knows what this node cannot (a
+    // completed transfer). `asked`, `removed` and `feedback` are the request the blank answer came
+    // from: a redo's note, the drafts it took out and the reviewer's data travel into the retry too.
     const retryIfSilent = async (
       answer: BaseMessage,
       view: BaseMessage[],
@@ -1446,36 +1476,46 @@ export function buildAgentGraph({
       removed: readonly BaseMessage[] = [],
       feedback?: string,
     ): Promise<BaseMessage> => {
+      const written = toolArgumentsOf(answer);
+      const wroteArguments = written.length > 0;
       if (
         !retrySilence ||
         silenceRetried ||
         noReplyChannel ||
         hardLimit ||
-        !saidNothing(answer) ||
+        !(wroteArguments || saidNothing(answer)) ||
         calledSkipThisTurn(history) ||
-        replyWrittenThisTurn(view) !== "" ||
+        (!wroteArguments && replyWrittenThisTurn(view) !== "") ||
         !retrySilence()
       )
         return answer;
       silenceRetried = true;
       const canSkip = (tools ?? []).some((t) => t.name === SKIP_REPLY_TOOL);
-      const text = silenceRetryText(
-        canSkip,
-        hiddenNotesThisTurn(history).length > 0,
-      );
+      const tool = soleTool(written);
+      if (wroteArguments) onToolArgumentsHeldBack?.({ tool });
+      const text = wroteArguments
+        ? toolArgumentsRetryText(tool)
+        : silenceRetryText(canSkip, hiddenNotesThisTurn(history).length > 0);
       // It travels where the tool budget's wrap-up does, for the same reasons: after the history
       // as a system message where every destination keeps one there, inside the one system prompt
       // everywhere else, and in a human message never. The empty answer is NOT sent back: it said
       // nothing, and an empty assistant turn is the shape some providers refuse. Neither is persisted:
       // only the second answer returns to the thread.
       const again = await ask(requestWith([...asked, text], removed, feedback));
-      onSilenceRetry?.({ outcome: silenceRetryOutcome(again) });
+      onSilenceRetry?.({
+        // NOTE: arguments written out again are not delivered either, so they are the empty answer.
+        outcome:
+          toolArgumentsOf(again).length > 0
+            ? "empty"
+            : silenceRetryOutcome(again),
+      });
       return again;
     };
     const first = await ask(messages);
     let response = await retryIfSilent(first, [...history, first]);
-    // NOTE: from here on a `—` is the empty answer: the review below must not take it as a candidate.
-    if (fillerOnly(response)) response = withoutText(response);
+    // NOTE: from here on a `—` or a written-out call is the empty answer: the review below must not
+    // take it as a candidate.
+    response = deliverable(response);
     // The turn review of the final answer, before the factual-grounding one. A note asks the model
     // again with the whole toolset, so a reply that promised a transfer can now make it. A redone
     // reply is reviewed again until the gate's attempts are spent. The reply under review is the one
@@ -1522,7 +1562,7 @@ export function buildAgentGraph({
         draftRemoved,
         note.feedback,
       );
-      if (fillerOnly(response)) response = withoutText(response);
+      response = deliverable(response);
       if (((response as AIMessage).tool_calls?.length ?? 0) > 0) {
         // The redo goes on with a call while a RULE's refusal is open, and what it wrote beside
         // the call is a reply the customer is owed: marked, so a `skip_reply` from before it stops
@@ -2150,6 +2190,18 @@ function silenceRetryText(canSkip: boolean, noteHidden: boolean): string {
   return canSkip
     ? `${SILENCE_RETRY_MARK} e sem \`skip_reply\`, e um turno assim deixa o cliente sem saber se foi atendido. Decida agora, uma coisa só: se a última mensagem do cliente pede ou espera algo de você, responda; se não há nada a dizer (um agradecimento, um ok, uma despedida), chame \`skip_reply\` com o motivo. Não escreva só para não ficar em silêncio.`
     : `${SILENCE_RETRY_MARK}. Decida agora: se a última mensagem do cliente pede ou espera algo de você, responda; se não há nada a dizer, encerre sem escrever nada.`;
+}
+
+// The one tool a written-out call fits, or null when several do.
+function soleTool(written: readonly string[]): string | null {
+  return written.length === 1 ? (written[0] ?? null) : null;
+}
+
+// The model meant a call and wrote it out. Only it knows whether the call or a message was meant, so
+// both are named, and it is told the text never reached the customer.
+function toolArgumentsRetryText(tool: string | null): string {
+  const of = tool ? ` da ferramenta \`${tool}\`` : " de uma ferramenta";
+  return `${TOOL_ARGUMENTS_RETRY_MARK}${of} escritos como texto, e eles não são entregues: o cliente ainda não recebeu nada neste turno. Se você queria usar a ferramenta, chame-a agora; se não, escreva a mensagem que o cliente deve receber.`;
 }
 
 // A batch that CONTAINS `skip_reply` is a declared silence, alone or beside other calls (a model

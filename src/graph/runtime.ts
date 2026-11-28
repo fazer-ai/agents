@@ -1217,6 +1217,9 @@ async function runTurnBody(
   // the second answer said nothing too.
   let silenceRetried = false;
   let silenceRetryOutcome: SilenceRetryOutcome | null = null;
+  // The tools each final answer held back this turn for being their arguments written as text
+  // fit, in order (null where several fit).
+  const heldBackArguments: (string | null)[] = [];
   const standingNotices = await approvalNoticesForTurn(
     tenantId,
     { conversationId: loaded.conversationDbId, threadId },
@@ -1310,6 +1313,9 @@ async function runTurnBody(
     onSilenceRetry: ({ outcome }) => {
       silenceRetried = true;
       silenceRetryOutcome = outcome;
+    },
+    onToolArgumentsHeldBack: ({ tool }) => {
+      heldBackArguments.push(tool);
     },
     makeModel: params.deps?.makeModel,
     checkpointer: params.deps?.checkpointer,
@@ -2436,6 +2442,15 @@ async function runTurnBody(
         detail: { silenceRetry: outcome },
       });
     }
+    // NOTE: a warn, so it reaches the alert channels: the customer was spared a tool's arguments
+    // written as the reply, whether the retry then recovered the turn or it ended empty.
+    if (heldBackArguments.length > 0)
+      emitFlowEvent(flow, {
+        stage: "generate",
+        level: "warn",
+        status: "ok",
+        detail: { toolArgumentsHeldBack: heldBackArguments[0] ?? null },
+      });
     const thinkingDropped = thinkingDroppedThisTurn(
       result.messages as BaseMessage[],
     );

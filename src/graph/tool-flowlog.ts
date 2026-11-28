@@ -15,7 +15,7 @@ import { type DeclaredKeys, describeShape } from "@/modules/flowlog/shape";
 // only when it appears here, so a key the model or a provider invented is counted instead of logged.
 // Derived from the same schemas the model is given; a tool whose schema is not an object contributes
 // nothing, which means none of its keys are ever named.
-function declaredKeysByTool(
+export function declaredKeysByTool(
   tools: readonly StructuredToolInterface[],
 ): Map<string, ReadonlySet<string>> {
   const map = new Map<string, ReadonlySet<string>>();

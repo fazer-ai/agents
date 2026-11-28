@@ -2553,6 +2553,8 @@ export interface GraphBuildDeps {
   // the turn already delivered.
   retrySilence?: () => boolean;
   onSilenceRetry?: (info: SilenceRetryInfo) => void;
+  // See BuildAgentGraphParams.onToolArgumentsHeldBack.
+  onToolArgumentsHeldBack?: (info: { tool: string | null }) => void;
   // See BuildAgentGraphParams.reviewReply. The reactive turn and the playground pass it.
   reviewReply?: (turn: BaseMessage[], reply: string) => Promise<string | null>;
   revisionPlan?: () => RevisionPlan | null;
@@ -2746,6 +2748,7 @@ export async function buildModelAndGraph(
     stillWanted: deps.stillWanted,
     retrySilence: deps.retrySilence,
     onSilenceRetry: deps.onSilenceRetry,
+    onToolArgumentsHeldBack: deps.onToolArgumentsHeldBack,
     reviewReply: deps.reviewReply,
     revisionPlan: deps.revisionPlan,
     onReplyRevised: deps.onReplyRevised,

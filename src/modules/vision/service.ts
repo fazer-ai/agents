@@ -35,6 +35,7 @@ import {
 import { readImageDimensions } from "./convert/dimensions";
 import { isDecorativeImage } from "./decorative";
 import { visionAcceptsDocuments } from "./document-support";
+import { playgroundEndUserId, visionEndUserId } from "./end-user";
 import {
   imageLimitsFor,
   normalizeMediaType,
@@ -660,6 +661,12 @@ async function extractInboundOnce(
     return skip("spend_ceiling");
   }
 
+  const endUserId = await visionEndUserId({
+    tenantId: params.tenantId,
+    instanceId: params.instanceId,
+    conversationId: params.conversationId,
+    base,
+  });
   let extracted: VisionResult;
   const readStartedAt = performance.now();
   try {
@@ -683,6 +690,7 @@ async function extractInboundOnce(
         fetchImpl: params.deps?.fetchImpl ?? fetch,
         maxOutputTokens: cfg.maxOutputTokens,
         reasoningEffort: cfg.reasoningEffort,
+        endUserId,
       },
     });
   } catch (e) {
@@ -904,6 +912,7 @@ export async function extractPlaygroundFile(
         fetchImpl: params.deps?.fetchImpl ?? fetch,
         maxOutputTokens: cfg.maxOutputTokens,
         reasoningEffort: cfg.reasoningEffort,
+        endUserId: playgroundEndUserId(params.ctx.tenantId as bigint),
       },
     });
     if (params.flow && extracted.usage) {

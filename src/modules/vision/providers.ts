@@ -39,6 +39,9 @@ export interface VisionRequest {
   // request carries no field for it (anthropic's required `max_tokens` takes its default).
   maxOutputTokens?: number | null;
   reasoningEffort?: VisionReasoningEffort | null;
+  // The opaque id of the end user behind the read (./end-user), sent in the field the provider reads
+  // for abuse attribution. Absent = the request carries no such field.
+  endUserId?: string | null;
 }
 
 function visionSignal(req: VisionRequest): AbortSignal {
@@ -267,6 +270,13 @@ async function chatCompletionsExtract(
     body[providerName === "openai" ? "max_completion_tokens" : "max_tokens"] =
       req.maxOutputTokens;
   if (req.reasoningEffort != null) body.reasoning_effort = req.reasoningEffort;
+  // NOTE: The end-user id goes under the name each endpoint documents: OpenAI's `safety_identifier`,
+  // OpenRouter's `user`. `openai-compatible` is any server at all, some answer 400 to a field they
+  // do not know, and a refused call leaves the file unread, so it gets none.
+  if (req.endUserId) {
+    if (providerName === "openai") body.safety_identifier = req.endUserId;
+    else if (providerName === "openrouter") body.user = req.endUserId;
+  }
   const res = await req.fetchImpl(`${base}/chat/completions`, {
     method: "POST",
     headers: {
@@ -441,6 +451,7 @@ async function anthropicExtract(req: VisionRequest): Promise<VisionResult> {
   // NOTE: Current Claude models think adaptively by default, and the effort is what bounds it.
   // `none` is the switch instead of a level, and each model spells "off" differently (see
   // anthropicThinkingOff). Unset sends neither key.
+  if (req.endUserId) body.metadata = { user_id: req.endUserId };
   if (req.reasoningEffort === "none")
     Object.assign(body, anthropicThinkingOff(req.model));
   else if (req.reasoningEffort != null)

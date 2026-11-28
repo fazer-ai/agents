@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router";
 import {
   Button,
   Card,
@@ -26,6 +25,8 @@ export function MediaQuarantineCard() {
   const [rows, setRows] = useState<Quarantine[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [releasing, setReleasing] = useState<string | null>(null);
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const confirm = useModalController<ConfirmPayload>();
 
   const load = useCallback(async () => {
@@ -38,7 +39,39 @@ export function MediaQuarantineCard() {
       return;
     }
     setRows(data.quarantines);
+    setNextBefore(data.nextBefore);
   }, []);
+
+  // Older episodes, a page at a time: none is out of reach however many are in force.
+  async function loadMore() {
+    if (!nextBefore) return;
+    setLoadingMore(true);
+    try {
+      const { data, error } = await api.api.v1["media-quarantines"].get({
+        query: { before: nextBefore },
+      });
+      if (error || !data) throw error ?? new Error("no data");
+      setRows((prev) => {
+        const seen = new Set((prev ?? []).map((r) => r.id));
+        return [
+          ...(prev ?? []),
+          ...data.quarantines.filter((r) => !seen.has(r.id)),
+        ];
+      });
+      setNextBefore(data.nextBefore);
+    } catch (e) {
+      showToast(
+        apiErrorMessage(e) ||
+          t(
+            "mediaQuarantine.loadError",
+            "Could not read the media quarantine.",
+          ),
+        "error",
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     void load();
@@ -139,24 +172,11 @@ export function MediaQuarantineCard() {
                 <span className="text-text-muted">
                   {when(r.createdAt)} · {signalLabel(r.signal)}
                   {" · "}
-                  {r.conversationId !== null ? (
-                    <Link
-                      className="text-accent hover:underline"
-                      to={`/conversations/${r.conversationId}`}
-                    >
-                      {t(
-                        "mediaQuarantine.conversation",
-                        "Conversation #{{id}}",
-                        {
-                          id: r.chatwootConversationId,
-                        },
-                      )}
-                    </Link>
-                  ) : (
-                    t("mediaQuarantine.conversation", "Conversation #{{id}}", {
-                      id: r.chatwootConversationId,
-                    })
-                  )}
+                  {/* Text, not a link: the conversation page shows the file, and nobody should
+                      be one click from seeing it (docs/media-quarantine.md). */}
+                  {t("mediaQuarantine.conversation", "Conversation #{{id}}", {
+                    id: r.chatwootConversationId,
+                  })}
                 </span>
               </div>
               <Button
@@ -185,6 +205,18 @@ export function MediaQuarantineCard() {
             </li>
           ))}
         </ul>
+      )}
+      {rows !== null && nextBefore !== null && (
+        <div>
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={loadingMore}
+            onClick={() => void loadMore()}
+          >
+            {t("mediaQuarantine.loadMore", "Show older")}
+          </Button>
+        </div>
       )}
       <ConfirmDialog modal={confirm} />
     </Card>

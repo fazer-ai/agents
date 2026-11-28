@@ -66,16 +66,32 @@ async function conversationRef(
   };
 }
 
-// The quarantine in force over this conversation's media, if any: its contact's, or the
-// conversation's own when it was opened before a contact was mirrored.
-function activeWhere(
+// The quarantine in force over this conversation's media, if any: its contact's, or one held by a
+// conversation of that contact, opened before the contact was mirrored (its row still says
+// `contactId: null`, and stays that way: the contact's other conversations find it through here).
+async function activeWhere(
+  db: ScopedDb,
   scope: MediaScope,
   ref: ConversationRef | null,
-): Prisma.MediaQuarantineWhereInput {
+): Promise<Prisma.MediaQuarantineWhereInput> {
+  const conversationIds = [scope.chatwootConversationId];
+  if (ref?.contactId != null) {
+    const siblings = await db.conversation.findMany({
+      where: {
+        tenantId: scope.tenantId,
+        chatwootInstanceId: scope.instanceId,
+        contactId: ref.contactId,
+      },
+      select: { chatwootConversationId: true },
+    });
+    for (const c of siblings)
+      if (c.chatwootConversationId !== scope.chatwootConversationId)
+        conversationIds.push(c.chatwootConversationId);
+  }
   const holders: Prisma.MediaQuarantineWhereInput[] = [
     {
       chatwootInstanceId: scope.instanceId,
-      chatwootConversationId: scope.chatwootConversationId,
+      chatwootConversationId: { in: conversationIds },
       contactId: null,
     },
   ];
@@ -83,43 +99,164 @@ function activeWhere(
   return { tenantId: scope.tenantId, releasedAt: null, OR: holders };
 }
 
-// Whether this conversation's media is held. Asked before every vision read, before the download.
-// A read error answers TRUE: a check that cannot run does not let the file through.
-export async function isMediaQuarantined(
+// A quarantine whose row could not be written (the database refused the insert, even retried) is
+// held here, in this process, until a later read writes it: the conversation stays held meanwhile.
+// A restart loses it, which the note and the alert of that signal say (handle.ts).
+const unrecorded = new Map<string, QuarantineSource>();
+function unrecordedKey(scope: MediaScope): string {
+  return `${scope.tenantId}:${scope.instanceId}:${scope.chatwootConversationId}`;
+}
+export function holdUnrecorded(source: QuarantineSource): void {
+  unrecorded.set(unrecordedKey(source), source);
+}
+export function dropUnrecorded(source: MediaScope): void {
+  unrecorded.delete(unrecordedKey(source));
+}
+export function _resetUnrecordedHolds(): void {
+  unrecorded.clear();
+}
+
+// How long a read finishing a quarantine's response holds it before another read may take it over.
+export const RESPONSE_LEASE_MS = 2 * 60 * 1000;
+
+// A quarantine in force whose handoff, note and alert have not gone out yet.
+export interface OwedResponse {
+  id: bigint;
+  source: QuarantineSource;
+}
+
+export type QuarantineState =
+  | { held: false }
+  | { held: true; owed: OwedResponse | null; unrecorded?: QuarantineSource };
+
+// Whether this conversation's media is held, and what is still owed on it. Asked before every
+// vision read, before the download. A read error answers HELD: a check that cannot run does not let
+// the file through.
+export async function mediaQuarantineState(
   scope: MediaScope,
   base: PrismaClient = basePrisma,
-): Promise<boolean> {
+): Promise<QuarantineState> {
+  const pending = unrecorded.get(unrecordedKey(scope));
   try {
     return await runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
       const ref = await conversationRef(db, scope);
       const row = await db.mediaQuarantine.findFirst({
-        where: activeWhere(scope, ref),
-        select: { id: true },
+        where: await activeWhere(db, scope, ref),
+        select: {
+          id: true,
+          chatwootInstanceId: true,
+          chatwootConversationId: true,
+          messageId: true,
+          attachmentId: true,
+          signal: true,
+          provider: true,
+          respondedAt: true,
+        },
+        orderBy: { id: "asc" },
       });
-      return row !== null;
+      if (!row)
+        return pending
+          ? { held: true, owed: null, unrecorded: pending }
+          : { held: false };
+      return {
+        held: true,
+        owed:
+          row.respondedAt === null
+            ? {
+                id: row.id,
+                source: {
+                  tenantId: scope.tenantId,
+                  instanceId: row.chatwootInstanceId,
+                  chatwootConversationId: row.chatwootConversationId,
+                  messageId: row.messageId,
+                  attachmentId: row.attachmentId,
+                  signal: row.signal as ChildSafetySignal,
+                  provider: row.provider,
+                },
+              }
+            : null,
+        ...(pending ? { unrecorded: pending } : {}),
+      };
     });
   } catch {
-    return true;
+    return { held: true, owed: null };
   }
 }
 
-// The same question, for a caller that holds the mirrored contact (the cross-inbox carry).
-export async function isContactMediaQuarantined(
-  tenantId: bigint,
-  contactId: bigint,
+export async function isMediaQuarantined(
+  scope: MediaScope,
   base: PrismaClient = basePrisma,
 ): Promise<boolean> {
+  return (await mediaQuarantineState(scope, base)).held;
+}
+
+// The same question for a caller that holds our conversation row (the cross-inbox carry), which
+// covers both holders: the contact's quarantine and the one the conversation itself holds.
+export async function isConversationMediaQuarantined(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<boolean> {
+  let scope: MediaScope | null;
   try {
-    return await runScopedOn(base, sysCtx(tenantId), async (db) => {
-      const row = await db.mediaQuarantine.findFirst({
-        where: { tenantId, contactId, releasedAt: null },
-        select: { id: true },
+    scope = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const conv = await db.conversation.findFirst({
+        where: { id: conversationDbId, tenantId },
+        select: { chatwootInstanceId: true, chatwootConversationId: true },
       });
-      return row !== null;
+      return conv
+        ? {
+            tenantId,
+            instanceId: conv.chatwootInstanceId,
+            chatwootConversationId: conv.chatwootConversationId,
+          }
+        : null;
     });
   } catch {
     return true;
   }
+  return scope === null ? false : isMediaQuarantined(scope, base);
+}
+
+// Claims the owed response of a quarantine for this read: true for the one read that will send it.
+export async function claimQuarantineResponse(
+  tenantId: bigint,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.mediaQuarantine.updateMany({
+      where: {
+        id,
+        tenantId,
+        respondedAt: null,
+        OR: [
+          { respondClaimedAt: null },
+          {
+            respondClaimedAt: {
+              lt: new Date(now.getTime() - RESPONSE_LEASE_MS),
+            },
+          },
+        ],
+      },
+      data: { respondClaimedAt: now },
+    }),
+  );
+  return count === 1;
+}
+
+export async function markQuarantineResponded(
+  tenantId: bigint,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.mediaQuarantine.updateMany({
+      where: { id, tenantId },
+      data: { respondedAt: new Date() },
+    }),
+  );
 }
 
 export interface QuarantineSource extends MediaScope {
@@ -141,9 +278,11 @@ export interface QuarantineOutcome {
 
 // Puts the conversation's contact in quarantine. Idempotent: a second signal while one is in force
 // returns that one (`created: false`), so a burst of files is one row and one alert.
+// `responded`: the handoff, note and alert already went out (a hold that is written only now).
 export async function quarantineMedia(
   source: QuarantineSource,
   base: PrismaClient = basePrisma,
+  opts: { responded?: boolean } = {},
 ): Promise<QuarantineOutcome> {
   return runScopedOn(base, sysCtx(source.tenantId), async (db) => {
     const ref = await conversationRef(db, source);
@@ -166,8 +305,9 @@ export async function quarantineMedia(
       `media-quarantine:${source.tenantId}:${holder}`,
       async () => {
         const existing = await db.mediaQuarantine.findFirst({
-          where: activeWhere(source, ref),
+          where: await activeWhere(db, source, ref),
           select: { id: true },
+          orderBy: { id: "asc" },
         });
         if (existing) return outcome(existing.id, false);
         const row = await db.mediaQuarantine.create({
@@ -183,6 +323,7 @@ export async function quarantineMedia(
             attachmentId: source.attachmentId,
             signal: source.signal,
             provider: source.provider,
+            respondedAt: opts.responded ? new Date() : null,
           },
           select: { id: true },
         });
@@ -254,26 +395,37 @@ function viewOf(row: ViewRow, names: Map<bigint, string | null>) {
   } satisfies MediaQuarantineView;
 }
 
-export const MEDIA_QUARANTINE_LIST_MAX = 200;
+export const MEDIA_QUARANTINE_PAGE = 100;
 
-// The quarantines of the account, newest first: the ones in force, or every episode with
-// `includeReleased`. Readable by every member, like the rest of the account's state.
+export interface MediaQuarantinePage {
+  quarantines: MediaQuarantineView[];
+  // The `before` that asks for the next, older page; null on the last one.
+  nextBefore: string | null;
+}
+
+// The quarantines of the account, newest first, a page at a time: the ones in force, or every
+// episode with `includeReleased`. `before` (an id the previous page returned) asks for older ones, so
+// no episode is out of reach however many there are. Readable by every member.
 export async function listMediaQuarantines(
   ctx: TenantContext,
-  opts: { includeReleased?: boolean } = {},
+  opts: { includeReleased?: boolean; before?: bigint } = {},
   base: PrismaClient = basePrisma,
-): Promise<MediaQuarantineView[]> {
+): Promise<MediaQuarantinePage> {
   const tenantId = requireTenantId(ctx);
   return runScopedOn(base, ctx, async (db) => {
-    const rows = await db.mediaQuarantine.findMany({
+    const found = await db.mediaQuarantine.findMany({
       where: {
         tenantId,
         ...(opts.includeReleased ? {} : { releasedAt: null }),
+        ...(opts.before !== undefined ? { id: { lt: opts.before } } : {}),
       },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: MEDIA_QUARANTINE_LIST_MAX,
+      orderBy: { id: "desc" },
+      take: MEDIA_QUARANTINE_PAGE + 1,
       select: VIEW_SELECT,
     });
+    const more = found.length > MEDIA_QUARANTINE_PAGE;
+    if (more) found.pop();
+    const rows = found;
     const contactIds = [
       ...new Set(
         rows.flatMap((r) => (r.contactId === null ? [] : [r.contactId])),
@@ -287,7 +439,11 @@ export async function listMediaQuarantines(
             select: { id: true, name: true },
           });
     const names = new Map(contacts.map((c) => [c.id, c.name]));
-    return rows.map((r) => viewOf(r, names));
+    const last = rows[rows.length - 1];
+    return {
+      quarantines: rows.map((r) => viewOf(r, names)),
+      nextBefore: more && last ? String(last.id) : null,
+    };
   });
 }
 

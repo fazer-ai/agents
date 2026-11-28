@@ -17,6 +17,7 @@ import { MediaQuarantineCard } from "@/client/pages/resources/MediaQuarantineCar
 // guard itself.
 
 const realFetch = globalThis.fetch;
+let lastPage = true;
 const calls: Array<{ method: string; path: string }> = [];
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -47,13 +48,20 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const method = (req?.method ?? init?.method ?? "GET").toUpperCase();
   calls.push({ method, path: url.pathname });
   if (method === "GET" && url.pathname === "/api/v1/media-quarantines")
-    return json({
-      instance: {},
-      quarantines: [
-        row("1", "Contato A", 51, "provider_refusal"),
-        row("2", "Contato B", 52, "model_sentinel"),
-      ],
-    });
+    return url.searchParams.get("before") === "2"
+      ? json({
+          instance: {},
+          quarantines: [row("0", "Contato Z", 50, "provider_safety_block")],
+          nextBefore: null,
+        })
+      : json({
+          instance: {},
+          quarantines: [
+            row("1", "Contato A", 51, "provider_refusal"),
+            row("2", "Contato B", 52, "model_sentinel"),
+          ],
+          nextBefore: lastPage ? null : "2",
+        });
   if (
     method === "POST" &&
     url.pathname === "/api/v1/media-quarantines/1/release"
@@ -71,6 +79,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 afterEach(() => {
   cleanup();
   calls.length = 0;
+  lastPage = true;
 });
 
 afterAll(() => {
@@ -96,6 +105,9 @@ describe("the media quarantine card", () => {
     expect(rows[0]?.textContent).toContain("Conversation #51");
     expect(rows[1]?.textContent).toContain("Model flagged the file");
     expect(screen.queryByRole("switch")).toBeNull();
+    // No way into the conversation from here: its page shows the file.
+    expect(rows[0]?.querySelector("a")).toBeNull();
+    expect(screen.queryByText("Show older")).toBeNull();
 
     const releaseA = rows[0]?.querySelector("button") as HTMLButtonElement;
     fireEvent.click(releaseA);
@@ -114,5 +126,25 @@ describe("the media quarantine card", () => {
     expect(screen.getByTestId("media-quarantine-row").textContent).toContain(
       "Contato B",
     );
+  });
+
+  test("an older page is one click away, so no episode is out of reach", async () => {
+    lastPage = false;
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <MediaQuarantineCard />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    const more = await waitFor(() => screen.getByText("Show older"));
+    fireEvent.click(more);
+    await waitFor(() =>
+      expect(screen.getAllByTestId("media-quarantine-row")).toHaveLength(3),
+    );
+    expect(
+      screen.getAllByTestId("media-quarantine-row")[2]?.textContent,
+    ).toContain("Contato Z");
+    expect(screen.queryByText("Show older")).toBeNull();
   });
 });

@@ -19,9 +19,10 @@ export const CHILD_SAFETY_SIGNALS: readonly ChildSafetySignal[] = [
 ];
 
 // What the model answers instead of a description. A token no description would contain, matched
-// with or without its brackets, since a model sometimes drops them.
+// with or without its brackets, since a model sometimes drops them. The WHOLE answer, never a match
+// inside one: a document that quotes the token is transcribed, not flagged.
 export const CHILD_SAFETY_SENTINEL = "[CHILD_SAFETY_FLAG]";
-const SENTINEL_PATTERN = /\[?\s*CHILD_SAFETY_FLAG\s*\]?/i;
+const SENTINEL_PATTERN = /^[\s"'`]*\[?\s*CHILD_SAFETY_FLAG\s*\]?[\s"'`.]*$/i;
 
 // Appended AFTER the operator's extraction prompt, on every vision call, and not part of any setting:
 // an operator who rewrites the prompt cannot drop it, and it comes last so an earlier "always

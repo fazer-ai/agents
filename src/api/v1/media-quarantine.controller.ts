@@ -29,9 +29,11 @@ export const mediaQuarantineController = new Elysia({
     "/",
     async ({ tenantContext, query }) => ({
       instance: instanceIdentity,
-      quarantines: await listMediaQuarantines(ctxOrThrow(tenantContext), {
+      ...(await listMediaQuarantines(ctxOrThrow(tenantContext), {
         includeReleased: query.includeReleased === "true",
-      }),
+        before:
+          query.before === undefined ? undefined : requireDbId(query.before),
+      })),
     }),
     {
       query: t.Object({
@@ -41,12 +43,18 @@ export const mediaQuarantineController = new Elysia({
               "`true` lists released episodes too. By default only the quarantines in force.",
           }),
         ),
+        before: t.Optional(
+          t.String({
+            description:
+              "The `nextBefore` of the previous page: lists the older episodes.",
+          }),
+        ),
       }),
       detail: doc(
         "List media quarantines",
-        "The contacts whose files are not sent to any vision provider, newest first: when, which signal (`provider_refusal`, `provider_safety_block`, `model_sentinel`), and the conversation, message and attachment it came from. A signal is a suspicion, not a confirmed detection. No content is ever stored or returned.",
+        "The contacts whose files are not sent to any vision provider, newest first, 100 per page (`nextBefore` asks for the next one): when, which signal (`provider_refusal`, `provider_safety_block`, `model_sentinel`), and the conversation, message and attachment it came from. A signal is a suspicion, not a confirmed detection. No content is ever stored or returned.",
       ),
-      response: errors(401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422),
     },
   )
   .post(

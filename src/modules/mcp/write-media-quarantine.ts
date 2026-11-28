@@ -27,20 +27,22 @@ function failOf(e: unknown): WriteResult {
 
 export async function mediaQuarantineList(
   principal: VerifiedToken,
-  args: { include_released?: boolean },
+  args: { include_released?: boolean; before?: string },
   deps: WriteDeps = {},
 ): Promise<WriteResult> {
   const base = deps.base ?? basePrisma;
   const ctx = readGate(principal);
   if ("ok" in ctx) return ctx;
+  const before =
+    args.before === undefined ? undefined : parseMcpId(args.before, "before");
+  if (before !== undefined && typeof before !== "bigint") return before;
   try {
-    return ok({
-      quarantines: await listMediaQuarantines(
-        ctx,
-        { includeReleased: args.include_released === true },
-        base,
-      ),
-    });
+    const page = await listMediaQuarantines(
+      ctx,
+      { includeReleased: args.include_released === true, before },
+      base,
+    );
+    return ok({ ...page });
   } catch (e) {
     return failOf(e);
   }

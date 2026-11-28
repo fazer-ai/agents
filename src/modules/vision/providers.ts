@@ -249,6 +249,28 @@ async function failure(provider: string, res: Response): Promise<VisionError> {
   return new VisionError(provider, res.status, providerMessage);
 }
 
+// A chat-completions endpoint that blocks the input itself answers 400 with a moderation code
+// instead of a choice (Azure OpenAI's `content_filter`, OpenAI's `content_policy_violation`). That is
+// a provider safety block like `finish_reason: "content_filter"`, and is told apart from an ordinary
+// 400 by the code alone. Read from a clone, so an ordinary 400 still reaches `failure` whole, and
+// its message is never logged.
+const MODERATION_ERROR_CODES = new Set([
+  "content_filter",
+  "content_policy_violation",
+]);
+async function isModerationRejection(res: Response): Promise<boolean> {
+  if (res.status !== 400) return false;
+  try {
+    const body = (await res.clone().json()) as {
+      error?: { code?: unknown; innererror?: { code?: unknown } };
+    };
+    const code = body?.error?.code;
+    return typeof code === "string" && MODERATION_ERROR_CODES.has(code);
+  } catch {
+    return false;
+  }
+}
+
 function base64(bytes: ArrayBuffer): string {
   return Buffer.from(bytes).toString("base64");
 }
@@ -326,7 +348,11 @@ async function chatCompletionsExtract(
     redirect: "error",
     signal: visionSignal(req),
   });
-  if (!res.ok) throw await failure(providerName, res);
+  if (!res.ok) {
+    if (await isModerationRejection(res))
+      return { text: "", usage: null, safety: "blocked" };
+    throw await failure(providerName, res);
+  }
   const json = (await res.json()) as {
     choices?: Array<{
       message?: { content?: string | null; refusal?: string | null };

@@ -21,8 +21,11 @@ import {
   type FlowContext,
   withFlowStage,
 } from "@/modules/flowlog/service";
-import { handleChildSafetySignal } from "@/modules/media-quarantine/handle";
-import { isMediaQuarantined } from "@/modules/media-quarantine/service";
+import {
+  handleChildSafetySignal,
+  settleOwedQuarantine,
+} from "@/modules/media-quarantine/handle";
+import { mediaQuarantineState } from "@/modules/media-quarantine/service";
 import {
   childSafetySignalOf,
   withChildSafetyInstruction,
@@ -296,6 +299,9 @@ export interface ExtractInboundParams {
   // The ledger step the call is billed under: an agent's reading by default, the occurrence
   // monitor's when it reads again what upstream Chatwoot no longer holds.
   usageNode?: Extract<UsageNode, "vision" | "occurrence_vision">;
+  // The agent whose handoff settings a child-safety signal routes by, when `flow` names none (the
+  // occurrence monitor's recovery bills no agent but reads with the inbox's).
+  handoffAgentId?: bigint | null;
 }
 
 export interface ExtractResult {
@@ -556,20 +562,35 @@ async function extractInboundOnce(
   };
 
   // THE MEDIA QUARANTINE, asked first: a contact under a child-safety quarantine has no file sent
-  // to any provider, in any conversation, and none downloaded (docs/media-quarantine.md). An email
-  // ornament is not the contact's file and is not asked about.
-  if (
-    !params.classifyOnly &&
-    (await isMediaQuarantined(
-      {
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        chatwootConversationId: params.conversationId,
-      },
-      base,
-    ))
-  )
+  // to any provider, in any conversation, and none downloaded, not even to tell an email ornament
+  // apart (docs/media-quarantine.md). A response the quarantine still owes (a crash cut it short) is
+  // finished here, by the read that meets it.
+  const held = await mediaQuarantineState(
+    {
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      chatwootConversationId: params.conversationId,
+    },
+    base,
+  );
+  if (held.held) {
+    if (held.owed || held.unrecorded)
+      await settleOwedQuarantine(held, {
+        client: await loadChatwootClient(params.tenantId, params.instanceId, {
+          base,
+          makeClient: params.deps?.makeClient,
+        }),
+        flow: params.flow,
+        handoffAgentId: params.handoffAgentId,
+        base,
+      }).catch((err) =>
+        logger.warn(
+          { err },
+          "child safety: the owed response could not be settled",
+        ),
+      );
     return skip("contact_quarantined");
+  }
 
   const provider = getVisionProvider(cfg.provider);
   if (!provider) {
@@ -764,6 +785,7 @@ async function extractInboundOnce(
       },
       client,
       flow: params.flow,
+      handoffAgentId: params.handoffAgentId,
       base,
     });
     return { unread: "failed" };

@@ -1255,10 +1255,13 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "media_quarantine_list",
       {
         description:
-          "List contacts whose media vision no longer reads after a child-safety signal. include_released adds released ones.",
-        inputSchema: { include_released: z.boolean().optional() },
+          "List contacts whose media vision no longer reads after a child-safety signal. include_released adds released; before: older.",
+        inputSchema: {
+          include_released: z.boolean().optional(),
+          before: z.string().optional(),
+        },
       },
-      async (args: { include_released?: boolean }, eff) =>
+      async (args: { include_released?: boolean; before?: string }, eff) =>
         writeContent(await mediaQuarantineList(eff, args)),
     );
 

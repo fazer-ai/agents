@@ -2877,6 +2877,11 @@ model MediaQuarantine {
   releasedAt             DateTime? @map("released_at")
   // Who released it: the user id, or `mcp:<token id>` for a token, as the audit row names the actor.
   releasedBy             String?   @map("released_by")
+  // When the handoff, the private note and the alert went out. Null while that response is owed: a
+  // read that meets the quarantine finishes it, so a crash after the row was written loses nothing.
+  respondedAt            DateTime? @map("responded_at")
+  // The lease of the read finishing the response, so two reads of a burst do not both send it.
+  respondClaimedAt       DateTime? @map("respond_claimed_at")
   tenant                 Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, chatwootInstanceId, chatwootConversationId])

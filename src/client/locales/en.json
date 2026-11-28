@@ -4079,6 +4079,7 @@
     "desc": "Contacts whose files are no longer sent to image reading, after a read raised a child-safety suspicion. Their conversation went to the team with a private note. A suspicion is not a confirmed detection: release a contact only after the team has checked, without opening the file.",
     "empty": "No contact is in quarantine.",
     "loadError": "Could not read the media quarantine.",
+    "loadMore": "Show older",
     "noContact": "Conversation without a contact",
     "release": "Release",
     "released": "Contact released.",

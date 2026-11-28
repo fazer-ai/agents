@@ -269,6 +269,7 @@ export async function recoverReadingMedia(args: {
           signal: args.signal,
           stillAllowed: () => allowed(row.id),
           usageNode: "occurrence_vision",
+          handoffAgentId: agent.id,
           convLabel: label,
           deps: {
             makeClient: args.deps?.makeChatwootClient,

@@ -135,6 +135,7 @@ export async function extractMessageVisuals(params: {
   signal?: AbortSignal;
   downloadRetryUntil?: ExtractInboundParams["downloadRetryUntil"];
   usageNode?: ExtractInboundParams["usageNode"];
+  handoffAgentId?: ExtractInboundParams["handoffAgentId"];
 }): Promise<MessageVisuals | null> {
   const { visuals: todos, tenantId, instanceId, messageId } = params;
   if (todos.length === 0) return null;
@@ -171,6 +172,7 @@ export async function extractMessageVisuals(params: {
       signal: params.signal,
       downloadRetryUntil: params.downloadRetryUntil,
       usageNode: params.usageNode,
+      handoffAgentId: params.handoffAgentId,
     };
     return visual.id === null
       ? extractBodyImage(comum)
@@ -282,6 +284,7 @@ export async function extractMessageVisuals(params: {
           deps: params.deps,
           stashAnnotation: false,
           signal: params.signal,
+          handoffAgentId: params.handoffAgentId,
         }).catch(() => null),
       ),
     );

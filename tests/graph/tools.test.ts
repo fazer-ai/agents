@@ -387,7 +387,10 @@ describe("native tools", () => {
     );
     const first = handoff.invoke({ customerMessage: "Um humano já vem." });
     const second = handoff.invoke({ customerMessage: "" });
-    expect(String(await second)).toContain("already handed off");
+    // The first one may still fail, so the second claims no transfer: it points at that result.
+    const answer = String(await second);
+    expect(answer).toContain("still running");
+    expect(answer).not.toContain("already handed off");
     release();
     await first;
     expect(calls).toEqual(["toggleStatus"]);

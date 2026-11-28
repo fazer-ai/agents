@@ -1060,17 +1060,20 @@ export function buildTurnReviewGate(
     if (call.name === OPEN_CASE_TOOL_NAME) return !transferLine(call);
     return call.name === HANDOFF_TOOL_NAME && transferLine(call) === "";
   };
-  // A transfer that happened and told the customer something: its line passed the rules before
-  // it ran, and it is what the customer got in the reply's place.
-  const spokeByTransfer = (turn: BaseMessage[]): boolean =>
-    groundingToolCalls(turn, []).some(
+  // The transfers that happened in the turn.
+  const transfers = (turn: BaseMessage[]) =>
+    groundingToolCalls(turn, []).filter(
       (c) =>
-        c.name === HANDOFF_TOOL_NAME &&
-        !c.notRun &&
-        !c.isError &&
-        !c.noEffect &&
-        !!transferLine(c),
+        c.name === HANDOFF_TOOL_NAME && !c.notRun && !c.isError && !c.noEffect,
     );
+  // One that told the customer something: its line passed the rules before it ran, and it is
+  // what the customer got in the reply's place.
+  const spokeByTransfer = (turn: BaseMessage[]): boolean =>
+    transfers(turn).some((c) => !!transferLine(c));
+  // The turn already transferred, so another `handoff_to_human` is a call the handler answers
+  // without doing anything (one transfer per turn): the line it carries reaches nobody.
+  const transferSpent = (turn: BaseMessage[], c: { name: string }): boolean =>
+    c.name === HANDOFF_TOOL_NAME && transfers(turn).length > 0;
   // Whether the reply a rule refused is still owed: not once the rule's tool ran, nor once a
   // transfer delivered a line in its place. Neither excuses text written later: the debt is
   // what is settled, and a reply that follows is read by the rules like any other.
@@ -1192,7 +1195,7 @@ export function buildTurnReviewGate(
       for (const c of rules.length > 0 ? calls : []) {
         // The text of the call the rules read (`customerTextOf`): a transfer's line, for which
         // a rule on `handoff_to_human` is excused.
-        for (const said of customerTextOf(c)) {
+        for (const said of transferSpent(turn, c) ? [] : customerTextOf(c)) {
           if (stopped || p.signal?.aborted) break;
           const fired = await reviewRules(
             turn,

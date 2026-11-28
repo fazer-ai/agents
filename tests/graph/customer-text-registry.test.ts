@@ -20,6 +20,7 @@ import {
   buildNativeTools,
   buildSimulatedNativeTools,
 } from "@/graph/tools/native";
+import { buildRagTools } from "@/graph/tools/rag";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CONTACT_FIELDS } from "@/modules/chatwoot/contact-fields";
 import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
@@ -102,6 +103,20 @@ const everyTool = (): StructuredToolInterface[] => [
   // The handoff that lets the model pick who takes the case adds `assignTo`.
   ...buildNativeTools(natives({ handoff: { mode: "agent_choice" } })),
   ...buildSimulatedNativeTools(natives()),
+  // Two bases, so the search shows the argument that picks one.
+  ...buildRagTools(
+    {
+      tenantId: 1n,
+      base: {} as never,
+      threadId: "1:1:1",
+      knowledgeBaseIds: [1n, 2n],
+      knowledgeBases: [
+        { id: 1n, name: "Preços", description: null },
+        { id: 2n, name: "Unidades", description: null },
+      ],
+    } as never,
+    ["search_knowledge", "suggest_kb_entry"],
+  ),
   ...PACKS.flatMap((type) => pack(type)),
   ...pack("GOOGLE_CALENDAR", {
     calendarIds: ["a", "b"],

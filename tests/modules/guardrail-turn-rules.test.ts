@@ -1024,6 +1024,54 @@ describe("the rules in the gate", () => {
     },
   );
 
+  // The bug it catches: a second transfer in a turn that already transferred runs nothing, and its
+  // line was still matched: past the attempts that held the whole step, a note for the team too.
+  test.skipIf(!dbUp)(
+    "the line of a transfer the turn no longer runs is not read, and one after a failed transfer is",
+    async () => {
+      const first = {
+        name: "handoff_to_human",
+        args: { customerMessage: "Um atendente vai continuar." },
+        id: "h1",
+      };
+      const again = {
+        name: "handoff_to_human",
+        args: { customerMessage: "Posso pedir o reembolso." },
+        id: "h2",
+      };
+      const turnAfter = (failed: boolean) => [
+        ...asked(),
+        new AIMessage({ content: "", tool_calls: [first] }),
+        new ToolMessage({
+          content: failed ? "erro" : "ok",
+          tool_call_id: "h1",
+          name: first.name,
+          ...(failed ? { status: "error" as const } : {}),
+        }),
+        new AIMessage({ content: "", tool_calls: [again] }),
+      ];
+      const spent = () => {
+        const { g } = gate(
+          cfg({ rules: [BANNED], maxAttempts: 1, fallback: "template" }),
+        );
+        return g;
+      };
+      const done = spent();
+      expect([
+        await done?.reviewCall(turnAfter(false), again),
+        await done?.reviewCall(turnAfter(false), again),
+        done?.halted(),
+      ]).toEqual([null, null, false]);
+      // The first one failed, so this one is a transfer of its own and its line is the customer's.
+      const retry = spent();
+      expect(await retry?.reviewCall(turnAfter(true), again)).toBe(
+        turnRuleLineNote(BANNED, "handoff_to_human"),
+      );
+      expect(await retry?.reviewCall(turnAfter(true), again)).toBeNull();
+      expect(retry?.halted()).toBe(true);
+    },
+  );
+
   // The bug it catches, three times over: the calls of a step were judged one by one in the order
   // written, so a silent call admitted before the call that created the debt still ran.
   test.skipIf(!dbUp)(
@@ -1278,10 +1326,13 @@ describe("the rules in the gate", () => {
         messages: [
           ...asked(),
           new AIMessage({ content: "", tool_calls: [stale] }),
+          // Answered with a failure: a transfer that happened would make the next one a no-op,
+          // whose line nothing reads, and this is about the id alone.
           new ToolMessage({
-            content: "ok",
+            content: "erro",
             tool_call_id: "h1",
             name: stale.name,
+            status: "error",
           }),
           new AIMessage({ content: "", tool_calls: [stale, skip] }),
         ],

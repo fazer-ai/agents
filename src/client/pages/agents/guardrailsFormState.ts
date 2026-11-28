@@ -9,6 +9,7 @@ import {
   groundingHasSources,
   guardrailCredentialRef,
   readGuardrailsConfig,
+  readStoredTurnRules,
   turnReviewJudges,
   turnRulePatternProblem,
 } from "@/modules/guardrails/settings";
@@ -28,12 +29,17 @@ export function guardrailsChatModelShown(g: GuardrailsConfig): boolean {
   );
 }
 
-// Whether a rule in the form is one the server would refuse or the reader would drop: a missing
-// name or note, or a pattern that is empty, too long or does not compile.
+// Whether a rule in the form is one the server would refuse whatever its engine: a missing name
+// or note, or a pattern that is empty or too long. A pattern THIS browser cannot compile is not
+// one: the server's engine runs the rules and decides on the save, and the field only warns.
 const turnRuleIncomplete = (
   r: GuardrailsConfig["turnReview"]["rules"][number],
-): boolean =>
-  !r.name.trim() || !r.note.trim() || !!turnRulePatternProblem(r.pattern);
+): boolean => {
+  const problem = turnRulePatternProblem(r.pattern);
+  return (
+    !r.name.trim() || !r.note.trim() || (!!problem && problem !== "invalid")
+  );
+};
 
 export function turnRulesIncomplete(
   rules: GuardrailsConfig["turnReview"]["rules"],
@@ -186,8 +192,17 @@ export function readGuardrailsFormState(settings: unknown): GuardrailsConfig {
       : undefined;
   if (!block || typeof block !== "object") return read;
   const bag = block as Record<string, unknown>;
+  const review = bag.turnReview;
   return {
     ...read,
+    turnReview: {
+      ...read.turnReview,
+      rules: readStoredTurnRules(
+        review && typeof review === "object"
+          ? (review as Record<string, unknown>).rules
+          : undefined,
+      ),
+    },
     customPolicy: raw(bag.customPolicy, read.customPolicy, CUSTOM_POLICY_MAX),
     input: direction(bag.input, read.input),
     output: direction(bag.output, read.output),

@@ -684,9 +684,15 @@ function handoffTool(ctx: ToolCtx) {
       // one left for the customer, which is only delivered after the graph. Before this, a later
       // call with an empty `customerMessage` replaced that line with silence.
       const state = ctx.handoffState;
-      if (state && (state.completed || state.transferring)) {
+      if (state?.completed) {
         return didNothing(
           "This conversation was already handed off to a human in this turn. Nothing was changed, and the message of that transfer stands.",
+        );
+      }
+      // Still running: whether it transferred is that call's to say, and it may yet fail.
+      if (state?.transferring) {
+        return didNothing(
+          "Another handoff_to_human call of this same step is still running, so this one did nothing. Whether the conversation was handed off is in THAT call's result: read it before telling the customer anything.",
         );
       }
       if (state) state.transferring = true;

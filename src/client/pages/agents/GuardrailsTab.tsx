@@ -1737,31 +1737,33 @@ export function GuardrailsTab({
                                   "editor.guardrails.turnRulePattern",
                                   "Pattern in the reply",
                                 )}
-                                description={t(
-                                  "editor.guardrails.turnRulePatternHint",
-                                  "A regular expression, upper and lower case alike. Example: vou (encaminhar|passar|transferir)",
-                                )}
-                                error={
+                                description={
                                   problem === "invalid"
                                     ? t(
-                                        "editor.guardrails.turnRulePatternInvalid",
-                                        "This is not a valid regular expression.",
+                                        "editor.guardrails.turnRulePatternUnchecked",
+                                        "This browser does not accept this expression. The server checks it when you save.",
                                       )
-                                    : problem === "too_long"
+                                    : t(
+                                        "editor.guardrails.turnRulePatternHint",
+                                        "A regular expression, upper and lower case alike. Example: vou (encaminhar|passar|transferir)",
+                                      )
+                                }
+                                error={
+                                  problem === "too_long"
+                                    ? t(
+                                        "editor.guardrails.turnRulePatternTooLong",
+                                        {
+                                          defaultValue:
+                                            "At most {{max}} characters.",
+                                          max: TURN_RULE_PATTERN_MAX,
+                                        },
+                                      )
+                                    : problem === "empty"
                                       ? t(
-                                          "editor.guardrails.turnRulePatternTooLong",
-                                          {
-                                            defaultValue:
-                                              "At most {{max}} characters.",
-                                            max: TURN_RULE_PATTERN_MAX,
-                                          },
+                                          "editor.guardrails.turnRuleRequired",
+                                          "Required.",
                                         )
-                                      : problem === "empty"
-                                        ? t(
-                                            "editor.guardrails.turnRuleRequired",
-                                            "Required.",
-                                          )
-                                        : null
+                                      : null
                                 }
                               >
                                 <Input
@@ -1770,7 +1772,7 @@ export function GuardrailsTab({
                                     setRule(i, { pattern: e.target.value })
                                   }
                                   className="font-mono"
-                                  error={!!problem}
+                                  error={!!problem && problem !== "invalid"}
                                   spellCheck={false}
                                   data-testid={`gr-turn-rule-${i}-pattern`}
                                 />

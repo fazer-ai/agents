@@ -162,8 +162,38 @@ describe("turn review rules in the form", () => {
       turnRulesIncomplete([RULE, { ...RULE, name: " " }]),
       turnRulesIncomplete([{ ...RULE, note: "" }]),
       turnRulesIncomplete([{ ...RULE, pattern: "" }]),
+      turnRulesIncomplete([{ ...RULE, pattern: "a".repeat(501) }]),
+      // A pattern this engine cannot compile is the server's to refuse: the field only warns.
       turnRulesIncomplete([{ ...RULE, pattern: "(" }]),
-    ]).toEqual([false, false, true, true, true, true]);
+    ]).toEqual([false, false, true, true, true, true, false]);
+  });
+
+  // The bug it catches: the form read the stored rules through the browser's regex engine, so a
+  // rule the server runs and this browser cannot compile left the form, and the next save of any
+  // other setting removed it.
+  test("a stored rule whose pattern this engine refuses stays in the form, and the runtime reader drops it", () => {
+    const stored = { ...RULE, pattern: "(?<nome" };
+    const settings = {
+      guardrails: { enabled: true, turnReview: { rules: [RULE, stored] } },
+    };
+    expect(readGuardrailsFormState(settings).turnReview.rules).toEqual([
+      RULE,
+      stored,
+    ]);
+    expect(readGuardrailsConfig(settings).turnReview.rules).toEqual([RULE]);
+    // What no engine would take is still dropped: no name, no pattern.
+    expect(
+      readGuardrailsFormState({
+        guardrails: {
+          turnReview: {
+            rules: [
+              { ...RULE, name: "" },
+              { ...RULE, pattern: "" },
+            ],
+          },
+        },
+      }).turnReview.rules,
+    ).toEqual([]);
   });
 
   test("taking the half-written rules out keeps the whole ones and the rest of the form", () => {
@@ -172,7 +202,7 @@ describe("turn review rules in the form", () => {
       ...on,
       turnReview: {
         ...on.turnReview,
-        rules: [RULE, { ...RULE, pattern: "(" }, { ...RULE, name: "" }],
+        rules: [RULE, { ...RULE, pattern: "" }, { ...RULE, name: "" }],
       },
     };
     expect(withoutIncompleteTurnRules(g).turnReview.rules).toEqual([RULE]);
@@ -185,7 +215,7 @@ describe("turn review rules in the form", () => {
     const on = readGuardrailsFormState({ guardrails: { enabled: true } });
     const other = { ...RULE, name: "outra" };
     let last = rememberTurnRules([], [RULE, other]);
-    const edited = [{ ...RULE, pattern: "(" }, other, { ...RULE, name: "" }];
+    const edited = [{ ...RULE, pattern: "" }, other, { ...RULE, name: "" }];
     last = rememberTurnRules(last, edited);
     expect(last).toEqual([RULE, other, undefined]);
     const g = { ...on, turnReview: { ...on.turnReview, rules: edited } };

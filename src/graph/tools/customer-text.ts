@@ -61,6 +61,18 @@ export const TOOL_ARG_AUDIENCE: Record<string, Record<string, ArgAudience>> = {
     country: "internal",
     description: "internal",
   },
+  search_knowledge: {
+    query: "internal",
+    limit: "internal",
+    knowledge_base: "internal",
+  },
+  // A suggestion for the base, which a person on the team reads and approves or not.
+  suggest_kb_entry: {
+    content: "internal",
+    knowledge_base: "internal",
+    title: "internal",
+    rationale: "internal",
+  },
   // Asaas: the name and the description are printed on the charge the customer pays.
   asaas_payment_link_create: {
     value: "internal",

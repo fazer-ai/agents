@@ -614,7 +614,7 @@ export function turnRuleUsable(v: unknown): boolean {
 
 // A stored rule the matcher can run, or null: a rule missing its name or note, or whose pattern would
 // be refused on a write, is dropped, since the bag is free-form and a bad row must not stop a turn.
-function readTurnRule(v: unknown): TurnReviewRule | null {
+function readTurnRule(v: unknown, compiled = true): TurnReviewRule | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const b = v as Record<string, unknown>;
   const name = str(b.name);
@@ -622,7 +622,8 @@ function readTurnRule(v: unknown): TurnReviewRule | null {
   const pattern = typeof b.pattern === "string" ? b.pattern : "";
   if (!name || name.length > TURN_RULE_NAME_MAX) return null;
   if (!note || note.length > TURN_RULE_NOTE_MAX) return null;
-  if (turnRulePatternProblem(pattern)) return null;
+  const problem = turnRulePatternProblem(pattern);
+  if (problem && (compiled || problem !== "invalid")) return null;
   // A stored name outside the list is no exception: the rule stays and fires on every match,
   // which is the closed way to fail.
   const tool = str(b.unlessTool);
@@ -634,11 +635,18 @@ function readTurnRule(v: unknown): TurnReviewRule | null {
   };
 }
 
-function readTurnRules(v: unknown): TurnReviewRule[] {
+// The stored rules as the editor shows them: a pattern is not asked to compile HERE. The engine
+// that runs the rules is the server's, and a browser that refuses a pattern the server accepts
+// would otherwise drop a working rule from the form, and from the next save with it.
+export function readStoredTurnRules(v: unknown): TurnReviewRule[] {
+  return readTurnRules(v, false);
+}
+
+function readTurnRules(v: unknown, compiled = true): TurnReviewRule[] {
   if (!Array.isArray(v)) return [];
   const out: TurnReviewRule[] = [];
   for (const raw of v) {
-    const rule = readTurnRule(raw);
+    const rule = readTurnRule(raw, compiled);
     if (rule) out.push(rule);
     if (out.length >= MAX_TURN_REVIEW_RULES) break;
   }

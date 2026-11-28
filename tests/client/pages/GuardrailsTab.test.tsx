@@ -935,8 +935,8 @@ describe("GuardrailsTab turn review rules", () => {
       .disabled;
 
   // The bug it catches: a rule saved half-written, which the server refuses with a path the operator
-  // has to decode, or a pattern that does not compile reaching the save at all.
-  test("a new rule holds Save until its fields are filled and its pattern compiles", () => {
+  // has to decode. A pattern this browser cannot compile only warns: the server's engine decides.
+  test("a new rule holds Save until its fields are filled, and a pattern the browser refuses only warns", () => {
     render(<Dirty initial={reviewing()} />);
     const before = saveHeld();
     fireEvent.click(at("gr-turn-rule-add"));
@@ -950,7 +950,7 @@ describe("GuardrailsTab turn review rules", () => {
     fireEvent.change(at("gr-turn-rule-0-pattern"), { target: { value: "[" } });
     const invalid = saveHeld();
     const said = screen.queryAllByText(
-      "This is not a valid regular expression.",
+      "This browser does not accept this expression. The server checks it when you save.",
     ).length;
     fireEvent.change(at("gr-turn-rule-0-pattern"), {
       target: { value: "vou (encaminhar|passar)" },
@@ -961,7 +961,7 @@ describe("GuardrailsTab turn review rules", () => {
     expect([before, blank, invalid, said, saveHeld()]).toEqual([
       false,
       true,
-      true,
+      false,
       1,
       false,
     ]);
@@ -1037,7 +1037,7 @@ describe("GuardrailsTab turn review rules", () => {
     c.turnReview.rules = [first, second];
     render(<Dirty initial={c} />);
     fireEvent.click(at("gr-turn-rule-0-remove"));
-    fireEvent.change(at("gr-turn-rule-0-pattern"), { target: { value: "(" } });
+    fireEvent.change(at("gr-turn-rule-0-pattern"), { target: { value: "" } });
     const held = saveHeld();
     const section = document.getElementById("gr-turn-review") as HTMLElement;
     fireEvent.click(within(section).getAllByRole("switch")[0] as HTMLElement);
@@ -1055,7 +1055,7 @@ describe("GuardrailsTab turn review rules", () => {
     const c = reviewing();
     c.turnReview.rules = [saved];
     render(<Dirty initial={c} />);
-    fireEvent.change(at("gr-turn-rule-0-pattern"), { target: { value: "(" } });
+    fireEvent.change(at("gr-turn-rule-0-pattern"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "away" }));
     fireEvent.click(screen.getByRole("button", { name: "back" }));
     const section = document.getElementById("gr-turn-review") as HTMLElement;

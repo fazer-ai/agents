@@ -252,3 +252,17 @@ export function readGuardrailsFormState(settings: unknown): GuardrailsConfig {
     output: direction(bag.output, read.output),
   };
 }
+
+// The server's refusals of rule patterns, held by ROW and not by place: `ids` names each row of
+// the draft, in order, and `refused` keeps what the server said of a row and the pattern it said
+// it of. Kept beside the draft, by whoever owns it, so it outlives the tab that draws the rules.
+export interface TurnRuleRefusals {
+  seq: number;
+  ids: number[];
+  refused: Map<number, { pattern: string; message: string }>;
+}
+export const noTurnRuleRefusals = (): TurnRuleRefusals => ({
+  seq: 0,
+  ids: [],
+  refused: new Map(),
+});

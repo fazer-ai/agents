@@ -1091,7 +1091,8 @@ export function buildTurnReviewGate(
   // being reviewed, whose calls have not run, so the count stops before them: a transfer written
   // beside the refused call still counts as coming after.
   const owe = (rule: TurnReviewRule, turn: BaseMessage[], step: boolean) => {
-    if (owed === null)
+    // A debt already settled (by a transfer that spoke) is over: this one starts here.
+    if (owed === null || stillOwed(turn) === null)
       owedAfter = groundingToolCalls(
         step ? turn.filter((m) => m !== turn.at(-1)) : turn,
         [],

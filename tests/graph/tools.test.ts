@@ -928,6 +928,56 @@ describe("native tools", () => {
     expect(handoffState.completed).toBe(true);
   });
 
+  // The bug it catches: an observation of a RESOLVED conversation refuses a run whose
+  // conversation is no longer resolved, and the transfer's own status change made it so. Asked
+  // before the assignment, that fence read the transfer as somebody reopening the conversation,
+  // and the configured agent or team was never assigned.
+  test("the transfer's own status change is not a withdrawal, and a reset during it still is", async () => {
+    const run = async (resetMeanwhile: boolean) => {
+      const { client, calls } = recordingClient();
+      let open = false;
+      let reset = false;
+      const assigned: unknown[][] = [];
+      const acting = {
+        ...client,
+        toggleStatus: async (
+          ...args: Parameters<ChatwootClient["toggleStatus"]>
+        ) => {
+          open = true;
+          reset = resetMeanwhile;
+          return client.toggleStatus(...args);
+        },
+        assignTeam: async (...args: unknown[]) => {
+          assigned.push(args);
+          return {};
+        },
+      } as unknown as ChatwootClient;
+      const asks: boolean[] = [];
+      const tools = buildNativeTools({
+        client: acting,
+        conversationId: 7,
+        handoff: { mode: "pinned", targetTeamId: 22 } as never,
+        // The observer's fence on a resolved conversation: reopened by anyone but the asker's own
+        // transfer, or reset, is a run no longer wanted.
+        stillWanted: async (asked) => {
+          asks.push(asked?.afterOwnTransfer === true);
+          return !reset && (!open || asked?.afterOwnTransfer === true);
+        },
+      });
+      const out = String(
+        await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+      );
+      return { out, assigned, asks, calls };
+    };
+    const own = await run(false);
+    expect(own.assigned).toEqual([[7, 22]]);
+    expect(own.asks).toEqual([true]);
+    expect(own.out).toContain("Assigned to the configured team");
+    const withdrawn = await run(true);
+    expect(withdrawn.assigned).toEqual([]);
+    expect(withdrawn.out).toContain("Not assigned");
+  });
+
   test("without a note there is no wait, so the handoff is unchanged", async () => {
     // The fence is asked only where a wait happened. A handoff with no summary writes straight
     // through.

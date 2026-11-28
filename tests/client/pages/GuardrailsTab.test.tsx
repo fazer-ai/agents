@@ -18,7 +18,11 @@ import {
 } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { GuardrailsTab } from "@/client/pages/agents/GuardrailsTab";
-import type { LastWholeTurnRules } from "@/client/pages/agents/guardrailsFormState";
+import {
+  type LastWholeTurnRules,
+  noTurnRuleRefusals,
+  type TurnRuleRefusals,
+} from "@/client/pages/agents/guardrailsFormState";
 import type { GuardrailsRefusals } from "@/client/pages/agents/types";
 import {
   CUSTOM_POLICY_MAX,
@@ -1116,8 +1120,16 @@ describe("GuardrailsTab turn review rules", () => {
     c.turnReview.rules = [first, { ...second, pattern: "b{3}" }];
     function Refused() {
       const [g, setG] = useState(c);
+      const [away, setAway] = useState(false);
       const stored = useRef<LastWholeTurnRules>([first, second]);
+      const rows = useRef<TurnRuleRefusals>(noTurnRuleRefusals());
       form = g;
+      if (away)
+        return (
+          <button type="button" onClick={() => setAway(false)}>
+            back
+          </button>
+        );
       // The editor names the refusal by place and by the value it was said of: once the rules
       // move, the place it named holds nothing that was refused.
       const refused = g.turnReview.rules.map((r, i) =>
@@ -1126,22 +1138,35 @@ describe("GuardrailsTab turn review rules", () => {
           : null,
       );
       return (
-        <GuardrailsTab
-          agentId=""
-          guardrails={g}
-          setGuardrails={setG as never}
-          refusals={{ ...NO_REFUSALS, turnRulePatterns: refused }}
-          storedRules={stored}
-          dirty
-          saving={false}
-          onSave={() => {}}
-          onDiscard={() => {}}
-        />
+        <>
+          <button type="button" onClick={() => setAway(true)}>
+            away
+          </button>
+          <GuardrailsTab
+            agentId=""
+            guardrails={g}
+            setGuardrails={setG as never}
+            refusals={{ ...NO_REFUSALS, turnRulePatterns: refused }}
+            storedRules={stored}
+            ruleRefusals={rows}
+            dirty
+            saving={false}
+            onSave={() => {}}
+            onDiscard={() => {}}
+          />
+        </>
       );
     }
     render(<Refused />);
     fireEvent.click(at("gr-turn-rule-0-remove"));
     expect(form?.turnReview.rules.map((r) => r.name)).toEqual(["b"]);
+    expect(
+      screen.queryAllByText("O servidor recusou este padrão."),
+    ).toHaveLength(1);
+    // Kept beside the draft, so a visit to another tab does not lose it: by then the editor's
+    // own refusal names a place this rule no longer has.
+    fireEvent.click(screen.getByRole("button", { name: "away" }));
+    fireEvent.click(screen.getByRole("button", { name: "back" }));
     expect(
       screen.queryAllByText("O servidor recusou este padrão."),
     ).toHaveLength(1);

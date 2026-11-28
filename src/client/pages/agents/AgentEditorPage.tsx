@@ -209,9 +209,11 @@ import { GuardrailsTab } from "./GuardrailsTab";
 import {
   guardrailsChatModelShown,
   type LastWholeTurnRules,
+  noTurnRuleRefusals,
   playgroundGuardrailsUsable,
   readGuardrailsFormState,
   storedWholeTurnRules,
+  type TurnRuleRefusals,
 } from "./guardrailsFormState";
 import { grantsToSave } from "./hiddenGrants";
 import { KnowledgeTab } from "./KnowledgeTab";
@@ -1240,6 +1242,8 @@ function AgentEditor() {
   const guardrailsWholeRules = useRef<LastWholeTurnRules>([]);
   // The version of each rule the server holds, to go back to when a save it refused is hidden.
   const guardrailsStoredRules = useRef<LastWholeTurnRules>([]);
+  // The server's refusals of rule patterns, by row of the draft (GuardrailsTab).
+  const guardrailsRuleRefusals = useRef<TurnRuleRefusals>(noTurnRuleRefusals());
   const [guardrails, setGuardrails] = useState<GuardrailsConfig>(() =>
     structuredClone(GUARDRAILS_DEFAULTS),
   );
@@ -1248,6 +1252,7 @@ function AgentEditor() {
     const form = readGuardrailsFormState(settings);
     guardrailsWholeRules.current = storedWholeTurnRules(form.turnReview.rules);
     guardrailsStoredRules.current = guardrailsWholeRules.current;
+    guardrailsRuleRefusals.current = noTurnRuleRefusals();
     setGuardrails(form);
   }, []);
   // WhatsApp 24h service window (proactive sends). Mirrors modules/service-window.
@@ -2892,7 +2897,7 @@ function AgentEditor() {
   // t('editor.configIssuePending.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, is referenced but not filled in yet, so the reviewer checks no step (your rules still run).')
   // t('editor.configIssueUnresolved.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, no longer exists, so the reviewer checks no step (your rules still run).')
   // t('editor.configIssueWrongKind.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, is a type that cannot be used as an API key, so the reviewer checks no step (your rules still run). Pick a credential that holds a single key.')
-  // t('editor.configIssue.groundingKey', 'Factual grounding is on and runs on the guardrails chat model, which has no API key set, so no reply is checked against the sources and replies go out unchecked.')
+  // t('editor.configIssue.groundingKey', 'Factual grounding is on and runs on the guardrails chat model, which has no API key set, so no reply is checked against the sources: replies go out unchecked, or go to the team instead when “When a check cannot run” is set to hold them.')
   // t('editor.configIssuePending.groundingKey', 'The guardrails chat model\'s credential, which factual grounding runs on, is referenced but not filled in yet, so no reply is checked against the sources.')
   // t('editor.configIssueUnresolved.groundingKey', 'The guardrails chat model\'s credential, which factual grounding runs on, no longer exists, so no reply is checked against the sources.')
   // t('editor.configIssueWrongKind.groundingKey', 'The guardrails chat model\'s credential, which factual grounding runs on, is a type that cannot be used as an API key, so no reply is checked against the sources. Pick a credential that holds a single key.')
@@ -5629,6 +5634,7 @@ function AgentEditor() {
                 setGuardrails={setGuardrails}
                 wholeRules={guardrailsWholeRules}
                 storedRules={guardrailsStoredRules}
+                ruleRefusals={guardrailsRuleRefusals}
                 guardrailsCredBaseUrl={vaultBaseUrl(
                   guardrails.credentialRef ?? "",
                 )}

@@ -1841,7 +1841,7 @@
       "contactAuthUnlockHandoff": "The access-code unlock and the handoff cancel each other out: the first refusal opens the conversation and assigns it, and a conversation that is open is no longer the AI's, so the code the customer sends next never reaches the check. Turn off “Open refused conversations for humans” to let contacts unlock themselves, or turn off “Send the customer's message text” if a human should take every refused conversation.",
       "decisions": "This agent decides with questions and rules, but its classifier has no API key set, so it decides nothing.",
       "embedding": "A knowledge base needs indexing, but the tenant embedding is not configured.",
-      "groundingKey": "Factual grounding is on and runs on the guardrails chat model, which has no API key set, so no reply is checked against the sources and replies go out unchecked.",
+      "groundingKey": "Factual grounding is on and runs on the guardrails chat model, which has no API key set, so no reply is checked against the sources: replies go out unchecked, or go to the team instead when “When a check cannot run” is set to hold them.",
       "guardrails": "Guardrails are on but have no API key set, so no check can run: messages go out unscreened, unless “When a check cannot run” is set to hold them.",
       "memoryModel": "A separate model is set for attendance summaries but its configuration cannot run, so attendances that end will not be summarized and the contact keeps no memory of them. Check its provider, model, “API key” and “Base URL”.",
       "model": "The model has no API key set, so the agent cannot reply.",

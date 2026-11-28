@@ -1322,7 +1322,8 @@ export interface ToolsetCtx {
   // The caller's send fence, for the one customer-facing write a tool makes on its own: the
   // slow-tool ack, whose send is a wait after the graph's own ask at the tool boundary. Asked after
   // that send, before the typing indicator and before the tool runs; absent, both proceed.
-  stillWanted?: () => Promise<boolean>;
+  // `afterOwnTransfer`: a structural mirror of `StillWanted` in tools/native.ts.
+  stillWanted?: (asked?: { afterOwnTransfer?: boolean }) => Promise<boolean>;
   // Called by a handler that refused WITHOUT writing, with that tool's own name (effect-free.ts).
   // Threaded to every source that has such an exit, so the caller counting committed effects hears
   // about all of them — and can apply to each report the same test it applied at dispatch.
@@ -1481,7 +1482,9 @@ export interface ToolBuildDeps {
       onAttributeRefused?: AttributeRefusalReporter;
       vocabUnavailable?: boolean;
       expiresOn?: AbortSignal;
-      stillWanted?: () => Promise<boolean>;
+      stillWanted?: (asked?: {
+        afterOwnTransfer?: boolean;
+      }) => Promise<boolean>;
       kanban?: KanbanContext;
       sendImage?: SendImageConfig;
       contactFields?: ContactFieldsConfig;

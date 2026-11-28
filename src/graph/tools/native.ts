@@ -235,6 +235,11 @@ export interface HandoffTurnState {
   readonly transferring?: boolean;
 }
 
+// A caller's withdrawal fence, as a tool asks it (`NativeToolCtx.stillWanted`).
+export type StillWanted = (asked?: {
+  afterOwnTransfer?: boolean;
+}) => Promise<boolean>;
+
 // What a transfer leaves for the caller to deliver: the line, whose it is, and whether no line was
 // a decision (`declinedToSpeak`).
 export interface HandoffRecord {
@@ -566,7 +571,10 @@ export interface ToolCtx {
   // `/reset` clears the episode's labels in this very queue, so a write admitted at the boundary can
   // still land on a conversation the operator has just been told was cleared. Absent ⇒ the write
   // proceeds, which is what every caller that has no fence to offer means.
-  stillWanted?: () => Promise<boolean>;
+  // `afterOwnTransfer`: the asker is a transfer that has just changed the status itself, so a
+  // fence that reads "the conversation is no longer where the run found it" as a withdrawal (an
+  // observation of a resolved conversation) does not count that change against it.
+  stillWanted?: StillWanted;
   // This conversation's kanban card context (board + current step + available steps + card snapshot),
   // resolved at turn prep when kanban_move_card is granted. Lets kanban_move_card take a STEP NAME (the
   // model can't know ids), surface the funnel state, and set_custom_attribute target the task. Absent ⇒
@@ -791,7 +799,8 @@ function handoffTool(ctx: ToolCtx) {
       // follows it (the status after the note, the assignment after the status): the graph's ask
       // at the tool boundary came before those waits. The reservation is taken with no wait, so
       // the first write still stands on that ask.
-      const wanted = async () => !ctx.stillWanted || (await ctx.stillWanted());
+      const wanted = async (afterOwnTransfer = false) =>
+        !ctx.stillWanted || (await ctx.stillWanted({ afterOwnTransfer }));
       const held: HandoffClaim | null = claim;
       try {
         return await transfer();
@@ -843,7 +852,8 @@ function handoffTool(ctx: ToolCtx) {
         // not break the turn). In `route` mode nothing is assigned (Chatwoot routes).
         let assigned = "";
         try {
-          if (!(await wanted())) {
+          // After this call's own status change, said so: the open conversation is its doing.
+          if (!(await wanted(true))) {
             assigned = " Not assigned (the run was called off).";
           } else if (mode === "pinned") {
             if (ctx.handoff?.targetAgentId) {
@@ -869,7 +879,7 @@ function handoffTool(ctx: ToolCtx) {
             const target = matchHandoffTarget(targets, assignTo);
             // Asked again after the live read of the targets, which is a wait, and right before
             // the write: the assignment, or the note that says nobody was found.
-            if (!ctx.handoffTargets && !(await wanted())) {
+            if (!ctx.handoffTargets && !(await wanted(true))) {
               assigned = " Not assigned (the run was called off).";
             } else if (target?.kind === "agent") {
               await ctx.client.assignToAgent(ctx.conversationId, target.id);

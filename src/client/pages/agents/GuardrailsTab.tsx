@@ -73,8 +73,10 @@ import { ExternalCheckContract } from "./ExternalCheckContract";
 import {
   guardrailsChatModelShown,
   type LastWholeTurnRules,
+  noTurnRuleRefusals,
   rememberTurnRules,
   storedWholeTurnRules,
+  type TurnRuleRefusals,
   turnRulesIncomplete,
   withoutIncompleteTurnRules,
 } from "./guardrailsFormState";
@@ -126,6 +128,8 @@ interface GuardrailsTabProps {
   // The version of each rule the server holds, by place, kept by the same owner: what a rule
   // whose pattern the server refused goes back to when its fields leave the screen.
   storedRules?: React.MutableRefObject<LastWholeTurnRules>;
+  // The server's refusals of rule patterns by row, kept by the same owner for the same reason.
+  ruleRefusals?: React.MutableRefObject<TurnRuleRefusals>;
 }
 
 // Product names, the same in every language (as on the Classifier card, DecisionsFields).
@@ -233,6 +237,7 @@ export function GuardrailsTab({
   maxToolCalls = DEFAULT_MAX_TOOL_CALLS,
   wholeRules,
   storedRules,
+  ruleRefusals,
 }: GuardrailsTabProps) {
   const { t } = useTranslation();
   // The rewrite's cap stops at the agent's turn limit, as the write boundary does
@@ -310,23 +315,19 @@ export function GuardrailsTab({
   // The server's refusal of a pattern, held by the ROW it was said of. The editor names it by the
   // rule's place (`rules.N.pattern`), and a rule removed above moves every place after it: the
   // refusal follows its row, until the pattern is edited or the form is saved or discarded.
-  const rowSeq = useRef(0);
-  const rowIds = useRef<number[]>([]);
-  while (rowIds.current.length < tr.rules.length)
-    rowIds.current.push(rowSeq.current++);
-  rowIds.current.length = tr.rules.length;
-  const refusedRows = useRef(
-    new Map<number, { pattern: string; message: string }>(),
-  );
-  if (!dirty) refusedRows.current.clear();
+  const ownRuleRefusals = useRef<TurnRuleRefusals>(noTurnRuleRefusals());
+  const rows = (ruleRefusals ?? ownRuleRefusals).current;
+  while (rows.ids.length < tr.rules.length) rows.ids.push(rows.seq++);
+  rows.ids.length = tr.rules.length;
+  if (!dirty) rows.refused.clear();
   refusals.turnRulePatterns.forEach((message, i) => {
-    const row = rowIds.current[i];
+    const row = rows.ids[i];
     const pattern = tr.rules[i]?.pattern;
     if (message && row !== undefined && pattern !== undefined)
-      refusedRows.current.set(row, { pattern, message });
+      rows.refused.set(row, { pattern, message });
   });
   const patternRefusal = (i: number): string | null => {
-    const held = refusedRows.current.get(rowIds.current[i] ?? -1);
+    const held = rows.refused.get(rows.ids[i] ?? -1);
     return held && held.pattern === tr.rules[i]?.pattern ? held.message : null;
   };
   // The rules as they stand once their fields are hidden (`withoutIncompleteTurnRules`), with
@@ -1756,9 +1757,7 @@ export function GuardrailsTab({
                                       serverRules.current.filter(
                                         (_, j) => j !== i,
                                       );
-                                    rowIds.current = rowIds.current.filter(
-                                      (_, j) => j !== i,
-                                    );
+                                    rows.ids.splice(i, 1);
                                     setTurnReview({
                                       rules: tr.rules.filter((_, j) => j !== i),
                                     });

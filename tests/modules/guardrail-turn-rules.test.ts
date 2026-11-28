@@ -1147,6 +1147,16 @@ describe("the rules in the gate", () => {
         false,
         null,
       ]);
+      // A reply refused after that transfer is a new debt, taken from here: the transfer that
+      // settled the first one is behind it and settles nothing of it.
+      const again = gate(cfg({ rules: [BANNED], maxAttempts: 3 })).g;
+      await again?.reviewReply(before, "Posso pedir o reembolso.");
+      expect(again?.owes(after)).toBe(false);
+      expect(
+        await again?.reviewReply(after, "Posso pedir o reembolso de novo."),
+      ).toBeTruthy();
+      expect(again?.owes(after)).toBe(true);
+      expect(await again?.reviewReply(after, "")).toBeTruthy();
     },
   );
 

@@ -1377,6 +1377,102 @@ describe("the rules in the gate", () => {
     },
   );
 
+  // The bug it catches: the debt was cleared when the redo passed the rules, before the model
+  // reviewer read it, so a redo the reviewer sent back followed by an empty answer ended the turn
+  // with nothing sent and no fallback.
+  test.skipIf(!dbUp)(
+    "a reply stays owed until the model reviewer lets the redo through too",
+    async () => {
+      const r = reviewer([VIOLATED]);
+      const { g } = gate(
+        cfg({ judge: true, maxAttempts: 2, fallback: "template" }),
+        { make: r.make },
+      );
+      expect(await g?.reviewReply(asked(), DRAFT)).toBeTruthy();
+      // Clean for the rules, sent back by the reviewer: the customer still has nothing.
+      expect(
+        await g?.reviewReply(asked(), "Qual é o número do pedido?"),
+      ).toBeTruthy();
+      expect(g?.owes(asked())).toBe(true);
+      // Then nothing at all, and no tool that excuses it: past the attempts, the fallback.
+      expect(await g?.reviewReply(asked(), "")).toBeNull();
+      expect(g?.pending()).toEqual({ kind: "replaced", reply: TEMPLATE });
+      // Let through by both, the debt is settled and a later silence is the agent's own.
+      const clean = reviewer([CLEAN]);
+      const settled = gate(cfg({ judge: true, maxAttempts: 2 }), {
+        make: clean.make,
+      }).g;
+      await settled?.reviewReply(asked(), DRAFT);
+      expect(
+        await settled?.reviewReply(asked(), "Qual é o número do pedido?"),
+      ).toBeNull();
+      expect([
+        settled?.owes(asked()),
+        await settled?.reviewReply(asked(), ""),
+      ]).toEqual([false, null]);
+    },
+  );
+
+  // The bug it catches: with a rule that names no tool, a transfer that went through with a line
+  // the rule accepted left the reply owed, so the `skip_reply` after it spent an attempt or held
+  // the batch, a private note beside it included.
+  test.skipIf(!dbUp)(
+    "a transfer that happened with an accepted line settles the debt, and one that did not does not",
+    async () => {
+      const after = (
+        how: "ran" | "failed" | "idle",
+        customerMessage: string,
+      ) => {
+        const call = {
+          name: "handoff_to_human",
+          args: { customerMessage },
+          id: "h",
+        };
+        const answer = new ToolMessage({
+          content: how === "failed" ? "erro" : "ok",
+          tool_call_id: "h",
+          name: call.name,
+          ...(how === "failed" ? { status: "error" as const } : {}),
+        });
+        return [
+          ...asked(),
+          new AIMessage({ content: "", tool_calls: [call] }),
+          how === "idle" ? markedNoEffect(answer) : answer,
+        ];
+      };
+      const owing = async () => {
+        const g = gate(cfg({ rules: [BANNED], maxAttempts: 1 })).g;
+        await g?.reviewReply(asked(), "Posso pedir o reembolso.");
+        return g;
+      };
+      const SKIP = { name: "skip_reply", args: {}, id: "s" };
+      const spoke = after("ran", "Um atendente vai continuar.");
+      const settled = await owing();
+      expect([
+        settled?.owes(spoke),
+        settled?.reviewsCall("skip_reply", spoke),
+        await settled?.reviewReply(spoke, ""),
+        settled?.halted(),
+      ]).toEqual([false, false, null, false]);
+      // The debt is what is settled, not the rule: text written after it is still read.
+      expect(
+        await settled?.reviewReply(spoke, "E vou pedir o reembolso."),
+      ).toBeNull();
+      expect(settled?.pending()).toBeTruthy();
+      for (const turn of [
+        after("failed", "Um atendente vai continuar."),
+        after("idle", "Um atendente vai continuar."),
+        after("ran", " N/A "),
+      ]) {
+        const g = await owing();
+        expect([g?.owes(turn), g?.reviewsCall(SKIP.name, turn)]).toEqual([
+          true,
+          true,
+        ]);
+      }
+    },
+  );
+
   test.skipIf(!dbUp)(
     "the rules run before the model reviewer, which never reads a draft a rule sent back",
     async () => {

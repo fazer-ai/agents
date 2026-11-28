@@ -1238,6 +1238,19 @@ describe("computeConfigIssues — the guardrails credential", () => {
         customPolicy: "Nunca fale de preço.",
       }),
     ]).toEqual([false, true, true, false, true]);
+    // Factual grounding with no source builds no gate, so it asks for no key either.
+    const grounding = (sourceTools: string[]) => ({
+      ...idle,
+      factualGrounding: {
+        ...idle.factualGrounding,
+        enabled: true,
+        sourceTools,
+      },
+    });
+    expect([
+      guardrailsUseModel(grounding([])),
+      guardrailsUseModel(grounding(["buscar"])),
+    ]).toEqual([false, true]);
     // The classifier's key under Decisions is the screening's alone: the model reviewer runs on
     // the chat key, which has its own check.
     const reviewing = {

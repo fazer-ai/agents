@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { AIMessage, type ToolMessage } from "@langchain/core/messages";
 import { ToolNode } from "@langchain/langgraph/prebuilt";
+import { inCallScope } from "@/graph/tools/call-scope";
 import {
   buildCodeTool,
   buildCodeTools,
@@ -246,6 +247,19 @@ describe("a code tool", () => {
     expect(answer.status).not.toBe("error");
     expect(String(answer.content)).toContain("too large");
     expect(calls.length).toBe(0);
+  });
+
+  // The bug it catches: that refusal comes before the sandbox starts, and was said as a call
+  // that acted.
+  test("arguments past the input cap are a call that did nothing, and a value is one that acted", async () => {
+    const { run } = fakeRun({ kind: "value", value: "1", logs: [], ms: 1 });
+    const tool = buildCodeTool(VALIDAR_CPF, { run });
+    const marks = async (cpf: string) =>
+      (await inCallScope(async () => tool.invoke({ cpf }))).didNothing;
+    expect([
+      await marks("9".repeat(CODE_TOOL_INPUT_MAX_CHARS)),
+      await marks("123"),
+    ]).toEqual([true, false]);
   });
 
   test("runCodeToolDefinition is the one path: the test endpoint and the turn read the same text", async () => {

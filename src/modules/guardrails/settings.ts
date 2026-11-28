@@ -262,7 +262,10 @@ export interface GuardrailTurnReviewConfig {
 // (`judgesAnything`): one switched on with every check off and no custom policy asks nothing.
 export const guardrailsUseModel = (g: GuardrailsConfig): boolean =>
   guardrailsScreen(g) ||
-  (g.enabled && (g.factualGrounding.enabled || turnReviewJudges(g)));
+  (g.enabled && (groundingRuns(g) || turnReviewJudges(g)));
+// Factual grounding with nothing to check a claim against builds no gate, and calls no model.
+const groundingRuns = (g: GuardrailsConfig): boolean =>
+  g.factualGrounding.enabled && groundingHasSources(g.factualGrounding);
 // Whether the key `guardrailCredentialRef` names is used at all. Under the Decisions classifier
 // it is the screening's alone: the reviewers run on the chat model and its own key.
 export const guardrailsKeyUsed = (g: GuardrailsConfig): boolean =>

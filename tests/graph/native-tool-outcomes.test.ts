@@ -220,23 +220,35 @@ describe("native tools say whether the call acted", () => {
       await run(named(ctx, "calculator"), { expression: "2 +" }),
       // Blank entries name no label.
       await run(named(ctx, "set_labels"), { add: ["   "], remove: [""] }),
-      // The step in hand says the card is there, and the card cannot be read to confirm it.
-      await run(
+    ];
+    expect(refused.filter((r) => !r.didNothing).map((r) => r.text)).toEqual([]);
+  });
+
+  // The bug it catches: the card could not be read to confirm where it is (an outage, a token
+  // refused), and that was answered as an ordinary result, so no log and no alert saw it.
+  test("a card that cannot be read again is a tool failure, and still nothing done", async () => {
+    const noEffect: string[] = [];
+    const { value, failed } = await inCallScope(async () =>
+      (
         named(
           {
-            ...ctx,
+            ...everything(),
+            onNoEffect: (name: string) => noEffect.push(name),
             client: client({
               getKanbanTask: async () => {
                 throw new Error("timeout");
               },
             }),
-          },
+          } as Ctx,
           "kanban_move_card",
-        ),
-        { targetStep: "Novo" },
-      ),
-    ];
-    expect(refused.filter((r) => !r.didNothing).map((r) => r.text)).toEqual([]);
+        ) as StructuredToolInterface
+      ).invoke({ targetStep: "Novo" }),
+    );
+    expect([failed, noEffect, String(value)]).toEqual([
+      true,
+      ["kanban_move_card"],
+      "Could not move the card: it could not be read just now (timeout). Try again.",
+    ]);
   });
 
   // The other side: a call that did it, or found the state already as it asked, is not marked.

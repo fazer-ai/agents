@@ -1060,9 +1060,24 @@ export function buildTurnReviewGate(
     if (call.name === OPEN_CASE_TOOL_NAME) return !transferLine(call);
     return call.name === HANDOFF_TOOL_NAME && transferLine(call) === "";
   };
-  // Whether the reply a rule refused is still owed: not once the rule's tool ran.
+  // A transfer that happened and told the customer something: its line passed the rules before
+  // it ran, and it is what the customer got in the reply's place.
+  const spokeByTransfer = (turn: BaseMessage[]): boolean =>
+    groundingToolCalls(turn, []).some(
+      (c) =>
+        c.name === HANDOFF_TOOL_NAME &&
+        !c.notRun &&
+        !c.isError &&
+        !c.noEffect &&
+        !!transferLine(c),
+    );
+  // Whether the reply a rule refused is still owed: not once the rule's tool ran, nor once a
+  // transfer delivered a line in its place. Neither excuses text written later: the debt is
+  // what is settled, and a reply that follows is read by the rules like any other.
   const stillOwed = (turn: BaseMessage[]): TurnReviewRule | null =>
-    owed && !(owed.unlessTool && ranInTurn(turn, owed.unlessTool))
+    owed &&
+    !(owed.unlessTool && ranInTurn(turn, owed.unlessTool)) &&
+    !spokeByTransfer(turn)
       ? owed
       : null;
   // `line`: the rule matched the line a transfer carries, not the reply.
@@ -1305,11 +1320,14 @@ export function buildTurnReviewGate(
           }
           if (outcome === "exhausted")
             return canRedo ? null : turnRuleFeedback(reply, fired);
-        } else {
-          owed = null;
         }
       }
-      if (!tr.judge) return null;
+      // The debt is settled by a reply that goes out, so only once the model reviewer, when it
+      // runs, lets this one through too: sent back by it, the turn still owes the customer.
+      if (!tr.judge) {
+        owed = null;
+        return null;
+      }
       const flagged = await review(
         turn,
         step,
@@ -1318,6 +1336,7 @@ export function buildTurnReviewGate(
         opts?.tools,
         opts?.readTools,
       );
+      if (!flagged) owed = null;
       return flagged ? turnReviewFeedback(reply, flagged.rationale) : null;
     },
     pending: () => decision,

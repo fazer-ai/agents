@@ -2339,7 +2339,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
     ? "Move this conversation's kanban card to another funnel step. Pass the target step's name as `targetStep`, picking one from `<available_steps>` below (the card's board and current step are shown there too)."
     : "Move this conversation's kanban card to another funnel step. This conversation has no linked card, so there is nothing to move.";
   const contextXml = k ? kanbanMoveContextXml(k) : undefined;
-  return nativeTool(
+  return nativeFailable(
     async ({ targetStep }: { targetStep: string }) => {
       if (!ctx.kanban) {
         ctx.onNoEffect?.("kanban_move_card");
@@ -2366,10 +2366,12 @@ function kanbanMoveTool(ctx: ToolCtx) {
             board_step_id?: unknown;
           } | null;
           live = Number(fresh?.board_step_id);
-        } catch {
+        } catch (e) {
+          // Nothing was moved, and the read that failed is the integration failing: said as a
+          // tool failure, so the flow log and the failure alerts see it.
           ctx.onNoEffect?.("kanban_move_card");
-          return didNothing(
-            "Could not move the card (it could not be read just now). Try again.",
+          return toolFailure(
+            `Could not move the card: it could not be read just now (${e instanceof Error ? e.message : String(e)}). Try again.`,
           );
         }
         if (live === step.id) {

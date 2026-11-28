@@ -209,6 +209,26 @@ describe("the transfer", () => {
 
   test("a turn withdrawn while the status changed does not go on to assign", async () => {
     const c = client({});
+    // Wanted when the hand-over starts, withdrawn by the time the status change has landed.
+    let asked = 0;
+    const ok = await applyGuardrailHandoff({
+      client: c.client,
+      conversationId: 9,
+      instanceId: 3n,
+      handoff: hc({ mode: "pinned", targetTeamId: 22 }),
+      direction: "output",
+      flow: FLOW,
+      stillWanted: async () => asked++ === 0,
+    });
+    // The status already landed, so the transfer happened; only the routing write is withheld.
+    expect(ok).toBe(true);
+    expect(c.calls).toEqual(["status:9:open"]);
+  });
+
+  // The bug it catches: the fence was asked only after the status change, so a hand-over whose
+  // caller had waited since its own ask opened a conversation the turn no longer held.
+  test("a turn already withdrawn opens nothing", async () => {
+    const c = client({});
     const ok = await applyGuardrailHandoff({
       client: c.client,
       conversationId: 9,
@@ -218,9 +238,8 @@ describe("the transfer", () => {
       flow: FLOW,
       stillWanted: async () => false,
     });
-    // The status already landed, so the transfer happened; only the routing write is withheld.
-    expect(ok).toBe(true);
-    expect(c.calls).toEqual(["status:9:open"]);
+    expect(ok).toBe(false);
+    expect(c.calls).toEqual([]);
   });
 
   test("a pin picked in another account is not used here", () => {

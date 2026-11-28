@@ -8,6 +8,8 @@ import { CLIENT_CHANNEL_NATIVES } from "@/graph/tools/channel-natives";
 import {
   buildChannelNativeTools,
   buildNativeTools,
+  reserveHandoff,
+  transferUnderClaim,
 } from "@/graph/tools/native";
 import { mergeBehaviorSettings } from "@/modules/agents/behavior-settings";
 import {
@@ -37,6 +39,8 @@ import {
   renderCaseSubject,
   subjectAsksSummary,
 } from "@/modules/cross-inbox-case/settings";
+import { applyGuardrailHandoff } from "@/modules/guardrails/handoff";
+import { until } from "@/tests/utils/poll";
 
 // A Chatwoot account small enough to reason about: contacts, conversations with their inbox, status,
 // custom attributes and labels, and every call recorded in order.
@@ -3072,6 +3076,253 @@ describe("the tool", () => {
       ownerChanged: true,
     });
     expect(out).toContain("do not repeat it");
+  });
+
+  // The bug it catches: the turn had already transferred with a line the rules accepted, still
+  // waiting to be delivered, and the fallback of a case that failed to open wrote over it: with
+  // no `handoff_message` the customer was told nothing.
+  test("a failed opening after this turn's transfer leaves a note that it failed, and no status or line", async () => {
+    const f = fakeChatwoot({ failOn: new Set(["createConversation"]) });
+    const handoffState = { customerMessage: null, completed: false };
+    const { t, toggles } = toolFor(f, { handoffState });
+    const [handoff] = buildNativeTools(
+      { client: f.client as never, conversationId: 7, handoffState },
+      ["handoff_to_human"],
+    );
+    await handoff?.invoke({ customerMessage: "Um atendente vai continuar." });
+    const transferred = { ...handoffState };
+    expect(transferred).toMatchObject({
+      customerMessage: "Um atendente vai continuar.",
+      completed: true,
+    });
+    const outs = [
+      String(await t.invoke({ reason: "sem linha" })),
+      String(await t.invoke({ reason: "x", handoff_message: "Outra frase." })),
+    ];
+    for (const out of outs) {
+      expect(out).toContain("Could not open the case");
+      expect(out).toContain("already handed off");
+      expect(out).not.toContain("will be delivered");
+    }
+    expect(handoffState).toEqual(transferred);
+    expect(toggles).toEqual([]);
+    // The team is still told the case could not open, once per attempt: that is the record of
+    // the failure, not a part of the transfer.
+    expect(
+      f.calls.filter(
+        (c) =>
+          c.fn === "sendPrivateNote" &&
+          String(c.args[1]).includes("Não consegui abrir o caso"),
+      ),
+    ).toHaveLength(2);
+  });
+
+  // The turn transfers ONCE, whichever path gets there: the model's transfer, the fallback of a
+  // case that failed to open, a hand-over the runtime makes (a guardrail's, the turn limit's, the
+  // nudge's, all through `transferUnderClaim`). The bug it catches, in each of its shapes: two of
+  // them in one step both changed the status, and the one that finished last wrote its line over
+  // the other's, or went on to assign a conversation whose line was not its own.
+  describe("every pair of paths that can transfer, in one step", () => {
+    const PATHS = ["handoff", "case", "policy"] as const;
+    type Path = (typeof PATHS)[number];
+    const LOST = /already handed off|still transferring/;
+
+    async function pair(first: Path, second: Path, interleaved: boolean) {
+      const f = fakeChatwoot({ failOn: new Set(["createConversation"]) });
+      const toggles: number[] = [];
+      const assigned: number[] = [];
+      const waiting: Array<() => void> = [];
+      const client = {
+        ...f.client,
+        muted: false,
+        toggleStatus: async (id: number) => {
+          toggles.push(id);
+          if (interleaved) await new Promise<void>((r) => waiting.push(r));
+          return {};
+        },
+        assignToAgent: async (_c: number, agent: number) => {
+          assigned.push(agent);
+          return {};
+        },
+      } as unknown as ChatwootClient;
+      const handoffState = { customerMessage: null, completed: false };
+      const ctx = {
+        client,
+        conversationId: 7,
+        handoffState,
+        handoff: { mode: "pinned", targetAgentId: 9 },
+        crossInboxCase: {
+          config: { ...CROSS_INBOX_CASE_DEFAULTS, targetInboxId: 40 },
+          contactId: 5,
+        },
+      } as never;
+      const [handoff] = buildNativeTools(ctx, ["handoff_to_human"]);
+      const [openCase] = buildNativeTools(ctx, ["open_case_in_inbox"]);
+      const run = (path: Path, line: string): Promise<string> =>
+        path === "handoff"
+          ? Promise.resolve(handoff?.invoke({ customerMessage: line })).then(
+              String,
+            )
+          : path === "case"
+            ? Promise.resolve(
+                openCase?.invoke({ reason: "x", handoff_message: line }),
+              ).then(String)
+            : transferUnderClaim(
+                handoffState,
+                { line, byOperator: true, silent: false },
+                async () => {
+                  await client.toggleStatus(7, "open");
+                  return true;
+                },
+              );
+      const lines = ["linha da primeira", "linha da segunda"] as const;
+      let outs: string[];
+      if (interleaved) {
+        const both = [run(first, lines[0]), run(second, lines[1])];
+        // Held at the status change: whoever got there is alone there, however long it takes.
+        await until("the first status change", () => waiting.length === 1);
+        await new Promise((r) => setTimeout(r, 20));
+        expect(toggles).toHaveLength(1);
+        const release = setInterval(() => waiting.shift()?.(), 1);
+        outs = await Promise.all(both);
+        clearInterval(release);
+      } else {
+        outs = [await run(first, lines[0]), await run(second, lines[1])];
+      }
+      const caseNotes = f.calls.filter(
+        (c) =>
+          c.fn === "sendPrivateNote" &&
+          String(c.args[1]).includes("Não consegui abrir o caso"),
+      ).length;
+      return {
+        outs,
+        toggles,
+        assigned,
+        handoffState,
+        lines,
+        first,
+        second,
+        caseNotes,
+      };
+    }
+
+    for (const first of PATHS)
+      for (const second of PATHS)
+        for (const interleaved of [false, true])
+          test(`${first} then ${second}, ${interleaved ? "the second arriving before the first ends" : "one after the other"}`, async () => {
+            const r = await pair(first, second, interleaved);
+            // Exactly one status change, and one line: the one of whoever held the reservation.
+            expect(r.toggles).toEqual([7]);
+            const won = r.lines.indexOf(
+              r.handoffState
+                .customerMessage as unknown as (typeof r.lines)[number],
+            );
+            expect(won).toBeGreaterThanOrEqual(0);
+            const lost = 1 - won;
+            const paths = [r.first, r.second];
+            // The other one says so, and did nothing: a tool as a refusal, the runtime as
+            // a turn already transferred.
+            // A hand-over of the runtime that found the other still running does not call it done.
+            if (paths[lost] === "policy")
+              expect(r.outs[lost]).toBe(interleaved ? "in_flight" : "already");
+            else expect(r.outs[lost]).toMatch(LOST);
+            if (paths[won] === "policy") expect(r.outs[won]).toBe("handed");
+            else expect(r.outs[won]).not.toMatch(LOST);
+            // Only the model's transfer assigns, and only when it is the one that happened.
+            expect(r.assigned).toEqual(paths[won] === "handoff" ? [9] : []);
+            // A case that could not open says so to the team whether or not it transferred.
+            expect(r.caseNotes).toBe(paths.filter((p) => p === "case").length);
+            // One after the other, the first always wins.
+            if (!interleaved) expect(won).toBe(0);
+          });
+  });
+
+  // The bug it catches: a hand-over waited behind a transfer in flight, and when that one gave
+  // up (the turn was reset while its note was being filed) the one waiting opened the
+  // conversation on a fence it had asked before the wait.
+  test("a turn withdrawn while the first transfer files its note is reopened by no other path", async () => {
+    const f = fakeChatwoot({ failOn: new Set(["createConversation"]) });
+    const toggles: number[] = [];
+    let wanted = true;
+    let noted = () => {};
+    const noting = new Promise<void>((r) => {
+      noted = r;
+    });
+    let fileNote = () => {};
+    const client = {
+      ...f.client,
+      muted: false,
+      toggleStatus: async (id: number) => {
+        toggles.push(id);
+        return {};
+      },
+      sendPrivateNote: async () => {
+        noted();
+        await new Promise<void>((r) => {
+          fileNote = r;
+        });
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    const handoffState = { customerMessage: null, completed: false };
+    const stillWanted = async () => wanted;
+    const ctx = {
+      client,
+      conversationId: 7,
+      handoffState,
+      stillWanted,
+      crossInboxCase: {
+        config: { ...CROSS_INBOX_CASE_DEFAULTS, targetInboxId: 40 },
+        contactId: 5,
+      },
+    } as never;
+    const [handoff] = buildNativeTools(ctx, ["handoff_to_human"]);
+    const policy = () =>
+      transferUnderClaim(handoffState, undefined, () =>
+        applyGuardrailHandoff({
+          client,
+          conversationId: 7,
+          instanceId: 1n,
+          handoff: { mode: "route" } as never,
+          direction: "output",
+          flow: { tenantId: 1n } as never,
+          stillWanted,
+        }),
+      );
+    const first = handoff?.invoke({
+      customerMessage: "Um atendente vai continuar.",
+      reason: "pediu humano",
+    });
+    await noting;
+    // Beside the transfer in flight, another path gives up at once: it does not wait its turn.
+    const beside = [
+      await policy(),
+      String(await handoff?.invoke({ customerMessage: "Outra." })),
+    ];
+    expect(beside[0]).toBe("in_flight");
+    expect(beside[1]).toContain("still transferring");
+    // The turn is withdrawn while the note is being filed, and the first transfer stands down.
+    wanted = false;
+    fileNote();
+    expect(String(await first)).toContain("the run was called off");
+    expect(handoffState).toMatchObject({
+      customerMessage: null,
+      completed: false,
+    });
+    const free = reserveHandoff(handoffState);
+    if (typeof free === "string")
+      throw new Error("the reservation was not given back");
+    free.release();
+    // Whatever asks afterwards holds the reservation and asks the fence again before writing.
+    const [openCase] = buildNativeTools(ctx, ["open_case_in_inbox"]);
+    expect(await policy()).toBe("failed");
+    expect(
+      String(
+        await openCase?.invoke({ reason: "x", handoff_message: "Outra." }),
+      ),
+    ).toContain("called off");
+    expect(toggles).toEqual([]);
+    expect(handoffState.completed).toBe(false);
   });
 
   test("a failed opening with no line is a silent transfer", async () => {

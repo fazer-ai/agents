@@ -202,12 +202,15 @@ import { ToolFlowLogger } from "./tool-flowlog";
 import type { McpLoadDeps } from "./tools/mcp";
 import {
   buildNativeTools,
+  type HandoffRecord,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   handoffDeclaredSilence,
+  handoffLanded,
   ownerChangedByTurn,
   ownTransfer,
   type TurnState,
+  transferUnderClaim,
   turnDeliveredToCustomer,
   turnReachedTheCustomer,
 } from "./tools/native";
@@ -1185,16 +1188,18 @@ async function runTurnBody(
         if (d.kind !== "handed-off") return "drop";
         const handed = await ownTransfer(
           handoffState,
-          () => handOverForGuardrail("output"),
+          () =>
+            handOverForGuardrail("output", {
+              line: d.reply,
+              byOperator: true,
+              silent: d.reply === null,
+            }),
           (r) => r === "handed",
         );
         // NOTE: A transfer that did not land is not a dropped line: the case must not open (nor
         // `resolveOrigin` close the origin) as if no person had been asked for.
         if (handed === "failed") return "failed";
         if (handed !== "handed") return "drop";
-        handoffState.customerMessage = d.reply;
-        handoffState.lineByOperator = true;
-        handoffState.declinedToSpeak = d.reply === null;
         return "handed";
       },
     },
@@ -1263,12 +1268,14 @@ async function runTurnBody(
     signal: params.signal,
     persistUsage: params.deps?.persistUsage,
     langfuseCfg: loaded.langfuseCfg,
+    transferred: () => handoffState.completed,
   });
   const graph = await buildModelAndGraph(loaded, tools, {
     // A write after a completed transfer is still reviewed: the graph goes on, and the ownership
     // fence admits a call once this very turn handed the conversation over. Only the reply, which
     // nobody reads after a transfer, skips the review.
     reviewCall: turnReview?.reviewCall,
+    reviewsCall: turnReview?.reviewsCall,
     reviewTurnReply: turnReview
       ? (turn, reply, opts) =>
           handoffState.completed
@@ -1431,8 +1438,10 @@ async function runTurnBody(
   // two racing transfers are harmless, and only the line takes the claim, where it is sent. The
   // resolve falls with the verdict, and a landed transfer is marked so the silence hand-over does
   // not write a second note.
+  // `record`: the line the transfer leaves for the customer, when the caller has one.
   const handOverForGuardrail = async (
     direction: "input" | "output",
+    record?: HandoffRecord,
   ): Promise<
     | "handed"
     | "failed"
@@ -1449,16 +1458,21 @@ async function runTurnBody(
     if (!(await ownershipNow().catch(() => true))) return "taken-over";
     // NOTE: Asked again after that read: no later check can undo the status change below.
     if (await writeCalledOff()) return standDown();
-    const handed = await applyGuardrailHandoff({
-      client,
-      conversationId,
-      instanceId,
-      handoff: loaded.handoffConfig,
-      direction,
-      flow,
-      stillWanted: async () => !(await writeCalledOff()),
-    });
-    handoffState.completed = handed;
+    // Under the turn's one reservation: a turn that already transferred sends nothing more, and
+    // a transfer still in flight beside this one is not a transfer yet (`handoffLanded`).
+    const handed = handoffLanded(
+      await transferUnderClaim(handoffState, record, () =>
+        applyGuardrailHandoff({
+          client,
+          conversationId,
+          instanceId,
+          handoff: loaded.handoffConfig,
+          direction,
+          flow,
+          stillWanted: async () => !(await writeCalledOff()),
+        }),
+      ),
+    );
     if (await writeCalledOff()) return standDown();
     return handed ? "handed" : "failed";
   };
@@ -1486,15 +1500,18 @@ async function runTurnBody(
     // person who took it over meanwhile gets the message unread (docs/graph.md).
     if (!(await ownershipNow().catch(() => true))) return "taken-over-unread";
     if (await writeCalledOff()) return standDown();
-    const handed = await applyTurnLimitHandoff({
-      client,
-      conversationId,
-      instanceId,
-      handoff: loaded.handoffConfig,
-      flow,
-      stillWanted: async () => !(await writeCalledOff()),
-    });
-    handoffState.completed = handed;
+    const handed = handoffLanded(
+      await transferUnderClaim(handoffState, undefined, () =>
+        applyTurnLimitHandoff({
+          client,
+          conversationId,
+          instanceId,
+          handoff: loaded.handoffConfig,
+          flow,
+          stillWanted: async () => !(await writeCalledOff()),
+        }),
+      ),
+    );
     if (handed)
       await markTurnLimitTripped({
         tenantId,

@@ -116,6 +116,8 @@ interface Calls {
   notes: Array<{ conv: number; content: string; private: boolean }>;
   // Set to make opening the conversation fail, as a Chatwoot outage would.
   openFails?: boolean;
+  // Set to answer the message history with this instead of the notes posted.
+  page?: (conv: number, after: number) => unknown;
 }
 
 function fakeClient(calls: Calls) {
@@ -134,12 +136,13 @@ function fakeClient(calls: Calls) {
         if (status === "open") calls.opened.push(conv);
         return {};
       },
-      getMessages: async (conv: number, opts?: { after?: number }) => ({
-        payload: calls.notes
-          .map((n, k) => ({ ...n, id: 1_000_000 + k }))
-          .filter((n) => n.conv === conv && n.id > (opts?.after ?? 0))
-          .map((n) => ({ id: n.id, content: n.content, private: n.private })),
-      }),
+      getMessages: async (conv: number, opts?: { after?: number }) =>
+        calls.page?.(conv, opts?.after ?? 0) ?? {
+          payload: calls.notes
+            .map((n, k) => ({ ...n, id: 1_000_000 + k }))
+            .filter((n) => n.conv === conv && n.id > (opts?.after ?? 0))
+            .map((n) => ({ id: n.id, content: n.content, private: n.private })),
+        },
       sendMessageAsAdmin: async (
         conv: number,
         content: string,
@@ -177,7 +180,9 @@ type Answer =
   // Gemini: the image-specific prohibited stop, with no prompt feedback.
   | "image_prohibited"
   // A 400 whose message runs past the read cap before any code.
-  | "http_long";
+  | "http_long"
+  // OpenAI-compatible: the image itself refused with an image-specific moderation code.
+  | "http_image_policy";
 function providerFake(provider: string, answer: () => Answer) {
   const seen: Array<{ prompt: string }> = [];
   const impl = (async (_url: string | URL, init?: RequestInit) => {
@@ -273,6 +278,16 @@ function providerFake(provider: string, answer: () => Answer) {
           },
         }),
         { status: 403, headers: { "content-type": "application/json" } },
+      );
+    if (a === "http_image_policy")
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: "Image refused: SECRET_PROVIDER_TEXT",
+            code: "image_content_policy_violation",
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
       );
     if (a === "http_filter" || a === "http_400")
       return new Response(
@@ -1539,6 +1554,42 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     ).toBe("unknown");
     const r = await read({ conv: CONV_ORPHAN });
     expect(r.fake.seen).toHaveLength(0);
+    // With the sender's id off the message, the check names it: another contact's file is read,
+    // the held contact's is not.
+    expect(
+      await mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_ORPHAN,
+          chatwootContactId: 702,
+        },
+        appDb,
+      ),
+    ).toBe("clear");
+    expect(
+      await mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_ORPHAN,
+          chatwootContactId: 701,
+        },
+        appDb,
+      ),
+    ).toBe("held");
+    // A sender id no mirrored contact has cannot be a held contact.
+    expect(
+      await mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_ORPHAN,
+          chatwootContactId: 799,
+        },
+        appDb,
+      ),
+    ).toBe("clear");
   });
 
   test("a signal holds the conversation before its accounting and its write are awaited", async () => {
@@ -1619,19 +1670,25 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
 
   test("the read that raised the signal holds the contact while its accounting is still being written", async () => {
     let during = null as Promise<string> | null;
+    let rowsThen = null as Promise<number> | null;
     const watched = new Proxy(appDb, {
       get(target, prop, receiver) {
-        // The first touch of the accounting's database: the check runs right then.
+        // The first touch of the accounting's database: the check runs right then, and the
+        // quarantine's row is already written.
         during ??= mediaQuarantineCheck(
           { tenantId, instanceId, chatwootConversationId: CONV_A2 },
           appDb,
         );
+        rowsThen ??= suDb.mediaQuarantine.count({ where: { tenantId } });
         const v = Reflect.get(target, prop, receiver);
         return typeof v === "function" ? v.bind(target) : v;
       },
     }) as PrismaClient;
     const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
     const fake = providerFake("openai", () => "refusal");
+    const usageBefore = await suDb.llmUsage.count({
+      where: { tenantId, node: "vision" },
+    });
     await readInboundFile({
       tenantId,
       instanceId,
@@ -1656,5 +1713,149 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     });
     expect(during).not.toBeNull();
     expect(await during).toBe("held");
+    expect(await rowsThen).toBe(1);
+    // And the billed call is still recorded, after the write.
+    expect(
+      await suDb.llmUsage.count({ where: { tenantId, node: "vision" } }),
+    ).toBe(usageBefore + 1);
+  });
+
+  test("an image-specific content-policy 400 is a provider block", async () => {
+    const r = await read({ conv: CONV_B, answer: "http_image_policy" });
+    expect(r.r).toEqual({ unread: "failed" });
+    const rows = await suDb.mediaQuarantine.findMany({ where: { tenantId } });
+    expect(rows.map((x) => x.signal)).toEqual(["provider_safety_block"]);
+  });
+
+  test("a sender no mirror knows is held by its Chatwoot id in its other conversations", async () => {
+    const source = {
+      tenantId,
+      instanceId,
+      chatwootConversationId: 5199,
+      chatwootContactId: 799,
+      messageId: 1,
+      attachmentId: 10,
+      signal: "model_sentinel" as const,
+      provider: "openai",
+    };
+    const other = (chatwootContactId: number) =>
+      mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: 5198,
+          chatwootContactId,
+        },
+        appDb,
+      );
+    // Before the write: the process's hold names the sender.
+    holdProvisional(source);
+    expect(await other(799)).toBe("held");
+    expect(await other(798)).toBe("clear");
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await handleChildSafetySignal({
+      source,
+      client: (await clientOf(calls)) as never,
+      base: appDb,
+    });
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.contactId).toBeNull();
+    expect(row.chatwootContactId).toBe(799);
+    // After it: the row does.
+    expect(await other(799)).toBe("held");
+    expect(await other(798)).toBe("clear");
+  });
+
+  test("an unnamed sender is not cleared by an episode opened before its contact was mirrored", async () => {
+    const unnamed = () =>
+      mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: 5198 },
+        appDb,
+      );
+    holdProvisional({
+      tenantId,
+      instanceId,
+      chatwootConversationId: CONV_ORPHAN,
+      messageId: 1,
+      attachmentId: 10,
+      signal: "model_sentinel",
+      provider: "openai",
+    });
+    expect(await unnamed()).toBe("unknown");
+    _resetUnrecordedHolds();
+    await read({ conv: CONV_ORPHAN, answer: "blocked" });
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.contactId).toBeNull();
+    expect(await unnamed()).toBe("unknown");
+  });
+
+  test("the retry timer leaves a provisional hold to the read that raised it", async () => {
+    holdProvisional({
+      tenantId,
+      instanceId,
+      chatwootConversationId: CONV_B,
+      messageId: 1,
+      attachmentId: 10,
+      signal: "model_sentinel",
+      provider: "openai",
+    });
+    expect(await retryUnrecordedHolds(appDb)).toBe(0);
+    expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(0);
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_B },
+        appDb,
+      ),
+    ).toBe("held");
+  });
+
+  test("a history page the parser cannot read whole is no proof the note is missing", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    // A post that may have landed: attempted, not stamped.
+    await suDb.mediaQuarantine.updateMany({
+      where: { tenantId },
+      data: { noteAttemptedAt: new Date() },
+    });
+    const calls: Calls = {
+      downloads: 0,
+      metaWrites: 0,
+      opened: [],
+      notes: [],
+      // One row that reads and one the parser drops, then the end of history: the dropped row may
+      // be the note, so the end is not reached as proof.
+      page: (_conv, after) =>
+        after < 900_000
+          ? { payload: [{ id: 900_000, content: "x" }, { content: "no id" }] }
+          : { payload: [] },
+    };
+    expect(await respond(calls)).toEqual(["fail"]);
+    expect(calls.notes).toHaveLength(0);
+  });
+
+  test("a long history reschedules its lookup without spending an attempt", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    await suDb.mediaQuarantine.updateMany({
+      where: { tenantId },
+      data: { noteAttemptedAt: new Date() },
+    });
+    const calls: Calls = {
+      downloads: 0,
+      metaWrites: 0,
+      opened: [],
+      notes: [],
+      page: (_conv, after) => ({
+        payload: [{ id: after + 1, content: "outra", private: false }],
+      }),
+    };
+    expect(await respond(calls)).toEqual(["reschedule"]);
+    expect(calls.notes).toHaveLength(0);
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.noteLookupAfter).toBe(row.messageId - 1 + 20);
   });
 });

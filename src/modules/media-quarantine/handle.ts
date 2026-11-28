@@ -227,25 +227,29 @@ export function childSafetyNoteFor(id: bigint): string {
 // page by page, so newer traffic cannot push it out of view. Bounded, and the bound is not an
 // answer: past the last page read it says `unknown`, and the caller does not post on that.
 const NOTE_LOOKUP_PAGES = 20;
+export const NOTE_LOOKUP_NEXT_MS = 5_000;
 async function noteLanded(
   client: ChildSafetyClient,
   conversationId: number,
   afterMessageId: number,
   note: string,
-): Promise<"yes" | "no" | { unknown: number }> {
+): Promise<"yes" | "no" | { unknown: number; advanced: boolean }> {
   let after = afterMessageId;
   for (let page = 0; page < NOTE_LOOKUP_PAGES; page++) {
     const got = await client.getMessages(conversationId, { after });
-    // Read with the shared parser, which takes both shapes Chatwoot answers in; a reply that is
-    // neither is no proof the note is missing, and the caller does not post on it.
-    if (chatwootMessageListLength(got) === null) return { unknown: after };
-    const rows = parseChatwootMessages(got);
+    // Read with the shared parser, which takes both shapes Chatwoot answers in. Absence is concluded
+    // only at a verified end of history (an empty page): a reply in neither shape, a page with rows
+    // the parser dropped, or a cursor that does not move is no proof, and the caller does not post.
+    const listed = chatwootMessageListLength(got);
+    const rows = listed === null ? [] : parseChatwootMessages(got);
     if (rows.some((m) => m.private && m.content === note)) return "yes";
-    const last = rows.length ? (rows[rows.length - 1]?.id ?? after) : after;
-    if (rows.length === 0 || last <= after) return "no";
+    if (listed === 0) return "no";
+    const last = rows[rows.length - 1]?.id ?? after;
+    if (listed === null || rows.length !== listed || last <= after)
+      return { unknown: after, advanced: after > afterMessageId };
     after = last;
   }
-  return { unknown: after };
+  return { unknown: after, advanced: true };
 }
 
 async function alertQueued(
@@ -375,6 +379,7 @@ export async function mediaQuarantineResponseHandler(
     }
   }
 
+  let lookupContinues = false;
   if (client && row.notedAt === null && (await mayWrite())) {
     const note = childSafetyNoteFor(id);
     try {
@@ -388,14 +393,16 @@ export async function mediaQuarantineResponseHandler(
               note,
             );
       if (typeof landed === "object") {
-        // The bound reached without an answer: the next attempt reads on from here.
+        // No answer yet: the next pass reads on from here. Pages that read fine are progress, not a
+        // failure, so they reschedule without spending an attempt; one that did not is a failure.
         await scoped((db) =>
           db.mediaQuarantine.updateMany({
             where: { id, tenantId },
             data: { noteLookupAfter: landed.unknown },
           }),
         );
-        failed.push("note");
+        if (landed.advanced) lookupContinues = true;
+        else failed.push("note");
       } else if (landed === "yes") await stamp({ notedAt: new Date() });
       else {
         await stamp({ noteAttemptedAt: new Date() });
@@ -519,9 +526,17 @@ export async function mediaQuarantineResponseHandler(
     } else failed.push("alert");
   }
 
-  return failed.length === 0
-    ? { outcome: "done" }
-    : { outcome: "fail", error: `child safety response: ${failed.join(", ")}` };
+  if (failed.length > 0)
+    return {
+      outcome: "fail",
+      error: `child safety response: ${failed.join(", ")}`,
+    };
+  return lookupContinues
+    ? {
+        outcome: "reschedule",
+        runAt: new Date(Date.now() + NOTE_LOOKUP_NEXT_MS),
+      }
+    : { outcome: "done" };
 }
 
 export function registerMediaQuarantineHandler(): void {

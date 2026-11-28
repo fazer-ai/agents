@@ -136,6 +136,7 @@ export async function extractMessageVisuals(params: {
   downloadRetryUntil?: ExtractInboundParams["downloadRetryUntil"];
   usageNode?: ExtractInboundParams["usageNode"];
   handoffAgentId?: ExtractInboundParams["handoffAgentId"];
+  chatwootContactId?: ExtractInboundParams["chatwootContactId"];
 }): Promise<MessageVisuals | null> {
   const { visuals: todos, tenantId, instanceId, messageId } = params;
   if (todos.length === 0) return null;
@@ -173,6 +174,7 @@ export async function extractMessageVisuals(params: {
       downloadRetryUntil: params.downloadRetryUntil,
       usageNode: params.usageNode,
       handoffAgentId: params.handoffAgentId,
+      chatwootContactId: params.chatwootContactId,
     };
     return visual.id === null
       ? extractBodyImage(comum)
@@ -285,6 +287,7 @@ export async function extractMessageVisuals(params: {
           stashAnnotation: false,
           signal: params.signal,
           handoffAgentId: params.handoffAgentId,
+          chatwootContactId: params.chatwootContactId,
         }).catch(() => null),
       ),
     );

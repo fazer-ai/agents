@@ -279,13 +279,14 @@ async function failure(
 
 // A chat-completions endpoint that blocks the input itself answers with an error instead of a
 // choice: a 400 with a moderation code (Azure OpenAI's `content_filter`, OpenAI's
-// `content_policy_violation`), or OpenRouter's 403 whose `error.metadata` names the moderation
+// `content_policy_violation` and `image_content_policy_violation`), or OpenRouter's 403 whose `error.metadata` names the moderation
 // (`reasons`, `flagged_input`). That is a provider safety block like `finish_reason:
 // "content_filter"`, told apart from an ordinary 400 or 403 by those fields alone, read off the same
 // bounded prefix, and its message is never logged.
 const MODERATION_ERROR_CODES = new Set([
   "content_filter",
   "content_policy_violation",
+  "image_content_policy_violation",
 ]);
 // A prefix that parses whole is the whole envelope, whether or not the read reached EOF: a body of
 // exactly the cap is conclusive, not cut.
@@ -322,7 +323,7 @@ function isModerationRejection(status: number, prefix: string): boolean {
   }
   // A body cut at the read cap is not JSON: the fields are still near its start.
   if (status === 400)
-    return /"code"\s*:\s*"(content_filter|content_policy_violation)"/.test(
+    return /"code"\s*:\s*"(content_filter|(image_)?content_policy_violation)"/.test(
       prefix,
     );
   return /"metadata"\s*:\s*\{[\s\S]*?"(reasons|flagged_input)"\s*:/.test(

@@ -717,6 +717,7 @@ export async function fillMissingVisuals(args: {
         visuals: m.visuals,
         cfg,
         signal: args.fill.signal,
+        chatwootContactId: m.senderType === "contact" ? m.senderId : null,
         // NOTE: Only a file tried before is bounded: a file never tried is read past the wait too.
         downloadRetryUntil: mediaStillArriving({
           ...m,

@@ -2227,6 +2227,9 @@ export async function runEagerMedia(
           base,
           flow: flow(),
           convLabel,
+          // The conversation's contact as the event names it (`meta.sender`), for the media
+          // quarantine's check before the mirror knows it.
+          chatwootContactId: n.contact?.id ?? null,
           deps: {
             makeClient: owner.deps?.makeClient,
             fetchImpl: owner.deps?.visionFetch,

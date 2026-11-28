@@ -30,10 +30,15 @@ export interface MediaScope {
   tenantId: bigint;
   instanceId: bigint;
   chatwootConversationId: number;
+  // The sender's Chatwoot contact id, when the caller read it off the message (the webhook's
+  // `meta.sender`, a fetched row's sender). Asked only when the conversation's mirror has no contact
+  // yet, so the check names the sender instead of calling it undecided.
+  chatwootContactId?: number | null;
 }
 
 interface ConversationRef {
-  id: bigint;
+  // Null when only the sender is known: the conversation has no mirror row yet.
+  id: bigint | null;
   contactId: bigint | null;
   chatwootContactId: number | null;
   chatwootInboxId: number | null;
@@ -58,6 +63,25 @@ async function conversationRef(
       inbox: { select: { chatwootInboxId: true } },
     },
   });
+  // The mirror does not know the sender yet: the id the message carried names it, when there is one
+  // and its contact is mirrored.
+  if ((!conv || conv.contactId === null) && scope.chatwootContactId != null) {
+    const sender = await db.contact.findFirst({
+      where: {
+        tenantId: scope.tenantId,
+        chatwootInstanceId: scope.instanceId,
+        chatwootContactId: scope.chatwootContactId,
+      },
+      select: { id: true },
+    });
+    if (sender)
+      return {
+        id: conv?.id ?? null,
+        contactId: sender.id,
+        chatwootContactId: scope.chatwootContactId,
+        chatwootInboxId: conv?.inbox?.chatwootInboxId ?? null,
+      };
+  }
   if (!conv) return null;
   return {
     id: conv.id,
@@ -77,6 +101,8 @@ async function activeQuarantineId(
   ref: ConversationRef | null,
 ): Promise<bigint | null> {
   const contactId = ref?.contactId ?? null;
+  const chatwootContactId =
+    ref?.chatwootContactId ?? scope.chatwootContactId ?? null;
   const rows = await db.$queryRaw<Array<{ id: bigint }>>`
     SELECT mq.id FROM media_quarantines mq
      WHERE mq.tenant_id = ${scope.tenantId}
@@ -88,6 +114,8 @@ async function activeQuarantineId(
            AND mq.chatwoot_instance_id = ${scope.instanceId}
            AND (
              mq.chatwoot_conversation_id = ${scope.chatwootConversationId}
+             OR (${chatwootContactId}::int IS NOT NULL
+                 AND mq.chatwoot_contact_id = ${chatwootContactId}::int)
              OR (${contactId}::bigint IS NOT NULL AND EXISTS (
                SELECT 1 FROM conversations c
                 WHERE c.tenant_id = mq.tenant_id
@@ -158,6 +186,8 @@ export async function retryUnrecordedHolds(
 ): Promise<number> {
   let left = 0;
   for (const [key, hold] of [...unrecorded]) {
+    // A provisional hold belongs to the read that raised it, which writes it with its own agent.
+    if (!retrying.has(key)) continue;
     try {
       await quarantineMedia(hold.source, base, {
         readingAgentId: hold.readingAgentId,
@@ -194,14 +224,20 @@ async function heldUnrecorded(
 ): Promise<boolean> {
   if (unrecorded.size === 0) return false;
   if (unrecorded.has(unrecordedKey(scope))) return true;
+  const holds = [...unrecorded.values()].filter(
+    (h) =>
+      h.source.tenantId === scope.tenantId &&
+      h.source.instanceId === scope.instanceId,
+  );
+  // The same sender named by both messages, mirrored or not.
+  const senderId = ref?.chatwootContactId ?? scope.chatwootContactId ?? null;
+  if (
+    senderId != null &&
+    holds.some((h) => h.source.chatwootContactId === senderId)
+  )
+    return true;
   if (ref?.contactId == null) return false;
-  const conversations = [...unrecorded.values()]
-    .filter(
-      (h) =>
-        h.source.tenantId === scope.tenantId &&
-        h.source.instanceId === scope.instanceId,
-    )
-    .map((h) => h.source.chatwootConversationId);
+  const conversations = holds.map((h) => h.source.chatwootConversationId);
   if (conversations.length === 0) return false;
   const sibling = await db.conversation.findFirst({
     where: {
@@ -229,19 +265,28 @@ export async function mediaQuarantineCheck(
       // committed, so asking in this order never misses both.
       if (await heldUnrecorded(db, scope, ref)) return "held";
       if ((await activeQuarantineId(db, scope, ref)) !== null) return "held";
-      // A conversation whose sender the mirror does not know yet cannot be cleared while any contact
-      // of the instance is held: it may be that contact's. Undecided, it is held as `unknown`.
-      if (ref?.contactId == null) {
-        const contactHeld = await db.mediaQuarantine.findFirst({
+      // A conversation whose sender is known neither to the mirror nor to the message cannot be
+      // cleared while any contact of the instance is held: it may be that contact's. Undecided, it is
+      // held as `unknown`. With the sender's id this is never reached for a mirrored contact.
+      // A named sender is matched above by its ids, mirrored or not. Any episode of the instance
+      // counts here, including one opened before its contact was mirrored, and so does any hold
+      // kept in this process.
+      if (ref?.contactId == null && scope.chatwootContactId == null) {
+        const anyHold = [...unrecorded.values()].some(
+          (h) =>
+            h.source.tenantId === scope.tenantId &&
+            h.source.instanceId === scope.instanceId,
+        );
+        if (anyHold) return "unknown";
+        const anyHeld = await db.mediaQuarantine.findFirst({
           where: {
             tenantId: scope.tenantId,
             chatwootInstanceId: scope.instanceId,
             releasedAt: null,
-            contactId: { not: null },
           },
           select: { id: true },
         });
-        if (contactHeld) return "unknown";
+        if (anyHeld) return "unknown";
       }
       return "clear";
     });
@@ -331,7 +376,10 @@ export async function quarantineMedia(
             tenantId: source.tenantId,
             chatwootInstanceId: source.instanceId,
             contactId: ref?.contactId ?? null,
-            chatwootContactId: ref?.chatwootContactId ?? null,
+            // The sender's Chatwoot id even when its contact is not mirrored: the instance-scoped id
+            // is what another conversation of that sender is matched by meanwhile.
+            chatwootContactId:
+              ref?.chatwootContactId ?? source.chatwootContactId ?? null,
             conversationId: ref?.id ?? null,
             chatwootConversationId: source.chatwootConversationId,
             chatwootInboxId: ref?.chatwootInboxId ?? null,

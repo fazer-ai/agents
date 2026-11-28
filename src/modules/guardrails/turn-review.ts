@@ -33,7 +33,7 @@ import { HANDOFF_TOOL_NAME, OPEN_CASE_TOOL_NAME } from "@/graph/tools/catalog";
 import { customerLine } from "@/graph/tools/customer-line";
 import {
   customerTextOf,
-  ruleReadAudiences,
+  readByRules,
   TRANSFER_LINE_ARG,
 } from "@/graph/tools/customer-text";
 import {
@@ -1139,10 +1139,10 @@ export function buildTurnReviewGate(
   type StepCall = { name: string; args: unknown; id?: string; index?: number };
   // Whether a call carries text a rule would read: text for the customer that some rule is not
   // excused for.
-  const readByRules = (c: { name: string; args: unknown }) =>
-    customerTextOf(c).some((said) =>
-      rules.some((r) => !(said.transfer && r.unlessTool === HANDOFF_TOOL_NAME)),
-    );
+  // A transfer's line is what a rule on the transfer asks for, so such a rule does not read it.
+  const reading = rules.some((r) => r.unlessTool !== HANDOFF_TOOL_NAME);
+  const carriesReadText = (c: { name: string; args: unknown }) =>
+    reading && customerTextOf(c).length > 0;
   interface StepPlan {
     calls: readonly StepCall[];
     lines: Map<unknown, TurnReviewRule | "failed">;
@@ -1175,9 +1175,8 @@ export function buildTurnReviewGate(
     const build = async (): Promise<StepPlan> => {
       const lines = new Map<unknown, TurnReviewRule | "failed">();
       for (const c of rules.length > 0 ? calls : []) {
-        // Every argument of the call the customer would read (`customerTextOf`), in order, up
-        // to the first a rule refuses. A rule on `handoff_to_human` is excused only for text
-        // that is delivered with a transfer.
+        // The text of the call the rules read (`customerTextOf`): a transfer's line, for which
+        // a rule on `handoff_to_human` is excused.
         for (const said of customerTextOf(c)) {
           if (stopped || p.signal?.aborted) break;
           const fired = await reviewRules(
@@ -1190,7 +1189,7 @@ export function buildTurnReviewGate(
               ...callOrdinal(turn, c.index),
             },
             said.text,
-            said.transfer ? HANDOFF_TOOL_NAME : undefined,
+            HANDOFF_TOOL_NAME,
           );
           if (!fired) continue;
           lines.set(c.args, fired);
@@ -1324,22 +1323,16 @@ export function buildTurnReviewGate(
     pending: () => decision,
     reviewsCall: (name, turn) =>
       tr.judge ||
-      // Text for the customer is read by every rule it does not excuse (a transfer's line
-      // excuses a rule on the transfer), and a `skip_reply` beside such text is a silence its
-      // refusal would forbid.
-      (rules.length > 0 &&
-        (ruleReadAudiences(name).some(
-          (who) =>
-            who === "case" ||
-            rules.some((r) => r.unlessTool !== HANDOFF_TOOL_NAME),
-        ) ||
-          // A call that can end the turn in silence, beside text a rule may refuse: read with
-          // the step, since that refusal is what would leave a reply owed.
+      // A transfer's line is read by every rule the transfer does not excuse. A call that can
+      // end the turn in silence beside such a line is read with the step, since that line's
+      // refusal is what would leave a reply owed.
+      (reading &&
+        (readByRules(name) ||
           ((name === SKIP_REPLY_TOOL || name in TRANSFER_LINE_ARG) &&
             (
               (turn.at(-1) as { tool_calls?: StepCall[] } | undefined)
                 ?.tool_calls ?? []
-            ).some(readByRules)))) ||
+            ).some(carriesReadText)))) ||
       ((name === SKIP_REPLY_TOOL || name in TRANSFER_LINE_ARG) &&
         stillOwed(turn) !== null),
     halted: () => held || refused,

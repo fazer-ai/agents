@@ -125,6 +125,26 @@ describe("guardrailsChatModelShown", () => {
       guardrailsChatModelShown({ ...on, enabled: false }),
     ]).toEqual([true, false, true, false]);
   });
+
+  // The bug it catches: under Decisions, with the model reviewer off, the fields were hidden
+  // while factual grounding set to "Same as the guardrails" still ran on them.
+  test("they stay for a factual grounding that inherits them, and not for one with its own model", () => {
+    const on = readGuardrailsFormState({ guardrails: { enabled: true } });
+    const rulesOnly = {
+      ...on,
+      classifier: "decisions" as const,
+      turnReview: { ...on.turnReview, enabled: true, judge: false },
+    };
+    const grounded = (provider: "openai" | null) => ({
+      ...rulesOnly,
+      factualGrounding: { ...on.factualGrounding, enabled: true, provider },
+    });
+    expect([
+      guardrailsChatModelShown(rulesOnly),
+      guardrailsChatModelShown(grounded(null)),
+      guardrailsChatModelShown(grounded("openai")),
+    ]).toEqual([false, true, false]);
+  });
 });
 
 describe("turn review rules in the form", () => {

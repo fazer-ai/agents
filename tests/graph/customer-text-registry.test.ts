@@ -4,7 +4,7 @@ import { toJSONSchema } from "zod";
 import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
 import {
   customerTextOf,
-  ruleReadAudiences,
+  readByRules,
   TOOL_ARG_AUDIENCE,
   TRANSFER_LINE_ARG,
 } from "@/graph/tools/customer-text";
@@ -57,13 +57,18 @@ const PACKS = [
   "GOOGLE_SHEETS",
   "RESEND",
 ] as const;
-const pack = (type: (typeof PACKS)[number]) =>
+// `config`: the shapes that add an argument. Several calendars add `calendarId`, and an invitation
+// the agent addresses adds `attendeeEmail`.
+const pack = (
+  type: (typeof PACKS)[number],
+  config: Record<string, unknown> = { calendarIds: ["primary"] },
+) =>
   buildToolpackTools(
     [
       {
         instanceId: 1n,
         catalogType: type,
-        config: { calendarIds: ["primary"] },
+        config,
         credentialRef: "cred",
         enabledTools: getToolpackToolNames(type),
       },
@@ -89,7 +94,11 @@ const everyTool = (): StructuredToolInterface[] => [
   // The handoff that lets the model pick who takes the case adds `assignTo`.
   ...buildNativeTools(natives({ handoff: { mode: "agent_choice" } })),
   ...buildSimulatedNativeTools(natives()),
-  ...PACKS.flatMap(pack),
+  ...PACKS.flatMap((type) => pack(type)),
+  ...pack("GOOGLE_CALENDAR", {
+    calendarIds: ["a", "b"],
+    inviteCustomer: "agent",
+  }),
 ];
 
 describe("the registry of text that reaches the customer", () => {
@@ -110,7 +119,7 @@ describe("the registry of text that reaches the customer", () => {
     );
   });
 
-  test("the arguments the customer reads are these, and the rules read the transfer and case ones", () => {
+  test("the arguments the customer reads are these, and the rules read the transfer's line alone", () => {
     const read = Object.entries(TOOL_ARG_AUDIENCE).flatMap(([tool, args]) =>
       Object.entries(args)
         .filter(([, who]) => who !== "internal")
@@ -126,51 +135,49 @@ describe("the registry of text that reaches the customer", () => {
       "calendar_update_event.summary:customer",
       "drive_send_file.caption:customer",
       "handoff_to_human.customerMessage:transfer",
-      "open_case_in_inbox.customer_message:case",
-      "open_case_in_inbox.handoff_message:transfer",
+      "open_case_in_inbox.customer_message:customer",
+      "open_case_in_inbox.handoff_message:customer",
       "open_case_in_inbox.summary:customer",
       "react_to_message.emoji:customer",
       "resend_send_email.html:customer",
       "resend_send_email.subject:customer",
       "send_image.caption:customer",
     ]);
+    expect(Object.keys(TOOL_ARG_AUDIENCE).filter(readByRules)).toEqual([
+      "handoff_to_human",
+    ]);
+    // The calls that hand the conversation to a person, and the argument whose absence makes
+    // that silent: wider than what the rules read.
     expect(TRANSFER_LINE_ARG).toEqual({
       handoff_to_human: "customerMessage",
       open_case_in_inbox: "handoff_message",
     });
-    expect(
-      Object.keys(TOOL_ARG_AUDIENCE).filter(
-        (n) => ruleReadAudiences(n).length > 0,
-      ),
-    ).toEqual(["handoff_to_human", "open_case_in_inbox"]);
   });
 
   // The text is read as the handler delivers it: trimmed, a placeholder read as nothing.
-  test("a call's text is read per argument, as delivered, and only where the rules read", () => {
-    expect(
+  test("a transfer's line is read as delivered, and no other argument is", () => {
+    expect([
       customerTextOf({
-        name: "open_case_in_inbox",
+        name: "handoff_to_human",
         args: {
           reason: "interno",
-          summary: "Assunto",
-          customer_message: "  Abri o seu caso.  ",
-          handoff_message: "Um atendente vai continuar.",
+          customerMessage: "  Um atendente vai continuar.  ",
         },
       }),
-    ).toEqual([
-      { field: "customer_message", text: "Abri o seu caso.", transfer: false },
-      {
-        field: "handoff_message",
-        text: "Um atendente vai continuar.",
-        transfer: true,
-      },
-    ]);
-    expect([
       customerTextOf({
         name: "handoff_to_human",
         args: { customerMessage: " N/A " },
       }),
+      customerTextOf({
+        name: "open_case_in_inbox",
+        args: { customer_message: "Abri.", handoff_message: "Um atendente." },
+      }),
       customerTextOf({ name: "send_image", args: { caption: "Oi." } }),
-    ]).toEqual([[], []]);
+    ]).toEqual([
+      [{ field: "customerMessage", text: "Um atendente vai continuar." }],
+      [],
+      [],
+      [],
+    ]);
   });
 });

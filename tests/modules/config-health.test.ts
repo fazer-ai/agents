@@ -1253,6 +1253,22 @@ describe("computeConfigIssues — the guardrails credential", () => {
         output: { ...idle.output, enabled: true },
       }),
     ]).toEqual([false, true, true]);
+    // Under Decisions a competitor check with no competitor named asks no question, as its gate
+    // reads it, so it screens nothing. With a name, or under the chat classifier, it does.
+    const onlyCompetitors = {
+      ...idle,
+      classifier: "decisions" as const,
+      output: {
+        ...idle.output,
+        enabled: true,
+        checks: { ...nothing, competitorMentions: true },
+      },
+    };
+    expect([
+      guardrailsKeyUsed(onlyCompetitors),
+      guardrailsKeyUsed({ ...onlyCompetitors, competitors: ["Outra"] }),
+      guardrailsKeyUsed({ ...onlyCompetitors, classifier: "chat" }),
+    ]).toEqual([false, true, true]);
   });
 
   test("flags guardrails enabled with no credential", () => {

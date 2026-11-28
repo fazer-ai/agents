@@ -1020,17 +1020,9 @@ describe("the rules in the gate", () => {
         args: { customerMessage: "Vou encaminhar o seu caso." },
       };
       expect(await both?.reviewCall(turn, clean)).toBeNull();
-      // Under observe the line only writes its line, and the fallback's line of a case is read too.
+      // Under observe the rule only writes its line.
       const watching = gate(cfg({ rules: [BANNED], action: "observe" })).g;
       expect(await watching?.reviewCall(turn, transfer)).toBeNull();
-      const opened = {
-        name: "open_case_in_inbox",
-        args: { reason: "r", handoff_message: LINE },
-        id: "o",
-      };
-      expect(
-        await gate(cfg({ rules: [BANNED] })).g?.reviewCall(turn, opened),
-      ).toContain(BANNED.note);
     },
   );
 
@@ -1092,10 +1084,9 @@ describe("the rules in the gate", () => {
     },
   );
 
-  // The bug it catches: a refused text moved into the opening message of a case in another
-  // inbox, which reaches the customer with no transfer, and went out.
+  // What the rules read of a call in this version: the line of `handoff_to_human`, as delivered.
   test.skipIf(!dbUp)(
-    "the rules read a transfer's line and a case's opening message, and nothing else of a call",
+    "the rules read the line of a handoff, and nothing else of a call",
     async () => {
       const SAID = "Vou pedir o seu reembolso.";
       const refused = async (
@@ -1114,65 +1105,32 @@ describe("the rules in the gate", () => {
           ((await g?.reviewCall(turn, call)) ?? "").includes(rule.note),
         ];
       };
-      const clean = "Um atendente vai continuar.";
       expect({
         transferLine: await refused("handoff_to_human", {
           customerMessage: SAID,
         }),
+        // Outside this version: listed in the registry, not read.
         caseOpening: await refused("open_case_in_inbox", {
           reason: "r",
           customer_message: SAID,
-          handoff_message: clean,
-        }),
-        caseFallbackLine: await refused("open_case_in_inbox", {
-          reason: "r",
           handoff_message: SAID,
         }),
-        // Outside this version: the other channels are listed in the registry and not read.
         caption: await refused("send_image", { url: "u", caption: SAID }),
-        email: await refused("resend_send_email", {
-          to: "a@b.c",
-          subject: SAID,
-          html: SAID,
-        }),
         note: await refused("private_note", { content: SAID }),
-        caseReason: await refused("open_case_in_inbox", {
-          reason: SAID,
-          handoff_message: clean,
-        }),
       }).toEqual({
         transferLine: [true, true],
-        caseOpening: [true, true],
-        caseFallbackLine: [true, true],
+        caseOpening: [false, false],
         caption: [false, false],
-        email: [false, false],
         note: [false, false],
-        caseReason: [true, false],
       });
-      // A rule on the transfer is excused for the line a transfer delivers, and for nothing else:
-      // the opening message of a case reaches the customer with no transfer at all.
-      const PROMISED = "Vou encaminhar o seu caso.";
-      expect([
+      // A rule on the transfer does not read the line the transfer delivers.
+      expect(
         await refused(
           "handoff_to_human",
-          { customerMessage: PROMISED },
+          { customerMessage: "Vou encaminhar o seu caso." },
           PROMISE,
         ),
-        await refused(
-          "open_case_in_inbox",
-          { reason: "r", handoff_message: PROMISED },
-          PROMISE,
-        ),
-        await refused(
-          "open_case_in_inbox",
-          { reason: "r", customer_message: PROMISED, handoff_message: clean },
-          PROMISE,
-        ),
-      ]).toEqual([
-        [false, false],
-        [true, false],
-        [true, true],
-      ]);
+      ).toEqual([false, false]);
       // Matched as delivered: an anchored pattern meets the trimmed line.
       const exact = { ...BANNED, pattern: "^Vou pedir o seu reembolso\\.$" };
       expect(
@@ -1185,31 +1143,27 @@ describe("the rules in the gate", () => {
     },
   );
 
-  // The bug it catches: with only a rule the transfer excuses, a silent transfer was not read
-  // with its step, so a case opened beside it whose message the rule refused left a reply owed
-  // while the silent transfer ran and ended the turn.
+  // The bug it catches: a call that can end the turn in silence was not read with its step, so
+  // a transfer beside it whose line a rule refused left a reply owed while the silence ran.
   test.skipIf(!dbUp)(
-    "a silent transfer beside a refused opening message is read with the step, in either order",
+    "a silent case beside a refused transfer line is read with the step, in either order",
     async () => {
+      // No line for the transfer the case falls back to: silent, should it come to that.
       const silent = {
-        name: "handoff_to_human",
-        args: { customerMessage: "" },
-        id: "h",
-      };
-      const opening = {
         name: "open_case_in_inbox",
-        args: {
-          reason: "r",
-          customer_message: "Vou encaminhar o seu caso.",
-          handoff_message: "Um atendente vai continuar.",
-        },
+        args: { reason: "r" },
         id: "o",
       };
+      const banned = {
+        name: "handoff_to_human",
+        args: { customerMessage: "Vou pedir o seu reembolso." },
+        id: "h",
+      };
       for (const calls of [
-        [silent, opening],
-        [opening, silent],
+        [silent, banned],
+        [banned, silent],
       ]) {
-        const { g } = gate(cfg({ rules: [PROMISE], maxAttempts: 3 }));
+        const { g } = gate(cfg({ rules: [BANNED], maxAttempts: 3 }));
         const state = {
           messages: [
             ...asked(),
@@ -1220,10 +1174,6 @@ describe("the rules in the gate", () => {
           state,
           (name) => g?.reviewsCall(name, state.messages) ?? false,
         );
-        expect(step.map((c) => c.name).sort()).toEqual([
-          "handoff_to_human",
-          "open_case_in_inbox",
-        ]);
         const vetoed: string[] = [];
         for (const c of step)
           if (await g?.reviewCall(state.messages, c, { step }))
@@ -1233,10 +1183,10 @@ describe("the rules in the gate", () => {
           "open_case_in_inbox",
         ]);
       }
-      // Alone, with nothing owed and nothing beside it to refuse, it is the agent's to choose.
-      const alone = gate(cfg({ rules: [PROMISE] })).g;
+      // Alone, with nothing owed and nothing beside it to refuse, it is not read at all.
+      const alone = gate(cfg({ rules: [BANNED] })).g;
       expect(
-        alone?.reviewsCall("handoff_to_human", [
+        alone?.reviewsCall("open_case_in_inbox", [
           ...asked(),
           new AIMessage({ content: "", tool_calls: [silent] }),
         ]),
@@ -1256,8 +1206,8 @@ describe("the rules in the gate", () => {
       });
       const earlier = { name: "buscar", args: {}, id: "b" };
       const call = {
-        name: "open_case_in_inbox",
-        args: { reason: "r", customer_message: "Oi.", handoff_message: "Oi." },
+        name: "handoff_to_human",
+        args: { customerMessage: "Oi." },
       };
       const turn = [
         ...asked(),

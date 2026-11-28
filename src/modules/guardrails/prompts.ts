@@ -90,6 +90,19 @@ export function activeChecks(p: {
   );
 }
 
+// The checks a Decisions screening turns into questions: the active ones, minus a competitor
+// check with no competitor to name, which asks the provider to guess what "a competitor" is.
+// Shared by the questions built for a turn (classify.ts) and by what decides if its key is used.
+export function askedChecks(p: {
+  direction: "input" | "output";
+  checks: GuardrailChecks;
+  competitors: readonly string[];
+}): (keyof GuardrailChecks)[] {
+  return activeChecks(p).filter(
+    (k) => !(k === "competitorMentions" && p.competitors.length === 0),
+  );
+}
+
 // Whether a screening would ask the model ANYTHING. Not an optimisation: a prompt carrying no policy
 // is not a cheap screening, it is one whose verdict means nothing — and the model answers anyway, so
 // a `violated: true` out of an empty list replaces or suppresses a message that broke no rule. The

@@ -15,7 +15,7 @@ import {
   DEFAULT_DECISION_MODEL,
   type DecisionProvider,
 } from "@/modules/decisions/config";
-import { judgesAnything } from "./prompts";
+import { askedChecks, judgesAnything } from "./prompts";
 
 // Per-agent guardrails (input/output moderation) config, read from `agent.settings.guardrails`. A
 // dedicated LLM "guardrails agent" (its OWN selectable chat model, separate from the main agent's)
@@ -272,12 +272,20 @@ export const guardrailsScreen = (g: GuardrailsConfig): boolean =>
   g.enabled &&
   ((g.input.enabled && screens(g, "input")) ||
     (g.output.enabled && screens(g, "output")));
+// Under Decisions, by the questions its gate would ask (`askedChecks`), not the checks alone.
 const screens = (g: GuardrailsConfig, direction: "input" | "output") =>
-  judgesAnything({
-    direction,
-    checks: g[direction].checks,
-    customPolicy: g.customPolicy,
-  });
+  g.classifier === "decisions"
+    ? g.customPolicy.trim() !== "" ||
+      askedChecks({
+        direction,
+        checks: g[direction].checks,
+        competitors: g.competitors,
+      }).length > 0
+    : judgesAnything({
+        direction,
+        checks: g[direction].checks,
+        customPolicy: g.customPolicy,
+      });
 
 // Whether the model reviewer runs: what decides if its key is resolved, checked and asked for.
 export const turnReviewJudges = (g: {

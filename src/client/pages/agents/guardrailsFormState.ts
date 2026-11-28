@@ -19,7 +19,13 @@ import { overrideResolution } from "./modelOverrideForm";
 // screens (its rules need no model). The one predicate the tab renders by and the editor routes a
 // refusal of that key by.
 export function guardrailsChatModelShown(g: GuardrailsConfig): boolean {
-  return g.enabled && (g.classifier !== "decisions" || turnReviewJudges(g));
+  return (
+    g.enabled &&
+    (g.classifier !== "decisions" ||
+      turnReviewJudges(g) ||
+      // Factual grounding set to "Same as the guardrails" runs on these fields too.
+      (g.factualGrounding.enabled && g.factualGrounding.provider === null))
+  );
 }
 
 // Whether a rule in the form is one the server would refuse or the reader would drop: a missing

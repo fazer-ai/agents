@@ -23,6 +23,7 @@ CREATE TABLE "media_quarantines" (
     "opened_at" TIMESTAMP(3),
     "handed_off_at" TIMESTAMP(3),
     "note_attempted_at" TIMESTAMP(3),
+    "note_lookup_after" INTEGER,
     "noted_at" TIMESTAMP(3),
     "alerted_at" TIMESTAMP(3),
 

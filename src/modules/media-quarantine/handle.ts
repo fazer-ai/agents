@@ -169,7 +169,7 @@ async function routeConversation(
   agentId: bigint | null,
   base: PrismaClient,
   stillWanted?: () => Promise<boolean>,
-): Promise<boolean> {
+): Promise<boolean | "withdrawn"> {
   let settings: unknown = null;
   if (agentId != null) {
     try {
@@ -195,6 +195,9 @@ async function routeConversation(
     logLabel: "child safety handoff",
     stillWanted,
   }).catch(() => "failed" as const);
+  // Withdrawn: the episode stopped being eligible (or the check could not run) before the assignment,
+  // so nothing was assigned and nothing is stamped.
+  if (assigned === "withdrawn") return "withdrawn";
   return assigned !== "failed";
 }
 
@@ -216,7 +219,7 @@ async function noteLanded(
   conversationId: number,
   afterMessageId: number,
   note: string,
-): Promise<"yes" | "no" | "unknown"> {
+): Promise<"yes" | "no" | { unknown: number }> {
   let after = afterMessageId;
   for (let page = 0; page < NOTE_LOOKUP_PAGES; page++) {
     const got = (await client.getMessages(conversationId, { after })) as {
@@ -240,7 +243,7 @@ async function noteLanded(
       return "no";
     after = last;
   }
-  return "unknown";
+  return { unknown: after };
 }
 
 async function alertQueued(
@@ -354,20 +357,19 @@ export async function mediaQuarantineResponseHandler(
       } else failed.push("handoff");
     }
     if (opened && !failed.includes("handoff") && (await mayWrite())) {
-      if (
-        await routeConversation(
-          client,
-          tenantId,
-          row.chatwootInstanceId,
-          conversationId,
-          row.readingAgentId,
-          base,
-          mayWrite,
-        )
-      ) {
+      const route = await routeConversation(
+        client,
+        tenantId,
+        row.chatwootInstanceId,
+        conversationId,
+        row.readingAgentId,
+        base,
+        mayWrite,
+      );
+      if (route === true) {
         await stamp({ handedOffAt: new Date() });
         routed = true;
-      } else failed.push("handoff");
+      } else if (route === false) failed.push("handoff");
     }
   }
 
@@ -377,18 +379,32 @@ export async function mediaQuarantineResponseHandler(
       const landed =
         row.noteAttemptedAt === null
           ? "no"
-          : await noteLanded(client, conversationId, row.messageId - 1, note);
-      if (landed === "unknown") failed.push("note");
+          : await noteLanded(
+              client,
+              conversationId,
+              row.noteLookupAfter ?? row.messageId - 1,
+              note,
+            );
+      if (typeof landed === "object") {
+        // The bound reached without an answer: the next attempt reads on from here.
+        await scoped((db) =>
+          db.mediaQuarantine.updateMany({
+            where: { id, tenantId },
+            data: { noteLookupAfter: landed.unknown },
+          }),
+        );
+        failed.push("note");
+      } else if (landed === "yes") await stamp({ notedAt: new Date() });
       else {
-        // Asked again right before the post: the lookup can take a while, and a release in that
-        // time must not get a note promising a block that is gone.
-        if (landed === "no" && (await mayWrite())) {
-          await stamp({ noteAttemptedAt: new Date() });
+        await stamp({ noteAttemptedAt: new Date() });
+        // The last await before the post: a release or a disconnect landing during the lookup or
+        // the stamp must not get a note promising a block that is gone.
+        if (await mayWrite()) {
           await client.sendMessageAsAdmin(conversationId, note, {
             private: true,
           });
           await stamp({ notedAt: new Date() });
-        } else if (landed === "yes") await stamp({ notedAt: new Date() });
+        }
       }
     } catch (err) {
       logger.warn(

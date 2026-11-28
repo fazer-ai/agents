@@ -2888,6 +2888,8 @@ model MediaQuarantine {
   openedAt               DateTime? @map("opened_at")
   handedOffAt            DateTime? @map("handed_off_at")
   noteAttemptedAt        DateTime? @map("note_attempted_at")
+  // Where a bounded note lookup stopped, so the next attempt reads on from there.
+  noteLookupAfter        Int?      @map("note_lookup_after")
   notedAt                DateTime? @map("noted_at")
   alertedAt              DateTime? @map("alerted_at")
   tenant                 Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)

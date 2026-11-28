@@ -5,13 +5,13 @@ import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { AppError } from "@/lib/errors";
 import { isUniqueViolation } from "@/lib/pg-error";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
   generateRouteToken,
   hashRouteToken,
 } from "@/modules/webhooks/inbound/route-token";
-import type { ChatwootClient } from "./client";
+import type { AgentBotConfig, ChatwootClient } from "./client";
 import { invalidateRouteTokenCache } from "./route-token-cache";
 import { CHATWOOT_WEBHOOK_MOUNT, chatwootOutgoingUrl } from "./webhook-mount";
 
@@ -63,6 +63,8 @@ export interface EnsureAgentBotDeps {
   base?: PrismaClient;
   // The base Chatwoot calls back on; default the deployment's webhook base, else PUBLIC_URL.
   webhookBaseUrl?: string;
+  // The console's address the bot carries; default `consoleAddress()`, null for none.
+  consoleUrl?: string | null;
 }
 
 // The base a deployment's Chatwoot calls the agents on: the connection's own setting, or PUBLIC_URL
@@ -105,6 +107,61 @@ function routeTokenOf(outgoingUrl: string): string | null {
   return token && !/[/?#]/.test(token) ? token : null;
 }
 
+// The console's address as the fork's contact panel reads it from the bot (`bot_config.console_url`):
+// PUBLIC_URL, the address people open, never the webhook base Chatwoot calls, which may be private.
+// Null on a loopback host, which is also what an unset PUBLIC_URL defaults to: the fork's own
+// fallback, the webhook origin, is never worse than an address only this machine can open.
+export function consoleAddress(
+  publicUrl: string = config.publicUrl,
+): string | null {
+  let host: string;
+  try {
+    host = new URL(publicUrl).hostname;
+  } catch {
+    return null;
+  }
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "[::1]" ||
+    host.startsWith("127.")
+  )
+    return null;
+  return publicUrl.replace(/\/+$/, "");
+}
+
+// The bot_config that makes a bot carry the console's address, or null when it already does or when
+// Chatwoot's answer did not show the object: an update replaces it whole, so writing over keys this
+// side could not see would erase them.
+function botConfigWithConsoleUrl(
+  live: AgentBotConfig | undefined,
+  consoleUrl: string,
+): AgentBotConfig | null {
+  if (live === undefined) return null;
+  if (live.console_url === consoleUrl) return null;
+  return { ...live, console_url: consoleUrl };
+}
+
+// Best-effort: a bot left without the address links to its webhook origin, which is what the fork
+// does without one, so a refusal here never fails a bind.
+async function syncConsoleUrl(
+  client: ChatwootClient,
+  bot: { id: number; botConfig?: AgentBotConfig },
+  consoleUrl: string,
+): Promise<void> {
+  const botConfig = botConfigWithConsoleUrl(bot.botConfig, consoleUrl);
+  if (!botConfig) return;
+  try {
+    await client.updateAgentBot(bot.id, { botConfig });
+  } catch (err) {
+    logger.warn(
+      "chatwoot: could not give agent bot %d the console's address: %s",
+      bot.id,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
 // Lazy, idempotent per-persona provisioning: ensure (instance, agentId) has its own Chatwoot Agent
 // Bot, creating it on the first bind and reusing it after. Returns the bot's numeric id + decrypted
 // access token (the binder connects it to the inbox; the runtime posts with the token). The CALLER
@@ -119,6 +176,8 @@ export async function ensureAgentBot(
   deps: EnsureAgentBotDeps = {},
 ): Promise<EnsuredAgentBot> {
   const base = deps.base ?? basePrisma;
+  const consoleUrl =
+    deps.consoleUrl === undefined ? consoleAddress() : deps.consoleUrl;
   const webhookBaseUrl =
     deps.webhookBaseUrl ??
     (await deploymentWebhookBase(base, tenantId, instanceId));
@@ -166,6 +225,7 @@ export async function ensureAgentBot(
           client,
         );
       }
+      if (consoleUrl) await syncConsoleUrl(client, liveBot, consoleUrl);
       return {
         chatwootAgentBotId: existing.chatwootAgentBotId,
         accessToken: decryptJson<string>(existing.accessToken),
@@ -206,7 +266,11 @@ export async function ensureAgentBot(
     }
   };
   const created = parseCreatedAgentBot(
-    await client.createAgentBot({ name: agentName, outgoingUrl }),
+    await client.createAgentBot({
+      name: agentName,
+      outgoingUrl,
+      ...(consoleUrl && { botConfig: { console_url: consoleUrl } }),
+    }),
   );
 
   // Re-provision path: the row exists but its Chatwoot bot was deleted — refresh it in place (the
@@ -530,6 +594,68 @@ export async function repointDeploymentBots(
         "chatwoot: could not move the bots of instance %s to the new webhook base: %s",
         String(instanceId),
         err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+}
+
+// Gives every bot of the tenant the console's address. Best-effort per instance, like the repoint: a
+// Chatwoot that cannot be read keeps its bots as they are until the next boot or bind.
+export async function syncBotConsoleUrls(
+  tenantId: bigint,
+  deps: RepointDeps & { consoleUrl?: string | null } = {},
+): Promise<void> {
+  const consoleUrl =
+    deps.consoleUrl === undefined ? consoleAddress() : deps.consoleUrl;
+  if (!consoleUrl) return;
+  const base = deps.base ?? basePrisma;
+  const bots = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootAgentBot.findMany({
+      select: { chatwootInstanceId: true, chatwootAgentBotId: true },
+    }),
+  );
+  const byInstance = new Map<bigint, Set<number>>();
+  for (const b of bots) {
+    const ids = byInstance.get(b.chatwootInstanceId) ?? new Set<number>();
+    ids.add(b.chatwootAgentBotId);
+    byInstance.set(b.chatwootInstanceId, ids);
+  }
+  for (const [instanceId, ids] of byInstance) {
+    try {
+      const client = await loadChatwootClient(tenantId, instanceId, {
+        base,
+        makeClient: deps.makeClient,
+      });
+      for (const live of await client.listAgentBots()) {
+        if (ids.has(live.id)) await syncConsoleUrl(client, live, consoleUrl);
+      }
+    } catch (err) {
+      logger.warn(
+        "chatwoot: could not give the bots of instance %s the console's address: %s",
+        String(instanceId),
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+}
+
+// The boot pass of `syncBotConsoleUrls`. PUBLIC_URL changes only with a restart, so a boot is when a
+// bot can have gone stale; a bot created or bound later gets the address there. One read of the bots
+// per Chatwoot, and a write only for a bot that does not carry the address yet.
+export async function syncAllBotConsoleUrls(
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  if (!consoleAddress()) return;
+  const tenants = await asSuperAdminOn(base, (db) =>
+    db.tenant.findMany({ select: { id: true } }),
+  );
+  for (const t of tenants) {
+    try {
+      await syncBotConsoleUrls(t.id, { base });
+    } catch (err) {
+      logger.warn(
+        { tenantId: String(t.id), err },
+        "chatwoot: console address sync failed for tenant; continuing",
       );
     }
   }

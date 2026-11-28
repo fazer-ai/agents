@@ -200,7 +200,8 @@ export interface TurnState {
 
 // Isolated from TurnState on purpose: reactive turns and proactive nudges share handoff delivery,
 // while resolve/image post-actions have different semantics on those two paths.
-// The four fields a transfer records are `readonly`: `completeHandoff` below is their one writer.
+// The fields a transfer records are `readonly`: the claim of `reserveHandoff` below is their one
+// writer.
 export interface HandoffTurnState {
   // The closing line the model wants the customer to read before the transfer. RECORDED here, never
   // sent from the tool: the runtime is the single writer of customer-facing text, so this line goes
@@ -229,9 +230,9 @@ export interface HandoffTurnState {
   // person taking over.
   ownerChanged?: boolean;
   ownerChangesInFlight?: number;
-  // A `handoff_to_human` of this turn is on its way: taken before its first wait and given back
-  // if it fails, so of two transfers written in one step only one runs.
-  transferring?: boolean;
+  // A transfer of this turn is on its way: the reservation, taken before its first write and
+  // given back if it fails, so of the transfers of one step only one runs.
+  readonly transferring?: boolean;
 }
 
 // What a transfer leaves for the caller to deliver: the line, whose it is, and whether no line was
@@ -242,26 +243,92 @@ export interface HandoffRecord {
   silent: boolean;
 }
 
-// THE ONE WRITER of a turn's transfer. The first transfer that lands is the turn's: its line is
-// delivered only after the graph, so anything that ran later and wrote here again (a second
-// `handoff_to_human`, the fallback of a case that failed to open, a policy's hand-over) replaced a
-// line the customer was still owed. Once `completed`, nothing changes. Without a record it marks
-// the transfer alone. Returns whether this call was the one that recorded.
-export function completeHandoff(
+// What a path holds while it transfers the conversation: the turn's one reservation.
+export interface HandoffClaim {
+  // The transfer landed. Records it and ends the reservation.
+  complete(record?: HandoffRecord): void;
+  // Gives the reservation back: the transfer failed or was called off. Nothing after `complete`.
+  release(): void;
+}
+
+type OwnHandoffState = {
+  -readonly [K in keyof HandoffTurnState]: HandoffTurnState[K];
+};
+// When the reservation in flight ends, for a path that waits for it (`reserveHandoffWhenFree`).
+const handoffSettling = new WeakMap<HandoffTurnState, Promise<void>>();
+
+// THE ONE DOOR to a turn's transfer, for every path that can hand the conversation over: the
+// model's `handoff_to_human`, the fallback of a case that failed to open, a guardrail's or the
+// turn limit's hand-over, the nudge's. A turn transfers once, and its line is delivered only after
+// the graph, so a second path that ran beside or after the first sent a second status change, or
+// wrote over a line the customer was still owed. Taken BEFORE the first write to Chatwoot, and
+// synchronously, so of the calls of one step only one holds it. A path that gets no claim sends
+// nothing: no note, no status, no assignment. Only the claim records, so nothing else writes.
+export function reserveHandoff(
   state: HandoffTurnState,
-  record?: HandoffRecord,
-): boolean {
-  if (state.completed) return false;
-  const own = state as {
-    -readonly [K in keyof HandoffTurnState]: HandoffTurnState[K];
+): HandoffClaim | "completed" | "in_flight" {
+  if (state.completed) return "completed";
+  if (state.transferring) return "in_flight";
+  const own = state as OwnHandoffState;
+  own.transferring = true;
+  let settle = () => {};
+  handoffSettling.set(
+    state,
+    new Promise<void>((resolve) => {
+      settle = resolve;
+    }),
+  );
+  let held = true;
+  const end = () => {
+    if (!held) return;
+    held = false;
+    own.transferring = false;
+    handoffSettling.delete(state);
+    settle();
   };
-  if (record) {
-    own.customerMessage = record.line;
-    own.lineByOperator = record.byOperator;
-    own.declinedToSpeak = record.silent;
+  return {
+    complete(record) {
+      if (!held) return;
+      if (record) {
+        own.customerMessage = record.line;
+        own.lineByOperator = record.byOperator;
+        own.declinedToSpeak = record.silent;
+      }
+      own.completed = true;
+      end();
+    },
+    release: end,
+  };
+}
+
+// The same door for a path that must not give up on a transfer in flight (a policy asked for a
+// person): it waits for that one to end, and transfers itself if it failed.
+export async function reserveHandoffWhenFree(
+  state: HandoffTurnState,
+): Promise<HandoffClaim | "completed"> {
+  for (;;) {
+    const claim = reserveHandoff(state);
+    if (claim !== "in_flight") return claim;
+    await handoffSettling.get(state);
   }
-  own.completed = true;
-  return true;
+}
+
+// A hand-over the runtime makes itself, under the reservation: `send` writes to Chatwoot and
+// says whether the transfer landed. `already` is a turn that had transferred: nothing was sent.
+export async function transferUnderClaim(
+  state: HandoffTurnState,
+  record: HandoffRecord | undefined,
+  send: () => Promise<boolean>,
+): Promise<"handed" | "failed" | "already"> {
+  const claim = await reserveHandoffWhenFree(state);
+  if (claim === "completed") return "already";
+  try {
+    const handed = await send();
+    if (handed) claim.complete(record);
+    return handed ? "handed" : "failed";
+  } finally {
+    claim.release();
+  }
 }
 
 export function ownerChangedByTurn(state: HandoffTurnState): boolean {
@@ -714,23 +781,29 @@ function handoffTool(ctx: ToolCtx) {
       // call changes nothing: not the note, not the status, and above all not the line the first
       // one left for the customer, which is only delivered after the graph. Before this, a later
       // call with an empty `customerMessage` replaced that line with silence.
-      const state = ctx.handoffState;
-      if (state?.completed) {
-        return didNothing(
+      const claim = ctx.handoffState ? reserveHandoff(ctx.handoffState) : null;
+      // Said as a call with no effect to whoever asked, the model's graph or a rule's runner.
+      const skipped = (text: string) => {
+        ctx.onNoEffect?.(HANDOFF_TOOL_NAME);
+        fenceReporterOf(config)?.({ noEffect: true });
+        return didNothing(text);
+      };
+      if (claim === "completed") {
+        return skipped(
           "This conversation was already handed off to a human in this turn. Nothing was changed, and the message of that transfer stands.",
         );
       }
       // Still running: whether it transferred is that call's to say, and it may yet fail.
-      if (state?.transferring) {
-        return didNothing(
-          "Another handoff_to_human call of this same step is still running, so this one did nothing. Whether the conversation was handed off is in THAT call's result: read it before telling the customer anything.",
+      if (claim === "in_flight") {
+        return skipped(
+          "Another call of this same step is still transferring this conversation, so this one did nothing. Whether the conversation was handed off is in THAT call's result: read it before telling the customer anything.",
         );
       }
-      if (state) state.transferring = true;
+      const held: HandoffClaim | null = claim;
       try {
         return await transfer();
       } finally {
-        if (state) state.transferring = false;
+        held?.release();
       }
       async function transfer(): Promise<Outcome> {
         // NOTE: Transfer-with-summary: a private note for the human BEFORE handing off, gated by the
@@ -762,23 +835,16 @@ function handoffTool(ctx: ToolCtx) {
           ctx.client.toggleStatus(ctx.conversationId, "open"),
         );
         fenceReporterOf(config)?.({ committed: true });
-        // NOTE: Only here: everything above can throw, and a handoff that did not reach this line has
-        // not happened; the assignment below is best-effort, as the conversation is already out of
-        // `pending`. The closing line comes from THIS invocation's argument: a model whose first
-        // attempt threw calls again, and a successful retry with no line must not deliver the first
-        // one's promise. Recorded rather than sent from the tool, so it passes the output guardrail,
-        // TTS and the pacing every reply gets; the cost is that the customer reads it just after the
-        // transfer instead of just before, which Chatwoot does not show them.
-        if (ctx.handoffState) {
-          // BOTH fields come from THIS invocation, the one transfer of the turn: a call that threw
-          // before this line left nothing behind, so a retry starts clean.
-          const spoken = customerLine(customerMessage);
-          completeHandoff(ctx.handoffState, {
-            line: spoken || null,
-            byOperator: false,
-            silent: speaks && !spoken,
-          });
-        }
+        // The closing line comes from THIS invocation, which holds the turn's reservation: a call
+        // that threw before this line left nothing behind, so a retry starts clean. Recorded and
+        // not sent from the tool, so it passes the output guardrail, TTS and the pacing every
+        // reply gets. The assignment below is best-effort: the conversation already left `pending`.
+        const spoken = customerLine(customerMessage);
+        held?.complete({
+          line: spoken || null,
+          byOperator: false,
+          silent: speaks && !spoken,
+        });
 
         // Optional targeting (best-effort: the handoff already happened, so an assignment failure must
         // not break the turn). In `route` mode nothing is assigned (Chatwoot routes).
@@ -3520,41 +3586,52 @@ function openCaseInInboxTool(ctx: ToolCtx) {
             "Did not open the case, and did not hand off (the run was called off).",
           );
         }
-        await ctx.client.sendPrivateNote(
-          ctx.conversationId,
-          `⚠️ Não consegui abrir o caso na outra caixa (etapa: ${result.step}). O cliente está aguardando atendimento aqui. Motivo informado: ${literalForChatwoot(reason.trim())}`,
-        );
-        if (ctx.stillWanted && !(await ctx.stillWanted())) {
-          return didNothing(
-            "Did not hand off (the run was called off while the note was in flight); the note was already filed.",
+        // The turn's one reservation, taken before the note: a transfer of this turn that already
+        // happened or is on its way (a `handoff_to_human` of the same step) is the turn's, and
+        // this fallback then writes nothing, neither note nor status nor line.
+        const claim = ctx.handoffState
+          ? reserveHandoff(ctx.handoffState)
+          : null;
+        if (claim === "completed" || claim === "in_flight") {
+          return toolFailure(
+            `Could not open the case (failed at: ${result.step}).${
+              claim === "completed"
+                ? " The conversation was already handed off to a human in this turn, and nothing else was changed. The message of that transfer stands; this call's handoff_message is not sent."
+                : " Another call of this same step is still transferring this conversation, so this one changed nothing and its handoff_message is not sent. Whether the conversation was handed off is in THAT call's result."
+            }`,
           );
         }
-        // Already with a person by this turn's own transfer: the note above tells them, and
-        // neither the status nor the line that transfer left for the customer is touched.
-        const already = ctx.handoffState?.completed === true;
-        if (!already)
+        try {
+          await ctx.client.sendPrivateNote(
+            ctx.conversationId,
+            `⚠️ Não consegui abrir o caso na outra caixa (etapa: ${result.step}). O cliente está aguardando atendimento aqui. Motivo informado: ${literalForChatwoot(reason.trim())}`,
+          );
+          if (ctx.stillWanted && !(await ctx.stillWanted())) {
+            return didNothing(
+              "Did not hand off (the run was called off while the note was in flight); the note was already filed.",
+            );
+          }
           await ownStatusChange(ctx, () =>
             ctx.client.toggleStatus(ctx.conversationId, "open"),
           );
-        // The customer's line goes through the handoff's own delivery: after the transfer, screened
-        // by the output check, and not dropped by the ownership recheck the transfer just tripped,
-        // which is what happens to the model's next reply here. Without a line a person still sees
-        // the conversation; the customer just reads nothing.
-        const line = customerLine(handoff_message);
-        // No line is a SILENT transfer, said so as `handoff_to_human` says it: otherwise the model's
-        // next reply could still go out before the status webhook reaches the mirror.
-        const recorded =
-          !ctx.handoffState ||
-          completeHandoff(ctx.handoffState, {
+          // The customer's line goes through the handoff's own delivery: after the transfer,
+          // screened by the output check, and not dropped by the ownership recheck the transfer
+          // just tripped, which is what happens to the model's next reply here. Without a line a
+          // person still sees the conversation and the customer reads nothing: a SILENT transfer,
+          // said so as `handoff_to_human` says it, or the model's next reply could still go out
+          // before the status webhook reaches the mirror.
+          const line = customerLine(handoff_message);
+          claim?.complete({
             line: line || null,
             byOperator: false,
             silent: !line,
           });
-        fallback = !recorded
-          ? " The conversation was already handed off to a human in this turn, and a note now tells them why. The message of that transfer stands; this call's handoff_message is not sent."
-          : line
+          fallback = line
             ? ` ${OPEN_CASE_HANDED_MARK} instead, with a note saying why. Your handoff_message will be delivered to the customer; do not repeat it.`
             : ` ${OPEN_CASE_HANDED_MARK} instead, with a note saying why. No message will reach the customer in this conversation.`;
+        } finally {
+          claim?.release();
+        }
       } catch (e) {
         ctx.onSideEffectError?.({
           tool: OPEN_CASE_TOOL_NAME,

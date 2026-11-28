@@ -164,6 +164,20 @@ describe("guardrailsChatModelShown", () => {
         }),
       ),
     ]).toEqual([false, true, true, false, false]);
+    // The chat model's endpoint can live on its vault credential alone: the runtime resolves
+    // with it, so the fields show for a reviewer on that same compatible provider.
+    const compatible = {
+      ...grounded({ provider: "openai-compatible", model: "local" }),
+      provider: "openai-compatible" as const,
+      credentialRef: "vault:1",
+      baseURL: null,
+    };
+    expect([
+      guardrailsChatModelShown(compatible),
+      guardrailsChatModelShown(compatible, {
+        parent: "https://modelo.example.com/v1",
+      }),
+    ]).toEqual([false, true]);
   });
 });
 
@@ -267,6 +281,17 @@ describe("turn review rules in the form", () => {
       RULE,
       stored,
     ]);
+    // The stored pattern left as it is, and the rule's other fields edited: the pattern was
+    // accepted already, so the edit is kept, here and when the section is hidden.
+    const renoted = { ...stored, note: "Outra orientação.", unlessTool: null };
+    const kept = rememberTurnRules(storedWholeTurnRules([stored]), [renoted]);
+    expect(kept).toEqual([renoted]);
+    expect(
+      withoutIncompleteTurnRules(
+        { ...on, turnReview: { ...on.turnReview, rules: [renoted] } },
+        kept,
+      ).turnReview.rules,
+    ).toEqual([renoted]);
   });
 
   // The bug it catches: rules alone under the Decisions classifier asking for a chat model key that

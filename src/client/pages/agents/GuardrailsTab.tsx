@@ -973,7 +973,10 @@ export function GuardrailsTab({
             )}
             {/* Turn review runs on the chat model whichever classifier screens, so its fields stay
                 in reach when screening uses Decisions. */}
-            {guardrailsChatModelShown(g) && (
+            {guardrailsChatModelShown(g, {
+              parent: guardrailsCredBaseUrl,
+              own: groundingCredBaseUrl,
+            }) && (
               <>
                 <FormField
                   label={t("editor.provider", "Provider")}

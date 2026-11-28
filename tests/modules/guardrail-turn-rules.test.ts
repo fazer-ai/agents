@@ -2383,6 +2383,28 @@ describe("the rules in the graph", () => {
         null,
         "Qual é o número do seu pedido?",
       ]);
+      // The same when what the rule refused was a REPLY: it leaves no veto in the thread, and
+      // its redo, written beside a call, is still the reply the customer is owed.
+      const afterReply = await runTurn(
+        [
+          { text: "", calls: [SKIPPED, { name: "anotar", n: 1 }] },
+          { text: "Posso pedir o reembolso." },
+          {
+            text: "Qual é o número do seu pedido?",
+            calls: [{ name: "anotar", n: 2 }],
+          },
+          { text: "" },
+          { text: "" },
+        ],
+        cfg({ rules: [BANNED], maxAttempts: 1, fallback: "template" }),
+        {},
+        [...skip(), plain("anotar")],
+        true,
+      );
+      expect([afterReply.pending, afterReply.recovered]).toEqual([
+        null,
+        "Qual é o número do seu pedido?",
+      ]);
       // In one step: the silence beside the refused line does not run either.
       const together = await runTurn(
         [

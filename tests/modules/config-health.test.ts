@@ -1385,6 +1385,24 @@ describe("computeConfigIssues — the guardrails credential", () => {
       { turnReviewCredentialRef: "vault:1" },
       {},
     ]);
+    // A compatible chat model whose endpoint lives on its vault credential: the runtime resolves
+    // with that endpoint, so a reviewer on the same provider runs on the chat key there too.
+    const compatible = {
+      ...g,
+      provider: "openai-compatible" as const,
+      baseURL: null,
+      factualGrounding: {
+        ...fg,
+        provider: "openai-compatible" as const,
+        model: "local",
+      },
+    };
+    expect([
+      chatKeyBesideDecisionsInput(compatible),
+      chatKeyBesideDecisionsInput(compatible, {
+        parent: "https://modelo.example.com/v1",
+      }),
+    ]).toEqual([{}, { groundingChatCredentialRef: "vault:1" }]);
   });
 
   test("flags a guardrails credential whose entry is gone", () => {

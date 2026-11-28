@@ -62,8 +62,10 @@ import {
   droppedCallsStamp,
   isTurnRuleVeto,
   markedNoEffect,
+  markedRuleRedo,
   markedSetAside,
   pairedResults,
+  TURN_RULE_NOTE_TAG,
   turnReviewHeldToolResult,
 } from "./markers";
 import { setAsideReviewedCalls } from "./reviewed-calls";
@@ -382,7 +384,8 @@ function turnBatches(history: BaseMessage[]): Batch[] {
         alone: onlySkipped(m),
         caller: m ?? null,
       });
-      owedLater ||= owedHere;
+      // Also the redo of a reply a rule refused, which is the message that asked for this batch.
+      owedLater ||= owedHere || (!!m && isTurnRuleVeto(m));
       owedHere = false;
       sawTool = false;
       skipped = false;
@@ -1516,10 +1519,17 @@ export function buildAgentGraph({
         note.feedback,
       );
       if (fillerOnly(response)) response = withoutText(response);
-      if (((response as AIMessage).tool_calls?.length ?? 0) > 0)
+      if (((response as AIMessage).tool_calls?.length ?? 0) > 0) {
+        // The redo of a reply a RULE refused goes on with a call, and what it wrote beside it is
+        // a reply the customer is owed: marked, so a `skip_reply` from before it stops standing
+        // for the review and the delivery of the rounds to come (`isTurnRuleVeto`).
+        const redone = note.instruction.includes(`<${TURN_RULE_NOTE_TAG}>`)
+          ? markedRuleRedo(response)
+          : response;
         return {
-          messages: [...narration, ...draftRemoved, silenced(response)],
+          messages: [...narration, ...draftRemoved, silenced(redone)],
         };
+      }
     }
     // The factual-grounding review's candidate, on a turn that answers somebody and did not decide
     // silence: the final text, or, when that is empty, the reply written beside an earlier call that

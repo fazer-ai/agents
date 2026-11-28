@@ -6,10 +6,11 @@ import { modelVisibleLabels, SHOWN_LABELS_MAX } from "@/graph/tools/label-view";
 import {
   applyLabelDelta,
   buildNativeTools,
-  completeHandoff,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   NATIVE_TOOL_NAMES,
+  reserveHandoff,
+  reserveHandoffWhenFree,
 } from "@/graph/tools/native";
 import { applyToolPreconditions } from "@/graph/tools/precondition";
 import {
@@ -332,48 +333,66 @@ describe("native tools", () => {
     expect(handoffState.completed).toBe(true);
   });
 
-  // Every path that hands the conversation over records through `completeHandoff`, and the first
-  // one to land is the turn's. The bug it catches: a later transfer of the same turn (a second
-  // call, a case's fallback, a policy's hand-over) writing over a line still to be delivered.
-  test("the first transfer recorded is the turn's, and nothing records over it", () => {
+  // Every path that hands the conversation over takes the turn's one reservation first, and only
+  // its claim records. The bug it catches: a later or a concurrent transfer of the same turn (a
+  // second call, a case's fallback, a policy's hand-over) writing over a line still to be
+  // delivered, or sending a second status change.
+  test("the turn's transfer is reserved once, and only the claim records it", async () => {
     const state: HandoffTurnState = { customerMessage: null, completed: false };
-    const first = {
+    const first = reserveHandoff(state);
+    if (typeof first === "string") throw new Error("no claim");
+    expect([reserveHandoff(state), state.transferring]).toEqual([
+      "in_flight",
+      true,
+    ]);
+    // A path that must transfer waits for the one in flight, and finds the turn transferred.
+    const waiting = reserveHandoffWhenFree(state);
+    first.complete({
       line: "Um atendente vai continuar.",
       byOperator: false,
       silent: false,
-    };
-    expect(completeHandoff(state, first)).toBe(true);
+    });
     const recorded = { ...state };
-    expect([
-      completeHandoff(state, { line: null, byOperator: false, silent: true }),
-      completeHandoff(state, {
-        line: "Do operador.",
-        byOperator: true,
-        silent: false,
-      }),
-      completeHandoff(state),
-    ]).toEqual([false, false, false]);
+    expect([await waiting, reserveHandoff(state)]).toEqual([
+      "completed",
+      "completed",
+    ]);
+    // A claim that ended writes nothing more.
+    first.complete({ line: null, byOperator: true, silent: true });
+    first.release();
     expect(state).toEqual(recorded);
     expect(state).toMatchObject({
-      customerMessage: first.line,
+      customerMessage: "Um atendente vai continuar.",
       completed: true,
       declinedToSpeak: false,
       lineByOperator: false,
+      transferring: false,
     });
-    // With no record it marks the transfer and leaves the line as it was.
-    const bare: HandoffTurnState = { customerMessage: null, completed: false };
-    expect(completeHandoff(bare)).toBe(true);
-    expect(bare).toEqual({ customerMessage: null, completed: true });
+    // One given back leaves the turn free, and a waiter then holds it itself.
+    const failed: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const lost = reserveHandoff(failed);
+    if (typeof lost === "string") throw new Error("no claim");
+    const next = reserveHandoffWhenFree(failed);
+    lost.release();
+    const held = await next;
+    if (typeof held === "string") throw new Error("no claim");
+    held.complete();
+    expect(failed).toMatchObject({ customerMessage: null, completed: true });
     // The fields are closed to every other writer: these lines stop compiling when one opens.
     const closed = () => {
-      // @ts-expect-error written by completeHandoff alone
+      // @ts-expect-error written by the claim alone
       state.customerMessage = "x";
-      // @ts-expect-error written by completeHandoff alone
+      // @ts-expect-error written by the claim alone
       state.completed = false;
-      // @ts-expect-error written by completeHandoff alone
+      // @ts-expect-error written by the claim alone
       state.declinedToSpeak = true;
-      // @ts-expect-error written by completeHandoff alone
+      // @ts-expect-error written by the claim alone
       state.lineByOperator = true;
+      // @ts-expect-error written by the claim alone
+      state.transferring = true;
     };
     expect(typeof closed).toBe("function");
   });
@@ -396,13 +415,20 @@ describe("native tools", () => {
     });
     const recorded = { ...handoffState };
     const before = calls.length;
+    // Said as a call with no effect on the call's own config too, which is what a runner that
+    // invokes the tool directly reads (a monitoring rule), or it would record the call as run.
+    const reports: CallReport[] = [];
     for (const args of [
       { customerMessage: "", reason: "outro motivo" },
       { customerMessage: "Outra frase." },
     ]) {
-      const out = await handoff.invoke(args);
+      const out = await handoff.invoke(
+        args,
+        withFenceReporter({}, (r) => reports.push(r)),
+      );
       expect(String(out)).toContain("already handed off");
     }
+    expect(reports).toEqual([{ noEffect: true }, { noEffect: true }]);
     expect(calls.length).toBe(before);
     expect(handoffState).toEqual(recorded);
     expect(handoffState.customerMessage).toBe("Um humano já vai te atender.");
@@ -433,11 +459,16 @@ describe("native tools", () => {
       "handoff_to_human",
     );
     const first = handoff.invoke({ customerMessage: "Um humano já vem." });
-    const second = handoff.invoke({ customerMessage: "" });
+    const reports: CallReport[] = [];
+    const second = handoff.invoke(
+      { customerMessage: "" },
+      withFenceReporter({}, (r) => reports.push(r)),
+    );
     // The first one may still fail, so the second claims no transfer: it points at that result.
     const answer = String(await second);
-    expect(answer).toContain("still running");
+    expect(answer).toContain("still transferring");
     expect(answer).not.toContain("already handed off");
+    expect(reports).toEqual([{ noEffect: true }]);
     release();
     await first;
     expect(calls).toEqual(["toggleStatus"]);

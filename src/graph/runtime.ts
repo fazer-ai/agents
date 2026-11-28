@@ -202,7 +202,6 @@ import { ToolFlowLogger } from "./tool-flowlog";
 import type { McpLoadDeps } from "./tools/mcp";
 import {
   buildNativeTools,
-  completeHandoff,
   type HandoffRecord,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
@@ -210,6 +209,7 @@ import {
   ownerChangedByTurn,
   ownTransfer,
   type TurnState,
+  transferUnderClaim,
   turnDeliveredToCustomer,
   turnReachedTheCustomer,
 } from "./tools/native";
@@ -1457,16 +1457,19 @@ async function runTurnBody(
     if (!(await ownershipNow().catch(() => true))) return "taken-over";
     // NOTE: Asked again after that read: no later check can undo the status change below.
     if (await writeCalledOff()) return standDown();
-    const handed = await applyGuardrailHandoff({
-      client,
-      conversationId,
-      instanceId,
-      handoff: loaded.handoffConfig,
-      direction,
-      flow,
-      stillWanted: async () => !(await writeCalledOff()),
-    });
-    if (handed) completeHandoff(handoffState, record);
+    // Under the turn's one reservation: a turn that already transferred sends nothing more.
+    const handed =
+      (await transferUnderClaim(handoffState, record, () =>
+        applyGuardrailHandoff({
+          client,
+          conversationId,
+          instanceId,
+          handoff: loaded.handoffConfig,
+          direction,
+          flow,
+          stillWanted: async () => !(await writeCalledOff()),
+        }),
+      )) !== "failed";
     if (await writeCalledOff()) return standDown();
     return handed ? "handed" : "failed";
   };
@@ -1494,15 +1497,17 @@ async function runTurnBody(
     // person who took it over meanwhile gets the message unread (docs/graph.md).
     if (!(await ownershipNow().catch(() => true))) return "taken-over-unread";
     if (await writeCalledOff()) return standDown();
-    const handed = await applyTurnLimitHandoff({
-      client,
-      conversationId,
-      instanceId,
-      handoff: loaded.handoffConfig,
-      flow,
-      stillWanted: async () => !(await writeCalledOff()),
-    });
-    if (handed) completeHandoff(handoffState);
+    const handed =
+      (await transferUnderClaim(handoffState, undefined, () =>
+        applyTurnLimitHandoff({
+          client,
+          conversationId,
+          instanceId,
+          handoff: loaded.handoffConfig,
+          flow,
+          stillWanted: async () => !(await writeCalledOff()),
+        }),
+      )) !== "failed";
     if (handed)
       await markTurnLimitTripped({
         tenantId,

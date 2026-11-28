@@ -299,7 +299,16 @@ export const turnReviewJudges = (g: {
 // Whether the factual-grounding reviewer runs on the guardrails chat model's KEY, by the same
 // resolution the runtime makes (`resolveGroundingReviewer`): nothing of its own set, or its own
 // model on the same provider with no key of its own. A keyless compatible endpoint has no key.
-export function groundingOnChatKey(g: GuardrailsConfig): boolean {
+// `endpoints`: the endpoint each credential carries in the vault, which the runtime resolves
+// with: the chat model's (`parent`) and the reviewer's own (`own`).
+export interface GroundingKeyEndpoints {
+  parent?: string | null;
+  own?: string | null;
+}
+export function groundingOnChatKey(
+  g: GuardrailsConfig,
+  endpoints: GroundingKeyEndpoints = {},
+): boolean {
   const fg = g.factualGrounding;
   if (!g.enabled || !fg.enabled) return false;
   const r = resolveModelOverride(
@@ -309,7 +318,12 @@ export function groundingOnChatKey(g: GuardrailsConfig): boolean {
       credentialRef: fg.credentialRef,
       baseURL: fg.baseURL,
     },
-    { provider: g.provider, model: g.model, baseURL: g.baseURL },
+    {
+      provider: g.provider,
+      model: g.model,
+      baseURL: endpoints.parent ?? g.baseURL,
+    },
+    { ownCredentialBaseURL: endpoints.own },
   );
   return (
     r.runnable &&
@@ -323,18 +337,24 @@ export function groundingOnChatKey(g: GuardrailsConfig): boolean {
 // has a source and runs on that key. `null` when neither does.
 export function chatKeyBesideDecisions(
   g: GuardrailsConfig,
+  endpoints: GroundingKeyEndpoints = {},
 ): "turnReview" | "grounding" | null {
   if (g.classifier !== "decisions") return null;
   if (turnReviewJudges(g)) return "turnReview";
-  return groundingRuns(g) && groundingOnChatKey(g) ? "grounding" : null;
+  return groundingRuns(g) && groundingOnChatKey(g, endpoints)
+    ? "grounding"
+    : null;
 }
 
 // That key as the configuration health reads it, saved agent and editor alike.
-export function chatKeyBesideDecisionsInput(g: GuardrailsConfig): {
+export function chatKeyBesideDecisionsInput(
+  g: GuardrailsConfig,
+  endpoints: GroundingKeyEndpoints = {},
+): {
   turnReviewCredentialRef?: string;
   groundingChatCredentialRef?: string;
 } {
-  const who = chatKeyBesideDecisions(g);
+  const who = chatKeyBesideDecisions(g, endpoints);
   const ref = g.credentialRef ?? "";
   if (who === "turnReview") return { turnReviewCredentialRef: ref };
   return who === "grounding" ? { groundingChatCredentialRef: ref } : {};

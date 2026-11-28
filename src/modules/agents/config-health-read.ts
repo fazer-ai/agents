@@ -281,7 +281,10 @@ export async function readAgentConfigHealth(
     guardrailsEnabled: guardrails.enabled,
     guardrailsCredentialRef: guardrailCredentialRef(guardrails) ?? "",
     guardrailsKeyUnused: !guardrailsKeyUsed(guardrails),
-    ...chatKeyBesideDecisionsInput(guardrails),
+    ...chatKeyBesideDecisionsInput(guardrails, {
+      parent: vaultBaseUrl(guardrails.credentialRef),
+      own: vaultBaseUrl(guardrails.factualGrounding.credentialRef),
+    }),
     guardrailsFailures: guardrailHealth?.failures,
     guardrailsLastFailureAt: guardrailHealth?.lastAt,
     pendingRefs,

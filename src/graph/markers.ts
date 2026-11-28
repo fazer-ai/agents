@@ -556,7 +556,19 @@ export function callsRefusedByReview(
 // the gate writes it (the operator's and the reviewer's text are escaped), so a veto that carries it
 // is a rule saying the customer is still owed a reply.
 export const TURN_RULE_NOTE_TAG = "orientacao_do_operador";
+// A refused REPLY leaves no tool result, and the thread never holds the refused draft. What the
+// thread keeps of it is the redo, when that one calls a tool and so stays in the thread: marked
+// here, it says the same thing a rule's veto does.
+const RULE_REDO_KWARG = "fazerRuleRedo";
+export function markedRuleRedo<M extends BaseMessage>(message: M): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [RULE_REDO_KWARG]: true,
+  };
+  return message;
+}
 export function isTurnRuleVeto(message: BaseMessage): boolean {
+  if (message.additional_kwargs?.[RULE_REDO_KWARG] === true) return true;
   return (
     typeOf(message) === "tool" &&
     hasMarker(message, "turn_review_veto") &&

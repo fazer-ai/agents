@@ -4,6 +4,7 @@ import {
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import {
+  type GroundingKeyEndpoints,
   type GuardrailDirectionConfig,
   type GuardrailsConfig,
   groundingHasSources,
@@ -20,7 +21,10 @@ import { overrideResolution } from "./modelOverrideForm";
 // classifier screens on them, and turn review's model reviewer runs on them whichever classifier
 // screens (its rules need no model). The one predicate the tab renders by and the editor routes a
 // refusal of that key by.
-export function guardrailsChatModelShown(g: GuardrailsConfig): boolean {
+export function guardrailsChatModelShown(
+  g: GuardrailsConfig,
+  endpoints: GroundingKeyEndpoints = {},
+): boolean {
   return (
     g.enabled &&
     (g.classifier !== "decisions" ||
@@ -28,7 +32,8 @@ export function guardrailsChatModelShown(g: GuardrailsConfig): boolean {
       // Factual grounding runs on these fields too when it inherits them: set to "Same as the
       // guardrails", or on a model of its own on the same provider with no key of its own.
       (g.factualGrounding.enabled &&
-        (g.factualGrounding.provider === null || groundingOnChatKey(g))))
+        (g.factualGrounding.provider === null ||
+          groundingOnChatKey(g, endpoints))))
   );
 }
 
@@ -59,8 +64,15 @@ export type LastWholeTurnRules = (TurnRules[number] | undefined)[];
 // A rule nobody can vouch for once its fields leave the screen: incomplete, or with a pattern this
 // browser cannot compile. On screen that pattern is the server's to judge, and the save says so
 // under the field. Hidden, a refusal would hold every save with nothing to fix.
-const turnRuleUnsure = (r: TurnRules[number]): boolean =>
-  turnRuleIncomplete(r) || turnRulePatternProblem(r.pattern) === "invalid";
+// A pattern equal to the last whole version's is vouched for already (the server stored it, or
+// this browser compiled it), so an edit to the rule's other fields stands.
+const turnRuleUnsure = (
+  r: TurnRules[number],
+  whole: TurnRules[number] | undefined,
+): boolean =>
+  turnRuleIncomplete(r) ||
+  (turnRulePatternProblem(r.pattern) === "invalid" &&
+    r.pattern !== whole?.pattern);
 
 // The rules as loaded from the server, each its own last whole version: what the server stored it
 // accepted, also a pattern this browser cannot compile.
@@ -72,7 +84,7 @@ export function rememberTurnRules(
   last: LastWholeTurnRules,
   rules: TurnRules,
 ): LastWholeTurnRules {
-  return rules.map((r, i) => (turnRuleUnsure(r) ? last[i] : r));
+  return rules.map((r, i) => (turnRuleUnsure(r, last[i]) ? last[i] : r));
 }
 
 // The form as it stands once the rules' fields leave the screen (turn review or guardrails switched
@@ -84,13 +96,13 @@ export function withoutIncompleteTurnRules(
   g: GuardrailsConfig,
   last: LastWholeTurnRules = [],
 ): GuardrailsConfig {
-  if (!g.turnReview.rules.some(turnRuleUnsure)) return g;
+  if (!g.turnReview.rules.some((r, i) => turnRuleUnsure(r, last[i]))) return g;
   return {
     ...g,
     turnReview: {
       ...g.turnReview,
       rules: g.turnReview.rules.flatMap((r, i) => {
-        if (!turnRuleUnsure(r)) return [r];
+        if (!turnRuleUnsure(r, last[i])) return [r];
         const whole = last[i];
         return whole ? [whole] : [];
       }),

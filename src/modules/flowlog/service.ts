@@ -118,7 +118,9 @@ export interface WriteOnce {
 export async function writeFlowEvent(
   ctx: FlowContext,
   ev: FlowEvent,
-  opts: { once?: WriteOnce } = {},
+  // `onlyIfWritten`: no alert is dispatched for a line that did not land, for a caller whose alert
+  // links to that line and that retries the write itself (media-quarantine/handle.ts).
+  opts: { once?: WriteOnce; onlyIfWritten?: boolean } = {},
 ): Promise<{ delivered: boolean; skipped?: true }> {
   const base = ctx.base ?? basePrisma;
   const level: FlowLevel = ev.level ?? "info";
@@ -235,7 +237,8 @@ export async function writeFlowEvent(
   if (
     (level === "warn" || level === "error" || causeKeyOf(ev) !== null) &&
     pagesAlerts(ctx.source) &&
-    !recovered
+    !recovered &&
+    !(opts.onlyIfWritten && lineId === null)
   ) {
     try {
       await dispatchAlertsForEvent(ctx, { ...ev, level }, base);

@@ -3217,7 +3217,8 @@ function openCaseInInboxTool(ctx: ToolCtx) {
             a.carried + a.skipped + a.failed > 0 ||
             a.unread ||
             a.truncated ||
-            a.calledOff
+            a.calledOff ||
+            a.quarantined
           ) {
             const notCarried = a.notCarried ?? [];
             ctx.onSideEffectError?.({
@@ -3234,13 +3235,16 @@ function openCaseInInboxTool(ctx: ToolCtx) {
                 ...(a.unread ? { unread: a.unread } : {}),
                 ...(a.truncated ? { truncated: true } : {}),
                 ...(a.calledOff ? { calledOff: true, notCarried } : {}),
+                ...(a.quarantined ? { quarantined: true, notCarried } : {}),
               },
               err: new Error(
-                a.unread
-                  ? `customer files not carried: the ${a.unread === "attendance" ? "attendance boundary" : "case"} could not be read`
-                  : a.calledOff
-                    ? `customer files not carried: the run was called off before the upload${notCarried.length > 0 ? ` (attachments ${notCarried.join(", ")})` : ""}`
-                    : `customer files: ${a.carried} carried, ${a.skipped} skipped, ${a.failed} failed${a.truncated ? "; the walk stopped at its page limit, older files were not seen" : ""}`,
+                a.quarantined
+                  ? `customer files not carried: the contact's media is quarantined${notCarried.length > 0 ? ` (attachments ${notCarried.join(", ")})` : ""}`
+                  : a.unread
+                    ? `customer files not carried: the ${a.unread === "attendance" ? "attendance boundary" : "case"} could not be read`
+                    : a.calledOff
+                      ? `customer files not carried: the run was called off before the upload${notCarried.length > 0 ? ` (attachments ${notCarried.join(", ")})` : ""}`
+                      : `customer files: ${a.carried} carried, ${a.skipped} skipped, ${a.failed} failed${a.truncated ? "; the walk stopped at its page limit, older files were not seen" : ""}`,
               ),
             });
           }

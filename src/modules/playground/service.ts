@@ -121,7 +121,10 @@ import { plannedReplyIsAudio, spokenNoticeFor } from "@/modules/tts/modality";
 import { synthesizeReply } from "@/modules/tts/service";
 import { shouldReplyWithAudio } from "@/modules/tts/settings";
 import { logTextInsteadOfAudio, planAudioReply } from "@/modules/tts/speakable";
-import { extractPlaygroundFile } from "@/modules/vision/service";
+import {
+  extractPlaygroundFile,
+  isPlaygroundFileWithheld,
+} from "@/modules/vision/service";
 import { readVisionConfig } from "@/modules/vision/settings";
 import { invocationDeadlineFetch } from "@/modules/voice-call/invocation-deadline";
 import { CALL_HTTP_TOOL_TIMEOUT_MS } from "@/modules/voice-call/providers/elevenlabs-tools";
@@ -2201,9 +2204,13 @@ async function runPlaygroundFileTurnOnce(
 
   // Reuse the extract-only step's result when supplied (the UI shows it early); otherwise extract
   // here (logging a `vision` stage). Either way the live draft's vision config overrides the saved one.
-  const { kind, text } =
+  const { kind, text, withheld } =
     params.kind !== undefined && params.extracted !== undefined
-      ? { kind: params.kind, text: params.extracted }
+      ? {
+          kind: params.kind,
+          text: params.extracted,
+          withheld: undefined as true | undefined,
+        }
       : await extractPlaygroundFile({
           ctx,
           agentId,
@@ -2251,13 +2258,17 @@ async function runPlaygroundFileTurnOnce(
     turnId,
     overrides: params.overrides,
     guardrails: params.guardrails,
-    // Persist the uploaded file for replay (best-effort).
-    userMedia: {
-      kind: "user_file",
-      mime: file.type || "application/octet-stream",
-      fileName: file.name || null,
-      bytes,
-    },
+    // Persist the uploaded file for replay (best-effort), unless its read raised a child-safety
+    // signal, here or in the extract-only step before it: a flagged file is never kept.
+    userMedia:
+      withheld || isPlaygroundFileWithheld(tenantId, bytes)
+        ? undefined
+        : {
+            kind: "user_file",
+            mime: file.type || "application/octet-stream",
+            fileName: file.name || null,
+            bytes,
+          },
     forceAudio: params.forceAudio,
     base: params.base,
     deps: params.deps,

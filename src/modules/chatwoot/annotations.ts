@@ -15,6 +15,9 @@ export interface MediaAnnotation {
   // confidence). Kept so a later delivery of the same message does not draw a new sample, which
   // could be a hallucination the model happens to be sure of.
   transcriptionEmpty?: boolean;
+  // The voice note is not transcribed because its sender's media is quarantined: settled, with no
+  // words coming (docs/media-quarantine.md).
+  transcriptionHeld?: boolean;
   // The voice note's download failed on something that may pass (`isTransientAttachmentFailure`),
   // so it was never sent to the provider: the reply's turn tries it again.
   transcriptionUnavailable?: boolean;
@@ -122,7 +125,11 @@ export function stashMediaAnnotation(
   scheduleSweep(nowMs);
   // The words are what a waiting flush needs, and they exist from here: the pass that stashed them
   // may still be writing them back to Chatwoot, which a flush has no reason to wait for.
-  if (note.transcribedText || note.transcriptionEmpty) {
+  if (
+    note.transcribedText ||
+    note.transcriptionEmpty ||
+    note.transcriptionHeld
+  ) {
     const open = openTranscriptions.get(k);
     if (open) for (const wake of [...open.waiters]) wake();
   }

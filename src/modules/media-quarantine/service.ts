@@ -104,8 +104,9 @@ async function conversationRef(
 // `contact_id` null, and the contact's other conversations reach it through that conversation's
 // mirror row). One indexed query on the database side, over the account's active episodes only.
 // `forWrite`: asked by a new signal, which joins an episode only when it covers that sender. One
-// flagged in the same conversation for another named sender does not, or the new sender would stay
-// clear everywhere else; one whose sender was never known does.
+// flagged in the same conversation, or in a conversation the mirror now gives this sender, for
+// another named sender does not, or the new sender would stay clear everywhere else; one whose
+// sender was never known does.
 async function activeQuarantineId(
   db: ScopedDb,
   scope: MediaScope,
@@ -129,7 +130,10 @@ async function activeQuarantineId(
                     OR (mq.contact_id IS NULL AND mq.chatwoot_contact_id IS NULL)))
              OR (${chatwootContactId}::int IS NOT NULL
                  AND mq.chatwoot_contact_id = ${chatwootContactId}::int)
-             OR (${contactId}::bigint IS NOT NULL AND EXISTS (
+             OR (${contactId}::bigint IS NOT NULL
+                 AND (NOT ${named}::boolean
+                      OR (mq.contact_id IS NULL AND mq.chatwoot_contact_id IS NULL))
+                 AND EXISTS (
                SELECT 1 FROM conversations c
                 WHERE c.tenant_id = mq.tenant_id
                   AND c.chatwoot_instance_id = mq.chatwoot_instance_id
@@ -187,6 +191,19 @@ export function holdProvisional(source: QuarantineSource): void {
   const key = unrecordedKey(source);
   if (!unrecorded.has(key))
     unrecorded.set(key, { source, readingAgentId: null });
+}
+// A written row settles every hold of its sender in this conversation: a fallback hold of an earlier
+// read whose write failed is dropped too (so a release is not undone by the timer writing it again),
+// its progress already carried onto the row by `quarantineMedia`.
+export function fallbackProgressOf(
+  source: MediaScope,
+): FallbackProgress | undefined {
+  return unrecorded.get(unrecordedKey(source))?.progress;
+}
+export function settleHold(source: MediaScope): void {
+  const key = unrecordedKey(source);
+  unrecorded.delete(key);
+  retrying.delete(key);
 }
 export function dropProvisional(source: MediaScope): void {
   const key = unrecordedKey(source);
@@ -521,6 +538,24 @@ export async function quarantineMedia(
                     WHERE o.tenant_id = mq.tenant_id
                       AND o.contact_id = ${contactId}::bigint
                       AND o.released_at IS NULL))`;
+          // What a fallback of this sender already did reaches the episode it joins, field by field.
+          const p = opts.progress;
+          for (const field of [
+            "openAttemptedAt",
+            "openedAt",
+            "handedOffAt",
+          ] as const) {
+            const at = p?.[field];
+            if (at)
+              await db.mediaQuarantine.updateMany({
+                where: {
+                  id: existing,
+                  tenantId: source.tenantId,
+                  [field]: null,
+                },
+                data: { [field]: at },
+              });
+          }
           return { id: existing, created: false };
         }
         const row = await db.mediaQuarantine.create({

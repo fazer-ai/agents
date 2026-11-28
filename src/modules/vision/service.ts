@@ -891,6 +891,33 @@ export interface PlaygroundExtractParams {
 export interface PlaygroundExtractResult {
   kind: VisionKind | "unsupported";
   text: string;
+  // The read raised a child-safety signal: rendered as unread, and the file is not kept.
+  withheld?: true;
+}
+
+// The playground files whose read raised a child-safety signal, by tenant and content hash, for an
+// hour: the turn that follows an extract-only step gets the step's result from the client, and this
+// is what keeps it from saving a flagged upload for replay whatever the client sends.
+const PLAYGROUND_WITHHELD_MS = 60 * 60_000;
+const playgroundWithheld = new Map<string, number>();
+function playgroundFileKey(tenantId: bigint, bytes: ArrayBuffer): string {
+  const hash = new Bun.CryptoHasher("sha256")
+    .update(new Uint8Array(bytes))
+    .digest("hex");
+  return `${tenantId}:${hash}`;
+}
+export function isPlaygroundFileWithheld(
+  tenantId: bigint,
+  bytes: ArrayBuffer,
+): boolean {
+  const at = playgroundWithheld.get(playgroundFileKey(tenantId, bytes));
+  return at !== undefined && Date.now() - at < PLAYGROUND_WITHHELD_MS;
+}
+function markPlaygroundFileWithheld(tenantId: bigint, bytes: ArrayBuffer) {
+  const now = Date.now();
+  for (const [k, at] of playgroundWithheld)
+    if (now - at >= PLAYGROUND_WITHHELD_MS) playgroundWithheld.delete(k);
+  playgroundWithheld.set(playgroundFileKey(tenantId, bytes), now);
 }
 
 // Extract an uploaded file with the agent's configured vision provider, for the playground. Unlike
@@ -1039,7 +1066,8 @@ export async function extractPlaygroundFile(
           provider: cfg.provider,
           detail: { reason: "child_safety" },
         });
-      return { kind: "unsupported", text: "" };
+      markPlaygroundFileWithheld(params.ctx.tenantId as bigint, params.file);
+      return { kind: "unsupported", text: "", withheld: true };
     }
     return { kind, text: extracted.text.trim() };
   } catch (e) {

@@ -28,7 +28,8 @@ export function mediaStateOf(
   const heard =
     !audio ||
     Boolean(row.transcribedText) ||
-    Boolean(stashed?.transcriptionEmpty);
+    Boolean(stashed?.transcriptionEmpty) ||
+    Boolean(stashed?.transcriptionHeld);
   // The pass stashes its files' result once, when every file is through; a file's own meta is
   // written one at a time, so it counts only when every file carries one.
   const seen =

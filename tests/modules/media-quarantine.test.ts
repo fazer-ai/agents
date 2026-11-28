@@ -45,10 +45,16 @@ import {
   CHILD_SAFETY_SENTINEL,
   childSafetySignalOf,
 } from "@/modules/media-quarantine/signal";
+import { mediaStateOf } from "@/modules/occurrences/media";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { transcribeInboundAudio } from "@/modules/stt/service";
 import { getVisionProvider } from "@/modules/vision/providers";
-import { classifyBodyImage, readInboundFile } from "@/modules/vision/service";
+import {
+  classifyBodyImage,
+  extractPlaygroundFile,
+  isPlaygroundFileWithheld,
+  readInboundFile,
+} from "@/modules/vision/service";
 import type { VisionConfig } from "@/modules/vision/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -2529,5 +2535,112 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       await clearQuarantines();
       await suDb.agent.delete({ where: { id: pinned.id } });
     }
+  });
+  test("a second named sender in a conversation the mirror gives it gets its own episode, whichever lands first", async () => {
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const client = (await clientOf(calls)) as never;
+    // CONV_B is B's: A's signal lands first, then B's own.
+    for (const [sender, msg] of [
+      [701, 1],
+      [702, 2],
+    ] as const)
+      await handleChildSafetySignal({
+        source: {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          chatwootContactId: sender,
+          messageId: msg,
+          attachmentId: msg * 10,
+          signal: "model_sentinel",
+          provider: "openai",
+        },
+        client,
+        base: appDb,
+      });
+    const rows = await suDb.mediaQuarantine.findMany({
+      where: { tenantId },
+      orderBy: { id: "asc" },
+    });
+    expect(rows.map((r) => r.chatwootContactId)).toEqual([701, 702]);
+  });
+
+  test("a first response reads the live status: a conversation a person settled is not reopened or reassigned", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    const calls: Calls = {
+      downloads: 0,
+      metaWrites: 0,
+      opened: [],
+      notes: [],
+      status: "resolved",
+    };
+    expect(await respond(calls)).toEqual(["done"]);
+    expect(calls.opened).toEqual([]);
+    expect(calls.notes).toHaveLength(1);
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.handedOffAt).not.toBeNull();
+  });
+
+  test("a flagged playground upload is marked so its turn does not keep the file", async () => {
+    const bytes = new Uint8Array([7, 7, 7, 1]).buffer;
+    const other = new Uint8Array([7, 7, 7, 2]).buffer;
+    const r = await extractPlaygroundFile({
+      ctx: { tenantId, userId: null, role: "TENANT_ADMIN" },
+      agentId,
+      file: bytes,
+      mimeType: "image/png",
+      settings: { vision: cfgFor("openai") },
+      base: appDb,
+      deps: {
+        fetchImpl: providerFake("openai", () => "refusal").impl,
+        sleep: async () => {},
+      },
+    });
+    expect(r).toEqual({ kind: "unsupported", text: "", withheld: true });
+    expect(isPlaygroundFileWithheld(tenantId, bytes)).toBeTrue();
+    expect(isPlaygroundFileWithheld(tenantId, other)).toBeFalse();
+  });
+
+  test("a held voice note is settled for the readers waiting on it", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await transcribeInboundAudio({
+      tenantId,
+      instanceId,
+      conversationId: CONV_A2,
+      messageId: 95_001,
+      attachmentId: 950_010,
+      dataUrl: "https://chat.example.com/blobs/95001.ogg",
+      cfg: {
+        enabled: true,
+        provider: "openai",
+        model: "",
+        language: "pt",
+        credentialRef: keyRef,
+        baseURL: null,
+      },
+      base: appDb,
+      deps: { makeClient: fakeClient(calls) },
+    });
+    expect(
+      mediaAnnotationFor(tenantId, instanceId, 95_001)?.transcriptionHeld,
+    ).toBeTrue();
+  });
+  test("an occurrence reading does not wait on a voice note held by the quarantine", () => {
+    const row = {
+      id: 1,
+      content: "",
+      messageType: "incoming",
+      private: false,
+      attachmentTypes: ["audio"],
+      transcribedText: null,
+      imageDescription: null,
+      extractedText: null,
+      visuals: [],
+    } as unknown as Parameters<typeof mediaStateOf>[0];
+    expect(mediaStateOf(row, null)).toBe("incomplete");
+    expect(mediaStateOf(row, { transcriptionHeld: true })).toBe("complete");
   });
 });

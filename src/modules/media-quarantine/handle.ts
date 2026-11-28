@@ -31,13 +31,14 @@ import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
   beginFallback,
-  dropProvisional,
   endFallback,
   type FallbackProgress,
+  fallbackProgressOf,
   joinFallback,
   type QuarantineSource,
   quarantineMedia,
   RESPONSE_JOB_KIND,
+  settleHold,
 } from "./service";
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -95,8 +96,13 @@ export async function handleChildSafetySignal(
   const readingAgentId = params.flow?.agentId ?? params.handoffAgentId ?? null;
   for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
     try {
-      const q = await quarantineMedia(source, base, { readingAgentId });
-      dropProvisional(source);
+      const progress = fallbackProgressOf(source);
+      const q = await quarantineMedia(source, base, {
+        readingAgentId,
+        ...(progress ? { progress } : {}),
+      });
+      // The row holds now: this sender's hold in this process, provisional or a fallback's, goes.
+      settleHold(source);
       return { quarantineId: q.id, created: q.created };
     } catch (err) {
       if (attempt === WRITE_ATTEMPTS)
@@ -419,13 +425,11 @@ export async function mediaQuarantineResponseHandler(
   let routed = row.handedOffAt !== null;
   if (client && !routed) {
     if (!opened && (await mayWrite())) {
-      // An open that may have landed unstamped (a lost response, a stop before the stamp) is read
-      // back before it is replayed: still pending, it did not land; open, it did; resolved or
-      // snoozed, a person settled the conversation after it, and it is not reopened.
-      const prior =
-        row.openAttemptedAt === null
-          ? "pending"
-          : await conversationStatus(client, conversationId);
+      // The live status is read before any open, the first one included: `pending` (the agent's
+      // own) is opened, from `pending` only; already `open`, it is left as it is and its owner is
+      // asked below; resolved or snoozed, a person settled it (while the read or the job ran, or
+      // after an open whose stamp was lost), and it is not reopened.
+      const prior = await conversationStatus(client, conversationId);
       if (prior === null) failed.push("handoff");
       else if (prior !== "pending") {
         await stamp({ openedAt: new Date() });
@@ -435,13 +439,7 @@ export async function mediaQuarantineResponseHandler(
         // Eligibility asked again after the stamp, right before the Chatwoot call, and a retry that
         // read `pending` opens only from `pending`, so a person's change since that read wins.
         if (await mayWrite()) {
-          if (
-            await openConversation(
-              client,
-              conversationId,
-              row.openAttemptedAt === null ? undefined : "pending",
-            )
-          ) {
+          if (await openConversation(client, conversationId, "pending")) {
             await stamp({ openedAt: new Date() });
             opened = true;
             openedHere = true;
@@ -566,6 +564,9 @@ export async function mediaQuarantineResponseHandler(
         },
       },
       {
+        // A line that did not land dispatches nothing: the retry writes it, on a new turn, and the
+        // alert must link to a line that is there.
+        onlyIfWritten: true,
         once: {
           lockKey: `child-safety-alert:${tenantId}:${id}`,
           already: async (db) =>

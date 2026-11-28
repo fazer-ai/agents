@@ -238,7 +238,11 @@ async function transcribeOnce(
             held === "held" ? "contact_quarantined" : "quarantine_check_failed",
         },
       });
-    stashMediaAnnotation(target, { transcriptionUnavailable: false });
+    // A confirmed hold is settled (no words are coming); a check that failed may pass next time.
+    stashMediaAnnotation(target, {
+      transcriptionUnavailable: false,
+      ...(held === "held" ? { transcriptionHeld: true } : {}),
+    });
     return "held";
   };
   if (await quarantine()) return null;

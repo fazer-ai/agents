@@ -206,10 +206,13 @@ async function readErrorPrefix(
     if (!res.body) return { text: "", complete: true };
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const deadline = setTimeout(
-      () => reader.cancel().catch(() => {}),
-      ERROR_BODY_DEADLINE_MS,
-    );
+    // A cancel resolves the pending read as `done`, which would read as the body's end: the flag
+    // is what tells a stalled body from a finished one.
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      reader.cancel().catch(() => {});
+    }, ERROR_BODY_DEADLINE_MS);
     let text = "";
     let left = MAX_ERROR_BODY;
     let complete = false;
@@ -217,7 +220,7 @@ async function readErrorPrefix(
       while (left > 0) {
         const { done, value } = await reader.read();
         if (done) {
-          complete = true;
+          complete = !timedOut;
           break;
         }
         // Cut before decoding, so one large chunk is no larger than the cap.
@@ -396,10 +399,11 @@ async function chatCompletionsExtract(
     const prefix = await readErrorPrefix(res);
     if (isModerationRejection(res.status, prefix.text))
       return { text: "", usage: null, safety: "blocked" };
-    // A 400 or 403 cut before its envelope ended cannot be told apart from a moderation answer, and
-    // its message may quote the flagged input: it fails without the provider's words on any log.
+    // A 400 or 403 cut before its envelope ended (past the cap, or stalled) cannot be told apart from
+    // a moderation answer, and its message may quote the flagged input. It counts as a block: a
+    // check that cannot conclude holds the contact, and an administrator releases a false one.
     if (!prefix.complete && (res.status === 400 || res.status === 403))
-      throw new VisionError(providerName, res.status, null);
+      return { text: "", usage: null, safety: "blocked" };
     throw await failure(providerName, res, prefix.text);
   }
   const json = (await res.json()) as {

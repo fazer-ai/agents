@@ -98,14 +98,16 @@ export async function handleChildSafetySignal(
     }
   }
   holdUnrecorded(source, readingAgentId);
-  const handedOff = await handOff(
-    params.client,
-    source.tenantId,
-    source.instanceId,
-    source.chatwootConversationId,
-    readingAgentId,
-    base,
-  );
+  const handedOff =
+    (await openConversation(params.client, source.chatwootConversationId)) &&
+    (await routeConversation(
+      params.client,
+      source.tenantId,
+      source.instanceId,
+      source.chatwootConversationId,
+      readingAgentId,
+      base,
+    ));
   await params.client
     .sendMessageAsAdmin(
       source.chatwootConversationId,
@@ -141,18 +143,13 @@ export async function handleChildSafetySignal(
   return { quarantineId: null, created: true };
 }
 
-// True only when the conversation was opened AND routed as the settings say: a pinned assignment
-// Chatwoot refused, or settings that could not be read, is a handoff to retry, not a default one.
-async function handOff(
+async function openConversation(
   client: ChildSafetyClient,
-  tenantId: bigint,
-  instanceId: bigint,
   conversationId: number,
-  agentId: bigint | null,
-  base: PrismaClient,
 ): Promise<boolean> {
   try {
     await client.toggleStatus(conversationId, "open", { asAdmin: true });
+    return true;
   } catch (err) {
     logger.warn(
       { err, conversationId: String(conversationId) },
@@ -160,6 +157,18 @@ async function handOff(
     );
     return false;
   }
+}
+
+// True only when the conversation was routed as the settings say: a pinned assignment Chatwoot
+// refused, or settings that could not be read, is a routing to retry, not a default one.
+async function routeConversation(
+  client: ChildSafetyClient,
+  tenantId: bigint,
+  instanceId: bigint,
+  conversationId: number,
+  agentId: bigint | null,
+  base: PrismaClient,
+): Promise<boolean> {
   let settings: unknown = null;
   if (agentId != null) {
     try {
@@ -196,16 +205,39 @@ export function childSafetyNoteFor(id: bigint): string {
   return `${CHILD_SAFETY_NOTE} Referência: quarentena ${id}.`;
 }
 
-function hasNote(page: unknown, note: string): boolean {
-  const payload = (page as { payload?: unknown })?.payload;
-  return (
-    Array.isArray(payload) &&
-    payload.some(
-      (m) =>
-        (m as { private?: unknown })?.private === true &&
-        (m as { content?: unknown })?.content === note,
-    )
-  );
+// Whether this episode's note is already in the conversation, read from the flagged message on,
+// page by page, so newer traffic cannot push it out of view. Bounded: past the last page read, a
+// note that was there is posted again, which beats a note that is never posted.
+const NOTE_LOOKUP_PAGES = 20;
+async function noteLanded(
+  client: ChildSafetyClient,
+  conversationId: number,
+  afterMessageId: number,
+  note: string,
+): Promise<boolean> {
+  let after = afterMessageId;
+  for (let page = 0; page < NOTE_LOOKUP_PAGES; page++) {
+    const got = (await client.getMessages(conversationId, { after })) as {
+      payload?: unknown;
+    };
+    const rows = Array.isArray(got?.payload)
+      ? (got.payload as Array<{
+          id?: unknown;
+          private?: unknown;
+          content?: unknown;
+        }>)
+      : [];
+    if (rows.some((m) => m.private === true && m.content === note)) return true;
+    const last = Math.max(
+      ...rows.map((m) =>
+        typeof m.id === "number" ? m.id : Number.NEGATIVE_INFINITY,
+      ),
+    );
+    if (rows.length === 0 || !Number.isFinite(last) || last <= after)
+      return false;
+    after = last;
+  }
+  return false;
 }
 
 async function alertQueued(
@@ -259,20 +291,42 @@ export async function mediaQuarantineResponseHandler(
 
   // THE CHATWOOT EFFECTS, only while they still mean something: not for an episode already released
   // (its reads resumed, and the note would promise a block that is gone), not on an account the
-  // runtime disconnected, and not when the client cannot even be built. None of that holds the alert.
+  // runtime disconnected, and not when the client cannot even be built. Asked again before each
+  // write, since a release or a disconnect can land while one is in flight. None of it holds the
+  // alert.
+  const eligible = async (): Promise<boolean | null> => {
+    try {
+      return await scoped(async (db) => {
+        const [q, inst] = await Promise.all([
+          db.mediaQuarantine.findFirst({
+            where: { id, tenantId },
+            select: { releasedAt: true },
+          }),
+          db.chatwootInstance.findFirst({
+            where: { id: row.chatwootInstanceId, tenantId },
+            select: { disconnectedAt: true },
+          }),
+        ]);
+        return (
+          q !== null &&
+          q.releasedAt === null &&
+          inst !== null &&
+          inst.disconnectedAt === null
+        );
+      });
+    } catch {
+      return null;
+    }
+  };
+  // One answer per write: `null` (the check could not run) fails the job for a retry.
+  const mayWrite = async (): Promise<boolean> => {
+    const ok = await eligible();
+    if (ok === null && !failed.includes("instance")) failed.push("instance");
+    return ok === true;
+  };
   const owesChatwoot = row.handedOffAt === null || row.notedAt === null;
-  const connected = owesChatwoot
-    ? await scoped((db) =>
-        db.chatwootInstance.findFirst({
-          where: { id: row.chatwootInstanceId, tenantId },
-          select: { disconnectedAt: true },
-        }),
-      )
-        .then((i) => i !== null && i.disconnectedAt === null)
-        .catch(() => null)
-    : false;
   let client: ChatwootClient | null = null;
-  if (owesChatwoot && row.releasedAt === null && connected === true) {
+  if (owesChatwoot && (await mayWrite())) {
     try {
       client = await loadChatwootClient(tenantId, row.chatwootInstanceId, {
         base,
@@ -285,35 +339,40 @@ export async function mediaQuarantineResponseHandler(
       );
       failed.push("client");
     }
-  } else if (owesChatwoot && connected === null) failed.push("instance");
-
-  if (client && row.handedOffAt === null) {
-    if (
-      await handOff(
-        client,
-        tenantId,
-        row.chatwootInstanceId,
-        conversationId,
-        row.readingAgentId,
-        base,
-      )
-    )
-      await stamp({ handedOffAt: new Date() });
-    else failed.push("handoff");
   }
 
-  if (client && row.notedAt === null) {
+  let opened = row.openedAt !== null;
+  let routed = row.handedOffAt !== null;
+  if (client && !routed) {
+    if (!opened && (await mayWrite())) {
+      if (await openConversation(client, conversationId)) {
+        await stamp({ openedAt: new Date() });
+        opened = true;
+      } else failed.push("handoff");
+    }
+    if (opened && !failed.includes("handoff") && (await mayWrite())) {
+      if (
+        await routeConversation(
+          client,
+          tenantId,
+          row.chatwootInstanceId,
+          conversationId,
+          row.readingAgentId,
+          base,
+        )
+      ) {
+        await stamp({ handedOffAt: new Date() });
+        routed = true;
+      } else failed.push("handoff");
+    }
+  }
+
+  if (client && row.notedAt === null && (await mayWrite())) {
     const note = childSafetyNoteFor(id);
     try {
-      // Looked for after the flagged message, so newer traffic does not push it out of view.
       const landed =
         row.noteAttemptedAt !== null &&
-        hasNote(
-          await client.getMessages(conversationId, {
-            after: row.messageId - 1,
-          }),
-          note,
-        );
+        (await noteLanded(client, conversationId, row.messageId - 1, note));
       if (!landed) {
         await stamp({ noteAttemptedAt: new Date() });
         await client.sendMessageAsAdmin(conversationId, note, {
@@ -331,9 +390,7 @@ export async function mediaQuarantineResponseHandler(
   }
 
   if (row.alertedAt === null) {
-    const handedOff =
-      row.handedOffAt !== null ||
-      (client !== null && !failed.includes("handoff"));
+    const handedOff = routed;
     const flow: FlowContext = {
       tenantId,
       turnId: crypto.randomUUID(),
@@ -385,9 +442,24 @@ export async function mediaQuarantineResponseHandler(
     // queued, or a dispatch of its own ran clean (an account with no channel queues none).
     if (written.delivered || written.skipped) {
       try {
+        // Dispatched on the line's own turn, so the alert's log link opens the line that is there.
+        const line = written.skipped
+          ? await scoped((db) =>
+              db.executionLog.findFirst({
+                where: {
+                  tenantId,
+                  stage: "vision",
+                  level: "error",
+                  detail: { path: ["quarantine"], equals: String(id) },
+                },
+                select: { turnId: true },
+                orderBy: { id: "asc" },
+              }),
+            )
+          : null;
         if (!(await alertQueued(base, tenantId, id)))
           await dispatchAlertsForEvent(
-            flow,
+            line ? { ...flow, turnId: line.turnId } : flow,
             {
               stage: "vision",
               level: "error",

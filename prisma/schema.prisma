@@ -2883,6 +2883,9 @@ model MediaQuarantine {
   // The response the MEDIA_QUARANTINE_RESPONSE job owes, one stamp per effect, so a retry redoes
   // only what did not land. `noteAttemptedAt` is set before the post: a retry that finds it without
   // `notedAt` looks for the note in the conversation before posting again.
+  // The open and the routing are stamped apart, so a retry of a refused routing does not reopen a
+  // conversation a person resolved meanwhile.
+  openedAt               DateTime? @map("opened_at")
   handedOffAt            DateTime? @map("handed_off_at")
   noteAttemptedAt        DateTime? @map("note_attempted_at")
   notedAt                DateTime? @map("noted_at")

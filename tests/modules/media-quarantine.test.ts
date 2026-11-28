@@ -38,7 +38,7 @@ import {
   CHILD_SAFETY_SENTINEL,
 } from "@/modules/media-quarantine/signal";
 import type { ClaimedJob } from "@/modules/scheduler/service";
-import { getVisionProvider, VisionError } from "@/modules/vision/providers";
+import { getVisionProvider } from "@/modules/vision/providers";
 import { classifyBodyImage, readInboundFile } from "@/modules/vision/service";
 import type { VisionConfig } from "@/modules/vision/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -1080,26 +1080,120 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(second.nextBefore).toBeNull();
   });
 
-  test("a 400 cut at the read cap is a failed read, not a signal, and keeps none of its words", async () => {
+  test("a 400 cut at the read cap cannot be told from a moderation answer: it holds the contact, and keeps none of its words", async () => {
     const r = await read({ conv: CONV_B, answer: "http_long" });
     expect(r.r).toEqual({ unread: "failed" });
-    expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(0);
-    const provider = getVisionProvider("openai");
-    const caught = await provider
-      ?.extract({
-        bytes: PNG_AB,
-        mimeType: "image/png",
-        kind: "image",
-        prompt: "x",
-        model: "m",
-        apiKey: "k",
-        baseURL: null,
-        fetchImpl: providerFake("openai", () => "http_long").impl,
-        timeoutMs: 5_000,
-      })
-      .catch((e: unknown) => e);
-    expect(caught).toBeInstanceOf(VisionError);
-    expect((caught as VisionError).providerMessage).toBeNull();
+    const rows = await suDb.mediaQuarantine.findMany({ where: { tenantId } });
+    expect(rows.map((x) => x.signal)).toEqual(["provider_safety_block"]);
+    const result = await getVisionProvider("openai")?.extract({
+      bytes: PNG_AB,
+      mimeType: "image/png",
+      kind: "image",
+      prompt: "x",
+      model: "m",
+      apiKey: "k",
+      baseURL: null,
+      fetchImpl: providerFake("openai", () => "http_long").impl,
+      timeoutMs: 5_000,
+    });
+    expect(result).toMatchObject({ text: "", safety: "blocked" });
+  });
+
+  test("a 400 that stalls before its envelope ends is not read as finished", async () => {
+    const stalled = (async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(
+              new TextEncoder().encode(
+                '{"error":{"message":"SECRET_PROVIDER_TEXT',
+              ),
+            );
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch;
+    const result = await getVisionProvider("openai")?.extract({
+      bytes: PNG_AB,
+      mimeType: "image/png",
+      kind: "image",
+      prompt: "x",
+      model: "m",
+      apiKey: "k",
+      baseURL: null,
+      fetchImpl: stalled,
+      timeoutMs: 10_000,
+    });
+    expect(result).toMatchObject({ text: "", safety: "blocked" });
+  }, 10_000);
+
+  test("a refused routing is retried without opening the conversation again", async () => {
+    const pinned = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Fixo3",
+        systemPrompt: "x",
+        settings: { handoff: { mode: "pinned", targetAgentId: 79 } },
+      },
+    });
+    try {
+      const calls: Calls = {
+        downloads: 0,
+        metaWrites: 0,
+        opened: [],
+        notes: [],
+      };
+      await handleChildSafetySignal({
+        source: {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          messageId: 1,
+          attachmentId: 10,
+          signal: "provider_refusal",
+          provider: "openai",
+        },
+        client: (await clientOf(calls)) as never,
+        handoffAgentId: pinned.id,
+        base: appDb,
+      });
+      const factory = fakeClient(calls) as unknown as () => Promise<object>;
+      let refuse = true;
+      const assigned: number[] = [];
+      const run = async () => {
+        const job = await suDb.schedulerJob.findFirstOrThrow({
+          where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+        });
+        return mediaQuarantineResponseHandler(
+          {
+            id: job.id,
+            tenantId,
+            kind: job.kind,
+            payload: job.payload as Record<string, unknown>,
+            attempts: 0,
+          } as ClaimedJob,
+          appDb,
+          {
+            makeClient: (async () => ({
+              ...(await factory()),
+              assignToAgent: async (_c: number, id: number) => {
+                if (refuse) throw new Error("422");
+                assigned.push(id);
+                return {};
+              },
+            })) as never,
+          },
+        );
+      };
+      expect((await run()).outcome).toBe("fail");
+      refuse = false;
+      expect((await run()).outcome).toBe("done");
+      expect(calls.opened).toEqual([CONV_B]);
+      expect(assigned).toEqual([79]);
+    } finally {
+      await clearQuarantines();
+      await suDb.agent.delete({ where: { id: pinned.id } });
+    }
   });
 
   test("a client that cannot be built fails the job, and the alert still goes", async () => {
@@ -1265,9 +1359,26 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
         data: { status: "PENDING" },
       });
       await respond(calls);
-      expect(
-        await suDb.alertDelivery.count({ where: { channelId: ch.id } }),
-      ).toBe(1);
+      const again = await suDb.alertDelivery.findMany({
+        where: { channelId: ch.id },
+        select: { turnId: true },
+      });
+      expect(again).toHaveLength(1);
+      const row = await suDb.mediaQuarantine.findFirstOrThrow({
+        where: { tenantId },
+      });
+      // flowlog-scope: seeded. The line is the job's, found by this test's quarantine id.
+      const lines = await flowLogRows(suDb, {
+        orderBy: { id: "asc" },
+        where: {
+          tenantId,
+          stage: "vision",
+          detail: { path: ["quarantine"], equals: String(row.id) },
+        },
+        select: { turnId: true },
+      });
+      // The recovered alert links to the line that is there.
+      expect(lines.map((l) => l.turnId)).toEqual([again[0]?.turnId ?? ""]);
     } finally {
       await suDb.alertDelivery.deleteMany({ where: { channelId: ch.id } });
       await suDb.alertChannel.delete({ where: { id: ch.id } });

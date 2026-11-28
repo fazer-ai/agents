@@ -321,6 +321,8 @@ const NOT_A_CAUSE: Record<string, string> = {
   signal: "vision child_safety: which signal; `reason` is the printed cause",
   quarantine: "vision child_safety: the quarantine's id, also the cause key",
   tenantId: "vision child_safety: an id the alert names, never a cause",
+  instanceId:
+    "vision child_safety: the Chatwoot instance of an unrecorded hold, part of its cause key",
   conversation: "vision child_safety: an id the alert names, never a cause",
   attachmentId: "vision child_safety: an id the alert names, never a cause",
   handedOff:

@@ -2151,7 +2151,7 @@ export async function runEagerMedia(
             dataUrl: audio.dataUrl,
             cfg: sttCfg,
             base,
-            chatwootContactId: n.contact?.id ?? null,
+            chatwootContactId: messageSenderContactId(n),
             flow: flow(),
             deps: {
               makeClient: owner.deps?.makeClient,
@@ -2228,9 +2228,9 @@ export async function runEagerMedia(
           base,
           flow: flow(),
           convLabel,
-          // The conversation's contact as the event names it (`meta.sender`), for the media
-          // quarantine's check before the mirror knows it.
-          chatwootContactId: n.contact?.id ?? null,
+          // The message's author when it is a contact, else the conversation's (`meta.sender`), for
+          // the media quarantine's check.
+          chatwootContactId: messageSenderContactId(n),
           deps: {
             makeClient: owner.deps?.makeClient,
             fetchImpl: owner.deps?.visionFetch,
@@ -6973,4 +6973,18 @@ async function processDelivery(
     }),
   );
   return "processed";
+}
+
+// The Chatwoot contact the media quarantine is asked about for this message: its own author when the
+// author is a contact, else the conversation's contact (`meta.sender`), which may differ from it.
+export function messageSenderContactId(n: {
+  message?: {
+    sender?: { type?: string | null; id?: number | null } | null;
+  } | null;
+  contact?: { id?: number | null } | null;
+}): number | null {
+  const author = n.message?.sender;
+  if (author?.type?.toLowerCase() === "contact" && author.id != null)
+    return author.id;
+  return n.contact?.id ?? null;
 }

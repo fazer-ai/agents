@@ -103,13 +103,18 @@ async function conversationRef(
 // conversation of that contact, opened before the contact was mirrored (its row keeps
 // `contact_id` null, and the contact's other conversations reach it through that conversation's
 // mirror row). One indexed query on the database side, over the account's active episodes only.
+// `forWrite`: asked by a new signal, which joins an episode only when it covers that sender. One
+// flagged in the same conversation for another named sender does not, or the new sender would stay
+// clear everywhere else; one whose sender was never known does.
 async function activeQuarantineId(
   db: ScopedDb,
   scope: MediaScope,
   ref: ConversationRef | null,
+  forWrite = false,
 ): Promise<bigint | null> {
   const contactId = ref?.contactId ?? null;
   const chatwootContactId = ref?.chatwootContactId ?? null;
+  const named = forWrite && (contactId !== null || chatwootContactId !== null);
   const rows = await db.$queryRaw<Array<{ id: bigint }>>`
     SELECT mq.id FROM media_quarantines mq
      WHERE mq.tenant_id = ${scope.tenantId}
@@ -119,7 +124,9 @@ async function activeQuarantineId(
          OR (
            mq.chatwoot_instance_id = ${scope.instanceId}
            AND (
-             mq.chatwoot_conversation_id = ${scope.chatwootConversationId}
+             (mq.chatwoot_conversation_id = ${scope.chatwootConversationId}
+               AND (NOT ${named}::boolean
+                    OR (mq.contact_id IS NULL AND mq.chatwoot_contact_id IS NULL)))
              OR (${chatwootContactId}::int IS NOT NULL
                  AND mq.chatwoot_contact_id = ${chatwootContactId}::int)
              OR (${contactId}::bigint IS NOT NULL AND EXISTS (
@@ -168,6 +175,12 @@ export function dropProvisional(source: MediaScope): void {
     unrecorded.delete(key);
 }
 const retrying = new Set<string>();
+
+// Whether a fallback response already took this hold (another read of the same conversation whose
+// write failed too): the later read joins it, with no second open, routing, note or alert.
+export function fallbackTaken(source: MediaScope): boolean {
+  return unrecorded.get(unrecordedKey(source))?.progress !== undefined;
+}
 
 export function holdUnrecorded(
   source: QuarantineSource,
@@ -329,10 +342,13 @@ export async function isMediaQuarantined(
 }
 
 // The same question for the cross-inbox carry, which holds our conversation row: both holders count.
+// `chatwootContactId` is the contact whose files the carry selected, asked beside the conversation's
+// mirrored contact, so a mirror that moved meanwhile does not clear the files it picked.
 export async function isConversationMediaQuarantined(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient = basePrisma,
+  chatwootContactId: number | null = null,
 ): Promise<boolean> {
   let scope: MediaScope | null;
   try {
@@ -346,6 +362,7 @@ export async function isConversationMediaQuarantined(
             tenantId,
             instanceId: conv.chatwootInstanceId,
             chatwootConversationId: conv.chatwootConversationId,
+            chatwootContactId,
           }
         : null;
     });
@@ -394,7 +411,7 @@ export async function quarantineMedia(
     return withEntityLock(db, conversationKey, async () => {
       const ref = await conversationRef(db, source);
       const create = async () => {
-        const existing = await activeQuarantineId(db, source, ref);
+        const existing = await activeQuarantineId(db, source, ref, true);
         if (existing !== null) return { id: existing, created: false };
         const row = await db.mediaQuarantine.create({
           data: {

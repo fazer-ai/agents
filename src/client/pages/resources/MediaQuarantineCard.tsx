@@ -32,15 +32,20 @@ export function MediaQuarantineCard() {
 
   const load = useCallback(async () => {
     setFailed(false);
-    const { data, error } = await api.api.v1["media-quarantines"].get({
-      query: {},
-    });
-    if (error || !data) {
+    // A request that throws (a body cut while it is read) shows the retry, like an HTTP error.
+    try {
+      const { data, error } = await api.api.v1["media-quarantines"].get({
+        query: {},
+      });
+      if (error || !data) {
+        setFailed(true);
+        return;
+      }
+      setRows(data.quarantines);
+      setNextBefore(data.nextBefore);
+    } catch {
       setFailed(true);
-      return;
     }
-    setRows(data.quarantines);
-    setNextBefore(data.nextBefore);
   }, []);
 
   // Older episodes, a page at a time: none is out of reach however many are in force.

@@ -32,6 +32,7 @@ import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
   armUnrecorded,
   dropProvisional,
+  fallbackTaken,
   holdUnrecorded,
   type QuarantineSource,
   quarantineMedia,
@@ -105,6 +106,8 @@ export async function handleChildSafetySignal(
       else await sleep(250 * 4 ** (attempt - 1));
     }
   }
+  // Another read of this conversation is already the fallback's responder: this one joins it.
+  if (fallbackTaken(source)) return { quarantineId: null, created: false };
   const progress: { openedAt?: Date; handedOffAt?: Date } = {};
   // Held at once, armed for the retry timer only after the open and the routing below: `progress`
   // is the hold's own object, and what lands here reaches the row when it is written.
@@ -153,6 +156,7 @@ export async function handleChildSafetySignal(
         signal: source.signal,
         quarantine: "not_recorded",
         tenantId: ids(source.tenantId),
+        instanceId: ids(source.instanceId),
         conversation: ids(source.chatwootConversationId),
         messageId: ids(source.messageId),
         attachmentId: ids(source.attachmentId),
@@ -178,12 +182,40 @@ async function conversationStatus(
   }
 }
 
+// Whether a person holds the conversation now (settled it, or a human is assigned), or nobody does
+// yet; null when it could not be read.
+async function conversationOwner(
+  client: ChildSafetyClient,
+  conversationId: number,
+): Promise<"person" | "nobody" | null> {
+  try {
+    const conv = (await client.getConversation(conversationId)) as {
+      status?: unknown;
+      meta?: { assignee?: { id?: unknown } | null; assignee_type?: unknown };
+    } | null;
+    if (typeof conv?.status !== "string") return null;
+    if (conv.status !== "open") return "person";
+    const assignee = conv.meta?.assignee;
+    const human =
+      assignee != null &&
+      assignee.id != null &&
+      conv.meta?.assignee_type !== "AgentBot";
+    return human ? "person" : "nobody";
+  } catch {
+    return null;
+  }
+}
+
 async function openConversation(
   client: ChildSafetyClient,
   conversationId: number,
+  expectedStatus?: string,
 ): Promise<boolean> {
   try {
-    await client.toggleStatus(conversationId, "open", { asAdmin: true });
+    await client.toggleStatus(conversationId, "open", {
+      asAdmin: true,
+      ...(expectedStatus === undefined ? {} : { expectedStatus }),
+    });
     return true;
   } catch (err) {
     logger.warn(
@@ -392,13 +424,43 @@ export async function mediaQuarantineResponseHandler(
         opened = true;
       } else {
         await stamp({ openAttemptedAt: new Date() });
-        if (await openConversation(client, conversationId)) {
-          await stamp({ openedAt: new Date() });
-          opened = true;
-        } else failed.push("handoff");
+        // Eligibility asked again after the stamp, right before the Chatwoot call, and a retry that
+        // read `pending` opens only from `pending`, so a person's change since that read wins.
+        if (await mayWrite()) {
+          if (
+            await openConversation(
+              client,
+              conversationId,
+              row.openAttemptedAt === null ? undefined : "pending",
+            )
+          ) {
+            await stamp({ openedAt: new Date() });
+            opened = true;
+          } else failed.push("handoff");
+        }
       }
     }
-    if (opened && !failed.includes("handoff") && (await mayWrite())) {
+    // A routing retried after an open of an earlier pass: a person may have claimed or settled the
+    // conversation during the backoff, and it stays theirs. The note and the alert still go.
+    if (
+      opened &&
+      row.openedAt !== null &&
+      !failed.includes("handoff") &&
+      (await mayWrite())
+    ) {
+      const owner = await conversationOwner(client, conversationId);
+      if (owner === null) failed.push("handoff");
+      else if (owner === "person") {
+        await stamp({ handedOffAt: new Date() });
+        routed = true;
+      }
+    }
+    if (
+      opened &&
+      !routed &&
+      !failed.includes("handoff") &&
+      (await mayWrite())
+    ) {
       const route = await routeConversation(
         client,
         tenantId,

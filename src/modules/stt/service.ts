@@ -26,7 +26,7 @@ import {
 import { mediaQuarantineCheck } from "@/modules/media-quarantine/service";
 import { assertClientSpendCeiling } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
-import { getSttProvider, type SttResult } from "./providers";
+import { getSttProvider, SttMediaHeldError, type SttResult } from "./providers";
 import { readSttConfig, type SttConfig } from "./settings";
 
 // Speech-to-text orchestration: download the voice note, transcribe via the configured provider
@@ -296,6 +296,11 @@ async function transcribeOnce(
       provider: cfg.provider,
       model: cfg.model || provider.defaultModel,
       detailOf: confidenceDetail,
+      // Withheld mid-call by a quarantine: the skip line already says why.
+      failureOf: (err) =>
+        err instanceof SttMediaHeldError
+          ? { level: "info", detail: { reason: "contact_quarantined" } }
+          : { level: "error" },
     },
     () =>
       provider.transcribe({
@@ -307,8 +312,10 @@ async function transcribeOnce(
         baseURL: effectiveBaseURL,
         fetchImpl: params.deps?.fetchImpl ?? fetch,
         signal: params.signal,
+        mayUpload: async () => (await quarantine()) === null,
       }),
   ).catch((err: unknown) => {
+    if (err instanceof SttMediaHeldError) return null;
     // NOTE: The provider's own time limit cut the call: the note was sent and nobody answered in
     // time, which the reply reports as late and never as inaudible. A caller that ran out of its own
     // budget settles nothing: the next read, with a fresh budget, sends the note.
@@ -321,6 +328,7 @@ async function transcribeOnce(
     throw err;
   });
 
+  if (result === null) return null;
   const text = cleanTranscription(result.text);
   if (!text) {
     stashMediaAnnotation(

@@ -3123,6 +3123,8 @@ function openCaseInInboxTool(ctx: ToolCtx) {
                   ? isConversationMediaQuarantined(
                       ctx.tenantId as bigint,
                       ctx.conversationDbId,
+                      undefined,
+                      cic.contactId,
                     )
                   : Promise.resolve(true)
             : undefined,

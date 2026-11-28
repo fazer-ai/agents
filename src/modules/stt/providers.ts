@@ -17,6 +17,17 @@ export interface SttRequest {
   // The caller's deadline, on top of the provider timeout: a caller with a budget of its own (the
   // snoozed reminder's media reads) stops a transcription that would outlast it.
   signal?: AbortSignal;
+  // Asked before any upload after the first (a retry with another shape): false when the sender's
+  // media was quarantined meanwhile, and the audio is not sent again (docs/media-quarantine.md).
+  mayUpload?: () => Promise<boolean>;
+}
+
+// The upload was withheld because the sender's media was quarantined while the call ran.
+export class SttMediaHeldError extends Error {
+  constructor() {
+    super("stt: the sender's media is quarantined");
+    this.name = "SttMediaHeldError";
+  }
 }
 
 // What the provider's own confidence said about the text, for the providers that report one, and
@@ -172,7 +183,11 @@ async function openaiTranscribe(req: SttRequest): Promise<SttResult> {
   let res = await post(shape);
   // A compatible server that does not know the confidence parameters may refuse them; the
   // transcription matters more than the confidence, so it is asked again the way it always was.
-  if (shape && res.status === 400) res = await post(null);
+  if (shape && res.status === 400) {
+    if (req.mayUpload && !(await req.mayUpload()))
+      throw new SttMediaHeldError();
+    res = await post(null);
+  }
   if (!res.ok) throw new SttError("openai", res.status);
   return judgeTranscription((await res.json()) as OpenAiTranscription);
 }

@@ -18,6 +18,8 @@ import { MediaQuarantineCard } from "@/client/pages/resources/MediaQuarantineCar
 
 const realFetch = globalThis.fetch;
 let lastPage = true;
+// Set to cut the list response's body while it is read.
+let listThrows = false;
 const calls: Array<{ method: string; path: string }> = [];
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -47,6 +49,19 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(req ? req.url : input));
   const method = (req?.method ?? init?.method ?? "GET").toUpperCase();
   calls.push({ method, path: url.pathname });
+  if (
+    listThrows &&
+    method === "GET" &&
+    url.pathname === "/api/v1/media-quarantines"
+  )
+    return new Response(
+      new ReadableStream({
+        start(c) {
+          c.error(new TypeError("body stream cut"));
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
   if (method === "GET" && url.pathname === "/api/v1/media-quarantines")
     return url.searchParams.get("before") === "2"
       ? json({
@@ -80,6 +95,7 @@ afterEach(() => {
   cleanup();
   calls.length = 0;
   lastPage = true;
+  listThrows = false;
 });
 
 afterAll(() => {
@@ -187,5 +203,16 @@ describe("the media quarantine card", () => {
       ),
     );
     expect(screen.queryByText("No contact is in quarantine.")).toBeNull();
+  });
+  test("a list request that throws shows the retry, not an endless skeleton", async () => {
+    listThrows = true;
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <MediaQuarantineCard />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("Retry")).toBeTruthy());
   });
 });

@@ -1,3 +1,4 @@
+import type { InboundAuthor } from "@/modules/media-quarantine/author";
 // Chatwoot Agent Bot webhook payload shapes (the subset we consume) and our normalized event.
 // Per the fork's EventDataPresenter#webhook_data and Message#webhook_data: conversation_* events
 // carry the conversation fields at the TOP level; message_created/message_updated carry the message
@@ -132,6 +133,8 @@ export interface NormalizedChatwootMessage {
     id: number | null;
     name: string | null;
   } | null;
+  // The author as the media quarantine reads it, by its one resolver (media-quarantine/author.ts).
+  author?: InboundAuthor;
 }
 
 // Mirror-relevant contact metadata (from conversation `meta.sender` / a message `sender`).

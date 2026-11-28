@@ -11,6 +11,7 @@ import {
   ChatwootApiError,
   type ChatwootClient,
 } from "@/modules/chatwoot/client";
+import { resolveInboundAuthor } from "@/modules/media-quarantine/author";
 import {
   CARRIED_IDS_KEPT,
   CARRY_MAX_FILE_BYTES,
@@ -91,22 +92,17 @@ function rows(page: unknown): Record<string, unknown>[] {
   );
 }
 
-// The REST row's sender as a contact: `sender_type` on the message, or `sender.type` on the embedded
-// sender. Anything that does not say "contact" is not the customer.
+// The REST row's author as a contact, read by the media quarantine's one resolver
+// (media-quarantine/author.ts): the carry selects the files the quarantine is asked about, so both
+// read the author the same way. Anything the resolver cannot read with certainty is not the customer.
 function contactSender(m: Record<string, unknown>): {
   contact: boolean;
   id: number | null;
 } {
-  const sender =
-    m.sender && typeof m.sender === "object"
-      ? (m.sender as Record<string, unknown>)
-      : null;
-  const type = String(m.sender_type ?? sender?.type ?? "").toLowerCase();
-  const id = Number(m.sender_id ?? sender?.id);
-  return {
-    contact: type === "contact",
-    id: Number.isInteger(id) && id > 0 ? id : null,
-  };
+  const author = resolveInboundAuthor(m);
+  return author.kind === "contact"
+    ? { contact: true, id: author.chatwootContactId }
+    : { contact: false, id: null };
 }
 
 function fileNameOf(dataUrl: string, fallback: string): string {

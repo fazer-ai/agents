@@ -1041,6 +1041,10 @@ async function runRecovery(params: {
           ? message.content_attributes
           : null,
         sender: isRecord(message.sender) ? message.sender : null,
+        // The flat REST author fields, carried as they came: the media quarantine's one resolver
+        // (media-quarantine/author.ts) reads them off the rebuilt body like off any fetched row.
+        senderType: message.sender_type,
+        senderId: message.sender_id,
         attachments: Array.isArray(message.attachments)
           ? message.attachments
           : [],

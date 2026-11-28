@@ -23,6 +23,10 @@ import {
   type FlowContext,
   withFlowStage,
 } from "@/modules/flowlog/service";
+import {
+  authorScope,
+  type InboundAuthor,
+} from "@/modules/media-quarantine/author";
 import { mediaQuarantineCheck } from "@/modules/media-quarantine/service";
 import { assertClientSpendCeiling } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
@@ -98,9 +102,9 @@ export interface TranscribeInboundParams {
   signal?: AbortSignal;
   // Bounds the download's retries only (`AttachmentDownloadOptions.retryUntil`), never the provider.
   downloadRetryUntil?: number;
-  // The Chatwoot id of the message's sender when it is a contact: the media quarantine resolves the
-  // contact by it when the mirror does not know the conversation's (docs/media-quarantine.md).
-  chatwootContactId?: number | null;
+  // The message's author, from the media quarantine's one resolver (media-quarantine/author.ts).
+  // Omitted or unknown, the note is held whenever any quarantine is in force on the instance.
+  author?: InboundAuthor;
 }
 
 // Downloads, transcribes, and writes the transcription back to Chatwoot. Returns the transcription
@@ -222,7 +226,7 @@ async function transcribeOnce(
         tenantId: params.tenantId,
         instanceId: params.instanceId,
         chatwootConversationId: params.conversationId,
-        chatwootContactId: params.chatwootContactId,
+        ...authorScope(params.author),
       },
       base,
     );

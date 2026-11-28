@@ -17,12 +17,17 @@ import {
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { parseChatwootMessages } from "@/modules/chatwoot/messages";
-import { messageSenderContactId } from "@/modules/chatwoot/webhook";
+import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { buildRecoveryPayload } from "@/modules/chatwoot/recover-payload";
 import { carryCaseAttachments } from "@/modules/cross-inbox-case/carry-attachments";
 import { alertLinks } from "@/modules/flowlog/alert-send";
 import { causeKeyOf } from "@/modules/flowlog/alerts";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { mediaQuarantineRelease } from "@/modules/mcp/write-media-quarantine";
+import {
+  type InboundAuthor,
+  resolveInboundAuthor,
+} from "@/modules/media-quarantine/author";
 import {
   CHILD_SAFETY_NOTE_UNRECORDED,
   childSafetyNoteFor,
@@ -377,12 +382,22 @@ function cfgFor(
 }
 
 let seq = 0;
+// The author each fixture conversation's messages carry, as the resolver would read it off a
+// webhook: the mirrored contact's Chatwoot id. The unmirrored ones carry none, which reads unknown.
+const AUTHOR_OF: Record<number, InboundAuthor> = {
+  [CONV_A1]: { kind: "contact", chatwootContactId: 701 },
+  [CONV_A2]: { kind: "contact", chatwootContactId: 701 },
+  [CONV_B]: { kind: "contact", chatwootContactId: 702 },
+  [CONV_C]: { kind: "contact", chatwootContactId: 703 },
+};
+
 async function read(opts: {
   conv: number;
   provider?: string;
   answer?: Answer;
   calls?: Calls;
   prompt?: string;
+  author?: InboundAuthor;
 }) {
   const calls: Calls = opts.calls ?? {
     downloads: 0,
@@ -404,6 +419,7 @@ async function read(opts: {
     cfg: cfgFor(provider, opts.prompt),
     base: appDb,
     stashAnnotation: true,
+    author: opts.author ?? AUTHOR_OF[opts.conv],
     flow: { tenantId, turnId, source: "inbox", agentId, base: appDb },
     deps: {
       makeClient: fakeClient(calls),
@@ -1904,6 +1920,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       transcribeInboundAudio({
         tenantId,
         instanceId,
+        author: AUTHOR_OF[conv],
         conversationId: conv,
         messageId,
         attachmentId: messageId * 10,
@@ -2102,35 +2119,6 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     // Replayed only from the status it read, so a person's change since wins.
     expect(calls.expected).toEqual(["pending"]);
   });
-  test("the eager read asks about the message's author, not only the conversation's contact", () => {
-    expect(
-      messageSenderContactId({
-        message: { sender: { type: "contact", id: 701 } },
-        contact: { id: 702 },
-      }),
-    ).toBe(701);
-    expect(
-      messageSenderContactId({
-        message: { sender: { type: "user", id: 3 } },
-        contact: { id: 702 },
-      }),
-    ).toBe(702);
-    expect(messageSenderContactId({ message: null, contact: null })).toBeNull();
-    // The webhook serializer renders a contact author untyped.
-    expect(
-      messageSenderContactId({
-        message: { messageType: "incoming", sender: { id: 701 } },
-        contact: { id: 702 },
-      }),
-    ).toBe(701);
-    expect(
-      messageSenderContactId({
-        message: { messageType: "outgoing", sender: { id: 3 } },
-        contact: { id: 702 },
-      }),
-    ).toBe(702);
-  });
-
   test("a voice note quarantined between the provider's two uploads is not sent again", async () => {
     let posts = 0;
     const sttFetch = (async () => {
@@ -2657,22 +2645,6 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(mediaStateOf(row, null)).toBe("incomplete");
     expect(mediaStateOf(row, { transcriptionHeld: true })).toBe("complete");
   });
-  test("a fetched row in the flat sender shape still names its author", () => {
-    const [row] = parseChatwootMessages({
-      payload: [
-        {
-          id: 1,
-          content: "",
-          message_type: 0,
-          sender_type: "Contact",
-          sender_id: 701,
-        },
-      ],
-    });
-    expect(row?.senderType).toBe("contact");
-    expect(row?.senderId).toBe(701);
-  });
-
   test("a hold raised while the check waits on the database is not answered as clear", async () => {
     let raised = false;
     const racing = new Proxy(appDb, {
@@ -2714,5 +2686,112 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       ),
     ).toBe("held");
     expect(raised).toBeTrue();
+  });
+  test("an any-sender carry check overtaken by a hold is not answered as clear", async () => {
+    const convB = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: CONV_B },
+    });
+    let txs = 0;
+    const racing = new Proxy(appDb, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop !== "$extends" || typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          const ext = v.apply(target, args);
+          return new Proxy(ext, {
+            get(t2, p2, r2) {
+              const w = Reflect.get(t2, p2, r2);
+              if (p2 !== "$transaction" || typeof w !== "function") return w;
+              return async (...a: unknown[]) => {
+                const out = await w.apply(t2, a);
+                // The instance-wide lookup is the third read: a signal lands as it answers.
+                if (++txs === 3)
+                  holdProvisional({
+                    tenantId,
+                    instanceId,
+                    chatwootConversationId: CONV_A1,
+                    messageId: 1,
+                    attachmentId: 10,
+                    signal: "model_sentinel",
+                    provider: "openai",
+                  });
+                return out;
+              };
+            },
+          });
+        };
+      },
+    }) as PrismaClient;
+    expect(
+      await isConversationMediaQuarantined(tenantId, convB.id, racing, null),
+    ).toBeTrue();
+    expect(txs).toBeGreaterThanOrEqual(3);
+  });
+  test("an author the resolver cannot read is held while any quarantine is in force on the instance", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    // B's conversation, a message whose author is not certain: held, nothing reaches the provider.
+    const unsure = await read({ conv: CONV_B, author: { kind: "unknown" } });
+    expect(unsure.fake.seen).toHaveLength(0);
+    // The same conversation, its author read with certainty as B: read as before.
+    const sure = await read({ conv: CONV_B });
+    expect(sure.fake.seen).toHaveLength(1);
+  });
+
+  test("the webhook, the fetched rows and a replay's body all reach the same author", () => {
+    const viaWebhook = normalizeChatwootEvent({
+      event: "message_created",
+      id: 1,
+      message_type: "incoming",
+      sender: { id: 701 },
+      conversation: {
+        id: CONV_B,
+        inbox_id: INBOX,
+        meta: { sender: { id: 702 } },
+      },
+    });
+    expect(viaWebhook?.message?.author).toEqual({
+      kind: "contact",
+      chatwootContactId: 701,
+    });
+    const [row] = parseChatwootMessages({
+      payload: [
+        { id: 2, message_type: 0, sender_type: "Contact", sender_id: 701 },
+      ],
+    });
+    expect(row?.author).toEqual({ kind: "contact", chatwootContactId: 701 });
+    const replay = normalizeChatwootEvent(
+      buildRecoveryPayload({
+        event: "message_created",
+        conversation: {
+          chatwootConversationId: CONV_B,
+          contactInboxId: null,
+          status: "pending",
+          assigneeType: null,
+          assigneeId: null,
+          assigneeName: null,
+          redirectOriginDisplayId: null,
+          redirectOriginAt: null,
+        },
+        inboxId: INBOX,
+        inboxName: null,
+        message: {
+          id: 3,
+          content: null,
+          messageType: 0,
+          private: false,
+          contentAttributes: null,
+          sender: null,
+          senderType: "Contact",
+          senderId: 701,
+          attachments: [],
+          createdAt: null,
+        },
+      } as Parameters<typeof buildRecoveryPayload>[0]),
+    );
+    expect(replay?.message?.author).toEqual({
+      kind: "contact",
+      chatwootContactId: 701,
+    });
+    void resolveInboundAuthor;
   });
 });

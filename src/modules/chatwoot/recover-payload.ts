@@ -63,6 +63,10 @@ export interface RecoveryMessage {
   private: boolean;
   contentAttributes: Record<string, unknown> | null;
   sender: Record<string, unknown> | null;
+  // The flat REST author fields, when the read carried them: passed through untouched, for the media
+  // quarantine's author resolver.
+  senderType?: unknown;
+  senderId?: unknown;
   attachments: unknown[];
   // When the CUSTOMER sent it, in Chatwoot's epoch seconds, as the REST read gives it. It becomes the
   // body's `last_activity_at`, which advances `lastInboundAt`, the anchor of both the follow-up "new
@@ -131,6 +135,8 @@ export function buildRecoveryPayload(params: {
     private: m.private,
     content_attributes: m.contentAttributes ?? {},
     sender: m.sender,
+    ...(m.senderType !== undefined ? { sender_type: m.senderType } : {}),
+    ...(m.senderId !== undefined ? { sender_id: m.senderId } : {}),
     // NOTE: translated, not forwarded. A webhook attachment carries `transcribed_text` at the top
     // level, which `normalizeChatwootEvent` reads, while the REST list carries it under `meta`
     // (./messages.ts); handed through unchanged, a transcription strand rebuilds with no words and is

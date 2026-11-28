@@ -3,6 +3,7 @@ import {
   type AdditionalContactField,
 } from "@/modules/chatwoot/contact-fields";
 import { closedByTheAgentSide } from "@/modules/conversations/resolution-origin";
+import { resolveInboundAuthor } from "@/modules/media-quarantine/author";
 import {
   CHATWOOT_PLATFORM_SENT_KEY,
   CHATWOOT_REPLY_BY_OPERATOR_KEY,
@@ -217,6 +218,7 @@ export function normalizeChatwootEvent(
             name: str(msgSender.name),
           }
         : null,
+      author: resolveInboundAuthor(payload),
       attachments: Array.isArray(payload.attachments)
         ? payload.attachments.filter(isRecord).map((a) => ({
             id: num(a.id),

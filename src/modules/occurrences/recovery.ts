@@ -212,7 +212,7 @@ export async function recoverReadingMedia(args: {
           dataUrl: audio.dataUrl,
           cfg: stt,
           base,
-          chatwootContactId: row.senderType === "contact" ? row.senderId : null,
+          author: row.author,
           flow,
           signal: args.signal,
           deps: {
@@ -271,7 +271,7 @@ export async function recoverReadingMedia(args: {
           stillAllowed: () => allowed(row.id),
           usageNode: "occurrence_vision",
           handoffAgentId: agent.id,
-          chatwootContactId: row.senderType === "contact" ? row.senderId : null,
+          author: row.author,
           convLabel: label,
           deps: {
             makeClient: args.deps?.makeChatwootClient,

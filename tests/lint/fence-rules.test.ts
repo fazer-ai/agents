@@ -52,6 +52,7 @@ const RULES = {
   bareTenant: "not its bare id",
   vault: "Write vault entries through",
   secretRef: "Only the owning service writes",
+  author: "Read a message's author for the media quarantine through",
   staleness: "makes the check a tautology",
   marker: "Write an audit marker through",
   dynamicImport: "A dynamic import in the console goes through",
@@ -277,6 +278,14 @@ const PROBES: Record<string, string> = {
   [P("secret-ref-read.ts")]:
     `${ANY}await db.webhookSubscription.findMany({ where: x });\nawait db.alertChannel.findFirst({ where: x });\n`,
 
+  // no-inbound-author-outside-resolver
+  [P("author-raw-read.ts")]:
+    `${ANY}export const a = x.sender_type;\nexport const b = w.message.sender_id;\n`,
+  [P("author-hand-built.ts")]:
+    `${ANY}export const a = { author: { kind: "unknown" } };\nexport const b = { author: x.senderId };\n`,
+  [P("author-resolved.ts")]:
+    `${ANY}export const a = { author: resolveInboundAuthor(x) };\nexport const b = { author: x.author, c: w.message?.author };\nexport const d = { author: w?.message?.author };\n`,
+
   // no-raw-audit-marker
   [P("marker-literal.ts")]:
     `${ANY}export const a = { ...x, entriesChanged: true };\nexport const b = { "unreadConfigChanged": true };\n`,
@@ -303,6 +312,8 @@ const OWNERS = [
   `${SRC}/modules/vault/service.ts`,
   `${SRC}/modules/webhooks/outbound/subscriptions.ts`,
   `${SRC}/modules/flowlog/channels.ts`,
+  `${SRC}/modules/media-quarantine/author.ts`,
+  `${SRC}/modules/chatwoot/recover-delivery.ts`,
   `${SRC}/graph/tools/native.ts`,
   `${SRC}/client/pages/agents/ChannelRedirectTab.tsx`,
   `${SRC}/client/pages/agents/PlaygroundChat.tsx`,
@@ -318,6 +329,7 @@ const PLUGIN: Partial<Record<Rule, string>> = {
   schedulerRow: "no-scheduler-row-outside-service.grit",
   vault: "no-vault-entry-write-outside-service.grit",
   secretRef: "no-secret-ref-write-outside-owner.grit",
+  author: "no-inbound-author-outside-resolver.grit",
   marker: "no-raw-audit-marker.grit",
   verify: "no-verify-password-outside-login.grit",
   docTool: "no-document-tool-name-outside-slug.grit",
@@ -330,6 +342,8 @@ const EXEMPTED: Array<[string, Rule]> = [
   [`${SRC}/modules/vault/service.ts`, "vault"],
   [`${SRC}/modules/webhooks/outbound/subscriptions.ts`, "secretRef"],
   [`${SRC}/modules/flowlog/channels.ts`, "secretRef"],
+  [`${SRC}/modules/media-quarantine/author.ts`, "author"],
+  [`${SRC}/modules/chatwoot/recover-delivery.ts`, "author"],
   [`${SRC}/graph/tools/native.ts`, "marker"],
   [`${SRC}/api/lib/step-up.ts`, "verify"],
   [`${SRC}/api/features/auth/auth.service.ts`, "verify"],
@@ -522,6 +536,9 @@ describe("each fence refuses its shape and nothing else", () => {
     ["vault-read.ts", {}],
     ["secret-ref-webhook.ts", { secretRef: 1 }],
     ["secret-ref-alert.ts", { secretRef: 1 }],
+    ["author-raw-read.ts", { author: 2 }],
+    ["author-hand-built.ts", { author: 2 }],
+    ["author-resolved.ts", {}],
     ["secret-ref-read.ts", {}],
     ["marker-literal.ts", { marker: 2 }],
     ["marker-assigned.ts", { marker: 3 }],

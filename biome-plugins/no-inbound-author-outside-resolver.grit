@@ -1,0 +1,19 @@
+// Refuses reading a message's author for the media quarantine anywhere but its one resolver,
+// `resolveInboundAuthor` (src/modules/media-quarantine/author.ts): a raw `.sender_type` / `.sender_id`
+// read outside it (a stranded delivery's replay only carries them through, untouched), and an
+// `author:` handed on that is not the resolver's own answer or one a row or event already carries.
+language js;
+
+or {
+    JsStaticMemberExpression(member = $member) as $site where {
+        $member <: r"^sender_(?:type|id)$",
+        not $filename <: r".*src/modules/(?:media-quarantine/author|chatwoot/recover-delivery|chatwoot/recover-payload)\.ts"
+    },
+    JsPropertyObjectMember() as $site where {
+        $site <: r"(?s)^author\s*:.*",
+        not $site <: r"(?s)^author\s*:\s*(?:resolveInboundAuthor\([A-Za-z0-9_$]+\)|[A-Za-z0-9_$?.]*\.author)\s*$",
+        not $filename <: r".*src/modules/media-quarantine/.*"
+    }
+} where {
+    register_diagnostic(span = $site, message = "Read a message's author for the media quarantine through `resolveInboundAuthor` (src/modules/media-quarantine/author.ts), its one reader: hand on `author` from it, or from a row or event it already resolved.")
+}

@@ -35,6 +35,9 @@ export interface MediaScope {
   // the sender's, and a check holds the file when either the sender or the conversation's mirrored
   // contact is held, so a contact move or an older message cannot clear it.
   chatwootContactId?: number | null;
+  // The message's author could not be read with certainty (media-quarantine/author.ts): the file is
+  // held whenever any quarantine is in force on the instance.
+  authorUnknown?: boolean;
 }
 
 interface ConversationRef {
@@ -167,9 +170,19 @@ export interface FallbackProgress {
 // Keyed by conversation AND sender: two senders flagged in one conversation are two holds, each
 // written as its own episode, while the conversation's fallback response is made once.
 const unrecorded = new Map<string, UnrecordedHold>();
-// Bumped on every hold added in this process: a check that read the holds and then waited on the
-// database asks them again when this moved, since a hold raised meanwhile may not be a row yet.
-let holdsVersion = 0;
+// Bumped on every hold added in this process, per tenant and Chatwoot instance: a check that read the
+// holds and then waited on the database asks them again when its instance's moved, since a hold
+// raised meanwhile may not be a row yet. Other instances' holds cannot touch its file.
+const holdsVersions = new Map<string, number>();
+function instanceKey(scope: { tenantId: bigint; instanceId: bigint }): string {
+  return `${scope.tenantId}:${scope.instanceId}`;
+}
+function holdsVersionOf(scope: { tenantId: bigint; instanceId: bigint }) {
+  return holdsVersions.get(instanceKey(scope)) ?? 0;
+}
+function bumpHolds(scope: { tenantId: bigint; instanceId: bigint }): void {
+  holdsVersions.set(instanceKey(scope), holdsVersionOf(scope) + 1);
+}
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 export const UNRECORDED_RETRY_MS = 30_000;
 function conversationKey(scope: MediaScope): string {
@@ -194,7 +207,7 @@ export function holdProvisional(source: QuarantineSource): void {
   const key = unrecordedKey(source);
   if (!unrecorded.has(key)) {
     unrecorded.set(key, { source, readingAgentId: null });
-    holdsVersion += 1;
+    bumpHolds(source);
   }
 }
 // A written row settles every hold of its sender in this conversation: a fallback hold of an earlier
@@ -267,7 +280,7 @@ export function holdUnrecorded(
 ): void {
   const key = unrecordedKey(source);
   unrecorded.set(key, { source, readingAgentId, progress });
-  holdsVersion += 1;
+  bumpHolds(source);
   if (opts.armed !== false) armUnrecorded(source, base);
 }
 // Hands a hold to the retry timer. The fallback response arms its hold only once its own Chatwoot
@@ -319,6 +332,7 @@ export function _resetUnrecordedHolds(): void {
   unrecorded.clear();
   retrying.clear();
   responding.clear();
+  holdsVersions.clear();
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
 }
@@ -369,9 +383,9 @@ export async function mediaQuarantineCheck(
   // signal of another read can hold this conversation before its row commits. Asked again then, and
   // a check that keeps being overtaken answers undecided, which holds the file.
   for (let attempt = 0; attempt < 3; attempt++) {
-    const version = holdsVersion;
+    const version = holdsVersionOf(scope);
     const answer = await checkOnce(scope, base);
-    if (answer !== "clear" || holdsVersion === version) return answer;
+    if (answer !== "clear" || holdsVersionOf(scope) === version) return answer;
   }
   return "unknown";
 }
@@ -402,7 +416,10 @@ async function checkOnce(
       // A named sender is matched above by its ids, mirrored or not. Any episode of the instance
       // counts here, including one opened before its contact was mirrored, and so does any hold
       // kept in this process.
-      if (ref?.contactId == null && scope.chatwootContactId == null) {
+      if (
+        scope.authorUnknown === true ||
+        (ref?.contactId == null && scope.chatwootContactId == null)
+      ) {
         const anyHold = [...unrecorded.values()].some(
           (h) =>
             h.source.tenantId === scope.tenantId &&
@@ -474,6 +491,20 @@ export async function isConversationMediaQuarantined(
 // Whether any quarantine is in force on the instance, in the database or held in this process. A
 // lookup that fails answers yes.
 async function anyQuarantineOn(
+  scope: MediaScope,
+  base: PrismaClient,
+): Promise<boolean> {
+  // A no stands only if no hold of the instance was raised while the database was asked, the same
+  // rule as `mediaQuarantineCheck`: a hold raised meanwhile may not be a row yet.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const version = holdsVersionOf(scope);
+    const held = await anyQuarantineOnce(scope, base);
+    if (held || holdsVersionOf(scope) === version) return held;
+  }
+  return true;
+}
+
+async function anyQuarantineOnce(
   scope: MediaScope,
   base: PrismaClient,
 ): Promise<boolean> {

@@ -330,7 +330,8 @@
       "plugins": [
         "./biome-plugins/no-error-key-cast.grit",
         "./biome-plugins/require-reply-rule-on-final-text.grit",
-        "./biome-plugins/no-secret-ref-write-outside-owner.grit"
+        "./biome-plugins/no-secret-ref-write-outside-owner.grit",
+        "./biome-plugins/no-inbound-author-outside-resolver.grit"
       ]
     },
     {

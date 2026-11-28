@@ -5042,7 +5042,8 @@ describe.skipIf(!dbUp)("the reading step", () => {
     let sender: number | null | undefined;
     const r = await recovering({
       transcribe: async (p) => {
-        sender = p.chatwootContactId;
+        sender =
+          p.author?.kind === "contact" ? p.author.chatwootContactId : null;
         return "quero meu reembolso";
       },
     });

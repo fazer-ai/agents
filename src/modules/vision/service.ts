@@ -21,6 +21,10 @@ import {
   type FlowContext,
   withFlowStage,
 } from "@/modules/flowlog/service";
+import {
+  authorScope,
+  type InboundAuthor,
+} from "@/modules/media-quarantine/author";
 import { handleChildSafetySignal } from "@/modules/media-quarantine/handle";
 import {
   holdProvisional,
@@ -319,9 +323,9 @@ export interface ExtractInboundParams {
   // The agent whose handoff settings a child-safety signal routes by, when `flow` names none (the
   // occurrence monitor's recovery bills no agent but reads with the inbox's).
   handoffAgentId?: bigint | null;
-  // The sender's Chatwoot contact id as the message carried it, for the media quarantine's check
-  // when the conversation's mirror does not know its contact yet.
-  chatwootContactId?: number | null;
+  // The message's author, from the media quarantine's one resolver (media-quarantine/author.ts).
+  // Omitted or unknown, the file is held whenever any quarantine is in force on the instance.
+  author?: InboundAuthor;
 }
 
 export interface ExtractResult {
@@ -590,7 +594,7 @@ async function extractInboundOnce(
       tenantId: params.tenantId,
       instanceId: params.instanceId,
       chatwootConversationId: params.conversationId,
-      chatwootContactId: params.chatwootContactId,
+      ...authorScope(params.author),
     },
     base,
   );
@@ -736,7 +740,7 @@ async function extractInboundOnce(
             tenantId: params.tenantId,
             instanceId: params.instanceId,
             chatwootConversationId: params.conversationId,
-            chatwootContactId: params.chatwootContactId,
+            ...authorScope(params.author),
           },
           base,
         ),
@@ -788,7 +792,7 @@ async function extractInboundOnce(
           tenantId: params.tenantId,
           instanceId: params.instanceId,
           chatwootConversationId: params.conversationId,
-          chatwootContactId: params.chatwootContactId,
+          ...authorScope(params.author),
           messageId: params.messageId,
           attachmentId: params.attachmentId,
           signal,

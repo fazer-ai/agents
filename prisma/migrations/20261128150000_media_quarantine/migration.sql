@@ -38,6 +38,11 @@ CREATE INDEX "media_quarantines_tenant_id_created_at_idx" ON "media_quarantines"
 -- row and one alert. Partial, which Prisma cannot declare: the service catches the conflict.
 CREATE UNIQUE INDEX "media_quarantines_active_contact_key" ON "media_quarantines"("tenant_id", "contact_id") WHERE "released_at" IS NULL AND "contact_id" IS NOT NULL;
 
+-- The episodes in force on an instance, whatever their contact: the check before every vision read
+-- and transcription looks them up by sender and by conversation, and released history stays out of
+-- the scan. Partial, which Prisma cannot declare either.
+CREATE INDEX "media_quarantines_active_instance_idx" ON "media_quarantines"("tenant_id", "chatwoot_instance_id") WHERE "released_at" IS NULL;
+
 ALTER TABLE "media_quarantines" ADD CONSTRAINT "media_quarantines_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 ALTER TABLE "media_quarantines" ENABLE ROW LEVEL SECURITY;

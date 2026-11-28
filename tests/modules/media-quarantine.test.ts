@@ -16,6 +16,7 @@ import {
   mediaAnnotationFor,
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { messageSenderContactId } from "@/modules/chatwoot/webhook";
 import { carryCaseAttachments } from "@/modules/cross-inbox-case/carry-attachments";
 import { alertLinks } from "@/modules/flowlog/alert-send";
@@ -2655,5 +2656,63 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     } as unknown as Parameters<typeof mediaStateOf>[0];
     expect(mediaStateOf(row, null)).toBe("incomplete");
     expect(mediaStateOf(row, { transcriptionHeld: true })).toBe("complete");
+  });
+  test("a fetched row in the flat sender shape still names its author", () => {
+    const [row] = parseChatwootMessages({
+      payload: [
+        {
+          id: 1,
+          content: "",
+          message_type: 0,
+          sender_type: "Contact",
+          sender_id: 701,
+        },
+      ],
+    });
+    expect(row?.senderType).toBe("contact");
+    expect(row?.senderId).toBe(701);
+  });
+
+  test("a hold raised while the check waits on the database is not answered as clear", async () => {
+    let raised = false;
+    const racing = new Proxy(appDb, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop !== "$extends" || typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          const ext = v.apply(target, args);
+          return new Proxy(ext, {
+            get(t2, p2, r2) {
+              const w = Reflect.get(t2, p2, r2);
+              if (p2 !== "$transaction" || typeof w !== "function") return w;
+              return async (...a: unknown[]) => {
+                const out = await w.apply(t2, a);
+                // Another read's signal lands while this check's answer is on its way back.
+                if (!raised) {
+                  raised = true;
+                  holdProvisional({
+                    tenantId,
+                    instanceId,
+                    chatwootConversationId: CONV_B,
+                    messageId: 1,
+                    attachmentId: 10,
+                    signal: "model_sentinel",
+                    provider: "openai",
+                  });
+                }
+                return out;
+              };
+            },
+          });
+        };
+      },
+    }) as PrismaClient;
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_B },
+        racing,
+      ),
+    ).toBe("held");
+    expect(raised).toBeTrue();
   });
 });

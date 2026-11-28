@@ -167,6 +167,9 @@ export interface FallbackProgress {
 // Keyed by conversation AND sender: two senders flagged in one conversation are two holds, each
 // written as its own episode, while the conversation's fallback response is made once.
 const unrecorded = new Map<string, UnrecordedHold>();
+// Bumped on every hold added in this process: a check that read the holds and then waited on the
+// database asks them again when this moved, since a hold raised meanwhile may not be a row yet.
+let holdsVersion = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 export const UNRECORDED_RETRY_MS = 30_000;
 function conversationKey(scope: MediaScope): string {
@@ -189,8 +192,10 @@ const responding = new Set<string>();
 // an unrecorded hold when the write fails (handle.ts).
 export function holdProvisional(source: QuarantineSource): void {
   const key = unrecordedKey(source);
-  if (!unrecorded.has(key))
+  if (!unrecorded.has(key)) {
     unrecorded.set(key, { source, readingAgentId: null });
+    holdsVersion += 1;
+  }
 }
 // A written row settles every hold of its sender in this conversation: a fallback hold of an earlier
 // read whose write failed is dropped too (so a release is not undone by the timer writing it again),
@@ -262,6 +267,7 @@ export function holdUnrecorded(
 ): void {
   const key = unrecordedKey(source);
   unrecorded.set(key, { source, readingAgentId, progress });
+  holdsVersion += 1;
   if (opts.armed !== false) armUnrecorded(source, base);
 }
 // Hands a hold to the retry timer. The fallback response arms its hold only once its own Chatwoot
@@ -358,6 +364,21 @@ async function heldUnrecorded(
 export async function mediaQuarantineCheck(
   scope: MediaScope,
   base: PrismaClient = basePrisma,
+): Promise<"held" | "clear" | "unknown"> {
+  // A clear answer stands only if no hold was raised in this process while it was being read: a
+  // signal of another read can hold this conversation before its row commits. Asked again then, and
+  // a check that keeps being overtaken answers undecided, which holds the file.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const version = holdsVersion;
+    const answer = await checkOnce(scope, base);
+    if (answer !== "clear" || holdsVersion === version) return answer;
+  }
+  return "unknown";
+}
+
+async function checkOnce(
+  scope: MediaScope,
+  base: PrismaClient,
 ): Promise<"held" | "clear" | "unknown"> {
   if (conversationHeld(scope)) return "held";
   try {

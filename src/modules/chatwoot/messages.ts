@@ -168,6 +168,21 @@ function senderTypeOf(
   return t === "contact" || t === "user" || t === "agent_bot" ? t : "other";
 }
 
+// The flat shape some REST rows carry instead of a nested `sender`: `sender_type` is the model's
+// class name ("Contact", "User", "AgentBot") and `sender_id` its id. Read only when the nested
+// `sender` is absent, so the media quarantine knows the author of a fetched message either way.
+function flatSenderTypeOf(
+  item: Record<string, unknown>,
+): "contact" | "user" | "agent_bot" | "other" | null {
+  if (isRecord(item.sender) || typeof item.sender_type !== "string")
+    return null;
+  const t = item.sender_type.toLowerCase();
+  if (t === "contact") return "contact";
+  if (t === "user") return "user";
+  if (t === "agentbot" || t === "agent_bot") return "agent_bot";
+  return "other";
+}
+
 function num(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string" && /^\d+$/.test(v)) return Number(v);
@@ -375,8 +390,12 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       emailSubject: emailSubjectFrom(ca),
       activityType: activityTypeFrom(ca),
       activityStatus: activityStatusFrom(ca),
-      senderType: senderTypeOf(item.sender),
-      senderId: isRecord(item.sender) ? num(item.sender.id) : null,
+      senderType: senderTypeOf(item.sender) ?? flatSenderTypeOf(item),
+      senderId: isRecord(item.sender)
+        ? num(item.sender.id)
+        : flatSenderTypeOf(item) !== null
+          ? num(item.sender_id)
+          : null,
       externalSenderName:
         typeof ca?.external_sender_name === "string"
           ? ca.external_sender_name

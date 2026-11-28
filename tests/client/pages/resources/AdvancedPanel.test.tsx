@@ -7,7 +7,7 @@ import { ToastProvider } from "@/client/components/Toast";
 import { ProactiveBreakerProvider } from "@/client/contexts/ProactiveBreakerContext";
 import { AdvancedPanel } from "@/client/pages/resources/AdvancedPanel";
 
-// THE ADVANCED SCREEN HAS AN INDEX, like the agent's Behavior tab: five tall cards, one entry each,
+// THE ADVANCED SCREEN HAS AN INDEX, like the agent's Behavior tab: six tall cards, one entry each,
 // in the order they are drawn, and each entry pointing at an anchor its card carries.
 
 const realFetch = globalThis.fetch;
@@ -56,7 +56,7 @@ afterAll(() => {
 });
 
 describe("the Advanced screen's index", () => {
-  test("lists the five cards in the order they are drawn, each pointing at its card", async () => {
+  test("lists the six cards in the order they are drawn, each pointing at its card", async () => {
     render(
       <MemoryRouter>
         <ToastProvider>
@@ -73,6 +73,7 @@ describe("the Advanced screen's index", () => {
     expect(links.map((a) => a.textContent)).toEqual([
       "Spend ceiling",
       "Proactive message breaker",
+      "Media quarantine",
       "Model prices",
       "Embedding",
       "Observability (Langfuse)",
@@ -92,6 +93,7 @@ describe("the Advanced screen's index", () => {
     }
     // Each anchor holds its own card's title.
     expect(cards[0]?.textContent).toContain("Spend ceiling");
-    expect(cards[4]?.textContent).toContain("Observability (Langfuse)");
+    expect(cards[2]?.textContent).toContain("Media quarantine");
+    expect(cards[5]?.textContent).toContain("Observability (Langfuse)");
   });
 });

@@ -33,6 +33,8 @@ import { mcpAdminController } from "@/api/v1/mcp-admin.controller";
 import { mcpConnectionsController } from "@/api/v1/mcp-connections.controller";
 import { mcpMeController } from "@/api/v1/mcp-me.controller";
 import { mcpOAuthController } from "@/api/v1/mcp-oauth.controller";
+import { mediaQuarantineController } from "@/api/v1/media-quarantine.controller";
+// @full-only-end
 import { n8nExportController } from "@/api/v1/n8n-export.controller";
 import {
   oauthGoogleCallbackController,
@@ -258,6 +260,7 @@ const api = new Elysia()
   .use(oauthMcpVaultController)
   .use(oauthMcpCallbackController)
   .use(tenantSettingsController)
+  .use(mediaQuarantineController)
   .use(webhooksController)
   .use(apiKeysController)
   .use(auditController)

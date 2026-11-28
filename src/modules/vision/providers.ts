@@ -92,7 +92,24 @@ export interface VisionResult {
   // what was read before the cut, and the reply does not say so anywhere else.
   // Absent reads as false, for a provider that has no stop signal to report.
   truncated?: boolean;
+  // The provider declined the file on safety grounds instead of reading it: `refusal` when the model
+  // refused (Anthropic `stop_reason: "refusal"`, OpenAI `message.refusal`), `blocked` when the
+  // provider's own filter stopped it (OpenAI `content_filter`, a Gemini safety finish reason or a
+  // blocked prompt). Absent on an ordinary read. The caller treats it as a child-safety signal
+  // (../media-quarantine), never as text to keep.
+  safety?: VisionSafetyStop;
 }
+
+export type VisionSafetyStop = "refusal" | "blocked";
+
+// Gemini's finish reasons that mean its safety filter, and not the model, ended the answer.
+const GEMINI_SAFETY_FINISH: ReadonlySet<string> = new Set([
+  "SAFETY",
+  "PROHIBITED_CONTENT",
+  "IMAGE_SAFETY",
+  "BLOCKLIST",
+  "SPII",
+]);
 
 export interface VisionProvider {
   defaultModel: string;
@@ -312,7 +329,7 @@ async function chatCompletionsExtract(
   if (!res.ok) throw await failure(providerName, res);
   const json = (await res.json()) as {
     choices?: Array<{
-      message?: { content?: string };
+      message?: { content?: string | null; refusal?: string | null };
       finish_reason?: string | null;
     }>;
     usage?: {
@@ -330,13 +347,22 @@ async function chatCompletionsExtract(
     cachedRead: json.usage?.prompt_tokens_details?.cached_tokens,
   });
   const reported = reportedCostFromUsage(providerName, json.usage);
+  const choice = json.choices?.[0];
+  const safety: VisionSafetyStop | null =
+    typeof choice?.message?.refusal === "string" &&
+    choice.message.refusal.trim() !== ""
+      ? "refusal"
+      : choice?.finish_reason === "content_filter"
+        ? "blocked"
+        : null;
   return {
-    text: (json.choices?.[0]?.message?.content ?? "").trim(),
+    text: (choice?.message?.content ?? "").trim(),
     usage:
       usage && reported != null
         ? { ...usage, reportedCostUsd: reported }
         : usage,
-    truncated: json.choices?.[0]?.finish_reason === "length",
+    truncated: choice?.finish_reason === "length",
+    ...(safety ? { safety } : {}),
   };
 }
 
@@ -402,6 +428,7 @@ async function geminiExtract(req: VisionRequest): Promise<VisionResult> {
       content?: { parts?: Array<{ text?: string }> };
       finishReason?: string;
     }>;
+    promptFeedback?: { blockReason?: string | null };
     usageMetadata?: {
       promptTokenCount?: number;
       candidatesTokenCount?: number;
@@ -410,7 +437,14 @@ async function geminiExtract(req: VisionRequest): Promise<VisionResult> {
     };
   };
   const parts = json.candidates?.[0]?.content?.parts ?? [];
+  const finish = json.candidates?.[0]?.finishReason;
+  const blocked =
+    (typeof json.promptFeedback?.blockReason === "string" &&
+      json.promptFeedback.blockReason !== "" &&
+      json.promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED") ||
+    (typeof finish === "string" && GEMINI_SAFETY_FINISH.has(finish));
   return {
+    ...(blocked ? { safety: "blocked" as const } : {}),
     text: parts
       .map((p) => p.text ?? "")
       .join("")
@@ -514,6 +548,7 @@ async function anthropicExtract(req: VisionRequest): Promise<VisionResult> {
       promptExcludesCached: true,
     }),
     truncated: json.stop_reason === "max_tokens",
+    ...(json.stop_reason === "refusal" ? { safety: "refusal" as const } : {}),
   };
 }
 

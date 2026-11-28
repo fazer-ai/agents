@@ -250,6 +250,10 @@ import {
   knowledgeUpdate,
 } from "./write-knowledge";
 import {
+  mediaQuarantineList,
+  mediaQuarantineRelease,
+} from "./write-media-quarantine";
+import {
   occurrenceFlagEpisodesList,
   occurrenceMonitorCreate,
   occurrenceMonitorDelete,
@@ -1243,6 +1247,19 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         inputSchema: {},
       },
       async (_args, eff) => writeContent(await proactiveBreakerGet(eff)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "media_quarantine_list",
+      {
+        description:
+          "List contacts whose media vision no longer reads after a child-safety signal. include_released adds released ones.",
+        inputSchema: { include_released: z.boolean().optional() },
+      },
+      async (args: { include_released?: boolean }, eff) =>
+        writeContent(await mediaQuarantineList(eff, args)),
     );
 
     registerTenantTool(
@@ -3522,6 +3539,22 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         },
         eff,
       ) => writeContent(await proactiveBreakerSet(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "media_quarantine_release",
+      {
+        description:
+          "Release a contact's media quarantine; vision reads their files again. Previews unless dry_run is false.",
+        inputSchema: {
+          quarantine_id: z.string(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (args: { quarantine_id: string; dry_run?: boolean }, eff) =>
+        writeContent(await mediaQuarantineRelease(eff, args)),
     );
 
     registerTenantTool(

@@ -43,6 +43,9 @@ export interface CarryInput {
   // The per-file ceiling. Absent ⇒ CARRY_MAX_FILE_BYTES.
   maxFileBytes?: number;
   stillWanted?: () => Promise<boolean>;
+  // Whether the origin's contact is under a media quarantine (docs/media-quarantine.md): true ⇒ none
+  // of their files is copied anywhere. Absent ⇒ not asked.
+  mediaQuarantined?: () => Promise<boolean>;
 }
 
 export interface CarryOutcome {
@@ -54,6 +57,8 @@ export interface CarryOutcome {
   // Why nothing was attempted, when that is the answer: the attendance boundary or the case could not
   // be read, or the run was called off before the note.
   unread?: "attendance" | "case";
+  // The contact's media is quarantined: nothing was read or copied.
+  quarantined?: true;
   calledOff?: boolean;
   // On `calledOff`: the files that came down and were about to be posted, by attachment id, oldest
   // first. A failed download is not here: it stays counted in `failed`.
@@ -285,6 +290,10 @@ async function carryLocked(
 ): Promise<CarryOutcome> {
   const { config } = input;
   const outcome: CarryOutcome = { carried: 0, skipped: 0, failed: 0 };
+  // A quarantined contact's files are evidence to keep where they are, never copies to spread: asked
+  // before anything is read. A check that cannot run answers true (media-quarantine/service.ts).
+  if (input.mediaQuarantined && (await input.mediaQuarantined()))
+    return { ...outcome, quarantined: true };
 
   let boundary: Date | null = null;
   if (config.mode === "attendance" && input.attendanceStartedAt) {

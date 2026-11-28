@@ -120,6 +120,8 @@ export const AUDIT_ACTIONS = [
   "tenant_settings.proactive_breaker_set",
   // An admin reopening the proactive breaker after a trip.
   "proactive_breaker.resume",
+  // An admin lifting a contact's media quarantine (docs/media-quarantine.md).
+  "media_quarantine.release",
   "tool.create",
   "tool.delete",
   "tool.renamed_by_upgrade",

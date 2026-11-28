@@ -17,6 +17,7 @@ import * as writeDocuments from "@/modules/mcp/write-documents";
 import * as writeFleet from "@/modules/mcp/write-fleet";
 import * as writeInstanceHealth from "@/modules/mcp/write-instance-health";
 import * as writeKnowledge from "@/modules/mcp/write-knowledge";
+import * as writeMediaQuarantine from "@/modules/mcp/write-media-quarantine";
 import * as writeOccurrences from "@/modules/mcp/write-occurrences";
 import * as writeSettings from "@/modules/mcp/write-settings";
 import * as writeWebhooks from "@/modules/mcp/write-webhooks";
@@ -488,6 +489,12 @@ const TABLE: Record<string, Row> = {
       "measured on an agent that EXISTS: `updateAgent` is reached with only a prompt in the patch, and an empty one is stored by both halves.",
   },
   tenant_create: { args: { name: "n", slug: "" }, why: "empty slug" },
+  media_quarantine_release: {
+    args: { quarantine_id: NOPE },
+    why: "quarantine does not exist",
+    pastOwnership:
+      "measured on a quarantine that EXISTS in tests/modules/media-quarantine.test.ts: the preview answers wouldChange from the same row the apply updates, and a released one changes nothing in both halves.",
+  },
   proactive_breaker_resume: {
     skip: "takes no input it could refuse: resuming an open breaker changes nothing, so the preview and the apply agree by construction",
   },
@@ -635,6 +642,7 @@ const FNS = {
   ...writeFleet,
   ...writeInstanceHealth,
   ...writeKnowledge,
+  ...writeMediaQuarantine,
   ...writeOccurrences,
   ...writeSettings,
   ...writeWebhooks,

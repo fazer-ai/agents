@@ -21,6 +21,12 @@ import {
   type FlowContext,
   withFlowStage,
 } from "@/modules/flowlog/service";
+import { handleChildSafetySignal } from "@/modules/media-quarantine/handle";
+import { isMediaQuarantined } from "@/modules/media-quarantine/service";
+import {
+  childSafetySignalOf,
+  withChildSafetyInstruction,
+} from "@/modules/media-quarantine/signal";
 import {
   announceSpendCeilingWarning,
   assertPlaygroundSpendCeiling,
@@ -549,6 +555,22 @@ async function extractInboundOnce(
     return { unread: unreadCauseOf(reason) };
   };
 
+  // THE MEDIA QUARANTINE, asked first: a contact under a child-safety quarantine has no file sent
+  // to any provider, in any conversation, and none downloaded (docs/media-quarantine.md). An email
+  // ornament is not the contact's file and is not asked about.
+  if (
+    !params.classifyOnly &&
+    (await isMediaQuarantined(
+      {
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        chatwootConversationId: params.conversationId,
+      },
+      base,
+    ))
+  )
+    return skip("contact_quarantined");
+
   const provider = getVisionProvider(cfg.provider);
   if (!provider) {
     logger.warn("vision: unknown provider %s", cfg.provider);
@@ -688,7 +710,7 @@ async function extractInboundOnce(
           converted.mimeType ??
           (kind === "image" ? "image/jpeg" : "application/pdf"),
         kind,
-        prompt: cfg.extractionPrompt,
+        prompt: withChildSafetyInstruction(cfg.extractionPrompt),
         model: cfg.model || provider.defaultModel,
         apiKey: entry.secret,
         baseURL: entry.baseUrl ?? cfg.baseURL,
@@ -724,6 +746,27 @@ async function extractInboundOnce(
       ...extracted.usage,
       durationMs: performance.now() - readStartedAt,
     });
+  }
+  // A CHILD-SAFETY SIGNAL: the read is withheld whole. Nothing of it is kept (no stash, no meta, no
+  // log text), the agent sees the ordinary unread marker, and the contact enters quarantine
+  // (docs/media-quarantine.md). Asked before the empty check: a blocked read usually has no text.
+  const signal = childSafetySignalOf(extracted);
+  if (signal !== null) {
+    await handleChildSafetySignal({
+      source: {
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        chatwootConversationId: params.conversationId,
+        messageId: params.messageId,
+        attachmentId: params.attachmentId,
+        signal,
+        provider: cfg.provider,
+      },
+      client,
+      flow: params.flow,
+      base,
+    });
+    return { unread: "failed" };
   }
   if (!text) return { unread: "failed" };
 
@@ -910,7 +953,7 @@ export async function extractPlaygroundFile(
           converted.mimeType ??
           (kind === "image" ? "image/jpeg" : "application/pdf"),
         kind,
-        prompt: cfg.extractionPrompt,
+        prompt: withChildSafetyInstruction(cfg.extractionPrompt),
         model: cfg.model || provider.defaultModel,
         apiKey: entry.secret,
         baseURL: entry.baseUrl ?? cfg.baseURL,
@@ -928,6 +971,19 @@ export async function extractPlaygroundFile(
         ...extracted.usage,
         durationMs: performance.now() - startedAt,
       });
+    }
+    // A child-safety signal in the playground is withheld like on the inbox, and no contact exists
+    // to quarantine: the operator sees the "couldn't extract" marker and nothing of the answer.
+    if (childSafetySignalOf(extracted) !== null) {
+      if (params.flow)
+        emitFlowEvent(params.flow, {
+          stage: "vision",
+          level: "warn",
+          status: "skipped",
+          provider: cfg.provider,
+          detail: { reason: "child_safety" },
+        });
+      return { kind: "unsupported", text: "" };
     }
     return { kind, text: extracted.text.trim() };
   } catch (e) {

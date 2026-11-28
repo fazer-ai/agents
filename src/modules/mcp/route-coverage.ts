@@ -294,6 +294,10 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "POST /v1/tenant-settings/proactive-breaker/resume": {
     tool: "proactive_breaker_resume",
   },
+  "GET /v1/media-quarantines/": { tool: "media_quarantine_list" },
+  "POST /v1/media-quarantines/:id/release": {
+    tool: "media_quarantine_release",
+  },
   "GET /v1/occurrences/config": { tool: "occurrences_get" },
   "PUT /v1/occurrences/config": { tool: "occurrences_set" },
   "GET /v1/occurrences/runs": { tool: "occurrence_runs_list" },

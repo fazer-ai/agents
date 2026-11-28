@@ -44,6 +44,12 @@ const CUSTOMER_SIDE = new Set([
   "over_provider_limit",
 ]);
 
+// A file held by a media quarantine: the alert went out when the quarantine opened, so each file the
+// contact sends after it is an `info` line, not a page (docs/media-quarantine.md).
+const ALREADY_ALERTED = new Set(["contact_quarantined"]);
+
 export function skipLevel(reason: string): "info" | "warn" {
-  return CUSTOMER_SIDE.has(reason) ? "info" : "warn";
+  return CUSTOMER_SIDE.has(reason) || ALREADY_ALERTED.has(reason)
+    ? "info"
+    : "warn";
 }

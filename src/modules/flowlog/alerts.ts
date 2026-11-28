@@ -78,6 +78,22 @@ const FLAG_KEYS = [
 // `resolveDiscarded` is a conversation left pending with no owner; `silenceRetried` is `true` for a
 // silence the retry could not recover and `false` for one the agent's own switch left unretried.
 const BOOLEAN_KEYS = ["resolveDiscarded", "silenceRetried"] as const;
+// The ids a child-safety alert names (media-quarantine/handle.ts), printed only on that line so the
+// same key names on other stages keep their meaning. Ids and a closed signal word, never content.
+export const CHILD_SAFETY_REASON = "child_safety";
+const CHILD_SAFETY_KEYS = [
+  "signal",
+  "quarantine",
+  "tenantId",
+  "inboxId",
+  "conversation",
+  "contactId",
+  "messageId",
+  "attachmentId",
+] as const;
+// The cause-key prefix of an alert every enabled channel receives, past its stage list, its left-out
+// events and its left-out agents: one per quarantine, never coalesced into another.
+export const CRITICAL_CAUSE_PREFIX = `${CHILD_SAFETY_REASON}:`;
 // Every `detail` key the body can print, for the fence that holds each warn and error line to name at
 // least one (tests/modules/flowlog-alert-summary.test.ts): a line with none alerts as its bare status.
 export const ALERT_DETAIL_KEYS: readonly string[] = [
@@ -143,6 +159,11 @@ function statusWithWhy(ev: FlowEvent & { level: FlowLevel }): string {
   for (const key of BOOLEAN_KEYS) {
     if (typeof detail[key] === "boolean") parts.push(`${key}=${detail[key]}`);
   }
+  if (detail.reason === CHILD_SAFETY_REASON)
+    for (const key of CHILD_SAFETY_KEYS) {
+      const value = vocabulary(key, detail[key]);
+      if (value !== null) parts.push(`${key}=${value}`);
+    }
   return parts.length === 0 ? head : `${head}: ${parts.join(" ")}`;
 }
 
@@ -166,6 +187,11 @@ export function causeKeyOf(ev: FlowEvent): string | null {
   // level: one alert per request and event, linking to the request's page (alertLinks).
   const approval = approvalAlertOf(detail);
   if (approval !== null) return `${approval.outcome}:${approval.requestId}`;
+  // A child-safety signal: one alert per quarantine, past every channel filter (deliverAlert).
+  if (detail.reason === CHILD_SAFETY_REASON && ev.level === "error") {
+    const q = vocabulary("quarantine", detail.quarantine);
+    return `${CRITICAL_CAUSE_PREFIX}${q ?? crypto.randomUUID()}`;
+  }
   if (ev.stage === "spend_ceiling") {
     return detail.state === "over" ? "spend_ceiling:over" : null;
   }
@@ -278,6 +304,7 @@ export async function dispatchAlertsForEvent(
     stage: ev.stage,
     selector: selectorOf(ev.stage, ev.detail),
     events: alertEventsOf(ev),
+    critical: causeKey?.startsWith(CRITICAL_CAUSE_PREFIX) === true,
     // A cause alert is at least a `warn` on the row: the line can be an `info` (a run the job will
     // retry against a dead key), and what the operator reads is that something needs fixing.
     level: causeKey !== null && ev.level === "info" ? "warn" : ev.level,
@@ -310,6 +337,8 @@ interface AlertToDeliver {
   rank: number;
   summary: string;
   cause: { key: string; windowMs: number } | null;
+  // Reaches every enabled channel: no stage list, left-out event or left-out agent holds it back.
+  critical?: boolean;
   // Asked per channel past its gates, for an alert whose trigger depends on what the channel keeps:
   // the summary to deliver, or null when this channel does not get one.
   summaryFor?: (
@@ -341,16 +370,23 @@ async function deliverAlert(
       // name the stage and the agent, where the level is only a threshold.
       if (cause === null && (LEVEL_RANK[ch.minLevel] ?? 2) > alert.rank)
         continue;
-      // stage allowlist (empty = all stages).
-      if (ch.stages.length > 0 && !ch.stages.includes(alert.selector ?? stage))
-        continue;
-      // NOTE: Asked before the coalescing below, so a line this channel leaves out never bumps the
-      // count or keeps the body of a delivery another line opened here.
-      if (alert.events.some((e) => ch.excludeEvents.includes(e))) continue;
-      // NOTE: Agents this channel leaves out. A line with no agent is never excluded: the list
-      // names agents, and an unrouted or tenant-wide line belongs to none of them.
-      if (ctx.agentId != null && ch.excludeAgentIds.includes(ctx.agentId))
-        continue;
+      // NOTE: A critical alert (a child-safety signal) is never filtered out by what a channel chose
+      // to leave aside: the operator who narrowed a channel to `generate` did not choose to miss it.
+      if (!alert.critical) {
+        // stage allowlist (empty = all stages).
+        if (
+          ch.stages.length > 0 &&
+          !ch.stages.includes(alert.selector ?? stage)
+        )
+          continue;
+        // NOTE: Asked before the coalescing below, so a line this channel leaves out never bumps the
+        // count or keeps the body of a delivery another line opened here.
+        if (alert.events.some((e) => ch.excludeEvents.includes(e))) continue;
+        // NOTE: Agents this channel leaves out. A line with no agent is never excluded: the list
+        // names agents, and an unrouted or tenant-wide line belongs to none of them.
+        if (ctx.agentId != null && ch.excludeAgentIds.includes(ctx.agentId))
+          continue;
+      }
       const summary = alert.summaryFor
         ? await alert.summaryFor(db, ch.excludeAgentIds)
         : alert.summary;

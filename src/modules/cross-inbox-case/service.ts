@@ -85,6 +85,8 @@ export interface OpenCaseInput {
   // id is not read and the contact is the one the case is opened for.
   originConversationId: number;
   originContactId: number | null;
+  // Whether the origin's contact is under a media quarantine: their files are not carried.
+  mediaQuarantined?: () => Promise<boolean>;
   // Set when the origin is not a Chatwoot conversation (see DetachedCaseOrigin).
   detachedOrigin?: DetachedCaseOrigin;
   // The contact's address was just changed to reach the user: no case the contact already has is
@@ -403,6 +405,7 @@ async function carryInto(
       caseId,
       attendanceStartedAt: input.attendanceStartedAt,
       stillWanted: input.stillWanted,
+      mediaQuarantined: input.mediaQuarantined,
     });
   } catch {
     return { carried: 0, skipped: 0, failed: 0, unread: "case" };

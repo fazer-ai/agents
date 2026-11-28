@@ -94,6 +94,7 @@ import {
   type SendImageConfig,
 } from "@/modules/images/settings";
 import type { SideEffectErrorReporter } from "@/modules/integrations/toolpacks";
+import { isContactMediaQuarantined } from "@/modules/media-quarantine/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import {
   DEFAULT_TIMEZONE,
@@ -3112,6 +3113,15 @@ function openCaseInInboxTool(ctx: ToolCtx) {
         config: cic.config,
         originConversationId: ctx.conversationId,
         originContactId: cic.contactId,
+        // The contact's files stay where they are while their media is quarantined.
+        mediaQuarantined:
+          ctx.tenantId != null && ctx.contactDbId != null
+            ? () =>
+                isContactMediaQuarantined(
+                  ctx.tenantId as bigint,
+                  ctx.contactDbId as bigint,
+                )
+            : undefined,
         reason: reason.trim(),
         customerMessage:
           (asksMessage && customerLine(customer_message)) || null,

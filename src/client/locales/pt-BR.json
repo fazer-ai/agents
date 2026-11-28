@@ -4216,6 +4216,25 @@
     },
     "url": "URL"
   },
+  "mediaQuarantine": {
+    "confirmMessage": "Os próximos arquivos do contato voltam para a leitura de imagens. Libere só quando a equipe concluir que a suspeita não procede.",
+    "confirmTitle": "Liberar este contato?",
+    "contactId": "Contato #{{id}}",
+    "conversation": "Conversa #{{id}}",
+    "desc": "Contatos cujos arquivos não vão mais para a leitura de imagens, depois que uma leitura levantou suspeita envolvendo menor. A conversa foi para a equipe com uma nota privada. Suspeita não é detecção confirmada: libere um contato só depois de a equipe conferir, sem abrir o arquivo.",
+    "empty": "Nenhum contato em quarentena.",
+    "loadError": "Não foi possível ler a quarentena de mídia.",
+    "noContact": "Conversa sem contato",
+    "release": "Liberar",
+    "released": "Contato liberado.",
+    "releaseError": "Não foi possível liberar o contato.",
+    "signal": {
+      "modelSentinel": "O modelo sinalizou o arquivo",
+      "providerRefusal": "O provedor recusou o arquivo",
+      "providerSafetyBlock": "O filtro de segurança do provedor bloqueou o arquivo"
+    },
+    "title": "Quarentena de mídia"
+  },
   "monitoring": {
     "badge": {
       "agent": "Monitoramento"

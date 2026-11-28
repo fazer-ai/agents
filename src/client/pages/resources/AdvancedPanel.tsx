@@ -1,4 +1,11 @@
-import { Binary, Gauge, ScrollText, ShieldAlert, Tags } from "lucide-react";
+import {
+  Binary,
+  Gauge,
+  ScrollText,
+  ShieldAlert,
+  ShieldOff,
+  Tags,
+} from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
@@ -19,6 +26,7 @@ import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
 import { SectionNav } from "@/client/pages/agents/SectionNav";
 import { numberRange } from "@/lib/number-range";
+import { MediaQuarantineCard } from "./MediaQuarantineCard";
 import { PriceOverridesCard } from "./PriceOverridesCard";
 import { ProactiveBreakerCard } from "./ProactiveBreakerCard";
 import { SpendCeilingCard } from "./SpendCeilingCard";
@@ -206,6 +214,11 @@ export function AdvancedPanel() {
       label: t("proactiveBreaker.title", "Proactive message breaker"),
     },
     {
+      id: "media-quarantine",
+      icon: ShieldOff,
+      label: t("mediaQuarantine.title", "Media quarantine"),
+    },
+    {
       id: "model-prices",
       icon: Tags,
       label: t("priceOverrides.title", "Model prices"),
@@ -237,6 +250,9 @@ export function AdvancedPanel() {
           )}
           <div id="proactive-breaker" className="scroll-mt-4">
             <ProactiveBreakerCard />
+          </div>
+          <div id="media-quarantine" className="scroll-mt-4">
+            <MediaQuarantineCard />
           </div>
           {priceOverrides && (
             <div id="model-prices" className="scroll-mt-4">

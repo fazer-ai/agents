@@ -180,6 +180,7 @@ model Tenant {
   llmUsages                     LlmUsage[]
   spendCostSnapshots            SpendCostSnapshot[]
   proactiveBreaker              ProactiveBreaker?
+  mediaQuarantines              MediaQuarantine[]
   unpricedModelAnnouncements    UnpricedModelAnnouncement[]
   executionLogs                 ExecutionLog[]
   alertChannels                 AlertChannel[]
@@ -2849,6 +2850,38 @@ model ProactiveBreaker {
   tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@map("proactive_breakers")
+}
+
+// A contact whose media no longer goes to any vision provider, after a read raised a child-safety
+// signal (docs/media-quarantine.md). One row per episode: `releasedAt` null is the quarantine in
+// force, and at most one is in force per contact (a partial unique index the migration declares).
+// The ids are where the signal came from, in the two id spaces an operator searches by. No content:
+// nothing the provider answered and nothing the customer sent is stored here.
+model MediaQuarantine {
+  id                     BigInt    @id @default(autoincrement())
+  tenantId               BigInt    @map("tenant_id")
+  chatwootInstanceId     BigInt    @map("chatwoot_instance_id")
+  // The mirrored contact (contacts.id). Null when the conversation had no mirrored contact yet: the
+  // conversation is then what the quarantine holds.
+  contactId              BigInt?   @map("contact_id")
+  chatwootContactId      Int?      @map("chatwoot_contact_id")
+  conversationId         BigInt?   @map("conversation_id")
+  chatwootConversationId Int       @map("chatwoot_conversation_id")
+  chatwootInboxId        Int?      @map("chatwoot_inbox_id")
+  messageId              Int       @map("message_id")
+  attachmentId           Int?      @map("attachment_id")
+  // provider_refusal | provider_safety_block | model_sentinel
+  signal                 String
+  provider               String
+  createdAt              DateTime  @default(now()) @map("created_at")
+  releasedAt             DateTime? @map("released_at")
+  // Who released it: the user id, or `mcp:<token id>` for a token, as the audit row names the actor.
+  releasedBy             String?   @map("released_by")
+  tenant                 Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, chatwootInstanceId, chatwootConversationId])
+  @@index([tenantId, createdAt])
+  @@map("media_quarantines")
 }
 
 model SpendCostSnapshot {

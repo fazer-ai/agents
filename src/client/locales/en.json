@@ -4071,6 +4071,25 @@
     },
     "url": "URL"
   },
+  "mediaQuarantine": {
+    "confirmMessage": "Their next files go to image reading again. Release only when the team concluded the suspicion does not hold.",
+    "confirmTitle": "Release this contact?",
+    "contactId": "Contact #{{id}}",
+    "conversation": "Conversation #{{id}}",
+    "desc": "Contacts whose files are no longer sent to image reading, after a read raised a child-safety suspicion. Their conversation went to the team with a private note. A suspicion is not a confirmed detection: release a contact only after the team has checked, without opening the file.",
+    "empty": "No contact is in quarantine.",
+    "loadError": "Could not read the media quarantine.",
+    "noContact": "Conversation without a contact",
+    "release": "Release",
+    "released": "Contact released.",
+    "releaseError": "Could not release the contact.",
+    "signal": {
+      "modelSentinel": "Model flagged the file",
+      "providerRefusal": "Provider refused the file",
+      "providerSafetyBlock": "Provider's safety filter blocked the file"
+    },
+    "title": "Media quarantine"
+  },
   "monitoring": {
     "badge": {
       "agent": "Monitoring"

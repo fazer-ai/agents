@@ -123,6 +123,9 @@ interface GuardrailsTabProps {
   // The last whole version of each turn review rule, kept by the owner of the draft so it lives as
   // long as the draft does. Without it the tab keeps its own, which a tab switch loses.
   wholeRules?: React.MutableRefObject<LastWholeTurnRules>;
+  // The version of each rule the server holds, by place, kept by the same owner: what a rule
+  // whose pattern the server refused goes back to when its fields leave the screen.
+  storedRules?: React.MutableRefObject<LastWholeTurnRules>;
 }
 
 // Product names, the same in every language (as on the Classifier card, DecisionsFields).
@@ -229,6 +232,7 @@ export function GuardrailsTab({
   onCatalogChange = () => {},
   maxToolCalls = DEFAULT_MAX_TOOL_CALLS,
   wholeRules,
+  storedRules,
 }: GuardrailsTabProps) {
   const { t } = useTranslation();
   // The rewrite's cap stops at the agent's turn limit, as the write boundary does
@@ -299,6 +303,17 @@ export function GuardrailsTab({
   );
   const lastWholeRules = wholeRules ?? ownWholeRules;
   lastWholeRules.current = rememberTurnRules(lastWholeRules.current, tr.rules);
+  const ownStoredRules = useRef<LastWholeTurnRules>(
+    storedWholeTurnRules(tr.rules),
+  );
+  const serverRules = storedRules ?? ownStoredRules;
+  // The rules as they stand once their fields are hidden (`withoutIncompleteTurnRules`), with
+  // the ones whose pattern the server refused.
+  const hidingRules = (next: GuardrailsConfig) =>
+    withoutIncompleteTurnRules(next, lastWholeRules.current, {
+      stored: serverRules.current,
+      refused: refusals.turnRulePatterns.map((r) => r !== null),
+    });
   const rulesFull = tr.rules.length >= MAX_TURN_REVIEW_RULES;
   const rulesShown = g.enabled && tr.enabled;
   // A rule missing a field or with a pattern that does not compile holds the save, as the server
@@ -815,9 +830,7 @@ export function GuardrailsTab({
               onCheckedChange={(v) =>
                 setG((s) => {
                   const next = { ...s, enabled: v };
-                  return v
-                    ? next
-                    : withoutIncompleteTurnRules(next, lastWholeRules.current);
+                  return v ? next : hidingRules(next);
                 })
               }
               label={t("editor.guardrails.enabled", "Enable guardrails")}
@@ -1483,12 +1496,7 @@ export function GuardrailsTab({
                         ...s,
                         turnReview: { ...s.turnReview, enabled: v },
                       };
-                      return v
-                        ? next
-                        : withoutIncompleteTurnRules(
-                            next,
-                            lastWholeRules.current,
-                          );
+                      return v ? next : hidingRules(next);
                     })
                   }
                   label={t(
@@ -1722,6 +1730,10 @@ export function GuardrailsTab({
                                       lastWholeRules.current.filter(
                                         (_, j) => j !== i,
                                       );
+                                    serverRules.current =
+                                      serverRules.current.filter(
+                                        (_, j) => j !== i,
+                                      );
                                     setTurnReview({
                                       rules: tr.rules.filter((_, j) => j !== i),
                                     });
@@ -1755,21 +1767,23 @@ export function GuardrailsTab({
                                       )
                                 }
                                 error={
-                                  problem === "too_long"
-                                    ? t(
-                                        "editor.guardrails.turnRulePatternTooLong",
-                                        {
-                                          defaultValue:
-                                            "At most {{max}} characters.",
-                                          max: TURN_RULE_PATTERN_MAX,
-                                        },
-                                      )
-                                    : problem === "empty"
+                                  refusals.turnRulePatterns[i]
+                                    ? refusals.turnRulePatterns[i]
+                                    : problem === "too_long"
                                       ? t(
-                                          "editor.guardrails.turnRuleRequired",
-                                          "Required.",
+                                          "editor.guardrails.turnRulePatternTooLong",
+                                          {
+                                            defaultValue:
+                                              "At most {{max}} characters.",
+                                            max: TURN_RULE_PATTERN_MAX,
+                                          },
                                         )
-                                      : null
+                                      : problem === "empty"
+                                        ? t(
+                                            "editor.guardrails.turnRuleRequired",
+                                            "Required.",
+                                          )
+                                        : null
                                 }
                               >
                                 <Input
@@ -1778,7 +1792,10 @@ export function GuardrailsTab({
                                     setRule(i, { pattern: e.target.value })
                                   }
                                   className="font-mono"
-                                  error={!!problem && problem !== "invalid"}
+                                  error={
+                                    !!refusals.turnRulePatterns[i] ||
+                                    (!!problem && problem !== "invalid")
+                                  }
                                   spellCheck={false}
                                   data-testid={`gr-turn-rule-${i}-pattern`}
                                 />

@@ -31,12 +31,15 @@ export async function applyGuardrailHandoff(params: {
   handoff: HandoffConfig;
   direction: "input" | "output";
   flow: FlowContext;
-  // The caller's withdrawal fence, asked between the status and the assignment: a `/reset` or an
-  // agent switched off while the status change is in flight must not be followed by a routing
-  // write. The status already landed and stays; what this stops is the second write.
+  // The caller's withdrawal fence, asked before the status change and again between it and the
+  // assignment: a `/reset` or an agent switched off meanwhile opens nothing, and one that lands
+  // while the status change is in flight is not followed by a routing write.
   stillWanted?: () => Promise<boolean>;
 }): Promise<boolean> {
   const { client, conversationId, direction, flow } = params;
+  // Asked before the status change, which cannot be undone: the caller's own ask came before
+  // whatever it waited for since, and a turn withdrawn meanwhile opens nothing.
+  if (params.stillWanted && !(await params.stillWanted())) return false;
   try {
     await client.toggleStatus(conversationId, "open");
   } catch (err) {

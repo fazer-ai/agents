@@ -1486,6 +1486,9 @@ export function buildAgentGraph({
     let draftRemoved: BaseMessage[] = [];
     const deliveredView = () =>
       withReplaced([...history, response], draftRemoved);
+    // A rule refused a reply of this round and nothing has gone out since: it stays so through a
+    // redo the model reviewer asks for, since the debt is settled only when both checks pass.
+    let ruleRefused = false;
     while (reviewTurnReply && !noReplyChannel && !silentTurn) {
       if (((response as AIMessage).tool_calls?.length ?? 0) > 0) break;
       const own = contentToText(response.content).trim();
@@ -1495,6 +1498,7 @@ export function buildAgentGraph({
       const draft = customerFacingReply(own || recovered).text;
       const note = await reviewHeadedOut(view, draft, true, !!own, true);
       if (!note) break;
+      ruleRefused ||= note.instruction.includes(`<${TURN_RULE_NOTE_TAG}>`);
       if (!own && recovered)
         draftRemoved = [...draftRemoved, ...recoveredDraftRemoved(view)];
       // The review was an awaited model call: a turn lost meanwhile is called off here, with the
@@ -1520,12 +1524,10 @@ export function buildAgentGraph({
       );
       if (fillerOnly(response)) response = withoutText(response);
       if (((response as AIMessage).tool_calls?.length ?? 0) > 0) {
-        // The redo of a reply a RULE refused goes on with a call, and what it wrote beside it is
-        // a reply the customer is owed: marked, so a `skip_reply` from before it stops standing
-        // for the review and the delivery of the rounds to come (`isTurnRuleVeto`).
-        const redone = note.instruction.includes(`<${TURN_RULE_NOTE_TAG}>`)
-          ? markedRuleRedo(response)
-          : response;
+        // The redo goes on with a call while a RULE's refusal is open, and what it wrote beside
+        // the call is a reply the customer is owed: marked, so a `skip_reply` from before it stops
+        // standing for the review and the delivery of the rounds to come (`isTurnRuleVeto`).
+        const redone = ruleRefused ? markedRuleRedo(response) : response;
         return {
           messages: [...narration, ...draftRemoved, silenced(redone)],
         };

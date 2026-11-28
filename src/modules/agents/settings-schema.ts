@@ -1111,13 +1111,15 @@ function requireTurnRuleFields(
   }
 }
 
+// The caps of `name` and `note` are asked of the value AS SENT, before the trim: the write stores
+// the bag it was given, so a cap read after trimming would let a padded value through and store it.
 const turnReviewRule = z
   .looseObject({
     name: z
       .string()
+      .max(TURN_RULE_NAME_MAX)
       .trim()
       .min(1)
-      .max(TURN_RULE_NAME_MAX)
       .optional()
       .describe("required; named in the log line"),
     pattern: z
@@ -1142,9 +1144,9 @@ const turnReviewRule = z
       .describe("fires only when this tool did not act in the turn"),
     note: z
       .string()
+      .max(TURN_RULE_NOTE_MAX)
       .trim()
       .min(1)
-      .max(TURN_RULE_NOTE_MAX)
       .optional()
       .describe("required; told to the agent with the refused draft"),
   })

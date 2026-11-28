@@ -42,6 +42,8 @@ import {
   MAX_TURN_REVIEW_RULES,
   readGuardrailsConfig,
   TURN_RULE_EXCUSING_TOOLS,
+  TURN_RULE_NAME_MAX,
+  TURN_RULE_NOTE_MAX,
   TURN_RULE_PATTERN_MAX,
   type TurnReviewRule,
   turnReviewJudges,
@@ -326,6 +328,34 @@ describe("settings", () => {
     expect(() =>
       assertSettingsClosedValues(
         withRule({ ...PROMISE, pattern: "a".repeat(TURN_RULE_PATTERN_MAX) }),
+        {},
+      ),
+    ).not.toThrow();
+  });
+
+  // The bug it catches: the caps read after a trim while the write stores the bag as sent, so
+  // a one-letter note padded with thousands of spaces passed the cap and was stored whole.
+  test("the caps of a rule's name and note count the value as sent, padding included", () => {
+    const pad = (text: string, max: number) => `${text}${" ".repeat(max)}`;
+    expect([
+      refusalOf(withRule({ ...PROMISE, note: pad("n", TURN_RULE_NOTE_MAX) }))
+        .field,
+      refusalOf(withRule({ ...PROMISE, name: pad("n", TURN_RULE_NAME_MAX) }))
+        .field,
+      refusalOf(withRule({ ...PROMISE, name: "   " })).field,
+    ]).toEqual([
+      "guardrails.turnReview.rules.0.note",
+      "guardrails.turnReview.rules.0.name",
+      "guardrails.turnReview.rules.0.name",
+    ]);
+    // At the cap, padding counted, the write goes through.
+    expect(() =>
+      assertSettingsClosedValues(
+        withRule({
+          ...PROMISE,
+          name: pad("n", TURN_RULE_NAME_MAX - 1),
+          note: pad("n", TURN_RULE_NOTE_MAX - 1),
+        }),
         {},
       ),
     ).not.toThrow();
@@ -1816,6 +1846,8 @@ async function runTurn(
   extra: StructuredToolInterface[] = [],
   // Whether the caller would deliver a reply written beside a call (the runtime's recovery).
   recovers = false,
+  // The model reviewer's model, when the turn has one.
+  make?: never,
 ) {
   const ran: string[] = [];
   const callsReviewed: string[] = [];
@@ -1841,7 +1873,7 @@ async function runTurn(
       },
     );
   const model = new ScriptedModel(steps);
-  const { f, g } = gate(c);
+  const { f, g } = gate(c, make ? { make } : {});
   const graph = buildAgentGraph({
     primary: { provider: "openai", model: "test-model" },
     model: model as unknown as BaseChatModel,
@@ -2402,6 +2434,37 @@ describe("the rules in the graph", () => {
         true,
       );
       expect([afterReply.pending, afterReply.recovered]).toEqual([
+        null,
+        "Qual é o número do seu pedido?",
+      ]);
+      // And when the model reviewer sends the rule's redo back once more: the rule's refusal
+      // is still open, so the correction that follows beside a call is still owed.
+      const judged = await runTurn(
+        [
+          { text: "", calls: [SKIPPED, { name: "anotar", n: 1 }] },
+          { text: "Posso pedir o reembolso." },
+          { text: "RASCUNHO-QUE-O-REVISOR-RECUSA." },
+          {
+            text: "Qual é o número do seu pedido?",
+            calls: [{ name: "anotar", n: 2 }],
+          },
+          { text: "" },
+          { text: "" },
+        ],
+        cfg({ rules: [BANNED], judge: true, maxAttempts: 3 }),
+        {},
+        [...skip(), plain("anotar")],
+        true,
+        (() =>
+          guardrailModel(async (msgs) => ({
+            content: JSON.stringify(msgs).includes(
+              "RASCUNHO-QUE-O-REVISOR-RECUSA",
+            )
+              ? VIOLATED
+              : CLEAN,
+          }))) as never,
+      );
+      expect([judged.pending, judged.recovered]).toEqual([
         null,
         "Qual é o número do seu pedido?",
       ]);

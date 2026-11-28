@@ -7,6 +7,7 @@ import {
   hasNoConsoleControl,
   sentFromPatch,
   snoozedFollowUpStepField,
+  turnRulePatternField,
   UNDRAWN_TOOL_NOTES,
 } from "@/client/lib/editorRefusal";
 import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
@@ -161,6 +162,8 @@ function view(over: Partial<EditorControlsShown> = {}): EditorControlsShown {
     guardrailsGroundingModelShown: true,
     followUpEnabled: true,
     followUpSteps: 2,
+    turnRules: 0,
+    turnRulesShown: true,
     snoozedFollowUpEnabled: true,
     snoozedFollowUpSteps: [1, 2],
     ...over,
@@ -349,6 +352,33 @@ describe("editorRefusalFields", () => {
     expect(drawn).toContain(followUpStepField(0));
     expect(drawn).toContain(followUpStepField(1));
     expect(drawn).not.toContain(followUpStepField(2));
+  });
+
+  // The bug it catches: the server refused a rule's pattern under a name the editor did not
+  // know, so no tab was pointed at and the field stayed unmarked.
+  test("a turn review rule's pattern is a field the editor owns, drawn while the rules are", () => {
+    const shown = editorRefusalFields(
+      view({ tab: "guardrails", turnRules: 2, turnRulesShown: true }),
+    );
+    const names = [0, 1].map(turnRulePatternField);
+    expect(names).toEqual([
+      "guardrails.turnReview.rules.0.pattern",
+      "guardrails.turnReview.rules.1.pattern",
+    ]);
+    for (const name of names) {
+      expect(shown.owned).toContain(name);
+      expect(shown.drawn).toContain(name);
+    }
+    expect(shown.owned).not.toContain(turnRulePatternField(2));
+    // Owned and not drawn behind another tab, or with the rules hidden.
+    for (const hidden of [
+      view({ tab: "behavior", turnRules: 2 }),
+      view({ tab: "guardrails", turnRules: 2, turnRulesShown: false }),
+    ]) {
+      const f = editorRefusalFields(hidden);
+      expect(f.owned).toContain(names[0] as string);
+      expect(f.drawn).not.toContain(names[0] as string);
+    }
   });
 
   test("the snoozed follow-up notes stop where each cadence's step list does", () => {

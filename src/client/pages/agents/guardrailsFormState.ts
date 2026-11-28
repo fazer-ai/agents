@@ -92,16 +92,32 @@ export function rememberTurnRules(
 // browser cannot vouch for, which nobody can see or fix any more and the server would refuse with
 // the save of every tab, goes back to its last whole version. A rule that never had one (added
 // and not finished) is taken out. A stored rule left as loaded is its own last whole version.
+// `server`: the rules whose pattern the server refused on the last save (`refused`, by place) go
+// back to the version it holds (`stored`), whatever this browser thinks of the draft: its engine
+// is not the one that runs the rules. One the server never held is taken out.
 export function withoutIncompleteTurnRules(
   g: GuardrailsConfig,
   last: LastWholeTurnRules = [],
+  server: { stored: LastWholeTurnRules; refused: readonly boolean[] } = {
+    stored: [],
+    refused: [],
+  },
 ): GuardrailsConfig {
-  if (!g.turnReview.rules.some((r, i) => turnRuleUnsure(r, last[i]))) return g;
+  if (
+    !g.turnReview.rules.some(
+      (r, i) => server.refused[i] || turnRuleUnsure(r, last[i]),
+    )
+  )
+    return g;
   return {
     ...g,
     turnReview: {
       ...g.turnReview,
       rules: g.turnReview.rules.flatMap((r, i) => {
+        if (server.refused[i]) {
+          const held = server.stored[i];
+          return held ? [held] : [];
+        }
         if (!turnRuleUnsure(r, last[i])) return [r];
         const whole = last[i];
         return whole ? [whole] : [];

@@ -10,7 +10,6 @@ import {
   handoffAnsweredTheTurn,
   NATIVE_TOOL_NAMES,
   reserveHandoff,
-  reserveHandoffWhenFree,
 } from "@/graph/tools/native";
 import { applyToolPreconditions } from "@/graph/tools/precondition";
 import {
@@ -337,7 +336,7 @@ describe("native tools", () => {
   // its claim records. The bug it catches: a later or a concurrent transfer of the same turn (a
   // second call, a case's fallback, a policy's hand-over) writing over a line still to be
   // delivered, or sending a second status change.
-  test("the turn's transfer is reserved once, and only the claim records it", async () => {
+  test("the turn's transfer is reserved once, and only the claim records it", () => {
     const state: HandoffTurnState = { customerMessage: null, completed: false };
     const first = reserveHandoff(state);
     if (typeof first === "string") throw new Error("no claim");
@@ -345,18 +344,13 @@ describe("native tools", () => {
       "in_flight",
       true,
     ]);
-    // A path that must transfer waits for the one in flight, and finds the turn transferred.
-    const waiting = reserveHandoffWhenFree(state);
     first.complete({
       line: "Um atendente vai continuar.",
       byOperator: false,
       silent: false,
     });
     const recorded = { ...state };
-    expect([await waiting, reserveHandoff(state)]).toEqual([
-      "completed",
-      "completed",
-    ]);
+    expect(reserveHandoff(state)).toBe("completed");
     // A claim that ended writes nothing more.
     first.complete({ line: null, byOperator: true, silent: true });
     first.release();
@@ -368,16 +362,17 @@ describe("native tools", () => {
       lineByOperator: false,
       transferring: false,
     });
-    // One given back leaves the turn free, and a waiter then holds it itself.
+    // One given back leaves the turn free for a later call. Nobody waits for it: whoever asked
+    // meanwhile was told it was in flight and gave up.
     const failed: HandoffTurnState = {
       customerMessage: null,
       completed: false,
     };
     const lost = reserveHandoff(failed);
     if (typeof lost === "string") throw new Error("no claim");
-    const next = reserveHandoffWhenFree(failed);
+    expect(reserveHandoff(failed)).toBe("in_flight");
     lost.release();
-    const held = await next;
+    const held = reserveHandoff(failed);
     if (typeof held === "string") throw new Error("no claim");
     held.complete();
     expect(failed).toMatchObject({ customerMessage: null, completed: true });
@@ -832,6 +827,39 @@ describe("native tools", () => {
     expect(calls.map((c) => c[0])).toEqual(["sendPrivateNote"]);
     expect(out).toContain("called off");
     expect(out).toContain("already filed");
+  });
+
+  // The status change is a wait too: a turn withdrawn while it is in flight is transferred (that
+  // landed) and not routed.
+  test("a /reset landing while the status change is in flight stops the assignment", async () => {
+    const { client, calls } = recordingClient();
+    let wanted = true;
+    const gated = {
+      ...client,
+      toggleStatus: async (
+        ...args: Parameters<ChatwootClient["toggleStatus"]>
+      ) => {
+        wanted = false;
+        return client.toggleStatus(...args);
+      },
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const tools = buildNativeTools({
+      client: gated,
+      conversationId: 7,
+      handoffState,
+      handoff: { mode: "pinned", targetAgentId: 9 } as never,
+      stillWanted: async () => wanted,
+    });
+    const out = String(
+      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+    );
+    expect(calls.map((c) => c[0])).toEqual(["toggleStatus"]);
+    expect(out).toContain("Not assigned");
+    expect(handoffState.completed).toBe(true);
   });
 
   test("without a note there is no wait, so the handoff is unchanged", async () => {

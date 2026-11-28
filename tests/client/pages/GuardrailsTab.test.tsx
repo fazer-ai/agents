@@ -86,6 +86,7 @@ const NO_REFUSALS: GuardrailsRefusals = {
   externalUrl: null,
   externalSecret: null,
   groundingCredential: null,
+  turnRulePatterns: [],
 };
 
 // A field of the factual-grounding section, by its label. A picker answers to its group label and its
@@ -890,7 +891,14 @@ describe("GuardrailsTab turn review rules", () => {
   let form: GuardrailsConfig | null = null;
   // `away`: the editor's other tabs. The draft and the rules' whole versions stay with the owner,
   // and the tab itself unmounts, as in AgentEditorPage.
-  function Dirty({ initial }: { initial: GuardrailsConfig }) {
+  function Dirty({
+    initial,
+    refused = [],
+  }: {
+    initial: GuardrailsConfig;
+    // The server's refusal of each rule's pattern, by place.
+    refused?: (string | null)[];
+  }) {
     const [g, setG] = useState(initial);
     const [away, setAway] = useState(false);
     const whole = useRef<LastWholeTurnRules>([]);
@@ -911,7 +919,7 @@ describe("GuardrailsTab turn review rules", () => {
           agentId=""
           guardrails={g}
           setGuardrails={setG as never}
-          refusals={NO_REFUSALS}
+          refusals={{ ...NO_REFUSALS, turnRulePatterns: refused }}
           dirty
           saving={false}
           onSave={() => {}}
@@ -1058,6 +1066,42 @@ describe("GuardrailsTab turn review rules", () => {
     fireEvent.change(at("gr-turn-rule-0-pattern"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "away" }));
     fireEvent.click(screen.getByRole("button", { name: "back" }));
+    const section = document.getElementById("gr-turn-review") as HTMLElement;
+    fireEvent.click(within(section).getAllByRole("switch")[0] as HTMLElement);
+    expect(form?.turnReview.rules).toEqual([saved]);
+  });
+
+  // The bug it catches: a pattern this browser compiles and the server refuses. The refusal was
+  // shown nowhere near the rule, and with the section then switched off the refused draft stayed
+  // in the hidden block, so not even the switch could be saved.
+  test("a pattern the server refused is said under its field, and hiding the rules puts back what the server holds", () => {
+    const saved = { name: "a", pattern: "a", unlessTool: null, note: "n" };
+    const fresh = { name: "b", pattern: "b{2}", unlessTool: null, note: "n" };
+    const c = reviewing();
+    c.turnReview.rules = [saved];
+    render(
+      <Dirty
+        initial={c}
+        refused={["O servidor recusou este padrão.", "E este também."]}
+      />,
+    );
+    // The draft the server refused, and a rule it never held.
+    fireEvent.change(at("gr-turn-rule-0-pattern"), {
+      target: { value: "a{3}" },
+    });
+    fireEvent.click(at("gr-turn-rule-add"));
+    for (const [field, value] of Object.entries({
+      name: fresh.name,
+      note: fresh.note,
+      pattern: fresh.pattern,
+    }))
+      fireEvent.change(at(`gr-turn-rule-1-${field}`), { target: { value } });
+    expect(
+      screen.queryAllByText("O servidor recusou este padrão."),
+    ).toHaveLength(1);
+    expect(at("gr-turn-rule-0-pattern").getAttribute("aria-invalid")).toBe(
+      "true",
+    );
     const section = document.getElementById("gr-turn-review") as HTMLElement;
     fireEvent.click(within(section).getAllByRole("switch")[0] as HTMLElement);
     expect(form?.turnReview.rules).toEqual([saved]);

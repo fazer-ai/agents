@@ -67,6 +67,7 @@ import {
   hasNoConsoleControl,
   sentFromPatch,
   snoozedFollowUpStepField,
+  turnRulePatternField,
 } from "@/client/lib/editorRefusal";
 import {
   firstRefusalAt,
@@ -1237,6 +1238,8 @@ function AgentEditor() {
   // state is the config shape (agent.settings.guardrails).
   // The last whole version of each turn review rule (GuardrailsTab), beside the draft it belongs to.
   const guardrailsWholeRules = useRef<LastWholeTurnRules>([]);
+  // The version of each rule the server holds, to go back to when a save it refused is hidden.
+  const guardrailsStoredRules = useRef<LastWholeTurnRules>([]);
   const [guardrails, setGuardrails] = useState<GuardrailsConfig>(() =>
     structuredClone(GUARDRAILS_DEFAULTS),
   );
@@ -1244,6 +1247,7 @@ function AgentEditor() {
   const loadGuardrails = useCallback((settings: unknown) => {
     const form = readGuardrailsFormState(settings);
     guardrailsWholeRules.current = storedWholeTurnRules(form.turnReview.rules);
+    guardrailsStoredRules.current = guardrailsWholeRules.current;
     setGuardrails(form);
   }, []);
   // WhatsApp 24h service window (proactive sends). Mirrors modules/service-window.
@@ -1397,6 +1401,8 @@ function AgentEditor() {
       guardrails.enabled && guardrails.factualGrounding.enabled,
     followUpEnabled: followUp.enabled,
     followUpSteps: followUp.steps.length,
+    turnRules: guardrails.turnReview.rules.length,
+    turnRulesShown: guardrails.enabled && guardrails.turnReview.enabled,
     snoozedFollowUpEnabled:
       snoozedFollowUp.enabled && agentMode !== "monitoring",
     snoozedFollowUpSteps: snoozedWrittenSteps,
@@ -1539,6 +1545,12 @@ function AgentEditor() {
       followUpToStored(followUp).steps.map((step, i) => [
         followUpStepField(i),
         step.instructions,
+      ]),
+    ),
+    ...Object.fromEntries(
+      guardrails.turnReview.rules.map((rule, i) => [
+        turnRulePatternField(i),
+        rule.pattern,
       ]),
     ),
     // NOTE: Through the writer as well, for the same reason.
@@ -5616,6 +5628,7 @@ function AgentEditor() {
                 guardrails={guardrails}
                 setGuardrails={setGuardrails}
                 wholeRules={guardrailsWholeRules}
+                storedRules={guardrailsStoredRules}
                 guardrailsCredBaseUrl={vaultBaseUrl(
                   guardrails.credentialRef ?? "",
                 )}
@@ -5678,6 +5691,12 @@ function AgentEditor() {
                     currentRef.current[
                       "settings.guardrails.factualGrounding.credentialRef"
                     ],
+                  ),
+                  turnRulePatterns: guardrails.turnReview.rules.map((_r, i) =>
+                    refusal.at(
+                      turnRulePatternField(i),
+                      currentRef.current[turnRulePatternField(i)],
+                    ),
                   ),
                 }}
                 dirty={dirty.guardrails}

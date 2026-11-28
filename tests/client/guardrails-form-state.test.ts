@@ -281,6 +281,19 @@ describe("turn review rules in the form", () => {
       RULE,
       stored,
     ]);
+    // What the SERVER refused goes back to what it holds, also a draft this browser compiles,
+    // and a rule it never held leaves.
+    const compiled = [
+      { ...RULE, pattern: "a{3}" },
+      { ...RULE, name: "nova" },
+    ];
+    expect(
+      withoutIncompleteTurnRules(
+        { ...on, turnReview: { ...on.turnReview, rules: compiled } },
+        rememberTurnRules(storedWholeTurnRules([RULE]), compiled),
+        { stored: storedWholeTurnRules([RULE]), refused: [true, true] },
+      ).turnReview.rules,
+    ).toEqual([RULE]);
     // The stored pattern left as it is, and the rule's other fields edited: the pattern was
     // accepted already, so the edit is kept, here and when the section is hidden.
     const renoted = { ...stored, note: "Outra orientação.", unlessTool: null };

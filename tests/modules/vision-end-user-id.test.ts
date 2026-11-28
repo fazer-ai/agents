@@ -329,6 +329,53 @@ describe.skipIf(!dbUp)("the end-user id on a vision call", () => {
     });
   }
 
+  test("a credential's own base URL wins over the agent's vendor default, and gets no id", async () => {
+    const key = await suDb.vaultEntry.create({
+      data: {
+        tenantId: a.tenantId,
+        name: "vision-self-hosted",
+        secret: encryptJson("sk-test"),
+        baseUrl: "https://llm.internal.example.com/v1",
+      },
+      select: { id: true },
+    });
+    const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const impl = (async (url: string | URL, init?: RequestInit) => {
+      sent.push({
+        url: String(url),
+        body: JSON.parse((init?.body as string) ?? "{}"),
+      });
+      return new Response(JSON.stringify(reply("openai")), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    next += 1;
+    const out = await extractInboundFile({
+      tenantId: a.tenantId,
+      instanceId: a.instanceId,
+      conversationId: 9101,
+      messageId: next,
+      attachmentId: next,
+      dataUrl: `https://files.example.com/${next}.jpg`,
+      cfg: {
+        enabled: true,
+        provider: "openai",
+        model: "m",
+        credentialRef: `vault:${key.id}`,
+        baseURL: "https://api.openai.com/v1",
+        extractionPrompt: "descreva",
+        maxOutputTokens: null,
+        reasoningEffort: null,
+      } as unknown as VisionConfig,
+      base: appDb,
+      deps: { makeClient: client, fetchImpl: impl, sleep: async () => {} },
+    });
+    expect(out?.text).toBe("ok");
+    expect(new URL(sent[0]?.url ?? "").host).toBe("llm.internal.example.com");
+    expect(sent[0]?.body.safety_identifier).toBeUndefined();
+  });
+
   test("a regional subdomain of the vendor's host is the vendor's API, and gets the id", async () => {
     const { bodies, impl } = capture("openai");
     next += 1;

@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import type { TFunction } from "i18next";
 import {
   buildTimeline,
+  type ChannelFailure,
+  failedDeliveries,
+  failedDeliveryActionText,
   followUpBadgeText,
   type Message,
   type TrailEntry,
@@ -237,5 +240,90 @@ describe("what the badge says", () => {
   test("an inactivity follow-up keeps N/M", () => {
     expect(b({ step: 2 })).toBe("Follow-up 2/3");
     expect(b({})).toBe("Follow-up");
+  });
+});
+
+// A bubble the channel refused says so, with the channel's reason and what the agents did; a resend
+// on the thread turns "scheduled" into "resent". A delivered bubble is not in the map at all.
+describe("a refused bubble", () => {
+  const t = ((_key: string, def: string) => def) as unknown as TFunction;
+  const sent = (
+    id: number,
+    over: Partial<Pick<Message, "status" | "externalError" | "resendOf">> = {},
+  ) =>
+    ({
+      ...msg(id, T0),
+      status: "sent",
+      externalError: null,
+      resendOf: null,
+      ...over,
+    }) as Message;
+  const failure = (
+    messageId: number,
+    action: ChannelFailure["action"],
+    cls: ChannelFailure["class"] = "unknown",
+  ): ChannelFailure => ({
+    messageId,
+    code: "131000",
+    class: cls,
+    action,
+    at: new Date(T0).toISOString(),
+  });
+  const refused = (id: number) =>
+    sent(id, {
+      status: "failed",
+      externalError: "(#131000) Something went wrong",
+    });
+
+  test("only a failed message is marked, with the channel's reason", () => {
+    const map = failedDeliveries([sent(1), refused(2)], []);
+    expect([...map.keys()]).toEqual([2]);
+    expect(map.get(2)).toEqual({
+      reason: "(#131000) Something went wrong",
+      failure: null,
+      resent: false,
+    });
+  });
+
+  test("a resend is scheduled until it is on the thread, then it reads as resent", () => {
+    const line = [failure(2, "resend")];
+    const before = failedDeliveries([refused(2)], line).get(2);
+    const after = failedDeliveries(
+      [refused(2), sent(3, { resendOf: 2 })],
+      line,
+    ).get(2);
+    expect(before && failedDeliveryActionText(before, t)).toBe(
+      "Resend scheduled",
+    );
+    expect(after && failedDeliveryActionText(after, t)).toBe("Resent");
+  });
+
+  test("a resend refused in turn is marked too, and says it is not resent again", () => {
+    const map = failedDeliveries(
+      [refused(2), { ...refused(3), resendOf: 2 }],
+      [failure(2, "resend"), failure(3, "not_resent")],
+    );
+    const original = map.get(2);
+    const resend = map.get(3);
+    expect(original && failedDeliveryActionText(original, t)).toBe("Resent");
+    expect(resend && failedDeliveryActionText(resend, t)).toBe(
+      "Not resent: it was already a resend",
+    );
+  });
+
+  test("each action has its own words, and a person's message has none", () => {
+    const text = (f: ChannelFailure | null) =>
+      failedDeliveryActionText({ reason: null, failure: f, resent: false }, t);
+    expect(text(null)).toBeNull();
+    expect(text(failure(2, "text_fallback"))).toBe("Resend as text scheduled");
+    expect(text(failure(2, "no_text"))).toBe(
+      "Not resent: there is no text to send in its place",
+    );
+    expect(text(failure(2, "none", "delivery"))).toBe(
+      "Not resent: the channel will not deliver to this contact",
+    );
+    expect(text(failure(2, "none", "account"))).toBe(
+      "Not resent: the channel restricted the sending account",
+    );
   });
 });

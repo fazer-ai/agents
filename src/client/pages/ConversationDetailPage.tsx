@@ -69,7 +69,10 @@ import { cn, formatRelativeTime } from "@/client/lib/utils";
 import { ConversationApprovals } from "@/client/pages/approvals/ConversationApprovals";
 import {
   buildTimeline,
+  type FailedDelivery,
   type FollowUpBadgeInfo,
+  failedDeliveries,
+  failedDeliveryActionText,
   followUpBadgeText,
   type Message,
   type TrailEntry,
@@ -183,6 +186,30 @@ function FollowUpBadge({
   );
 }
 
+// Under a bubble the channel refused: that it did not reach the customer, the channel's own reason,
+// and what the agents did about it.
+function FailedDeliveryNote({ delivery }: { delivery: FailedDelivery }) {
+  const { t } = useTranslation();
+  const action = failedDeliveryActionText(delivery, t);
+  return (
+    <div className="text-error mt-1.5 flex items-start gap-1.5 text-xs">
+      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="font-medium">
+          {t(
+            "conversation.delivery.failed",
+            "Not delivered: the channel refused it",
+          )}
+        </p>
+        {delivery.reason && (
+          <p className="text-text-secondary break-words">{delivery.reason}</p>
+        )}
+        {action && <p className="text-text-secondary">{action}</p>}
+      </div>
+    </div>
+  );
+}
+
 function MessageBubble({
   m,
   convId,
@@ -190,10 +217,13 @@ function MessageBubble({
   quotedText,
   quotedLabel,
   turnUsage,
+  failedDelivery,
 }: {
   m: Message;
   convId: string;
   followUpBadge?: FollowUpBadgeInfo;
+  // Set when the channel refused this message after Chatwoot took it.
+  failedDelivery?: FailedDelivery;
   // What the turn that created this message spent, when this is the last of its messages on screen.
   turnUsage?: TurnUsageEntry;
   // The quoted/replied-to message's preview: a short snippet + who said it. null when this message is
@@ -208,6 +238,8 @@ function MessageBubble({
   // Chatwoot message_type: 0 incoming, 1 outgoing, others = activity/system.
   const outgoing = m.messageType === 1;
   const incoming = m.messageType === 0;
+  // A refused reply drops the accent fill for the error tone, so every color on it is the surface's.
+  const onAccent = outgoing && !failedDelivery;
 
   if (m.private) {
     return (
@@ -245,18 +277,18 @@ function MessageBubble({
   return (
     <div className={cn("flex", outgoing ? "justify-end" : "justify-start")}>
       <div
-        className={cn(
-          "max-w-[80%] rounded-2xl px-3 py-2",
-          outgoing
-            ? "bg-accent-solid text-accent-foreground"
-            : "bg-bg-tertiary text-text-primary",
-        )}
+        className={cn("max-w-[80%] rounded-2xl px-3 py-2", {
+          "bg-accent-solid text-accent-foreground": onAccent,
+          "bg-bg-tertiary text-text-primary": !outgoing && !failedDelivery,
+          "border-error bg-error-soft text-text-primary border":
+            failedDelivery !== undefined,
+        })}
       >
         {m.senderName && (
           <p
             className={cn(
               "mb-0.5 text-xs font-medium",
-              outgoing ? "text-accent-foreground/80" : "text-text-muted",
+              onAccent ? "text-accent-foreground/80" : "text-text-muted",
             )}
           >
             {m.senderName}
@@ -266,7 +298,7 @@ function MessageBubble({
           <div
             className={cn(
               "mb-1 rounded border-l-2 px-2 py-1 text-xs",
-              outgoing
+              onAccent
                 ? "border-accent-foreground/50 bg-accent-foreground/10 text-accent-foreground/80"
                 : "border-border bg-bg-secondary text-text-muted",
             )}
@@ -281,7 +313,10 @@ function MessageBubble({
           (outgoing ? (
             // NOTE: Agent/bot (and human-agent) replies carry Markdown; render it. Incoming customer text stays
             // literal: a customer typing * or _ must not become emphasis.
-            <Markdown tone="onAccent" className="text-sm">
+            <Markdown
+              tone={onAccent ? "onAccent" : "default"}
+              className="text-sm"
+            >
               {m.content}
             </Markdown>
           ) : (
@@ -294,19 +329,20 @@ function MessageBubble({
                 key={att.id ?? att.dataUrl ?? "att"}
                 convId={convId}
                 att={att}
-                outgoing={outgoing}
+                outgoing={onAccent}
               />
             ))}
           </div>
         ) : null}
         {followUpBadge && (
-          <FollowUpBadge badge={followUpBadge} outgoing={outgoing} />
+          <FollowUpBadge badge={followUpBadge} outgoing={onAccent} />
         )}
+        {failedDelivery && <FailedDeliveryNote delivery={failedDelivery} />}
         {(when || turnUsage) && (
           <div
             className={cn(
               "mt-1 flex flex-wrap items-center gap-x-1.5 text-[10px]",
-              outgoing ? "text-accent-foreground/70" : "text-text-muted",
+              onAccent ? "text-accent-foreground/70" : "text-text-muted",
             )}
           >
             {when && <span>{when}</span>}
@@ -315,7 +351,7 @@ function MessageBubble({
               <UsageFigure
                 usage={turnUsage.usage}
                 timing={turnUsage}
-                tone={outgoing ? "onAccent" : "muted"}
+                tone={onAccent ? "onAccent" : "muted"}
               />
             )}
           </div>
@@ -336,6 +372,8 @@ function sameMessage(a: Message, b: Message): boolean {
     a.private === b.private &&
     a.createdAt === b.createdAt &&
     a.senderName === b.senderName &&
+    a.status === b.status &&
+    a.externalError === b.externalError &&
     (a.attachments?.length ?? 0) === (b.attachments?.length ?? 0) &&
     (a.attachments ?? []).every(
       (att, i) =>
@@ -388,8 +426,23 @@ const MessageBubbleMemo = memo(
     (a.followUpBadge == null) === (b.followUpBadge == null) &&
     a.quotedText === b.quotedText &&
     a.quotedLabel === b.quotedLabel &&
-    a.turnUsage === b.turnUsage,
+    a.turnUsage === b.turnUsage &&
+    sameFailedDelivery(a.failedDelivery, b.failedDelivery),
 );
+
+// The failed-delivery map is rebuilt with the thread, so it is compared by what the note shows.
+function sameFailedDelivery(
+  a: FailedDelivery | undefined,
+  b: FailedDelivery | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.reason === b.reason &&
+    a.resent === b.resent &&
+    a.failure?.action === b.failure?.action &&
+    a.failure?.class === b.failure?.class
+  );
+}
 
 // Safety net: a live indicator that never received its "finished" event (e.g. the socket dropped
 // mid-turn) self-clears after this long. Tool calls need no minimum-display floor: a fast tool leaves
@@ -1457,6 +1510,11 @@ export function ConversationDetailPage() {
       canLoadOlder,
     ],
   );
+  // The bubbles the channel refused, with what the agents did about each.
+  const failed = useMemo(
+    () => failedDeliveries(messages, conv?.channelFailures ?? []),
+    [messages, conv?.channelFailures],
+  );
   // Each decision tick's previous tick of the same agent, for the collapsed marker's "what changed".
   const previousTicks = useMemo(
     () => previousDecisionTicks(conv?.trail ?? []),
@@ -2195,6 +2253,11 @@ export function ConversationDetailPage() {
                           quotedLabel={quotedLabel}
                           followUpBadge={timeline.followUpBadges.get(item.key)}
                           turnUsage={timeline.usageOnMessage.get(item.key)}
+                          failedDelivery={
+                            item.m.id != null
+                              ? failed.get(item.m.id)
+                              : undefined
+                          }
                         />
                         {followUpComplete &&
                           item.key === timeline.lastFollowUpKey && (

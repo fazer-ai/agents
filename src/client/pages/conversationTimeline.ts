@@ -15,6 +15,82 @@ export type Message = NonNullable<MessagesResp["data"]>["messages"][number];
 export type TrailEntry = NonNullable<ConversationDetail>["trail"][number];
 export type TurnUsageEntry =
   NonNullable<ConversationDetail>["usage"]["turns"][number];
+export type ChannelFailure =
+  NonNullable<ConversationDetail>["channelFailures"][number];
+
+// A bubble the channel refused: the channel's own reason, what the agents did about it (the
+// `channel_error` line of that message; null on a person's message, which the agents does not act
+// on), and whether the resend that stands in for it is on the thread.
+export type FailedDelivery = {
+  reason: string | null;
+  failure: ChannelFailure | null;
+  resent: boolean;
+};
+
+// Message id → its failed delivery, for every message Chatwoot marks `failed`. Every other message
+// renders as delivered.
+export function failedDeliveries(
+  messages: Message[],
+  failures: ChannelFailure[],
+): Map<number, FailedDelivery> {
+  const lines = new Map(failures.map((f) => [f.messageId, f]));
+  const resent = new Set(
+    messages.flatMap((m) => (m.resendOf != null ? [m.resendOf] : [])),
+  );
+  const out = new Map<number, FailedDelivery>();
+  for (const m of messages) {
+    if (m.id == null || m.status !== "failed") continue;
+    out.set(m.id, {
+      reason: m.externalError,
+      failure: lines.get(m.id) ?? null,
+      resent: resent.has(m.id),
+    });
+  }
+  return out;
+}
+
+// What the agents did about a refused bubble, in the operator's words, or null when it did nothing
+// it recorded. `none` is only ever written for the two classes the channel documents as permanent.
+export function failedDeliveryActionText(
+  d: FailedDelivery,
+  t: TFunction,
+): string | null {
+  switch (d.failure?.action) {
+    case undefined:
+      return null;
+    case "resend":
+      return d.resent
+        ? t("conversation.delivery.resent", "Resent")
+        : t("conversation.delivery.resendScheduled", "Resend scheduled");
+    case "text_fallback":
+      return d.resent
+        ? t("conversation.delivery.resentAsText", "Resent as text")
+        : t(
+            "conversation.delivery.textResendScheduled",
+            "Resend as text scheduled",
+          );
+    case "not_resent":
+      return t(
+        "conversation.delivery.notResentRepeat",
+        "Not resent: it was already a resend",
+      );
+    case "no_text":
+      return t(
+        "conversation.delivery.notResentNoText",
+        "Not resent: there is no text to send in its place",
+      );
+    case "none":
+      return d.failure.class === "account"
+        ? t(
+            "conversation.delivery.notResentAccount",
+            "Not resent: the channel restricted the sending account",
+          )
+        : t(
+            "conversation.delivery.notResentDelivery",
+            "Not resent: the channel will not deliver to this contact",
+          );
+  }
+}
 
 // What a proactive bubble says about where it came from: an inactivity follow-up (with its step), a
 // channel-redirect follow-up, or an inbound integration's event, named when the integration still

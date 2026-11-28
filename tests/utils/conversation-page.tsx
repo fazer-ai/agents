@@ -44,6 +44,7 @@ export const CONVERSATION = {
   chatwootBaseUrl: "https://chat.example.com",
   accountId: 1,
   trail: [],
+  channelFailures: [],
   usage: {
     total: {
       calls: 0,
@@ -71,6 +72,8 @@ export interface ConversationStub {
   // What `POST /return` and `POST /reengage` answer, read at the moment of the call.
   returnOutcome: string;
   reengageOutcome: string;
+  // The live thread `GET /messages` answers, read at the moment of the call. Empty by default.
+  messages: Record<string, unknown>[];
 }
 
 const json = (body: unknown, status = 200) =>
@@ -93,6 +96,7 @@ export function stubConversationApi(
     requests: [],
     returnOutcome: "returned",
     reengageOutcome: "posted",
+    messages: [],
   };
   const base = `/api/v1/conversations/${stub.conversation.id}`;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -118,7 +122,7 @@ export function stubConversationApi(
     if (url.pathname === base) return json({ conversation: stub.conversation });
     if (url.pathname === `${base}/messages`) {
       return json({
-        messages: [],
+        messages: stub.messages,
         messagesUnavailable: false,
         hasMoreOlder: false,
       });

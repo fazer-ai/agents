@@ -36,6 +36,7 @@ import {
 } from "@/modules/business-hours/hours";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import { replacedMessageId } from "@/modules/chatwoot/channel-failure";
 import {
   attachmentFetchTarget,
   ChatwootApiError,
@@ -44,6 +45,7 @@ import {
   chatwootLinkBase,
 } from "@/modules/chatwoot/client";
 import { consoleWriteMark } from "@/modules/chatwoot/console-write-order";
+import { CHATWOOT_SEND_ID_KEY } from "@/modules/chatwoot/constants";
 import {
   type LoadChatwootClientDeps,
   loadChatwootClient,
@@ -57,6 +59,10 @@ import { reconcileMirrorFromLive } from "@/modules/chatwoot/reconcile";
 import { announceStatusChange } from "@/modules/chatwoot/status-announce";
 import { runResolutionHooks } from "@/modules/chatwoot/webhook";
 import { recordConversationAction } from "@/modules/conversations/audit";
+import {
+  type ConversationChannelFailure,
+  getConversationChannelFailures,
+} from "@/modules/conversations/channel-failures";
 import {
   type CurrentBlock,
   currentBlockOf,
@@ -462,6 +468,15 @@ export interface ConversationMessage {
   inReplyTo: number | null;
   // content_attributes.is_reaction — true when this message is an emoji reaction (content = emoji).
   isReaction: boolean;
+  // Chatwoot's delivery status (`sent`, `delivered`, `read`, `failed`) as the channel last reported
+  // it. null when the page carries none.
+  status: string | null;
+  // content_attributes.external_error: what the channel said when it refused the message. Chatwoot
+  // writes it only while the message is `failed`. null otherwise.
+  externalError: string | null;
+  // The refused message this one was sent to replace, read off our resend's send id. null on every
+  // other message.
+  resendOf: number | null;
 }
 
 // Metadata shell of a conversation (a single scoped DB read, NO network) — renders the detail page
@@ -584,6 +599,9 @@ export interface ConversationDetail {
   // Recent execution-flow markers for THIS conversation (PII-free), interleaved into the timeline:
   // tool calls (name + status + duration) and proactive follow-up sends. Oldest → newest.
   trail: ConversationTrailEntry[];
+  // What the agents did about the replies the channel refused, newest first, one per message. The
+  // thread marks the refused bubble from its own status; this adds the action taken.
+  channelFailures: ConversationChannelFailure[];
   // What the conversation has spent, as the provider reported it: the total for the header and the
   // newest turns' lines for the timeline.
   usage: ConversationUsage;
@@ -763,6 +781,12 @@ function normalizeMessages(raw: unknown): ConversationMessage[] {
       attachments,
       inReplyTo,
       isReaction: ca?.is_reaction === true,
+      status: asStr(msg.status),
+      externalError:
+        typeof ca?.external_error === "string" && ca.external_error.trim()
+          ? ca.external_error
+          : null,
+      resendOf: replacedMessageId(asStr(ca?.[CHATWOOT_SEND_ID_KEY])),
     };
   });
 }
@@ -1904,6 +1928,7 @@ export async function getConversationDetail(
     chatwootBaseUrl: chatwootLinkBase(conv.instance.deployment),
     accountId: conv.instance.accountId,
     trail,
+    channelFailures: await getConversationChannelFailures(ctx, id, base),
     usage: await getConversationUsage(ctx, id, base),
   };
 }

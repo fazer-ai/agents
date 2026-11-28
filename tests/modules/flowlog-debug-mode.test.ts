@@ -678,6 +678,8 @@ const NO_LONG_STRING: Record<string, string> = {
   // keyed by FILE is inherited by whatever the file holds next, so the reason is stated against the
   // site that is here.
   "modules/chatwoot/human-takeover.ts": "closed vocabulary",
+  // The child-safety alert: a reason slug, a signal from a closed set, and ids as strings.
+  "modules/media-quarantine/handle.ts": "closed vocabulary",
 };
 
 // Every `FlowContext` object literal in a file, with the twelve lines that follow it: the playground

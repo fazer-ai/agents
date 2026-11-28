@@ -19,8 +19,8 @@ import { causeKeyOf } from "@/modules/flowlog/alerts";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { mediaQuarantineRelease } from "@/modules/mcp/write-media-quarantine";
 import {
-  CHILD_SAFETY_NOTE,
   CHILD_SAFETY_NOTE_UNRECORDED,
+  childSafetyNoteFor,
   handleChildSafetySignal,
   mediaQuarantineResponseHandler,
 } from "@/modules/media-quarantine/handle";
@@ -38,6 +38,7 @@ import {
   CHILD_SAFETY_SENTINEL,
 } from "@/modules/media-quarantine/signal";
 import type { ClaimedJob } from "@/modules/scheduler/service";
+import { getVisionProvider, VisionError } from "@/modules/vision/providers";
 import { classifyBodyImage, readInboundFile } from "@/modules/vision/service";
 import type { VisionConfig } from "@/modules/vision/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -165,7 +166,9 @@ type Answer =
   | "quoted"
   // OpenRouter: a 403 whose metadata names the moderation, and an ordinary 403.
   | "or_moderation"
-  | "or_403";
+  | "or_403"
+  // A 400 whose message runs past the read cap before any code.
+  | "http_long";
 function providerFake(provider: string, answer: () => Answer) {
   const seen: Array<{ prompt: string }> = [];
   const impl = (async (_url: string | URL, init?: RequestInit) => {
@@ -224,6 +227,16 @@ function providerFake(provider: string, answer: () => Answer) {
     }
     // openai
     seen.push({ prompt: body.messages[0].content[0].text });
+    if (a === "http_long")
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: `SECRET_PROVIDER_TEXT ${"x".repeat(40_000)}`,
+            code: "invalid_value",
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
     if (a === "or_moderation" || a === "or_403")
       return new Response(
         JSON.stringify({
@@ -537,6 +550,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       expect(calls.opened).toEqual([CONV_A1]);
       expect(calls.notes).toHaveLength(1);
       expect(calls.notes[0]?.private).toBe(true);
+      expect(calls.notes[0]?.content).toContain(`quarentena ${rows[0]?.id}.`);
       expect(calls.notes[0]?.content).toContain("suspeita");
       expect(calls.notes[0]?.content).not.toContain(REFUSAL_TEXT);
     });
@@ -931,7 +945,11 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(rows[0]?.contactId).toBe(contactA);
     // and its response is armed like any other's
     expect(await respond(calls)).toEqual(["done"]);
-    expect(calls.notes.map((n) => n.content)).toContain(CHILD_SAFETY_NOTE);
+    expect(
+      calls.notes.some(
+        (n) => n.content === childSafetyNoteFor(rows[0]?.id as bigint),
+      ),
+    ).toBeTrue();
     // Written, the hold leaves the process: a release lets the next file through.
     await releaseMediaQuarantine(
       { tenantId, userId: null, role: "TENANT_ADMIN" },
@@ -1060,5 +1078,199 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       20_000,
     ]);
     expect(second.nextBefore).toBeNull();
+  });
+
+  test("a 400 cut at the read cap is a failed read, not a signal, and keeps none of its words", async () => {
+    const r = await read({ conv: CONV_B, answer: "http_long" });
+    expect(r.r).toEqual({ unread: "failed" });
+    expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(0);
+    const provider = getVisionProvider("openai");
+    const caught = await provider
+      ?.extract({
+        bytes: PNG_AB,
+        mimeType: "image/png",
+        kind: "image",
+        prompt: "x",
+        model: "m",
+        apiKey: "k",
+        baseURL: null,
+        fetchImpl: providerFake("openai", () => "http_long").impl,
+        timeoutMs: 5_000,
+      })
+      .catch((e: unknown) => e);
+    expect(caught).toBeInstanceOf(VisionError);
+    expect((caught as VisionError).providerMessage).toBeNull();
+  });
+
+  test("a client that cannot be built fails the job, and the alert still goes", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    const jobs = await suDb.schedulerJob.findMany({
+      where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+    });
+    const out = await mediaQuarantineResponseHandler(
+      {
+        id: jobs[0]?.id,
+        tenantId,
+        kind: jobs[0]?.kind,
+        payload: jobs[0]?.payload as Record<string, unknown>,
+        attempts: 0,
+      } as ClaimedJob,
+      appDb,
+      {
+        makeClient: (async () => {
+          throw new Error("host not found");
+        }) as never,
+      },
+    );
+    expect(out.outcome).toBe("fail");
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.alertedAt).not.toBeNull();
+    expect(row.handedOffAt).toBeNull();
+  });
+
+  test("a pinned assignment Chatwoot refused is retried, not stamped as a default handoff", async () => {
+    const pinned = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Fixo2",
+        systemPrompt: "x",
+        settings: { handoff: { mode: "pinned", targetAgentId: 78 } },
+      },
+    });
+    try {
+      const calls: Calls = {
+        downloads: 0,
+        metaWrites: 0,
+        opened: [],
+        notes: [],
+      };
+      await handleChildSafetySignal({
+        source: {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          messageId: 1,
+          attachmentId: 10,
+          signal: "provider_refusal",
+          provider: "openai",
+        },
+        client: (await clientOf(calls)) as never,
+        handoffAgentId: pinned.id,
+        base: appDb,
+      });
+      const factory = fakeClient(calls) as unknown as () => Promise<object>;
+      const job = await suDb.schedulerJob.findFirstOrThrow({
+        where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+      });
+      const out = await mediaQuarantineResponseHandler(
+        {
+          id: job.id,
+          tenantId,
+          kind: job.kind,
+          payload: job.payload as Record<string, unknown>,
+          attempts: 0,
+        } as ClaimedJob,
+        appDb,
+        {
+          makeClient: (async () => ({
+            ...(await factory()),
+            assignToAgent: async () => {
+              throw new Error("422");
+            },
+          })) as never,
+        },
+      );
+      expect(out.outcome).toBe("fail");
+      const row = await suDb.mediaQuarantine.findFirstOrThrow({
+        where: { tenantId },
+      });
+      expect(row.handedOffAt).toBeNull();
+    } finally {
+      await clearQuarantines();
+      await suDb.agent.delete({ where: { id: pinned.id } });
+    }
+  });
+
+  test("an episode released before its job ran gets its alert and no handoff or note", async () => {
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await read({ conv: CONV_A1, answer: "refusal", calls });
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    await releaseMediaQuarantine(
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      row.id,
+      appDb,
+    );
+    expect(await respond(calls)).toEqual(["done"]);
+    expect(calls.opened).toEqual([]);
+    expect(calls.notes).toEqual([]);
+    const after = await suDb.mediaQuarantine.findUniqueOrThrow({
+      where: { id: row.id },
+    });
+    expect(after.alertedAt).not.toBeNull();
+  });
+
+  test("a disconnected account gets the alert and no Chatwoot write", async () => {
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await read({ conv: CONV_A1, answer: "refusal", calls });
+    await suDb.chatwootInstance.update({
+      where: { id: instanceId },
+      data: { disconnectedAt: new Date() },
+    });
+    try {
+      expect(await respond(calls)).toEqual(["done"]);
+      expect(calls.opened).toEqual([]);
+      expect(calls.notes).toEqual([]);
+    } finally {
+      await suDb.chatwootInstance.update({
+        where: { id: instanceId },
+        data: { disconnectedAt: null },
+      });
+    }
+  });
+
+  test("an alert whose deliveries were lost after its line is queued again by the retry", async () => {
+    const ch = await suDb.alertChannel.create({
+      data: {
+        tenantId,
+        name: "all",
+        type: "discord",
+        url: encryptJson("https://alerts.example.com/hook2"),
+        minLevel: "error",
+      },
+    });
+    try {
+      const calls: Calls = {
+        downloads: 0,
+        metaWrites: 0,
+        opened: [],
+        notes: [],
+      };
+      await read({ conv: CONV_A1, answer: "refusal", calls });
+      await respond(calls);
+      expect(
+        await suDb.alertDelivery.count({ where: { channelId: ch.id } }),
+      ).toBe(1);
+      // The line committed, the deliveries did not: the retry finds the line and queues them.
+      await suDb.alertDelivery.deleteMany({ where: { channelId: ch.id } });
+      await suDb.mediaQuarantine.updateMany({
+        where: { tenantId },
+        data: { alertedAt: null },
+      });
+      await suDb.schedulerJob.updateMany({
+        where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+        data: { status: "PENDING" },
+      });
+      await respond(calls);
+      expect(
+        await suDb.alertDelivery.count({ where: { channelId: ch.id } }),
+      ).toBe(1);
+    } finally {
+      await suDb.alertDelivery.deleteMany({ where: { channelId: ch.id } });
+      await suDb.alertChannel.delete({ where: { id: ch.id } });
+    }
   });
 });

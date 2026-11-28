@@ -200,8 +200,10 @@ export async function isMediaQuarantined(
   try {
     return await runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
       const ref = await conversationRef(db, scope);
-      if ((await activeQuarantineId(db, scope, ref)) !== null) return true;
-      return heldUnrecorded(db, scope, ref);
+      // The process's holds first: one written meanwhile leaves the map only after its row
+      // committed, so asking in this order never misses both.
+      if (await heldUnrecorded(db, scope, ref)) return true;
+      return (await activeQuarantineId(db, scope, ref)) !== null;
     });
   } catch {
     return true;

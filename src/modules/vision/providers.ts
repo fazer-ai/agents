@@ -199,9 +199,11 @@ const MAX_PROVIDER_MESSAGE = 300;
 const ERROR_BODY_DEADLINE_MS = 2_000;
 
 // The failed body, read up to the cap and the deadline, once: moderation and the message both read it.
-async function readErrorPrefix(res: Response): Promise<string> {
+async function readErrorPrefix(
+  res: Response,
+): Promise<{ text: string; complete: boolean }> {
   try {
-    if (!res.body) return "";
+    if (!res.body) return { text: "", complete: true };
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     const deadline = setTimeout(
@@ -209,11 +211,19 @@ async function readErrorPrefix(res: Response): Promise<string> {
       ERROR_BODY_DEADLINE_MS,
     );
     let text = "";
+    let left = MAX_ERROR_BODY;
+    let complete = false;
     try {
-      while (text.length < MAX_ERROR_BODY) {
+      while (left > 0) {
         const { done, value } = await reader.read();
-        if (done) break;
-        text += decoder.decode(value, { stream: true });
+        if (done) {
+          complete = true;
+          break;
+        }
+        // Cut before decoding, so one large chunk is no larger than the cap.
+        const chunk = value.byteLength > left ? value.subarray(0, left) : value;
+        left -= chunk.byteLength;
+        text += decoder.decode(chunk, { stream: true });
       }
     } catch {
       // A body cut short by the deadline: what arrived is what there is.
@@ -221,9 +231,9 @@ async function readErrorPrefix(res: Response): Promise<string> {
       clearTimeout(deadline);
     }
     await reader.cancel().catch(() => {});
-    return text;
+    return { text, complete };
   } catch {
-    return "";
+    return { text: "", complete: false };
   }
 }
 
@@ -253,7 +263,7 @@ async function failure(
   prefix?: string,
 ): Promise<VisionError> {
   const providerMessage = providerMessageOf(
-    prefix ?? (await readErrorPrefix(res)),
+    prefix ?? (await readErrorPrefix(res)).text,
   );
   if (providerMessage)
     logger.warn(
@@ -384,9 +394,13 @@ async function chatCompletionsExtract(
   });
   if (!res.ok) {
     const prefix = await readErrorPrefix(res);
-    if (isModerationRejection(res.status, prefix))
+    if (isModerationRejection(res.status, prefix.text))
       return { text: "", usage: null, safety: "blocked" };
-    throw await failure(providerName, res, prefix);
+    // A 400 or 403 cut before its envelope ended cannot be told apart from a moderation answer, and
+    // its message may quote the flagged input: it fails without the provider's words on any log.
+    if (!prefix.complete && (res.status === 400 || res.status === 403))
+      throw new VisionError(providerName, res.status, null);
+    throw await failure(providerName, res, prefix.text);
   }
   const json = (await res.json()) as {
     choices?: Array<{

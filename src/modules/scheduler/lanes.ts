@@ -416,8 +416,9 @@ export const JOB_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   OCCURRENCE_SWEEP: false,
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
-  // One row per quarantine, which follows abuse, not traffic.
-  MEDIA_QUARANTINE_RESPONSE: false,
+  // One row per newly flagged contact, armed for now: a burst across contacts follows inbound
+  // traffic, so it is claimed with the traffic share and not out of the fixed-rate batch.
+  MEDIA_QUARANTINE_RESPONSE: true,
   // One row per DELIVERY the sweep declared lost, and one pass can declare a whole batch (a deploy
   // strands every delivery in flight), armed for `now`: the shape that starves a reminder. The cost:
   // the claim is FIFO on `run_at`, so a recovery waits behind ingestion rows armed before it, but
@@ -502,7 +503,8 @@ export const JOB_TRAFFIC_RANK: Record<SchedulerJobKind, number> = {
   OCCURRENCE_SWEEP: 1,
   DASHBOARD_LOG_FACTS_BACKFILL: 1,
   LEDGER_SUMS: 1,
-  MEDIA_QUARANTINE_RESPONSE: 1,
+  // A critical alert and a person waiting for the handoff: with the recoveries.
+  MEDIA_QUARANTINE_RESPONSE: 0,
   OBSERVE: 1,
   KNOWLEDGE_SOURCE_SYNC: 1,
   INBOUND_SWEEP: 1,

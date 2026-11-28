@@ -206,7 +206,7 @@ const EXPECTED_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   OCCURRENCE_SWEEP: false,
   DASHBOARD_LOG_FACTS_BACKFILL: false,
   LEDGER_SUMS: false,
-  MEDIA_QUARANTINE_RESPONSE: false,
+  MEDIA_QUARANTINE_RESPONSE: true,
   // One row per observed CONVERSATION, the same shape as DEBOUNCE's and the same answer: with a lane
   // of its own, no claim that holds a fixed-rate kind ever holds it.
   OBSERVE: false,

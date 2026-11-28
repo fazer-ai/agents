@@ -27,6 +27,7 @@ export function MediaQuarantineCard() {
   const [releasing, setReleasing] = useState<string | null>(null);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [releasedOne, setReleasedOne] = useState(0);
   const confirm = useModalController<ConfirmPayload>();
 
   const load = useCallback(async () => {
@@ -77,6 +78,14 @@ export function MediaQuarantineCard() {
     void load();
   }, [load]);
 
+  // The last loaded row released while older ones exist: bring them in, from the state as it is
+  // now (a page that arrived during the release is kept).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per release, on purpose.
+  useEffect(() => {
+    if (releasedOne > 0 && rows !== null && rows.length === 0 && nextBefore)
+      void loadMore();
+  }, [releasedOne]);
+
   const when = (iso: string) =>
     new Date(iso).toLocaleString(i18n.language, {
       dateStyle: "short",
@@ -100,10 +109,8 @@ export function MediaQuarantineCard() {
         id,
       }).release.post();
       if (error || !data) throw error ?? new Error("no data");
-      const left = (rows ?? []).filter((r) => r.id !== id);
-      setRows(left);
-      // The last row of the loaded page released while older ones exist: bring them in.
-      if (left.length === 0 && nextBefore !== null) void loadMore();
+      setRows((prev) => (prev ?? []).filter((r) => r.id !== id));
+      setReleasedOne((n) => n + 1);
       showToast(t("mediaQuarantine.released", "Contact released."), "success");
     } catch (e) {
       showToast(

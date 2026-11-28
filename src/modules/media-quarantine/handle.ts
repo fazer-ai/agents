@@ -13,6 +13,10 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
+  CRITICAL_CAUSE_PREFIX,
+  dispatchAlertsForEvent,
+} from "@/modules/flowlog/alerts";
+import {
   emitFlowEvent,
   type FlowContext,
   writeFlowEvent,
@@ -137,6 +141,8 @@ export async function handleChildSafetySignal(
   return { quarantineId: null, created: true };
 }
 
+// True only when the conversation was opened AND routed as the settings say: a pinned assignment
+// Chatwoot refused, or settings that could not be read, is a handoff to retry, not a default one.
 async function handOff(
   client: ChildSafetyClient,
   tenantId: bigint,
@@ -154,41 +160,66 @@ async function handOff(
     );
     return false;
   }
-  const agent =
-    agentId != null
-      ? await runScopedOn(base, sysCtx(tenantId), (db) =>
-          db.agent.findUnique({
-            where: { id: agentId },
-            select: { settings: true },
-          }),
-        ).catch(() => null)
-      : null;
-  await assignPinnedTarget({
+  let settings: unknown = null;
+  if (agentId != null) {
+    try {
+      const agent = await runScopedOn(base, sysCtx(tenantId), (db) =>
+        db.agent.findUnique({
+          where: { id: agentId },
+          select: { settings: true },
+        }),
+      );
+      settings = agent?.settings ?? null;
+    } catch {
+      return false;
+    }
+  }
+  const assigned = await assignPinnedTarget({
     client: {
       assignToAgent: (c, id) => client.assignToAgent(c, id, { asAdmin: true }),
       assignTeam: (c, id) => client.assignTeam(c, id, { asAdmin: true }),
     },
     conversationId,
     instanceId,
-    handoff: readHandoffConfig(agent?.settings ?? null),
+    handoff: readHandoffConfig(settings),
     logLabel: "child safety handoff",
-  }).catch(() => undefined);
-  return true;
+  }).catch(() => "failed" as const);
+  return assigned !== "failed";
 }
 
 const ids = (v: bigint | number | null | undefined) =>
   v === null || v === undefined ? undefined : String(v);
 
-function hasNote(page: unknown): boolean {
+// The note of one episode: the shared text, then the quarantine's number, which the console lists,
+// and which tells this episode's note apart from an earlier one in the same conversation.
+export function childSafetyNoteFor(id: bigint): string {
+  return `${CHILD_SAFETY_NOTE} Referência: quarentena ${id}.`;
+}
+
+function hasNote(page: unknown, note: string): boolean {
   const payload = (page as { payload?: unknown })?.payload;
   return (
     Array.isArray(payload) &&
     payload.some(
       (m) =>
         (m as { private?: unknown })?.private === true &&
-        (m as { content?: unknown })?.content === CHILD_SAFETY_NOTE,
+        (m as { content?: unknown })?.content === note,
     )
   );
+}
+
+async function alertQueued(
+  base: PrismaClient,
+  tenantId: bigint,
+  id: bigint,
+): Promise<boolean> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.alertDelivery.findFirst({
+      where: { tenantId, causeKey: `${CRITICAL_CAUSE_PREFIX}${id}` },
+      select: { id: true },
+    }),
+  );
+  return row !== null;
 }
 
 export interface ResponseDeps {
@@ -223,14 +254,40 @@ export async function mediaQuarantineResponseHandler(
     scoped((db) =>
       db.mediaQuarantine.updateMany({ where: { id, tenantId }, data }),
     );
-  const client = await loadChatwootClient(tenantId, row.chatwootInstanceId, {
-    base,
-    makeClient: deps.makeClient,
-  });
   const failed: string[] = [];
   const conversationId = row.chatwootConversationId;
 
-  if (row.handedOffAt === null) {
+  // THE CHATWOOT EFFECTS, only while they still mean something: not for an episode already released
+  // (its reads resumed, and the note would promise a block that is gone), not on an account the
+  // runtime disconnected, and not when the client cannot even be built. None of that holds the alert.
+  const owesChatwoot = row.handedOffAt === null || row.notedAt === null;
+  const connected = owesChatwoot
+    ? await scoped((db) =>
+        db.chatwootInstance.findFirst({
+          where: { id: row.chatwootInstanceId, tenantId },
+          select: { disconnectedAt: true },
+        }),
+      )
+        .then((i) => i !== null && i.disconnectedAt === null)
+        .catch(() => null)
+    : false;
+  let client: ChatwootClient | null = null;
+  if (owesChatwoot && row.releasedAt === null && connected === true) {
+    try {
+      client = await loadChatwootClient(tenantId, row.chatwootInstanceId, {
+        base,
+        makeClient: deps.makeClient,
+      });
+    } catch (err) {
+      logger.warn(
+        { err, quarantine: String(id) },
+        "child safety: the Chatwoot client could not be built",
+      );
+      failed.push("client");
+    }
+  } else if (owesChatwoot && connected === null) failed.push("instance");
+
+  if (client && row.handedOffAt === null) {
     if (
       await handOff(
         client,
@@ -245,14 +302,21 @@ export async function mediaQuarantineResponseHandler(
     else failed.push("handoff");
   }
 
-  if (row.notedAt === null) {
+  if (client && row.notedAt === null) {
+    const note = childSafetyNoteFor(id);
     try {
+      // Looked for after the flagged message, so newer traffic does not push it out of view.
       const landed =
         row.noteAttemptedAt !== null &&
-        hasNote(await client.getMessages(conversationId));
+        hasNote(
+          await client.getMessages(conversationId, {
+            after: row.messageId - 1,
+          }),
+          note,
+        );
       if (!landed) {
         await stamp({ noteAttemptedAt: new Date() });
-        await client.sendMessageAsAdmin(conversationId, CHILD_SAFETY_NOTE, {
+        await client.sendMessageAsAdmin(conversationId, note, {
           private: true,
         });
       }
@@ -267,16 +331,19 @@ export async function mediaQuarantineResponseHandler(
   }
 
   if (row.alertedAt === null) {
-    const handedOff = row.handedOffAt !== null || !failed.includes("handoff");
+    const handedOff =
+      row.handedOffAt !== null ||
+      (client !== null && !failed.includes("handoff"));
+    const flow: FlowContext = {
+      tenantId,
+      turnId: crypto.randomUUID(),
+      source: "inbox",
+      conversationId: row.conversationId,
+      agentId: row.readingAgentId,
+      base,
+    };
     const written = await writeFlowEvent(
-      {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        source: "inbox",
-        conversationId: row.conversationId,
-        agentId: row.readingAgentId,
-        base,
-      },
+      flow,
       // THE ALERT: an `error` on the vision stage whose cause is this quarantine, so every channel
       // gets it once (flowlog/alerts.ts `causeKeyOf`, `CRITICAL_CAUSE_PREFIX`), whatever its stage
       // list. Ids only, as strings, so the alert body can print them (LABELED_KEYS).
@@ -314,9 +381,42 @@ export async function mediaQuarantineResponseHandler(
         },
       },
     );
-    if (written.delivered || written.skipped)
-      await stamp({ alertedAt: new Date() });
-    else failed.push("alert");
+    // The line is not the alert: the deliveries are. Stamped only once a delivery of this cause is
+    // queued, or a dispatch of its own ran clean (an account with no channel queues none).
+    if (written.delivered || written.skipped) {
+      try {
+        if (!(await alertQueued(base, tenantId, id)))
+          await dispatchAlertsForEvent(
+            flow,
+            {
+              stage: "vision",
+              level: "error",
+              status: "error",
+              provider: row.provider,
+              detail: {
+                reason: "child_safety",
+                signal: row.signal,
+                quarantine: String(id),
+                tenantId: ids(tenantId),
+                inboxId: ids(row.chatwootInboxId),
+                conversation: ids(conversationId),
+                contactId: ids(row.chatwootContactId),
+                messageId: ids(row.messageId),
+                attachmentId: ids(row.attachmentId),
+                handedOff,
+              },
+            },
+            base,
+          );
+        await stamp({ alertedAt: new Date() });
+      } catch (err) {
+        logger.warn(
+          { err, quarantine: String(id) },
+          "child safety: the alert deliveries were not queued",
+        );
+        failed.push("alert");
+      }
+    } else failed.push("alert");
   }
 
   return failed.length === 0

@@ -26,7 +26,7 @@ import {
 import { mediaQuarantineCheck } from "@/modules/media-quarantine/service";
 import { assertClientSpendCeiling } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
-import { getSttProvider, SttMediaHeldError, type SttResult } from "./providers";
+import { getSttProvider, type SttResult } from "./providers";
 import { readSttConfig, type SttConfig } from "./settings";
 
 // Speech-to-text orchestration: download the voice note, transcribe via the configured provider
@@ -296,11 +296,6 @@ async function transcribeOnce(
       provider: cfg.provider,
       model: cfg.model || provider.defaultModel,
       detailOf: confidenceDetail,
-      // Withheld mid-call by a quarantine: the skip line already says why.
-      failureOf: (err) =>
-        err instanceof SttMediaHeldError
-          ? { level: "info", detail: { reason: "contact_quarantined" } }
-          : { level: "error" },
     },
     () =>
       provider.transcribe({
@@ -315,7 +310,6 @@ async function transcribeOnce(
         mayUpload: async () => (await quarantine()) === null,
       }),
   ).catch((err: unknown) => {
-    if (err instanceof SttMediaHeldError) return null;
     // NOTE: The provider's own time limit cut the call: the note was sent and nobody answered in
     // time, which the reply reports as late and never as inaudible. A caller that ran out of its own
     // budget settles nothing: the next read, with a fresh budget, sends the note.
@@ -328,7 +322,8 @@ async function transcribeOnce(
     throw err;
   });
 
-  if (result === null) return null;
+  // A later upload withheld by a quarantine raised mid-call: the skip line already said why.
+  if (result.heldByQuarantine) return null;
   const text = cleanTranscription(result.text);
   if (!text) {
     stashMediaAnnotation(
@@ -390,6 +385,7 @@ async function transcribeOnce(
 // An empty transcription says so too: the provider heard no speech, which is a different answer from
 // one withheld for its confidence and from a provider that reports none.
 function confidenceDetail(r: SttResult): Record<string, unknown> {
+  if (r.heldByQuarantine) return { withheld: "media_quarantine" };
   if (r.withheld) return { ...r.confidence, withheld: "low_confidence" };
   const empty = r.text.trim() === "" ? { empty: true } : {};
   return { ...r.confidence, ...empty };

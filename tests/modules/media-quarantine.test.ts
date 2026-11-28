@@ -2126,7 +2126,9 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       });
     }) as unknown as typeof fetch;
     const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const turnId = crypto.randomUUID();
     const text = await transcribeInboundAudio({
+      flow: { tenantId, turnId, source: "inbox" },
       tenantId,
       instanceId,
       conversationId: CONV_B,
@@ -2146,6 +2148,15 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     });
     expect(text).toBeNull();
     expect(posts).toBe(1);
+    // A skip, not a provider failure: no stt line of this turn says error.
+    await settleFlowEvents();
+    // flowlog-scope: this test's own turn.
+    const lines = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: { tenantId, turnId, stage: "stt" },
+      select: { status: true, detail: true },
+    });
+    expect(lines.some((l) => l.status === "error")).toBeFalse();
   });
 
   test("a second named sender in a flagged conversation gets an episode of its own", async () => {
@@ -2313,5 +2324,210 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       },
     });
     expect(causeKeyOf(ev("1"))).not.toBe(causeKeyOf(ev("2")));
+  });
+  test("a read that names the sender of an anonymous episode binds it", async () => {
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const client = (await clientOf(calls)) as never;
+    for (const [sender, msg] of [
+      [null, 1],
+      [799, 2],
+    ] as const)
+      await handleChildSafetySignal({
+        source: {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_ORPHAN,
+          chatwootContactId: sender,
+          messageId: msg,
+          attachmentId: msg * 10,
+          signal: "model_sentinel",
+          provider: "openai",
+        },
+        client,
+        base: appDb,
+      });
+    const rows = await suDb.mediaQuarantine.findMany({ where: { tenantId } });
+    expect(rows.map((r) => r.chatwootContactId)).toEqual([799]);
+    expect(
+      await mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: 5198,
+          chatwootContactId: 799,
+        },
+        appDb,
+      ),
+    ).toBe("held");
+  });
+
+  test("two senders whose writes both fail are both written later, under one fallback response", async () => {
+    const broken = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("database unavailable");
+        },
+      },
+    ) as PrismaClient;
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const client = (await clientOf(calls)) as never;
+    const signal = (sender: number, messageId: number) =>
+      handleChildSafetySignal({
+        source: {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          chatwootContactId: sender,
+          messageId,
+          attachmentId: messageId * 10,
+          signal: "model_sentinel",
+          provider: "openai",
+        },
+        client,
+        base: broken,
+        sleep: async () => {},
+      });
+    let writtenDuring = -1;
+    calls.onOpen = async () => {
+      calls.onOpen = undefined;
+      // The second sender's read fails its write while the first one's fallback opens, and the
+      // timer of another hold fires right then: neither hold is written yet.
+      await signal(701, 2);
+      await retryUnrecordedHolds(appDb);
+      writtenDuring = await suDb.mediaQuarantine.count({ where: { tenantId } });
+    };
+    await signal(702, 1);
+    expect(writtenDuring).toBe(0);
+    expect(calls.opened).toEqual([CONV_B]);
+    expect(calls.notes).toHaveLength(1);
+    expect(await retryUnrecordedHolds(appDb)).toBe(0);
+    const rows = await suDb.mediaQuarantine.findMany({
+      where: { tenantId },
+      orderBy: { chatwootContactId: "asc" },
+    });
+    expect(rows.map((r) => r.chatwootContactId)).toEqual([701, 702]);
+    expect(rows.every((r) => r.openedAt !== null)).toBeTrue();
+  });
+
+  test("a fallback open whose answer was lost is carried as attempted", async () => {
+    const broken = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("database unavailable");
+        },
+      },
+    ) as PrismaClient;
+    const calls: Calls = {
+      downloads: 0,
+      metaWrites: 0,
+      opened: [],
+      notes: [],
+      openFails: true,
+    };
+    await handleChildSafetySignal({
+      source: {
+        tenantId,
+        instanceId,
+        chatwootConversationId: CONV_B,
+        messageId: 1,
+        attachmentId: 10,
+        signal: "model_sentinel",
+        provider: "openai",
+      },
+      client: (await clientOf(calls)) as never,
+      base: broken,
+      sleep: async () => {},
+    });
+    expect(await retryUnrecordedHolds(appDb)).toBe(0);
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.openAttemptedAt).not.toBeNull();
+    expect(row.openedAt).toBeNull();
+  });
+
+  test("a carry of any contact's files is held by any quarantine in force on the instance", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    const convB = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: CONV_B },
+    });
+    expect(
+      await isConversationMediaQuarantined(tenantId, convB.id, appDb),
+    ).toBeFalse();
+    expect(
+      await isConversationMediaQuarantined(tenantId, convB.id, appDb, null),
+    ).toBeTrue();
+  });
+
+  test("an open read back as landed still leaves a claimed conversation with its person", async () => {
+    const pinned = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Fixo5",
+        systemPrompt: "x",
+        settings: { handoff: { mode: "pinned", targetAgentId: 83 } },
+      },
+    });
+    try {
+      const calls: Calls = {
+        downloads: 0,
+        metaWrites: 0,
+        opened: [],
+        notes: [],
+      };
+      await handleChildSafetySignal({
+        source: {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          messageId: 1,
+          attachmentId: 10,
+          signal: "provider_refusal",
+          provider: "openai",
+        },
+        client: (await clientOf(calls)) as never,
+        handoffAgentId: pinned.id,
+        base: appDb,
+      });
+      // The open landed, its stamp did not, and a person took the conversation since.
+      await suDb.mediaQuarantine.updateMany({
+        where: { tenantId },
+        data: { openAttemptedAt: new Date() },
+      });
+      calls.status = "open";
+      calls.assignee = 9;
+      const assigned: number[] = [];
+      const factory = fakeClient(calls) as unknown as () => Promise<object>;
+      const job = await suDb.schedulerJob.findFirstOrThrow({
+        where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+      });
+      const out = await mediaQuarantineResponseHandler(
+        {
+          id: job.id,
+          tenantId,
+          kind: job.kind,
+          payload: job.payload as Record<string, unknown>,
+          attempts: 0,
+        } as ClaimedJob,
+        appDb,
+        {
+          makeClient: (async () => ({
+            ...(await factory()),
+            assignToAgent: async (_c: number, id: number) => {
+              assigned.push(id);
+              return {};
+            },
+          })) as never,
+        },
+      );
+      expect(out.outcome).toBe("done");
+      expect(assigned).toEqual([]);
+      expect(calls.opened).toEqual([]);
+    } finally {
+      await clearQuarantines();
+      await suDb.agent.delete({ where: { id: pinned.id } });
+    }
   });
 });

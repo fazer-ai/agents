@@ -22,14 +22,6 @@ export interface SttRequest {
   mayUpload?: () => Promise<boolean>;
 }
 
-// The upload was withheld because the sender's media was quarantined while the call ran.
-export class SttMediaHeldError extends Error {
-  constructor() {
-    super("stt: the sender's media is quarantined");
-    this.name = "SttMediaHeldError";
-  }
-}
-
 // What the provider's own confidence said about the text, for the providers that report one, and
 // whether it withheld the text: silence and noise come back as fluent text in any language and
 // script, and the confidence is what tells them apart (docs/stt.md has the measurement).
@@ -42,6 +34,9 @@ export interface SttResult {
   confidence?: SttConfidence;
   // None of the text is the customer's; `text` is empty.
   withheld?: true;
+  // A later upload was not made: the sender's media was quarantined while the call ran (`mayUpload`).
+  // `text` is empty, and the caller's skip line says why.
+  heldByQuarantine?: true;
 }
 
 export interface SttProvider {
@@ -185,7 +180,7 @@ async function openaiTranscribe(req: SttRequest): Promise<SttResult> {
   // transcription matters more than the confidence, so it is asked again the way it always was.
   if (shape && res.status === 400) {
     if (req.mayUpload && !(await req.mayUpload()))
-      throw new SttMediaHeldError();
+      return { text: "", heldByQuarantine: true };
     res = await post(null);
   }
   if (!res.ok) throw new SttError("openai", res.status);

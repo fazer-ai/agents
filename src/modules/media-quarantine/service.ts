@@ -152,14 +152,34 @@ interface UnrecordedHold {
   readingAgentId: bigint | null;
   // What the fallback response already did, carried onto the row once it is written, so its job
   // does not reopen or reroute a conversation a person may have handled meanwhile.
-  progress?: { openedAt?: Date; handedOffAt?: Date };
+  progress?: FallbackProgress;
 }
+// What a fallback response did in Chatwoot, shared by every hold of its conversation.
+export interface FallbackProgress {
+  openAttemptedAt?: Date;
+  openedAt?: Date;
+  handedOffAt?: Date;
+}
+// Keyed by conversation AND sender: two senders flagged in one conversation are two holds, each
+// written as its own episode, while the conversation's fallback response is made once.
 const unrecorded = new Map<string, UnrecordedHold>();
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 export const UNRECORDED_RETRY_MS = 30_000;
-function unrecordedKey(scope: MediaScope): string {
+function conversationKey(scope: MediaScope): string {
   return `${scope.tenantId}:${scope.instanceId}:${scope.chatwootConversationId}`;
 }
+function unrecordedKey(scope: MediaScope): string {
+  return `${conversationKey(scope)}:${scope.chatwootContactId ?? ""}`;
+}
+// Whether any hold of this process is on this very conversation, whoever its sender.
+function conversationHeld(scope: MediaScope): boolean {
+  const conv = conversationKey(scope);
+  for (const h of unrecorded.values())
+    if (conversationKey(h.source) === conv) return true;
+  return false;
+}
+// The conversations whose fallback response is still making its Chatwoot writes.
+const responding = new Set<string>();
 // A signal's hold before its row is even attempted: the read that raised it holds the conversation
 // in this process from the moment the answer came back. Its row's write drops it, or turns it into
 // an unrecorded hold when the write fails (handle.ts).
@@ -176,17 +196,51 @@ export function dropProvisional(source: MediaScope): void {
 }
 const retrying = new Set<string>();
 
-// Whether a fallback response already took this hold (another read of the same conversation whose
-// write failed too): the later read joins it, with no second open, routing, note or alert.
-export function fallbackTaken(source: MediaScope): boolean {
-  return unrecorded.get(unrecordedKey(source))?.progress !== undefined;
+// A read whose write failed in a conversation another read's fallback already answers: it keeps a
+// hold of its own (its sender is written as its own episode) on that fallback's progress, armed once
+// the fallback's Chatwoot writes are done, and makes no second open, routing, note or alert. False
+// when there is no such fallback, and the caller is the responder.
+export function joinFallback(
+  source: QuarantineSource,
+  readingAgentId: bigint | null,
+  base: PrismaClient = basePrisma,
+): boolean {
+  const conv = conversationKey(source);
+  const shared = [...unrecorded.values()].find(
+    (h) => conversationKey(h.source) === conv && h.progress !== undefined,
+  )?.progress;
+  if (!shared) return false;
+  holdUnrecorded(source, readingAgentId, base, shared, {
+    armed: !responding.has(conv),
+  });
+  return true;
+}
+// The responder's hold: effective at once, armed (with every hold that joined it) by `endFallback`.
+export function beginFallback(
+  source: QuarantineSource,
+  readingAgentId: bigint | null,
+  base: PrismaClient,
+  progress: FallbackProgress,
+): void {
+  responding.add(conversationKey(source));
+  holdUnrecorded(source, readingAgentId, base, progress, { armed: false });
+}
+export function endFallback(
+  source: MediaScope,
+  base: PrismaClient = basePrisma,
+): void {
+  const conv = conversationKey(source);
+  responding.delete(conv);
+  for (const h of [...unrecorded.values()])
+    if (conversationKey(h.source) === conv && h.progress !== undefined)
+      armUnrecorded(h.source, base);
 }
 
 export function holdUnrecorded(
   source: QuarantineSource,
   readingAgentId: bigint | null,
   base: PrismaClient = basePrisma,
-  progress: { openedAt?: Date; handedOffAt?: Date } = {},
+  progress: FallbackProgress = {},
   opts: { armed?: boolean } = {},
 ): void {
   const key = unrecordedKey(source);
@@ -241,6 +295,7 @@ export async function retryUnrecordedHolds(
 export function _resetUnrecordedHolds(): void {
   unrecorded.clear();
   retrying.clear();
+  responding.clear();
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
 }
@@ -253,7 +308,7 @@ async function heldUnrecorded(
   ref: ConversationRef | null,
 ): Promise<boolean> {
   if (unrecorded.size === 0) return false;
-  if (unrecorded.has(unrecordedKey(scope))) return true;
+  if (conversationHeld(scope)) return true;
   const holds = [...unrecorded.values()].filter(
     (h) =>
       h.source.tenantId === scope.tenantId &&
@@ -287,7 +342,7 @@ export async function mediaQuarantineCheck(
   scope: MediaScope,
   base: PrismaClient = basePrisma,
 ): Promise<"held" | "clear" | "unknown"> {
-  if (unrecorded.has(unrecordedKey(scope))) return "held";
+  if (conversationHeld(scope)) return "held";
   try {
     return await runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
       const ref = await conversationRef(db, scope);
@@ -348,7 +403,9 @@ export async function isConversationMediaQuarantined(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient = basePrisma,
-  chatwootContactId: number | null = null,
+  // Omitted: the conversation's own contact. Null: the carry selected files of ANY contact sender
+  // (the case has no contact), so any quarantine in force on the instance holds the copy.
+  chatwootContactId?: number | null,
 ): Promise<boolean> {
   let scope: MediaScope | null;
   try {
@@ -362,7 +419,7 @@ export async function isConversationMediaQuarantined(
             tenantId,
             instanceId: conv.chatwootInstanceId,
             chatwootConversationId: conv.chatwootConversationId,
-            chatwootContactId,
+            chatwootContactId: chatwootContactId ?? undefined,
           }
         : null;
     });
@@ -370,7 +427,39 @@ export async function isConversationMediaQuarantined(
     return true;
   }
   // A row that is gone cannot be told apart from a held one: the carry does not copy.
-  return scope === null ? true : isMediaQuarantined(scope, base);
+  if (scope === null) return true;
+  if (await isMediaQuarantined(scope, base)) return true;
+  if (chatwootContactId !== null) return false;
+  return anyQuarantineOn(scope, base);
+}
+
+// Whether any quarantine is in force on the instance, in the database or held in this process. A
+// lookup that fails answers yes.
+async function anyQuarantineOn(
+  scope: MediaScope,
+  base: PrismaClient,
+): Promise<boolean> {
+  for (const h of unrecorded.values())
+    if (
+      h.source.tenantId === scope.tenantId &&
+      h.source.instanceId === scope.instanceId
+    )
+      return true;
+  try {
+    const row = await runScopedOn(base, sysCtx(scope.tenantId), (db) =>
+      db.mediaQuarantine.findFirst({
+        where: {
+          tenantId: scope.tenantId,
+          chatwootInstanceId: scope.instanceId,
+          releasedAt: null,
+        },
+        select: { id: true },
+      }),
+    );
+    return row !== null;
+  } catch {
+    return true;
+  }
 }
 
 export interface QuarantineSource extends MediaScope {
@@ -400,7 +489,7 @@ export async function quarantineMedia(
   base: PrismaClient = basePrisma,
   opts: {
     readingAgentId?: bigint | null;
-    progress?: { openedAt?: Date; handedOffAt?: Date };
+    progress?: FallbackProgress;
   } = {},
 ): Promise<QuarantineOutcome> {
   return runScopedOn(base, sysCtx(source.tenantId), async (db) => {
@@ -412,7 +501,28 @@ export async function quarantineMedia(
       const ref = await conversationRef(db, source);
       const create = async () => {
         const existing = await activeQuarantineId(db, source, ref, true);
-        if (existing !== null) return { id: existing, created: false };
+        if (existing !== null) {
+          // An episode of this conversation whose sender was never known, joined by a read that knows
+          // it: the sender is bound to it, so its other conversations are held too. A contact that
+          // already holds an episode of its own is covered by that one, and the index allows one.
+          const contactId = ref?.contactId ?? null;
+          const chatwootContactId = ref?.chatwootContactId ?? null;
+          if (contactId !== null || chatwootContactId !== null)
+            await db.$executeRaw`
+              UPDATE media_quarantines mq
+                 SET contact_id = ${contactId}::bigint,
+                     chatwoot_contact_id = ${chatwootContactId}::int
+               WHERE mq.id = ${existing}
+                 AND mq.tenant_id = ${source.tenantId}
+                 AND mq.contact_id IS NULL
+                 AND mq.chatwoot_contact_id IS NULL
+                 AND (${contactId}::bigint IS NULL OR NOT EXISTS (
+                   SELECT 1 FROM media_quarantines o
+                    WHERE o.tenant_id = mq.tenant_id
+                      AND o.contact_id = ${contactId}::bigint
+                      AND o.released_at IS NULL))`;
+          return { id: existing, created: false };
+        }
         const row = await db.mediaQuarantine.create({
           data: {
             tenantId: source.tenantId,
@@ -430,6 +540,7 @@ export async function quarantineMedia(
             signal: source.signal,
             provider: source.provider,
             readingAgentId: opts.readingAgentId ?? null,
+            openAttemptedAt: opts.progress?.openAttemptedAt ?? null,
             openedAt: opts.progress?.openedAt ?? null,
             handedOffAt: opts.progress?.handedOffAt ?? null,
           },

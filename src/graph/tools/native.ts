@@ -3113,9 +3113,10 @@ function openCaseInInboxTool(ctx: ToolCtx) {
         config: cic.config,
         originConversationId: ctx.conversationId,
         originContactId: cic.contactId,
-        // The contact's files stay where they are while their media is quarantined: the contact's
-        // quarantine, or the one this conversation holds. With no mirror row to ask by, the carry
-        // cannot know, and copies nothing.
+        // The contact's files stay where they are while their media is quarantined: the selected
+        // contact's quarantine, the conversation's contact's, or the one this conversation holds. With
+        // no contact selected (any sender's files), any quarantine of the instance holds the copy. With
+        // no mirror row to ask by, the carry cannot know, and copies nothing.
         mediaQuarantined:
           ctx.tenantId != null
             ? () =>

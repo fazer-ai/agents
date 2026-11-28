@@ -30,10 +30,11 @@ import { readHandoffConfig } from "@/modules/handoff/settings";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
-  armUnrecorded,
+  beginFallback,
   dropProvisional,
-  fallbackTaken,
-  holdUnrecorded,
+  endFallback,
+  type FallbackProgress,
+  joinFallback,
   type QuarantineSource,
   quarantineMedia,
   RESPONSE_JOB_KIND,
@@ -106,13 +107,17 @@ export async function handleChildSafetySignal(
       else await sleep(250 * 4 ** (attempt - 1));
     }
   }
-  // Another read of this conversation is already the fallback's responder: this one joins it.
-  if (fallbackTaken(source)) return { quarantineId: null, created: false };
-  const progress: { openedAt?: Date; handedOffAt?: Date } = {};
+  // Another read of this conversation is already the fallback's responder: this one keeps its own
+  // sender's hold on that response and joins it. Asked and taken with no await in between.
+  if (joinFallback(source, readingAgentId, base))
+    return { quarantineId: null, created: false };
+  const progress: FallbackProgress = {};
   // Held at once, armed for the retry timer only after the open and the routing below: `progress`
-  // is the hold's own object, and what lands here reaches the row when it is written.
-  holdUnrecorded(source, readingAgentId, base, progress, { armed: false });
+  // is shared by every hold of the conversation, and what lands here reaches their rows. The open
+  // is stamped as attempted first, so a response lost on the way is read back, not replayed.
+  beginFallback(source, readingAgentId, base, progress);
   try {
+    progress.openAttemptedAt = new Date();
     if (await openConversation(params.client, source.chatwootConversationId)) {
       progress.openedAt = new Date();
       if (
@@ -128,7 +133,7 @@ export async function handleChildSafetySignal(
         progress.handedOffAt = new Date();
     }
   } finally {
-    armUnrecorded(source, base);
+    endFallback(source, base);
   }
   const handedOff = progress.handedOffAt !== undefined;
   await params.client
@@ -408,6 +413,9 @@ export async function mediaQuarantineResponseHandler(
   }
 
   let opened = row.openedAt !== null;
+  // Whether this pass made the open itself: any other open (stamped earlier, or read back as landed)
+  // left time for a person to claim or settle the conversation.
+  let openedHere = false;
   let routed = row.handedOffAt !== null;
   if (client && !routed) {
     if (!opened && (await mayWrite())) {
@@ -436,15 +444,17 @@ export async function mediaQuarantineResponseHandler(
           ) {
             await stamp({ openedAt: new Date() });
             opened = true;
+            openedHere = true;
           } else failed.push("handoff");
         }
       }
     }
-    // A routing retried after an open of an earlier pass: a person may have claimed or settled the
-    // conversation during the backoff, and it stays theirs. The note and the alert still go.
+    // A routing after an open this pass did not make (an earlier pass's, or one read back as landed):
+    // a person may have claimed or settled the conversation since, and it stays theirs. The note and
+    // the alert still go.
     if (
       opened &&
-      row.openedAt !== null &&
+      !openedHere &&
       !failed.includes("handoff") &&
       (await mayWrite())
     ) {

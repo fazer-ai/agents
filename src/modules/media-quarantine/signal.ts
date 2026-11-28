@@ -44,9 +44,25 @@ export function withChildSafetyInstruction(prompt: string | undefined): string {
 export function childSafetySignalOf(result: {
   text: string;
   safety?: VisionSafetyStop;
+  truncated?: boolean;
 }): ChildSafetySignal | null {
   if (result.safety === "refusal") return "provider_refusal";
   if (result.safety === "blocked") return "provider_safety_block";
   if (SENTINEL_PATTERN.test(result.text)) return "model_sentinel";
+  // An output ceiling smaller than the sentinel cuts it: a cut answer that is the start of the token
+  // is the sentinel too. Only a cut one, so a short finished description is never read as it.
+  if (result.truncated && isSentinelPrefix(result.text))
+    return "model_sentinel";
   return null;
+}
+
+function isSentinelPrefix(text: string): boolean {
+  const t = text
+    .trim()
+    .replace(/^["'`]+/, "")
+    .toUpperCase();
+  if (t.length < 2) return false;
+  return (
+    CHILD_SAFETY_SENTINEL.startsWith(t) || "CHILD_SAFETY_FLAG".startsWith(t)
+  );
 }

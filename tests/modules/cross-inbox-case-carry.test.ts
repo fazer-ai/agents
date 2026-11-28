@@ -724,4 +724,18 @@ describe("carryCaseAttachments", () => {
     expect(out?.failed).toBe(1);
     expect(f.calls.some((c) => c.fn === "sendMessageAsAdmin")).toBe(false);
   });
+
+  test("a quarantine raised while the files came down drops them before the copy", async () => {
+    const f = fake({
+      messages: [{ id: 1, createdAt: 10, files: [{ id: 11 }] }],
+    });
+    let asked = 0;
+    const out = await carryCaseAttachments(
+      f.client,
+      carryInput({}, { mediaQuarantined: async () => ++asked > 1 }),
+    );
+    expect(out).toMatchObject({ carried: 0, quarantined: true });
+    expect(uploads(f.calls)).toHaveLength(0);
+    expect(asked).toBe(2);
+  });
 });

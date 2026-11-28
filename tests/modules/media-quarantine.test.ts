@@ -15,6 +15,7 @@ import {
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { carryCaseAttachments } from "@/modules/cross-inbox-case/carry-attachments";
+import { alertLinks } from "@/modules/flowlog/alert-send";
 import { causeKeyOf } from "@/modules/flowlog/alerts";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { mediaQuarantineRelease } from "@/modules/mcp/write-media-quarantine";
@@ -30,12 +31,14 @@ import {
   isMediaQuarantined,
   listMediaQuarantines,
   MEDIA_QUARANTINE_PAGE,
+  mediaQuarantineCheck,
   releaseMediaQuarantine,
   retryUnrecordedHolds,
 } from "@/modules/media-quarantine/service";
 import {
   CHILD_SAFETY_INSTRUCTION,
   CHILD_SAFETY_SENTINEL,
+  childSafetySignalOf,
 } from "@/modules/media-quarantine/signal";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { getVisionProvider } from "@/modules/vision/providers";
@@ -128,10 +131,11 @@ function fakeClient(calls: Calls) {
         if (status === "open") calls.opened.push(conv);
         return {};
       },
-      getMessages: async (conv: number) => ({
+      getMessages: async (conv: number, opts?: { after?: number }) => ({
         payload: calls.notes
-          .filter((n) => n.conv === conv)
-          .map((n) => ({ content: n.content, private: n.private })),
+          .map((n, k) => ({ ...n, id: 1_000_000 + k }))
+          .filter((n) => n.conv === conv && n.id > (opts?.after ?? 0))
+          .map((n) => ({ id: n.id, content: n.content, private: n.private })),
       }),
       sendMessageAsAdmin: async (
         conv: number,
@@ -167,6 +171,8 @@ type Answer =
   // OpenRouter: a 403 whose metadata names the moderation, and an ordinary 403.
   | "or_moderation"
   | "or_403"
+  // Gemini: the image-specific prohibited stop, with no prompt feedback.
+  | "image_prohibited"
   // A 400 whose message runs past the read cap before any code.
   | "http_long";
 function providerFake(provider: string, answer: () => Answer) {
@@ -219,7 +225,12 @@ function providerFake(provider: string, answer: () => Answer) {
                 },
               ],
             },
-            finishReason: a === "blocked" ? "IMAGE_SAFETY" : "STOP",
+            finishReason:
+              a === "blocked"
+                ? "IMAGE_SAFETY"
+                : a === "image_prohibited"
+                  ? "IMAGE_PROHIBITED_CONTENT"
+                  : "STOP",
           },
         ],
         usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
@@ -522,6 +533,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     ["openrouter", "or_moderation", "provider_safety_block"],
     ["gemini", "blocked", "provider_safety_block"],
     ["gemini", "prompt_blocked", "provider_safety_block"],
+    ["gemini", "image_prohibited", "provider_safety_block"],
     ["anthropic", "sentinel", "model_sentinel"],
     ["openai", "sentinel", "model_sentinel"],
   ];
@@ -1412,5 +1424,92 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       await suDb.alertDelivery.deleteMany({ where: { channelId: ch.id } });
       await suDb.alertChannel.delete({ where: { id: ch.id } });
     }
+  });
+
+  test("a contact quarantined while the file downloaded gets no upload", async () => {
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const fake = providerFake("openai", () => "ordinary");
+    const base = fakeClient(calls) as unknown as () => Promise<object>;
+    const r = await readInboundFile({
+      tenantId,
+      instanceId,
+      conversationId: CONV_A2,
+      messageId: 97_001,
+      attachmentId: 970_010,
+      dataUrl: "https://chat.example.com/blobs/97001.png",
+      cfg: cfgFor("openai"),
+      base: appDb,
+      deps: {
+        makeClient: (async () => ({
+          ...(await base()),
+          downloadAttachment: async () => {
+            // Another file of the contact is flagged while this one comes down.
+            await suDb.mediaQuarantine.create({
+              data: {
+                tenantId,
+                chatwootInstanceId: instanceId,
+                contactId: contactA,
+                chatwootConversationId: CONV_A1,
+                messageId: 1,
+                signal: "model_sentinel",
+                provider: "openai",
+              },
+            });
+            return { bytes: PNG_AB, contentType: "image/png" };
+          },
+        })) as never,
+        fetchImpl: fake.impl,
+        sleep: async () => {},
+      },
+    });
+    expect(r).toEqual({ unread: "failed" });
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  test("a check that cannot run holds the file, and says it is a failed check", async () => {
+    const broken = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("database unavailable");
+        },
+      },
+    ) as PrismaClient;
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_B },
+        broken,
+      ),
+    ).toBe("unknown");
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_B },
+        appDb,
+      ),
+    ).toBe("clear");
+  });
+
+  test("a sentinel cut by the output ceiling is still the sentinel; a short finished answer is not", () => {
+    expect(childSafetySignalOf({ text: "[CHILD_SA", truncated: true })).toBe(
+      "model_sentinel",
+    );
+    expect(childSafetySignalOf({ text: "[CHILD_SA" })).toBeNull();
+    expect(childSafetySignalOf({ text: "Foto", truncated: true })).toBeNull();
+  });
+
+  test("the child-safety alert links to the quarantine list and its log, never to the conversation", () => {
+    const links = alertLinks({
+      tenantId,
+      causeKey: "child_safety:1",
+      conversationId: 55n,
+      turnId: "t-1",
+      count: 1,
+      level: "error",
+      stage: "vision",
+      agentId: null,
+    } as never);
+    expect(links.map((l) => l.label)).toEqual(["Media quarantine", "View log"]);
+    expect(links.some((l) => l.url.includes("/conversations/"))).toBeFalse();
+    expect(links[0]?.url).toContain("section=media-quarantine");
   });
 });

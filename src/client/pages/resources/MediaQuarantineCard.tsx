@@ -180,6 +180,10 @@ export function MediaQuarantineCard() {
                         ))}
                 </span>
                 <span className="text-text-muted">
+                  {t("mediaQuarantine.reference", "Quarantine #{{id}}", {
+                    id: r.id,
+                  })}
+                  {" · "}
                   {when(r.createdAt)} · {signalLabel(r.signal)}
                   {" · "}
                   {/* Text, not a link: the conversation page shows the file, and nobody should
@@ -202,7 +206,8 @@ export function MediaQuarantineCard() {
                     ),
                     message: t(
                       "mediaQuarantine.confirmMessage",
-                      "Their next files go to image reading again. Release only when the team concluded the suspicion does not hold.",
+                      "Quarantine #{{id}}: their next files go to image reading again. Release only when the team concluded the suspicion does not hold.",
+                      { id: r.id },
                     ),
                     confirmLabel: t("mediaQuarantine.release", "Release"),
                     danger: true,

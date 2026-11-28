@@ -379,6 +379,16 @@ async function carryLocked(
     };
   }
 
+  // Asked again right before the copy: a read of the contact's files can raise the quarantine while
+  // this one paged and downloaded, and the buffered files are dropped then.
+  if (input.mediaQuarantined && (await input.mediaQuarantined()))
+    return {
+      ...outcome,
+      carried: 0,
+      quarantined: true,
+      notCarried: files.map((f) => f.candidate.attachmentId),
+    };
+
   const originUrl = client.conversationLink(input.originConversationId);
   let posted = false;
   if (files.length > 0) {

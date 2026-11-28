@@ -190,24 +190,34 @@ async function heldUnrecorded(
   return sibling !== null;
 }
 
-// Whether this conversation's media is held. Asked before every vision read, before the download.
-// A read error answers HELD: a check that cannot run does not let the file through.
-export async function isMediaQuarantined(
+// Whether this conversation's media is held, or `unknown` when the check could not run. Asked
+// before every vision read, before the download, and again before each upload attempt.
+export async function mediaQuarantineCheck(
   scope: MediaScope,
   base: PrismaClient = basePrisma,
-): Promise<boolean> {
-  if (unrecorded.has(unrecordedKey(scope))) return true;
+): Promise<"held" | "clear" | "unknown"> {
+  if (unrecorded.has(unrecordedKey(scope))) return "held";
   try {
     return await runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
       const ref = await conversationRef(db, scope);
       // The process's holds first: one written meanwhile leaves the map only after its row
       // committed, so asking in this order never misses both.
-      if (await heldUnrecorded(db, scope, ref)) return true;
-      return (await activeQuarantineId(db, scope, ref)) !== null;
+      if (await heldUnrecorded(db, scope, ref)) return "held";
+      return (await activeQuarantineId(db, scope, ref)) !== null
+        ? "held"
+        : "clear";
     });
   } catch {
-    return true;
+    return "unknown";
   }
+}
+
+// The same answer as a yes or no: a check that cannot run answers HELD, so it lets no file through.
+export async function isMediaQuarantined(
+  scope: MediaScope,
+  base: PrismaClient = basePrisma,
+): Promise<boolean> {
+  return (await mediaQuarantineCheck(scope, base)) !== "clear";
 }
 
 // The same question for the cross-inbox carry, which holds our conversation row: both holders count.
@@ -266,17 +276,13 @@ export async function quarantineMedia(
   opts: { readingAgentId?: bigint | null } = {},
 ): Promise<QuarantineOutcome> {
   return runScopedOn(base, sysCtx(source.tenantId), async (db) => {
-    const ref = await conversationRef(db, source);
-    // SERIALIZED per holder, so two files of the same burst flagged at once open one quarantine: the
-    // second waits here and finds the first one's row. The partial unique index is the backstop.
-    const holder =
-      ref?.contactId != null
-        ? `contact:${ref.contactId}`
-        : `conversation:${source.instanceId}:${source.chatwootConversationId}`;
-    return withEntityLock(
-      db,
-      `media-quarantine:${source.tenantId}:${holder}`,
-      async () => {
+    // SERIALIZED on the conversation first, a key that does not move when the mirror learns the
+    // contact, then on the contact read under that lock: two signals of one conversation, or of two
+    // conversations of one contact, open one quarantine. The partial unique index is the backstop.
+    const conversationKey = `media-quarantine:${source.tenantId}:conversation:${source.instanceId}:${source.chatwootConversationId}`;
+    return withEntityLock(db, conversationKey, async () => {
+      const ref = await conversationRef(db, source);
+      const create = async () => {
         const existing = await activeQuarantineId(db, source, ref);
         if (existing !== null) return { id: existing, created: false };
         const row = await db.mediaQuarantine.create({
@@ -305,8 +311,15 @@ export async function quarantineMedia(
           rearm: "once",
         });
         return { id: row.id, created: true };
-      },
-    );
+      };
+      return ref?.contactId != null
+        ? withEntityLock(
+            db,
+            `media-quarantine:${source.tenantId}:contact:${ref.contactId}`,
+            create,
+          )
+        : create();
+    });
   });
 }
 

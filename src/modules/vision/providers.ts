@@ -107,6 +107,7 @@ const GEMINI_SAFETY_FINISH: ReadonlySet<string> = new Set([
   "SAFETY",
   "PROHIBITED_CONTENT",
   "IMAGE_SAFETY",
+  "IMAGE_PROHIBITED_CONTENT",
   "BLOCKLIST",
   "SPII",
 ]);

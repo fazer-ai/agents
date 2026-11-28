@@ -103,6 +103,7 @@ describe("the media quarantine card", () => {
     expect(rows[0]?.textContent).toContain("Contato A");
     expect(rows[0]?.textContent).toContain("Provider refused the file");
     expect(rows[0]?.textContent).toContain("Conversation #51");
+    expect(rows[0]?.textContent).toContain("Quarantine #1");
     expect(rows[1]?.textContent).toContain("Model flagged the file");
     expect(screen.queryByRole("switch")).toBeNull();
     // No way into the conversation from here: its page shows the file.

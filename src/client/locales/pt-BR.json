@@ -4217,7 +4217,7 @@
     "url": "URL"
   },
   "mediaQuarantine": {
-    "confirmMessage": "Os próximos arquivos do contato voltam para a leitura de imagens. Libere só quando a equipe concluir que a suspeita não procede.",
+    "confirmMessage": "Quarentena #{{id}}: os próximos arquivos do contato voltam para a leitura de imagens. Libere só quando a equipe concluir que a suspeita não procede.",
     "confirmTitle": "Liberar este contato?",
     "contactId": "Contato #{{id}}",
     "conversation": "Conversa #{{id}}",
@@ -4226,6 +4226,7 @@
     "loadError": "Não foi possível ler a quarentena de mídia.",
     "loadMore": "Mostrar mais antigas",
     "noContact": "Conversa sem contato",
+    "reference": "Quarentena #{{id}}",
     "release": "Liberar",
     "released": "Contato liberado.",
     "releaseError": "Não foi possível liberar o contato.",

@@ -22,7 +22,7 @@ import {
   withFlowStage,
 } from "@/modules/flowlog/service";
 import { handleChildSafetySignal } from "@/modules/media-quarantine/handle";
-import { isMediaQuarantined } from "@/modules/media-quarantine/service";
+import { mediaQuarantineCheck } from "@/modules/media-quarantine/service";
 import {
   childSafetySignalOf,
   withChildSafetyInstruction,
@@ -125,6 +125,13 @@ const realSleep = (ms: number): Promise<void> =>
 // The flow span is INSIDE the loop, so each attempt is its own `vision` line with its own `attempt`
 // and duration: three lines saying 503 name an endpoint that is down, one summary reads like one
 // bad call.
+// The upload was stopped because the contact's media is now held (docs/media-quarantine.md).
+export class MediaHeldError extends Error {
+  constructor() {
+    super("media held by a child-safety quarantine");
+  }
+}
+
 export async function extractWithRetry(args: {
   provider: VisionProvider;
   req: Omit<VisionRequest, "timeoutMs">;
@@ -138,6 +145,9 @@ export async function extractWithRetry(args: {
   now?: () => number;
   // The caller's deadline: past it, no further attempt is started.
   signal?: AbortSignal;
+  // Asked right before each attempt, after its wait: false stops the loop with `MediaHeldError`,
+  // so a contact quarantined while this file waited gets no new upload.
+  mayUpload?: () => Promise<boolean>;
 }): Promise<VisionResult> {
   const { kind } = args.req;
   // A `baseURL` means the operator chose the endpoint, so the latency is their hardware's and
@@ -205,6 +215,7 @@ export async function extractWithRetry(args: {
     });
     if (budgetMs === null) break;
     if (args.signal?.aborted) break;
+    if (args.mayUpload && !(await args.mayUpload())) throw new MediaHeldError();
     try {
       return await withFlowStage(
         args.flow,
@@ -560,18 +571,18 @@ async function extractInboundOnce(
 
   // THE MEDIA QUARANTINE, asked first: a contact under a child-safety quarantine has no file sent
   // to any provider, in any conversation, and none downloaded, not even to tell an email ornament
-  // apart (docs/media-quarantine.md).
-  if (
-    await isMediaQuarantined(
-      {
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        chatwootConversationId: params.conversationId,
-      },
-      base,
-    )
-  )
-    return skip("contact_quarantined");
+  // apart (docs/media-quarantine.md). A check that cannot run holds the file too, on a line of its
+  // own: it is an outage, not a quarantine, and nobody was alerted about it.
+  const held = await mediaQuarantineCheck(
+    {
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      chatwootConversationId: params.conversationId,
+    },
+    base,
+  );
+  if (held === "held") return skip("contact_quarantined");
+  if (held === "unknown") return skip("quarantine_check_failed");
 
   const provider = getVisionProvider(cfg.provider);
   if (!provider) {
@@ -706,6 +717,15 @@ async function extractInboundOnce(
       flow: params.flow,
       sleep: params.deps?.sleep,
       signal: params.signal,
+      mayUpload: async () =>
+        (await mediaQuarantineCheck(
+          {
+            tenantId: params.tenantId,
+            instanceId: params.instanceId,
+            chatwootConversationId: params.conversationId,
+          },
+          base,
+        )) === "clear",
       req: {
         bytes: converted.bytes,
         mimeType:
@@ -723,6 +743,7 @@ async function extractInboundOnce(
       },
     });
   } catch (e) {
+    if (e instanceof MediaHeldError) return skip("contact_quarantined");
     // Best-effort: a provider error must not strand delivery. Log at error-level (ops alert channel)
     // and leave the attachment unextracted → the agent sees the "couldn't extract" marker.
     logger.error(

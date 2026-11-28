@@ -13,6 +13,10 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
 import {
+  chatwootMessageListLength,
+  parseChatwootMessages,
+} from "@/modules/chatwoot/messages";
+import {
   CRITICAL_CAUSE_PREFIX,
   dispatchAlertsForEvent,
 } from "@/modules/flowlog/alerts";
@@ -39,12 +43,12 @@ function sysCtx(tenantId: bigint): TenantContext {
 // The private note the team reads. A suspicion, in the words of one: it names no content, tells the
 // reader not to open the file, and says how the contact is released.
 export const CHILD_SAFETY_NOTE =
-  "Aviso de segurança: a leitura de um arquivo deste contato levantou suspeita de conteúdo envolvendo menor. O arquivo não foi descrito, os próximos arquivos do contato não serão enviados à leitura de imagens, e a conversa passou para a equipe. Não abra nem encaminhe o arquivo. Um administrador pode liberar o contato em Componentes > Avançado > Quarentena de mídia, se a suspeita não proceder.";
+  "Aviso de segurança: a leitura de um arquivo deste contato levantou suspeita de conteúdo envolvendo menor. O arquivo não foi descrito, os próximos arquivos do contato não serão enviados à leitura de imagens, e a conversa precisa ser assumida pela equipe. Não abra nem encaminhe o arquivo. Um administrador pode liberar o contato em Componentes > Avançado > Quarentena de mídia, se a suspeita não proceder.";
 
 // The same note when the quarantine could not be written: the team is told the next files may be
 // read again, instead of being promised a hold that is not there.
 export const CHILD_SAFETY_NOTE_UNRECORDED =
-  "Aviso de segurança: a leitura de um arquivo deste contato levantou suspeita de conteúdo envolvendo menor. O arquivo não foi descrito e a conversa passou para a equipe, mas a quarentena do contato não pôde ser gravada: os próximos arquivos dele podem voltar a ser lidos. Não abra nem encaminhe o arquivo, e avise um administrador.";
+  "Aviso de segurança: a leitura de um arquivo deste contato levantou suspeita de conteúdo envolvendo menor. O arquivo não foi descrito e a conversa precisa ser assumida pela equipe, mas a quarentena do contato não pôde ser gravada: os próximos arquivos dele podem voltar a ser lidos. Não abra nem encaminhe o arquivo, e avise um administrador.";
 
 export type ChildSafetyClient = Pick<
   ChatwootClient,
@@ -222,25 +226,14 @@ async function noteLanded(
 ): Promise<"yes" | "no" | { unknown: number }> {
   let after = afterMessageId;
   for (let page = 0; page < NOTE_LOOKUP_PAGES; page++) {
-    const got = (await client.getMessages(conversationId, { after })) as {
-      payload?: unknown;
-    };
-    const rows = Array.isArray(got?.payload)
-      ? (got.payload as Array<{
-          id?: unknown;
-          private?: unknown;
-          content?: unknown;
-        }>)
-      : [];
-    if (rows.some((m) => m.private === true && m.content === note))
-      return "yes";
-    const last = Math.max(
-      ...rows.map((m) =>
-        typeof m.id === "number" ? m.id : Number.NEGATIVE_INFINITY,
-      ),
-    );
-    if (rows.length === 0 || !Number.isFinite(last) || last <= after)
-      return "no";
+    const got = await client.getMessages(conversationId, { after });
+    // Read with the shared parser, which takes both shapes Chatwoot answers in; a reply that is
+    // neither is no proof the note is missing, and the caller does not post on it.
+    if (chatwootMessageListLength(got) === null) return { unknown: after };
+    const rows = parseChatwootMessages(got);
+    if (rows.some((m) => m.private && m.content === note)) return "yes";
+    const last = rows.length ? (rows[rows.length - 1]?.id ?? after) : after;
+    if (rows.length === 0 || last <= after) return "no";
     after = last;
   }
   return { unknown: after };

@@ -4072,7 +4072,7 @@
     "url": "URL"
   },
   "mediaQuarantine": {
-    "confirmMessage": "Their next files go to image reading again. Release only when the team concluded the suspicion does not hold.",
+    "confirmMessage": "Quarantine #{{id}}: their next files go to image reading again. Release only when the team concluded the suspicion does not hold.",
     "confirmTitle": "Release this contact?",
     "contactId": "Contact #{{id}}",
     "conversation": "Conversation #{{id}}",
@@ -4081,6 +4081,7 @@
     "loadError": "Could not read the media quarantine.",
     "loadMore": "Show older",
     "noContact": "Conversation without a contact",
+    "reference": "Quarantine #{{id}}",
     "release": "Release",
     "released": "Contact released.",
     "releaseError": "Could not release the contact.",

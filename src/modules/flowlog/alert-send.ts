@@ -10,7 +10,11 @@ import { proactiveBreakerSettingsUrl } from "@/modules/proactive-breaker/service
 import { turnLimitSettingsUrl } from "@/modules/turn-limit/service";
 import { resolveSigningSecret } from "@/modules/vault/service";
 import { outboundHeaders } from "@/modules/webhooks/outbound/signing";
-import { approvalRequestOfCause, RECOVERY_RATE_KEY } from "./alerts";
+import {
+  approvalRequestOfCause,
+  CRITICAL_CAUSE_PREFIX,
+  RECOVERY_RATE_KEY,
+} from "./alerts";
 
 // The one place an alert becomes an HTTP request. The worker and the console's Test button both
 // call it, so a green test is evidence about the path a real alert takes; they differ only in what
@@ -247,6 +251,25 @@ export function alertLinks(
           ? "View failures"
           : `View all ${a.count}`;
     return [{ label, url: consoleUrl(`/logs?${q}`, opts) }];
+  }
+  // A child-safety alert links to the quarantine list and its log, never to the conversation: that
+  // page displays the flagged file (docs/media-quarantine.md).
+  if (a.causeKey?.startsWith(CRITICAL_CAUSE_PREFIX)) {
+    const links = [
+      {
+        label: "Media quarantine",
+        url: consoleUrl("/resources/advanced?section=media-quarantine", opts),
+      },
+    ];
+    if (a.turnId)
+      links.push({
+        label: "View log",
+        url: consoleUrl(
+          `/logs?${new URLSearchParams({ turnId: a.turnId, source: "all" })}`,
+          opts,
+        ),
+      });
+    return links;
   }
   if (!a.turnId) return [];
   const q = new URLSearchParams({ turnId: a.turnId, source: "all" });

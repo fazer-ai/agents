@@ -310,6 +310,92 @@ describe("deliverReply", () => {
   });
 });
 
+// The caller's gate for the first send goes after the first balloon's typing pause, the seconds the
+// customer can still write in, and is asked once: later balloons follow a reply already under way.
+describe("deliverReply: the first send's gate (issue #1876)", () => {
+  function recorder() {
+    const events: string[] = [];
+    const client = {
+      sendMessage: async (_c: number, content: string) => {
+        events.push(`send:${content}`);
+        return {};
+      },
+      toggleTyping: async (_c: number, on: boolean) => {
+        events.push(on ? "typing:on" : "typing:off");
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    const sleep = async () => {
+      events.push("pause");
+    };
+    return { events, client, sleep };
+  }
+  const deliver = (
+    r: ReturnType<typeof recorder>,
+    enabled: boolean,
+    gate: () => Promise<boolean>,
+  ) =>
+    deliverReply(
+      r.client,
+      1,
+      "Olá!\n\nComo vai?",
+      { ...SPLIT_DEFAULTS, enabled },
+      r.sleep,
+      undefined,
+      undefined,
+      null,
+      null,
+      true,
+      "k1",
+      async () => {
+        r.events.push("gate");
+        return gate();
+      },
+    );
+
+  test("is asked once, after the first balloon's pause and before its send", async () => {
+    const r = recorder();
+    const out = await deliver(r, true, async () => true);
+    expect(out).toEqual({ delivered: 2, failed: false, unproven: false });
+    expect(r.events).toEqual([
+      "typing:on",
+      "pause",
+      "gate",
+      "send:Olá!",
+      "typing:on",
+      "pause",
+      "send:Como vai?",
+      "typing:off",
+    ]);
+  });
+
+  test("a no sends nothing, clears the indicator and comes back held back", async () => {
+    const r = recorder();
+    const out = await deliver(r, true, async () => false);
+    expect(out).toEqual({
+      delivered: 0,
+      failed: false,
+      unproven: false,
+      heldBack: true,
+    });
+    expect(r.events).toEqual(["typing:on", "pause", "gate", "typing:off"]);
+  });
+
+  test("with split off it is asked right before the single send", async () => {
+    const sent = recorder();
+    expect(await deliver(sent, false, async () => true)).toEqual({
+      delivered: 1,
+      failed: false,
+      unproven: false,
+    });
+    expect(sent.events).toEqual(["gate", "send:Olá!\n\nComo vai?"]);
+
+    const held = recorder();
+    expect((await deliver(held, false, async () => false)).heldBack).toBe(true);
+    expect(held.events).toEqual(["gate"]);
+  });
+});
+
 // ── Partial delivery ────────────────────────────────────────────────────────────
 // A split reply is N sends with a typing pause between them, so a transient Chatwoot failure can
 // land INSIDE the reply and leave the customer holding half an answer. The unit of delivery is the

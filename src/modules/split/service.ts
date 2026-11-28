@@ -208,6 +208,9 @@ export interface ReplyDelivery {
   // whether the turn may run again: `delivered: 0, failed` without this makes `runLoadedTurn` throw,
   // and the recovery re-runs the whole turn, which is only safe when nothing landed and we know it.
   unproven: boolean;
+  // The caller's `beforeFirstSend` said no: nothing was sent, and what that means is the caller's to
+  // say. Absent on every other delivery.
+  heldBack?: true;
 }
 
 // Sends the reply, split + paced when enabled. Typing toggles are best-effort (admin-token, may be
@@ -246,6 +249,9 @@ export async function deliverReply(
   // The key every message of this reply carries in its send id (`replySendId`). A voice note's
   // caller passes its own, so the text that follows the audio reads as the same reply.
   replyKey: string = crypto.randomUUID(),
+  // Asked once, one statement before the first send: after the first balloon's typing pause, which
+  // is seconds the customer can still write in. A no sends nothing and comes back `heldBack`.
+  beforeFirstSend: (() => Promise<boolean>) | null = null,
 ): Promise<ReplyDelivery> {
   const literal = modelText ? literalForChatwoot : (text: string) => text;
   return withFlowStage(
@@ -254,9 +260,14 @@ export async function deliverReply(
     {
       detail: { enabled: cfg.enabled },
       // NOTE: the stage does not throw on a partial delivery, so without these numbers it reads `ok`.
-      detailOf: (out) => ({ delivered: out.delivered, failed: out.failed }),
+      detailOf: (out) => ({
+        delivered: out.delivered,
+        failed: out.failed,
+        // NOTE: a stand-down before the first send, so the line does not read as an empty delivery.
+        ...(out.heldBack ? { heldBack: true } : {}),
+      }),
     },
-    async () => {
+    async (): Promise<ReplyDelivery> => {
       if (!cfg.enabled) {
         const sendId = replySendId(replyKey);
         // The same function on a one-element array: split off is one chunk, not a second rule.
@@ -271,6 +282,14 @@ export async function deliverReply(
             )
           : [literal(reply)];
         const landed = { delivered: 1, failed: false, unproven: false };
+        if (beforeFirstSend && !(await beforeFirstSend())) {
+          return {
+            delivered: 0,
+            failed: false,
+            unproven: false,
+            heldBack: true,
+          };
+        }
         try {
           await client.sendMessage(conversationId, single, { sendId });
           return landed;
@@ -342,6 +361,7 @@ export async function deliverReply(
       let delivered = 0;
       let failed = false;
       let unproven = false;
+      let heldBack = false;
       // How far back a read-back has to look, fed only by sends that returned an id. It bounds cost
       // only: identity decides, and null just means paging to the ceiling. A pre-send read to establish
       // it would tax every reply, and a short one is exactly what an overloaded Chatwoot misses.
@@ -365,6 +385,10 @@ export async function deliverReply(
           // Paced by what the customer reads, not by the escape's extra syntax.
           await sleep(typingDelayMs(asRendered(chunk), cfg));
           if (await calledOff()) break;
+          if (i === 0 && beforeFirstSend && !(await beforeFirstSend())) {
+            heldBack = true;
+            break;
+          }
           // Minted before the request, because the send that times out never returns anything.
           const sendId = replySendId(replyKey);
           try {
@@ -493,7 +517,9 @@ export async function deliverReply(
         // conversation and nothing later would clear it.
         await client.toggleTyping(conversationId, false).catch(() => undefined);
       }
-      return { delivered, failed, unproven };
+      return heldBack
+        ? { delivered, failed, unproven, heldBack: true }
+        : { delivered, failed, unproven };
     },
   );
 }

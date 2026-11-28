@@ -1565,6 +1565,8 @@ async function runTurnBody(
     // NOTE: False when the text is the operator's (a guardrail's template or hand-over message).
     modelText = true,
     claim: () => Promise<boolean> = claimBeforeSend,
+    // The gate split balloons take after the first one's typing pause, in place of `claim`.
+    claimAfterPause: () => Promise<boolean> = claim,
   ): Promise<ReplyDelivery | "stale" | "superseded"> => {
     const asked = shouldReplyWithAudio(
       loaded.ttsConfig.mode,
@@ -1701,7 +1703,11 @@ async function runTurnBody(
       : null;
     // NOTE: Asked again for the text path, reached directly or after a failed TTS attempt.
     if (await writeCalledOff()) return "stale";
-    if (!(await claim())) return "superseded";
+    // A gate of its own is asked inside, after the first balloon's typing pause. The plain claim
+    // stays here, before the indicator, so a turn that lost it shows the customer nothing.
+    const gatedAfterPause =
+      loaded.splitConfig.enabled && claimAfterPause !== claim;
+    if (!gatedAfterPause && !(await claim())) return "superseded";
     const balloons = await deliverReply(
       client,
       conversationId,
@@ -1717,7 +1723,10 @@ async function runTurnBody(
       // not. See docs/signature.md.
       signed,
       modelText,
+      crypto.randomUUID(),
+      gatedAfterPause ? claimAfterPause : null,
     );
+    if (balloons.heldBack) return "superseded";
     logger.info(
       "chatwoot agent replied: conv=%s thread=%s len=%d balloons=%d partial=%s",
       String(conversationId),
@@ -2919,12 +2928,30 @@ async function runTurnBody(
       if (attachments.calledOff)
         return attachments.sent ? settled("posted") : refused(standDown());
 
+      // The post gate is asked again after the first balloon's typing pause, before its claim: the
+      // pause is seconds the customer can still write in, and the reply to the older message sent
+      // after the newer one reads as the agent ignoring it. Not for a transfer's line, which is owed,
+      // and not once this turn holds the claim (a file it sent or tried, a voice note that fell back
+      // to text): the claim is never given back, so standing down then would leave no reply at all.
+      let heldBackBy: Awaited<ReturnType<typeof postBlocked>> = null;
+      const claimAfterPause =
+        replyClaim === claimBeforeSend
+          ? async (): Promise<boolean> => {
+              if (!sendClaimed) {
+                heldBackBy = await postBlocked();
+                if (heldBackBy) return false;
+              }
+              return replyClaim();
+            }
+          : replyClaim;
       const delivered = await deliverText(
         reply,
         recheck.voiceReply,
         !replyByOperator,
         replyClaim,
+        claimAfterPause,
       );
+      if (heldBackBy) return refused(heldBackBy);
       // NOTE: Another turn holds the claim; the memoized gate means no attachment went out either.
       if (delivered === "superseded") return refused("superseded");
       // NOTE: Nothing landed and a send failed: the one partial shape that throws, since nothing can be

@@ -316,13 +316,12 @@ const NOT_A_CAUSE: Record<string, string> = {
   latencyMs:
     "guardrail: how long the external check took; `decision` or `outcome` is the cause",
   // The child-safety alert's ids (media-quarantine/handle.ts): `reason` is the printed cause, and the
-  // body prints these labeled only on that line (flowlog/alerts.ts CHILD_SAFETY_KEYS).
+  // body prints these labeled only on that line (flowlog/alerts.ts CHILD_SAFETY_KEYS). The job's own
+  // line is a `writeFlowEvent`, which this scan does not read, so its extra ids are not listed.
   signal: "vision child_safety: which signal; `reason` is the printed cause",
   quarantine: "vision child_safety: the quarantine's id, also the cause key",
   tenantId: "vision child_safety: an id the alert names, never a cause",
-  inboxId: "vision child_safety: an id the alert names, never a cause",
   conversation: "vision child_safety: an id the alert names, never a cause",
-  contactId: "vision child_safety: an id the alert names, never a cause",
   attachmentId: "vision child_safety: an id the alert names, never a cause",
   handedOff:
     "vision child_safety: whether the conversation went to the team, context for `reason`",

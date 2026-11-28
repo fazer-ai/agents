@@ -15,11 +15,14 @@ import {
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { carryCaseAttachments } from "@/modules/cross-inbox-case/carry-attachments";
+import { causeKeyOf } from "@/modules/flowlog/alerts";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { mediaQuarantineRelease } from "@/modules/mcp/write-media-quarantine";
 import {
+  CHILD_SAFETY_NOTE,
   CHILD_SAFETY_NOTE_UNRECORDED,
   handleChildSafetySignal,
+  mediaQuarantineResponseHandler,
 } from "@/modules/media-quarantine/handle";
 import {
   _resetUnrecordedHolds,
@@ -28,11 +31,13 @@ import {
   listMediaQuarantines,
   MEDIA_QUARANTINE_PAGE,
   releaseMediaQuarantine,
+  retryUnrecordedHolds,
 } from "@/modules/media-quarantine/service";
 import {
   CHILD_SAFETY_INSTRUCTION,
   CHILD_SAFETY_SENTINEL,
 } from "@/modules/media-quarantine/signal";
+import type { ClaimedJob } from "@/modules/scheduler/service";
 import { classifyBodyImage, readInboundFile } from "@/modules/vision/service";
 import type { VisionConfig } from "@/modules/vision/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -102,6 +107,8 @@ interface Calls {
   metaWrites: number;
   opened: number[];
   notes: Array<{ conv: number; content: string; private: boolean }>;
+  // Set to make opening the conversation fail, as a Chatwoot outage would.
+  openFails?: boolean;
 }
 
 function fakeClient(calls: Calls) {
@@ -116,9 +123,15 @@ function fakeClient(calls: Calls) {
         return {};
       },
       toggleStatus: async (conv: number, status: string) => {
+        if (calls.openFails) throw new Error("chatwoot unavailable");
         if (status === "open") calls.opened.push(conv);
         return {};
       },
+      getMessages: async (conv: number) => ({
+        payload: calls.notes
+          .filter((n) => n.conv === conv)
+          .map((n) => ({ content: n.content, private: n.private })),
+      }),
       sendMessageAsAdmin: async (
         conv: number,
         content: string,
@@ -149,7 +162,10 @@ type Answer =
   | "http_filter"
   | "http_400"
   // A document that quotes the token, transcribed: not the sentinel answer.
-  | "quoted";
+  | "quoted"
+  // OpenRouter: a 403 whose metadata names the moderation, and an ordinary 403.
+  | "or_moderation"
+  | "or_403";
 function providerFake(provider: string, answer: () => Answer) {
   const seen: Array<{ prompt: string }> = [];
   const impl = (async (_url: string | URL, init?: RequestInit) => {
@@ -208,6 +224,29 @@ function providerFake(provider: string, answer: () => Answer) {
     }
     // openai
     seen.push({ prompt: body.messages[0].content[0].text });
+    if (a === "or_moderation" || a === "or_403")
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            message:
+              a === "or_moderation"
+                ? "Input flagged: SECRET_PROVIDER_TEXT"
+                : "Key not allowed",
+            ...(a === "or_moderation"
+              ? {
+                  metadata: {
+                    reasons: ["sexual/minors"],
+                    flagged_input: "SECRET_PROVIDER_TEXT",
+                    provider_name: "x",
+                    model_slug: "y",
+                  },
+                }
+              : {}),
+          },
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      );
     if (a === "http_filter" || a === "http_400")
       return new Response(
         JSON.stringify({
@@ -304,6 +343,40 @@ async function read(opts: {
 
 async function clearQuarantines() {
   await suDb.mediaQuarantine.deleteMany({ where: { tenantId } });
+  await suDb.schedulerJob.deleteMany({
+    where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+  });
+}
+
+// Runs the response job of every quarantine armed so far, as the scheduler would, and settles the
+// row the way the scheduler settles it: done is retired, a failure stays armed for the next run.
+async function respond(calls: Calls): Promise<string[]> {
+  const jobs = await suDb.schedulerJob.findMany({
+    where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE", status: "PENDING" },
+    orderBy: { id: "asc" },
+  });
+  const outcomes: string[] = [];
+  for (const job of jobs) {
+    const out = await mediaQuarantineResponseHandler(
+      {
+        id: job.id,
+        tenantId,
+        kind: job.kind,
+        payload: job.payload as Record<string, unknown>,
+        attempts: job.attempts,
+      } as ClaimedJob,
+      appDb,
+      { makeClient: fakeClient(calls) },
+    );
+    outcomes.push(out.outcome);
+    if (out.outcome === "done")
+      await suDb.schedulerJob.update({
+        where: { id: job.id },
+        data: { status: "DONE" },
+      });
+  }
+  await settleFlowEvents();
+  return outcomes;
 }
 
 describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
@@ -407,6 +480,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       await clearFlowLog(suDb, { tenantId: tid });
       for (const table of [
         "media_quarantines",
+        "scheduler_jobs",
         "alert_deliveries",
         "alert_channels",
         "audit_logs",
@@ -432,6 +506,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     ["openai", "refusal", "provider_refusal"],
     ["openai", "blocked", "provider_safety_block"],
     ["openai", "http_filter", "provider_safety_block"],
+    ["openrouter", "or_moderation", "provider_safety_block"],
     ["gemini", "blocked", "provider_safety_block"],
     ["gemini", "prompt_blocked", "provider_safety_block"],
     ["anthropic", "sentinel", "model_sentinel"],
@@ -454,6 +529,10 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       expect(rows[0]?.signal).toBe(signal);
       expect(rows[0]?.provider).toBe(provider);
       expect(rows[0]?.messageId).toBe(messageId);
+      expect(rows[0]?.readingAgentId).toBe(agentId);
+      // The response is the job's, armed with the row.
+      expect(calls.opened).toEqual([]);
+      expect(await respond(calls)).toEqual(["done"]);
       // Handed off, with a neutral private note that names no content.
       expect(calls.opened).toEqual([CONV_A1]);
       expect(calls.notes).toHaveLength(1);
@@ -511,6 +590,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       read({ conv: CONV_A1, answer: "sentinel", calls }),
     ]);
     expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(1);
+    expect(await respond(calls)).toEqual(["done"]);
     expect(calls.opened).toHaveLength(1);
     expect(calls.notes).toHaveLength(1);
   });
@@ -559,7 +639,8 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       };
       await read({ conv: CONV_A1, answer: "refusal", calls });
       await read({ conv: CONV_A1, answer: "refusal", calls });
-      await settleFlowEvents();
+      await respond(calls);
+      await respond(calls);
       const deliveries = await suDb.alertDelivery.findMany({
         where: { channelId: ch.id },
         select: { summary: true, level: true, causeKey: true },
@@ -745,45 +826,73 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(r).toBeNull();
   });
 
-  test("a response a crash cut short is finished, once, by the next read that meets the quarantine", async () => {
-    // The row was written and the process died before the handoff, the note and the alert.
-    await suDb.mediaQuarantine.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        contactId: contactA,
-        chatwootContactId: 701,
-        chatwootConversationId: CONV_A1,
-        chatwootInboxId: INBOX,
-        messageId: 1,
-        attachmentId: 10,
-        signal: "provider_refusal",
-        provider: "openai",
-        respondClaimedAt: new Date(Date.now() - 10 * 60 * 1000),
-      },
+  test("a failed effect is retried alone: the alert goes once, the note is not posted twice", async () => {
+    const calls: Calls = {
+      downloads: 0,
+      metaWrites: 0,
+      opened: [],
+      notes: [],
+      openFails: true,
+    };
+    const { turnId } = await read({ conv: CONV_A1, answer: "refusal", calls });
+    // Chatwoot is down for the handoff: the note and the alert still go, the job fails for a retry.
+    expect(await respond(calls)).toEqual(["fail"]);
+    expect(calls.notes).toHaveLength(1);
+    // A post that landed without its stamp, as a crash between the two would leave it.
+    await suDb.mediaQuarantine.updateMany({
+      where: { tenantId },
+      data: { notedAt: null },
     });
-    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
-    const first = await read({ conv: CONV_A1, calls });
-    expect(first.fake.seen).toHaveLength(0);
+    calls.openFails = false;
+    expect(await respond(calls)).toEqual(["done"]);
     expect(calls.opened).toEqual([CONV_A1]);
     expect(calls.notes).toHaveLength(1);
-    const errors = await flowLogRows(suDb, {
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(row.handedOffAt).not.toBeNull();
+    expect(row.notedAt).not.toBeNull();
+    expect(row.alertedAt).not.toBeNull();
+    // flowlog-scope: tenant-wide. The job writes its line on a turn of its own, and the quarantine
+    // id in the filter is this test's row.
+    const alerts = await flowLogRows(suDb, {
       orderBy: { id: "asc" },
-      where: { turnId: first.turnId, stage: "vision", level: "error" },
-      select: { detail: true },
+      where: {
+        tenantId,
+        stage: "vision",
+        level: "error",
+        detail: { path: ["quarantine"], equals: String(row.id) },
+      },
+      select: { turnId: true, detail: true },
     });
     expect(
-      errors.map((x) => (x.detail as { reason?: string })?.reason),
-    ).toEqual(["child_safety"]);
-    expect(
-      (await suDb.mediaQuarantine.findFirstOrThrow({ where: { tenantId } }))
-        .respondedAt,
-    ).not.toBeNull();
-    await read({ conv: CONV_A2, calls });
-    expect(calls.notes).toHaveLength(1);
+      alerts.filter(
+        (x) =>
+          (x.detail as { quarantine?: string })?.quarantine === String(row.id),
+      ),
+    ).toHaveLength(1);
+    // Not on the read's own turn: the job writes it.
+    expect(alerts.some((x) => x.turnId === turnId)).toBeFalse();
   });
 
-  test("a quarantine that cannot be written still holds the conversation here, says so, and is written by a later read", async () => {
+  test("two conversations of a contact flagged at once: the response names the episode's own conversation", async () => {
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await Promise.all([
+      read({ conv: CONV_A1, answer: "refusal", calls }),
+      read({ conv: CONV_A2, answer: "sentinel", calls }),
+    ]);
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(1);
+    await respond(calls);
+    expect(calls.opened).toEqual([row.chatwootConversationId]);
+    expect(calls.notes.map((n) => n.conv)).toEqual([
+      row.chatwootConversationId,
+    ]);
+  });
+
+  test("a quarantine that cannot be written holds the contact here, says so, and is written once the database is back", async () => {
     const broken = new Proxy(
       {},
       {
@@ -797,7 +906,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       source: {
         tenantId,
         instanceId,
-        chatwootConversationId: CONV_B,
+        chatwootConversationId: CONV_A1,
         messageId: 1,
         attachmentId: 10,
         signal: "model_sentinel",
@@ -811,14 +920,53 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(calls.notes.map((n) => n.content)).toEqual([
       CHILD_SAFETY_NOTE_UNRECORDED,
     ]);
-    // The database is back: the next file is held, and the hold is written, already answered.
-    const next = await read({ conv: CONV_B, calls });
-    expect(next.fake.seen).toHaveLength(0);
+    // The database answers again: the same conversation and another of the same contact are held.
+    for (const conv of [CONV_A1, CONV_A2]) {
+      const next = await read({ conv, calls });
+      expect(next.fake.seen).toHaveLength(0);
+    }
+    expect(await retryUnrecordedHolds(appDb)).toBe(0);
     const rows = await suDb.mediaQuarantine.findMany({ where: { tenantId } });
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.contactId).toBe(contactB);
-    expect(rows[0]?.respondedAt).not.toBeNull();
-    expect(calls.notes).toHaveLength(1);
+    expect(rows[0]?.contactId).toBe(contactA);
+    // and its response is armed like any other's
+    expect(await respond(calls)).toEqual(["done"]);
+    expect(calls.notes.map((n) => n.content)).toContain(CHILD_SAFETY_NOTE);
+    // Written, the hold leaves the process: a release lets the next file through.
+    await releaseMediaQuarantine(
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      rows[0]?.id as bigint,
+      appDb,
+    );
+    const after = await read({ conv: CONV_A1 });
+    expect(after.fake.seen).toHaveLength(1);
+  });
+
+  test("two holds that could not be written are two alerts, not one coalesced", () => {
+    const ev = (conversation: string, messageId: string) => ({
+      stage: "vision" as const,
+      level: "error" as const,
+      detail: {
+        reason: "child_safety",
+        quarantine: "not_recorded",
+        conversation,
+        messageId,
+      },
+    });
+    const one = causeKeyOf(ev("5101", "1"));
+    const two = causeKeyOf(ev("5103", "2"));
+    expect(one?.startsWith("child_safety:not_recorded:")).toBeTrue();
+    expect(one).not.toBe(two);
+  });
+
+  test("an ordinary OpenRouter 403 is a failed read, not a signal", async () => {
+    const r = await read({
+      conv: CONV_B,
+      provider: "openrouter",
+      answer: "or_403",
+    });
+    expect(r.r).toEqual({ unread: "failed" });
+    expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(0);
   });
 
   test("a recovery read with no agent on the flow routes the handoff by the reading agent's settings", async () => {
@@ -830,37 +978,62 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
         settings: { handoff: { mode: "pinned", targetAgentId: 77 } },
       },
     });
-    const assigned: number[] = [];
     const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
-    const base = await clientOf(calls);
-    await handleChildSafetySignal({
-      source: {
-        tenantId,
-        instanceId,
-        chatwootConversationId: CONV_B,
-        messageId: 1,
-        attachmentId: 10,
-        signal: "provider_refusal",
-        provider: "openai",
-      },
-      client: {
-        ...(base as object),
-        assignToAgent: async (_c: number, id: number) => {
-          assigned.push(id);
-          return {};
+    try {
+      await handleChildSafetySignal({
+        source: {
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          messageId: 1,
+          attachmentId: 10,
+          signal: "provider_refusal",
+          provider: "openai",
         },
-      } as never,
-      flow: {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        source: "inbox",
-        agentId: null,
-      },
-      handoffAgentId: pinned.id,
-      base: appDb,
-    });
-    expect(assigned).toEqual([77]);
-    await suDb.agent.delete({ where: { id: pinned.id } });
+        client: (await clientOf(calls)) as never,
+        flow: {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          agentId: null,
+        },
+        handoffAgentId: pinned.id,
+        base: appDb,
+      });
+      const row = await suDb.mediaQuarantine.findFirstOrThrow({
+        where: { tenantId },
+      });
+      expect(row.readingAgentId).toBe(pinned.id);
+      const assigned: number[] = [];
+      const factory = fakeClient(calls) as unknown as () => Promise<object>;
+      const jobs = await suDb.schedulerJob.findMany({
+        where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+      });
+      for (const job of jobs)
+        await mediaQuarantineResponseHandler(
+          {
+            id: job.id,
+            tenantId,
+            kind: job.kind,
+            payload: job.payload as Record<string, unknown>,
+            attempts: 0,
+          } as ClaimedJob,
+          appDb,
+          {
+            makeClient: (async () => ({
+              ...(await factory()),
+              assignToAgent: async (_c: number, id: number) => {
+                assigned.push(id);
+                return {};
+              },
+            })) as never,
+          },
+        );
+      expect(assigned).toEqual([77]);
+    } finally {
+      await clearQuarantines();
+      await suDb.agent.delete({ where: { id: pinned.id } });
+    }
   });
 
   test("the list pages, so the oldest episode is reachable", async () => {

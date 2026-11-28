@@ -100,7 +100,10 @@ export function MediaQuarantineCard() {
         id,
       }).release.post();
       if (error || !data) throw error ?? new Error("no data");
-      setRows((prev) => (prev ?? []).filter((r) => r.id !== id));
+      const left = (rows ?? []).filter((r) => r.id !== id);
+      setRows(left);
+      // The last row of the loaded page released while older ones exist: bring them in.
+      if (left.length === 0 && nextBefore !== null) void loadMore();
       showToast(t("mediaQuarantine.released", "Contact released."), "success");
     } catch (e) {
       showToast(
@@ -145,7 +148,7 @@ export function MediaQuarantineCard() {
             <Skeleton className="h-5 w-full" />
           </div>
         )
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && nextBefore === null ? (
         <p className="text-text-muted text-sm">
           {t("mediaQuarantine.empty", "No contact is in quarantine.")}
         </p>

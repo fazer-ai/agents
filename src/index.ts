@@ -66,6 +66,7 @@ import {
   startInstanceHealthSampler,
   stopInstanceHealthSampler,
 } from "@/modules/instance-health/sampler";
+import { registerMediaQuarantineHandler } from "@/modules/media-quarantine/handle";
 import { registerMemoryHandlers } from "@/modules/memory/compact";
 import {
   startCompactionWorker,
@@ -206,6 +207,7 @@ if (config.schedulerWorker.enabled) {
   registerFlowlogRetentionHandler();
   registerLogFactsBackfillHandler();
   registerLedgerSumsHandler();
+  registerMediaQuarantineHandler();
   registerAppointmentReminderHandler();
   registerRedirectFollowUpHandlers();
   registerMemoryHandlers();

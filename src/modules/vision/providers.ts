@@ -157,7 +157,7 @@ export class VisionError extends Error {
   constructor(
     readonly provider: string,
     readonly status: number,
-    // The provider's own `error.message` on a failed response (see readProviderMessage), kept for
+    // The provider's own `error.message` on a failed response (see providerMessageOf), kept for
     // whoever holds the error object and NEVER put in `.message`: the server chose those words, so
     // they may quote the customer's content, and `.message` reaches execution_logs, alerts and the
     // conversation's private note (docs/logs.md, the provider boundary).
@@ -198,13 +198,10 @@ const MAX_PROVIDER_MESSAGE = 300;
 // spend the time a retry of a 503 needs: past this, what arrived is read and the rest cancelled.
 const ERROR_BODY_DEADLINE_MS = 2_000;
 
-// The `error.message` every vendor here nests the same way (Anthropic, OpenAI, Gemini). Read off the
-// prefix and not only through JSON.parse, because a body cut at the read cap is no longer JSON and
-// its message is still the first thing in it. Anything that is not that field is dropped: an HTML
-// error page or a proxy's prose says nothing the status does not.
-async function readProviderMessage(res: Response): Promise<string | null> {
+// The failed body, read up to the cap and the deadline, once: moderation and the message both read it.
+async function readErrorPrefix(res: Response): Promise<string> {
   try {
-    if (!res.body) return null;
+    if (!res.body) return "";
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     const deadline = setTimeout(
@@ -218,29 +215,46 @@ async function readProviderMessage(res: Response): Promise<string | null> {
         if (done) break;
         text += decoder.decode(value, { stream: true });
       }
+    } catch {
+      // A body cut short by the deadline: what arrived is what there is.
     } finally {
       clearTimeout(deadline);
     }
     await reader.cancel().catch(() => {});
-    const raw = /"message"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text)?.[1];
-    if (!raw) return null;
-    let message: string;
-    try {
-      message = JSON.parse(`"${raw}"`) as string;
-    } catch {
-      message = raw;
-    }
-    message = message.replace(/\s+/g, " ").trim();
-    return message ? clipText(message, MAX_PROVIDER_MESSAGE) : null;
+    return text;
   } catch {
-    return null;
+    return "";
   }
 }
 
+// The `error.message` every vendor here nests the same way (Anthropic, OpenAI, Gemini). Read off the
+// prefix and not only through JSON.parse, because a body cut at the read cap is no longer JSON and
+// its message is still the first thing in it. Anything that is not that field is dropped: an HTML
+// error page or a proxy's prose says nothing the status does not.
+function providerMessageOf(text: string): string | null {
+  const raw = /"message"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text)?.[1];
+  if (!raw) return null;
+  let message: string;
+  try {
+    message = JSON.parse(`"${raw}"`) as string;
+  } catch {
+    message = raw;
+  }
+  message = message.replace(/\s+/g, " ").trim();
+  return message ? clipText(message, MAX_PROVIDER_MESSAGE) : null;
+}
+
 // The provider's words go to the process log, which makes no PII promise and is the only place a
-// refusal outside REFUSALS is explained.
-async function failure(provider: string, res: Response): Promise<VisionError> {
-  const providerMessage = await readProviderMessage(res);
+// refusal outside REFUSALS is explained. `prefix`: the body already read, by a caller that looked
+// at it first.
+async function failure(
+  provider: string,
+  res: Response,
+  prefix?: string,
+): Promise<VisionError> {
+  const providerMessage = providerMessageOf(
+    prefix ?? (await readErrorPrefix(res)),
+  );
   if (providerMessage)
     logger.warn(
       { provider, status: res.status, providerMessage },
@@ -249,26 +263,46 @@ async function failure(provider: string, res: Response): Promise<VisionError> {
   return new VisionError(provider, res.status, providerMessage);
 }
 
-// A chat-completions endpoint that blocks the input itself answers 400 with a moderation code
-// instead of a choice (Azure OpenAI's `content_filter`, OpenAI's `content_policy_violation`). That is
-// a provider safety block like `finish_reason: "content_filter"`, and is told apart from an ordinary
-// 400 by the code alone. Read from a clone, so an ordinary 400 still reaches `failure` whole, and
-// its message is never logged.
+// A chat-completions endpoint that blocks the input itself answers with an error instead of a
+// choice: a 400 with a moderation code (Azure OpenAI's `content_filter`, OpenAI's
+// `content_policy_violation`), or OpenRouter's 403 whose `error.metadata` names the moderation
+// (`reasons`, `flagged_input`). That is a provider safety block like `finish_reason:
+// "content_filter"`, told apart from an ordinary 400 or 403 by those fields alone, read off the same
+// bounded prefix, and its message is never logged.
 const MODERATION_ERROR_CODES = new Set([
   "content_filter",
   "content_policy_violation",
 ]);
-async function isModerationRejection(res: Response): Promise<boolean> {
-  if (res.status !== 400) return false;
-  try {
-    const body = (await res.clone().json()) as {
-      error?: { code?: unknown; innererror?: { code?: unknown } };
+function isModerationRejection(status: number, prefix: string): boolean {
+  if (status !== 400 && status !== 403) return false;
+  let body: {
+    error?: {
+      code?: unknown;
+      metadata?: { reasons?: unknown; flagged_input?: unknown };
     };
-    const code = body?.error?.code;
-    return typeof code === "string" && MODERATION_ERROR_CODES.has(code);
+  } | null = null;
+  try {
+    body = JSON.parse(prefix);
   } catch {
-    return false;
+    body = null;
   }
+  if (body?.error) {
+    const { code, metadata } = body.error;
+    if (status === 400)
+      return typeof code === "string" && MODERATION_ERROR_CODES.has(code);
+    return (
+      (Array.isArray(metadata?.reasons) && metadata.reasons.length > 0) ||
+      typeof metadata?.flagged_input === "string"
+    );
+  }
+  // A body cut at the read cap is not JSON: the fields are still near its start.
+  if (status === 400)
+    return /"code"\s*:\s*"(content_filter|content_policy_violation)"/.test(
+      prefix,
+    );
+  return /"metadata"\s*:\s*\{[\s\S]*?"(reasons|flagged_input)"\s*:/.test(
+    prefix,
+  );
 }
 
 function base64(bytes: ArrayBuffer): string {
@@ -349,9 +383,10 @@ async function chatCompletionsExtract(
     signal: visionSignal(req),
   });
   if (!res.ok) {
-    if (await isModerationRejection(res))
+    const prefix = await readErrorPrefix(res);
+    if (isModerationRejection(res.status, prefix))
       return { text: "", usage: null, safety: "blocked" };
-    throw await failure(providerName, res);
+    throw await failure(providerName, res, prefix);
   }
   const json = (await res.json()) as {
     choices?: Array<{

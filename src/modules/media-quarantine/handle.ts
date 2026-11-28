@@ -1,27 +1,31 @@
 // What a child-safety signal on a vision read sets off (docs/media-quarantine.md): the contact enters
-// media quarantine, the conversation goes to a person with a neutral private note, and a critical
-// alert names where it happened. One read sends that response, under a claim on the row; a response
-// a crash cut short is finished by the next read that meets the quarantine.
+// media quarantine, and a MEDIA_QUARANTINE_RESPONSE job, armed with the row, hands the conversation to
+// a person, posts a neutral private note and raises the critical alert, from the row's own context.
 //
 // Nothing here carries content: the note and the alert say a suspicion was raised, never what the
-// provider answered or what the file shows. Never throws.
+// provider answered or what the file shows.
 
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
+import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
+import { loadChatwootClient } from "@/modules/chatwoot/instance";
+import {
+  emitFlowEvent,
+  type FlowContext,
+  writeFlowEvent,
+} from "@/modules/flowlog/service";
 import { assignPinnedTarget } from "@/modules/handoff/assign-pinned";
 import { readHandoffConfig } from "@/modules/handoff/settings";
+import type { ClaimedJob } from "@/modules/scheduler/service";
+import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import {
-  claimQuarantineResponse,
-  dropUnrecorded,
   holdUnrecorded,
-  markQuarantineResponded,
   type QuarantineSource,
-  type QuarantineState,
   quarantineMedia,
+  RESPONSE_JOB_KIND,
 } from "./service";
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -40,54 +44,34 @@ export const CHILD_SAFETY_NOTE_UNRECORDED =
 
 export type ChildSafetyClient = Pick<
   ChatwootClient,
-  "toggleStatus" | "sendMessageAsAdmin" | "assignToAgent" | "assignTeam"
+  | "toggleStatus"
+  | "sendMessageAsAdmin"
+  | "assignToAgent"
+  | "assignTeam"
+  | "getMessages"
 >;
 
 export interface ChildSafetyHandling {
   quarantineId: bigint | null;
   created: boolean;
-  handedOff: boolean;
 }
 
 const WRITE_ATTEMPTS = 3;
-
-async function writeQuarantine(
-  source: QuarantineSource,
-  base: PrismaClient,
-  sleep: (ms: number) => Promise<void>,
-  opts: { responded?: boolean } = {},
-): Promise<Awaited<ReturnType<typeof quarantineMedia>> | null> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await quarantineMedia(source, base, opts);
-    } catch (err) {
-      if (attempt >= WRITE_ATTEMPTS) {
-        logger.error(
-          { err, tenantId: String(source.tenantId) },
-          "child safety: the media quarantine could not be recorded",
-        );
-        return null;
-      }
-      await sleep(250 * 4 ** (attempt - 1));
-    }
-  }
-}
 
 export interface ChildSafetyParams {
   source: QuarantineSource;
   client: ChildSafetyClient;
   flow?: FlowContext;
-  // The agent whose handoff settings route the conversation, when the flow does not name it (a
-  // recovery pass bills no agent, but reads with one).
+  // The agent whose handoff settings route the conversation, when the flow names none (a recovery
+  // pass bills no agent, but reads with one).
   handoffAgentId?: bigint | null;
   base?: PrismaClient;
   sleep?: (ms: number) => Promise<void>;
 }
 
-// A read raised the signal: write the quarantine (retried), then send the response it owes. Only
-// the read that opens the quarantine, or one that finds its response still owed and unclaimed,
-// sends it. When the row cannot be written, the conversation is held in this process and the team
-// is told the hold is not recorded.
+// A read raised the signal: write the quarantine, retried. The response is the job's, armed in the
+// same transaction. When the row cannot be written at all, the conversation is held in this process
+// and the response goes out here, saying the hold is not recorded.
 export async function handleChildSafetySignal(
   params: ChildSafetyParams,
 ): Promise<ChildSafetyHandling> {
@@ -95,150 +79,44 @@ export async function handleChildSafetySignal(
   const base = params.base ?? basePrisma;
   const sleep =
     params.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const q = await writeQuarantine(source, base, sleep);
-  if (q === null) {
-    holdUnrecorded(source);
-    const handedOff = await respond(params, base, {
-      quarantineId: null,
-      chatwootInboxId: null,
-      chatwootContactId: null,
-      recorded: false,
-    });
-    return { quarantineId: null, created: true, handedOff };
+  const readingAgentId = params.flow?.agentId ?? params.handoffAgentId ?? null;
+  for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
+    try {
+      const q = await quarantineMedia(source, base, { readingAgentId });
+      return { quarantineId: q.id, created: q.created };
+    } catch (err) {
+      if (attempt === WRITE_ATTEMPTS)
+        logger.error(
+          { err, tenantId: String(source.tenantId) },
+          "child safety: the media quarantine could not be recorded",
+        );
+      else await sleep(250 * 4 ** (attempt - 1));
+    }
   }
-  const claimed = await claimQuarantineResponse(
+  holdUnrecorded(source, readingAgentId);
+  const handedOff = await handOff(
+    params.client,
     source.tenantId,
-    q.id,
+    source.instanceId,
+    source.chatwootConversationId,
+    readingAgentId,
     base,
-  ).catch(() => false);
-  if (!claimed) return { quarantineId: q.id, created: false, handedOff: false };
-  const handedOff = await respond(params, base, {
-    quarantineId: q.id,
-    chatwootInboxId: q.chatwootInboxId,
-    chatwootContactId: q.chatwootContactId,
-    recorded: true,
-  });
-  await markQuarantineResponded(source.tenantId, q.id, base).catch((err) =>
-    logger.warn(
-      { err, quarantine: String(q.id) },
-      "child safety: the response was sent but not marked; a later read may send it again",
-    ),
   );
-  return { quarantineId: q.id, created: q.created, handedOff };
-}
-
-// A read met a quarantine: finish what it still owes. The response a crash cut short (the row was
-// written, the handoff or the alert never went) goes out here, once, under the claim; a hold that
-// lived only in this process is written now.
-export async function settleOwedQuarantine(
-  state: QuarantineState,
-  params: Omit<ChildSafetyParams, "source">,
-): Promise<void> {
-  if (!state.held) return;
-  const base = params.base ?? basePrisma;
-  if (state.unrecorded) {
-    const pending = state.unrecorded;
-    const sleep =
-      params.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-    const q = await writeQuarantine(pending, base, sleep, { responded: true });
-    if (q) dropUnrecorded(pending);
-  }
-  const owed = state.owed;
-  if (!owed) return;
-  const claimed = await claimQuarantineResponse(
-    owed.source.tenantId,
-    owed.id,
-    base,
-  ).catch(() => false);
-  if (!claimed) return;
-  const ref = await runScopedOn(base, sysCtx(owed.source.tenantId), (db) =>
-    db.mediaQuarantine.findFirst({
-      where: { id: owed.id, tenantId: owed.source.tenantId },
-      select: { chatwootInboxId: true, chatwootContactId: true },
-    }),
-  ).catch(() => null);
-  await respond({ ...params, source: owed.source }, base, {
-    quarantineId: owed.id,
-    chatwootInboxId: ref?.chatwootInboxId ?? null,
-    chatwootContactId: ref?.chatwootContactId ?? null,
-    recorded: true,
-  });
-  await markQuarantineResponded(owed.source.tenantId, owed.id, base).catch(
-    () => undefined,
-  );
-}
-
-// The handoff, the private note and the critical alert. Never throws.
-async function respond(
-  params: ChildSafetyParams,
-  base: PrismaClient,
-  q: {
-    quarantineId: bigint | null;
-    chatwootInboxId: number | null;
-    chatwootContactId: number | null;
-    recorded: boolean;
-  },
-): Promise<boolean> {
-  const { source, client, flow } = params;
-  const conversationId = source.chatwootConversationId;
-  let handedOff = false;
-  try {
-    await client.toggleStatus(conversationId, "open", { asAdmin: true });
-    handedOff = true;
-  } catch (err) {
-    logger.warn(
-      { err, conversationId: String(conversationId) },
-      "child safety: could not open the conversation",
-    );
-  }
-  if (handedOff) {
-    const agentId = flow?.agentId ?? params.handoffAgentId ?? null;
-    const agent =
-      agentId != null
-        ? await runScopedOn(base, sysCtx(source.tenantId), (db) =>
-            db.agent.findUnique({
-              where: { id: agentId },
-              select: { settings: true },
-            }),
-          ).catch(() => null)
-        : null;
-    await assignPinnedTarget({
-      client: {
-        assignToAgent: (c, id) =>
-          client.assignToAgent(c, id, { asAdmin: true }),
-        assignTeam: (c, id) => client.assignTeam(c, id, { asAdmin: true }),
-      },
-      conversationId,
-      instanceId: source.instanceId,
-      handoff: readHandoffConfig(agent?.settings ?? null),
-      logLabel: "child safety handoff",
-    }).catch(() => undefined);
-  }
-  await client
+  await params.client
     .sendMessageAsAdmin(
-      conversationId,
-      q.recorded ? CHILD_SAFETY_NOTE : CHILD_SAFETY_NOTE_UNRECORDED,
+      source.chatwootConversationId,
+      CHILD_SAFETY_NOTE_UNRECORDED,
       { private: true },
     )
-    .catch((err) =>
-      logger.warn(
-        { err, conversationId: String(conversationId) },
-        "child safety: the private note was not posted",
-      ),
-    );
-
-  // THE ALERT: an `error` on the vision stage whose cause is this quarantine, so every channel gets
-  // it once (flowlog/alerts.ts `causeKeyOf`, `CRITICAL_CAUSE_PREFIX`), whatever its stage list.
-  // Ids only, as strings, so the alert body can print them (flowlog/alerts.ts LABELED_KEYS).
-  const ids = (v: bigint | number | null | undefined) =>
-    v === null || v === undefined ? undefined : String(v);
-  // A read with no flow context (a recovery pass) still alerts, on a line of its own.
+    .catch(() => undefined);
   emitFlowEvent(
-    flow ?? {
+    params.flow ?? {
       tenantId: source.tenantId,
       turnId: crypto.randomUUID(),
       source: "inbox",
     },
+    // THE ALERT, for a hold that lives only in this process: `quarantine: not_recorded`, keyed by
+    // its conversation and message (flowlog/alerts.ts `causeKeyOf`).
     {
       stage: "vision",
       level: "error",
@@ -247,17 +125,207 @@ async function respond(
       detail: {
         reason: "child_safety",
         signal: source.signal,
-        // `not_recorded`: the hold lives only in this process (see CHILD_SAFETY_NOTE_UNRECORDED).
-        quarantine: q.recorded ? ids(q.quarantineId) : "not_recorded",
+        quarantine: "not_recorded",
         tenantId: ids(source.tenantId),
-        inboxId: ids(q.chatwootInboxId),
         conversation: ids(source.chatwootConversationId),
-        contactId: ids(q.chatwootContactId),
         messageId: ids(source.messageId),
         attachmentId: ids(source.attachmentId),
         handedOff,
       },
     },
   );
-  return handedOff;
+  return { quarantineId: null, created: true };
+}
+
+async function handOff(
+  client: ChildSafetyClient,
+  tenantId: bigint,
+  instanceId: bigint,
+  conversationId: number,
+  agentId: bigint | null,
+  base: PrismaClient,
+): Promise<boolean> {
+  try {
+    await client.toggleStatus(conversationId, "open", { asAdmin: true });
+  } catch (err) {
+    logger.warn(
+      { err, conversationId: String(conversationId) },
+      "child safety: could not open the conversation",
+    );
+    return false;
+  }
+  const agent =
+    agentId != null
+      ? await runScopedOn(base, sysCtx(tenantId), (db) =>
+          db.agent.findUnique({
+            where: { id: agentId },
+            select: { settings: true },
+          }),
+        ).catch(() => null)
+      : null;
+  await assignPinnedTarget({
+    client: {
+      assignToAgent: (c, id) => client.assignToAgent(c, id, { asAdmin: true }),
+      assignTeam: (c, id) => client.assignTeam(c, id, { asAdmin: true }),
+    },
+    conversationId,
+    instanceId,
+    handoff: readHandoffConfig(agent?.settings ?? null),
+    logLabel: "child safety handoff",
+  }).catch(() => undefined);
+  return true;
+}
+
+const ids = (v: bigint | number | null | undefined) =>
+  v === null || v === undefined ? undefined : String(v);
+
+function hasNote(page: unknown): boolean {
+  const payload = (page as { payload?: unknown })?.payload;
+  return (
+    Array.isArray(payload) &&
+    payload.some(
+      (m) =>
+        (m as { private?: unknown })?.private === true &&
+        (m as { content?: unknown })?.content === CHILD_SAFETY_NOTE,
+    )
+  );
+}
+
+export interface ResponseDeps {
+  makeClient?: Parameters<typeof loadChatwootClient>[2] extends infer D
+    ? D extends { makeClient?: infer M }
+      ? M
+      : never
+    : never;
+}
+
+// The quarantine's response, effect by effect, each stamped on the row once it landed, so a retry
+// redoes only what did not: the handoff, then the note (looked for in the conversation first when a
+// post may have landed unstamped), then the alert, written once per quarantine. Any effect that
+// failed fails the job, and the scheduler retries it (lanes.ts); its dead letter is an `error` line.
+export async function mediaQuarantineResponseHandler(
+  job: ClaimedJob,
+  base: PrismaClient,
+  deps: ResponseDeps = {},
+): Promise<JobResult> {
+  const raw = job.payload.quarantineId;
+  const id = parseDbId(typeof raw === "string" ? raw : null);
+  if (id === null) return { outcome: "done" };
+  const tenantId = job.tenantId;
+  const scoped = <T>(
+    fn: (db: Parameters<Parameters<typeof runScopedOn>[2]>[0]) => Promise<T>,
+  ) => runScopedOn(base, sysCtx(tenantId), fn);
+  const row = await scoped((db) =>
+    db.mediaQuarantine.findFirst({ where: { id, tenantId } }),
+  );
+  if (!row) return { outcome: "done" };
+  const stamp = (data: Record<string, Date>) =>
+    scoped((db) =>
+      db.mediaQuarantine.updateMany({ where: { id, tenantId }, data }),
+    );
+  const client = await loadChatwootClient(tenantId, row.chatwootInstanceId, {
+    base,
+    makeClient: deps.makeClient,
+  });
+  const failed: string[] = [];
+  const conversationId = row.chatwootConversationId;
+
+  if (row.handedOffAt === null) {
+    if (
+      await handOff(
+        client,
+        tenantId,
+        row.chatwootInstanceId,
+        conversationId,
+        row.readingAgentId,
+        base,
+      )
+    )
+      await stamp({ handedOffAt: new Date() });
+    else failed.push("handoff");
+  }
+
+  if (row.notedAt === null) {
+    try {
+      const landed =
+        row.noteAttemptedAt !== null &&
+        hasNote(await client.getMessages(conversationId));
+      if (!landed) {
+        await stamp({ noteAttemptedAt: new Date() });
+        await client.sendMessageAsAdmin(conversationId, CHILD_SAFETY_NOTE, {
+          private: true,
+        });
+      }
+      await stamp({ notedAt: new Date() });
+    } catch (err) {
+      logger.warn(
+        { err, conversationId: String(conversationId) },
+        "child safety: the private note was not posted",
+      );
+      failed.push("note");
+    }
+  }
+
+  if (row.alertedAt === null) {
+    const handedOff = row.handedOffAt !== null || !failed.includes("handoff");
+    const written = await writeFlowEvent(
+      {
+        tenantId,
+        turnId: crypto.randomUUID(),
+        source: "inbox",
+        conversationId: row.conversationId,
+        agentId: row.readingAgentId,
+        base,
+      },
+      // THE ALERT: an `error` on the vision stage whose cause is this quarantine, so every channel
+      // gets it once (flowlog/alerts.ts `causeKeyOf`, `CRITICAL_CAUSE_PREFIX`), whatever its stage
+      // list. Ids only, as strings, so the alert body can print them (LABELED_KEYS).
+      {
+        stage: "vision",
+        level: "error",
+        status: "error",
+        provider: row.provider,
+        detail: {
+          reason: "child_safety",
+          signal: row.signal,
+          quarantine: String(id),
+          tenantId: ids(tenantId),
+          inboxId: ids(row.chatwootInboxId),
+          conversation: ids(conversationId),
+          contactId: ids(row.chatwootContactId),
+          messageId: ids(row.messageId),
+          attachmentId: ids(row.attachmentId),
+          handedOff,
+        },
+      },
+      {
+        once: {
+          lockKey: `child-safety-alert:${tenantId}:${id}`,
+          already: async (db) =>
+            (await db.executionLog.findFirst({
+              where: {
+                tenantId,
+                stage: "vision",
+                level: "error",
+                detail: { path: ["quarantine"], equals: String(id) },
+              },
+              select: { id: true },
+            })) !== null,
+        },
+      },
+    );
+    if (written.delivered || written.skipped)
+      await stamp({ alertedAt: new Date() });
+    else failed.push("alert");
+  }
+
+  return failed.length === 0
+    ? { outcome: "done" }
+    : { outcome: "fail", error: `child safety response: ${failed.join(", ")}` };
+}
+
+export function registerMediaQuarantineHandler(): void {
+  registerJobHandler(RESPONSE_JOB_KIND, (job, base) =>
+    mediaQuarantineResponseHandler(job, base),
+  );
 }

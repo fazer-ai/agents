@@ -190,6 +190,9 @@ export function causeKeyOf(ev: FlowEvent): string | null {
   // A child-safety signal: one alert per quarantine, past every channel filter (deliverAlert).
   if (detail.reason === CHILD_SAFETY_REASON && ev.level === "error") {
     const q = vocabulary("quarantine", detail.quarantine);
+    // A hold that could not be written has no row id: its conversation and message name it.
+    if (q === "not_recorded")
+      return `${CRITICAL_CAUSE_PREFIX}not_recorded:${vocabulary("conversation", detail.conversation) ?? "?"}:${vocabulary("messageId", detail.messageId) ?? crypto.randomUUID()}`;
     return `${CRITICAL_CAUSE_PREFIX}${q ?? crypto.randomUUID()}`;
   }
   if (ev.stage === "spend_ceiling") {

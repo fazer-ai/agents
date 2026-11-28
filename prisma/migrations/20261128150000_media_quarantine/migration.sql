@@ -19,8 +19,11 @@ CREATE TABLE "media_quarantines" (
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "released_at" TIMESTAMP(3),
     "released_by" TEXT,
-    "responded_at" TIMESTAMP(3),
-    "respond_claimed_at" TIMESTAMP(3),
+    "reading_agent_id" BIGINT,
+    "handed_off_at" TIMESTAMP(3),
+    "note_attempted_at" TIMESTAMP(3),
+    "noted_at" TIMESTAMP(3),
+    "alerted_at" TIMESTAMP(3),
 
     CONSTRAINT "media_quarantines_pkey" PRIMARY KEY ("id")
 );

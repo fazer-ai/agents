@@ -3114,14 +3114,17 @@ function openCaseInInboxTool(ctx: ToolCtx) {
         originConversationId: ctx.conversationId,
         originContactId: cic.contactId,
         // The contact's files stay where they are while their media is quarantined: the contact's
-        // quarantine, or the one this conversation holds.
+        // quarantine, or the one this conversation holds. With no mirror row to ask by, the carry
+        // cannot know, and copies nothing.
         mediaQuarantined:
-          ctx.tenantId != null && ctx.conversationDbId != null
+          ctx.tenantId != null
             ? () =>
-                isConversationMediaQuarantined(
-                  ctx.tenantId as bigint,
-                  ctx.conversationDbId as bigint,
-                )
+                ctx.conversationDbId != null
+                  ? isConversationMediaQuarantined(
+                      ctx.tenantId as bigint,
+                      ctx.conversationDbId,
+                    )
+                  : Promise.resolve(true)
             : undefined,
         reason: reason.trim(),
         customerMessage:

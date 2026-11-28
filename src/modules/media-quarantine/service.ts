@@ -13,6 +13,7 @@ import { AppError, NotFoundError } from "@/lib/errors";
 import { withEntityLock } from "@/lib/locks";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
+import { upsertJobRow } from "@/modules/scheduler/service";
 import type { ChildSafetySignal } from "./signal";
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -67,131 +68,147 @@ async function conversationRef(
 }
 
 // The quarantine in force over this conversation's media, if any: its contact's, or one held by a
-// conversation of that contact, opened before the contact was mirrored (its row still says
-// `contactId: null`, and stays that way: the contact's other conversations find it through here).
-async function activeWhere(
+// conversation of that contact, opened before the contact was mirrored (its row keeps
+// `contact_id` null, and the contact's other conversations reach it through that conversation's
+// mirror row). One indexed query on the database side, over the account's active episodes only.
+async function activeQuarantineId(
   db: ScopedDb,
   scope: MediaScope,
   ref: ConversationRef | null,
-): Promise<Prisma.MediaQuarantineWhereInput> {
-  const conversationIds = [scope.chatwootConversationId];
-  if (ref?.contactId != null) {
-    const siblings = await db.conversation.findMany({
-      where: {
-        tenantId: scope.tenantId,
-        chatwootInstanceId: scope.instanceId,
-        contactId: ref.contactId,
-      },
-      select: { chatwootConversationId: true },
-    });
-    for (const c of siblings)
-      if (c.chatwootConversationId !== scope.chatwootConversationId)
-        conversationIds.push(c.chatwootConversationId);
-  }
-  const holders: Prisma.MediaQuarantineWhereInput[] = [
-    {
-      chatwootInstanceId: scope.instanceId,
-      chatwootConversationId: { in: conversationIds },
-      contactId: null,
-    },
-  ];
-  if (ref?.contactId != null) holders.push({ contactId: ref.contactId });
-  return { tenantId: scope.tenantId, releasedAt: null, OR: holders };
+): Promise<bigint | null> {
+  const contactId = ref?.contactId ?? null;
+  const rows = await db.$queryRaw<Array<{ id: bigint }>>`
+    SELECT mq.id FROM media_quarantines mq
+     WHERE mq.tenant_id = ${scope.tenantId}
+       AND mq.released_at IS NULL
+       AND (
+         (${contactId}::bigint IS NOT NULL AND mq.contact_id = ${contactId}::bigint)
+         OR (
+           mq.contact_id IS NULL
+           AND mq.chatwoot_instance_id = ${scope.instanceId}
+           AND (
+             mq.chatwoot_conversation_id = ${scope.chatwootConversationId}
+             OR (${contactId}::bigint IS NOT NULL AND EXISTS (
+               SELECT 1 FROM conversations c
+                WHERE c.tenant_id = mq.tenant_id
+                  AND c.chatwoot_instance_id = mq.chatwoot_instance_id
+                  AND c.chatwoot_conversation_id = mq.chatwoot_conversation_id
+                  AND c.contact_id = ${contactId}::bigint))
+           )
+         )
+       )
+     ORDER BY mq.id
+     LIMIT 1`;
+  return rows[0]?.id ?? null;
 }
 
-// A quarantine whose row could not be written (the database refused the insert, even retried) is
-// held here, in this process, until a later read writes it: the conversation stays held meanwhile.
-// A restart loses it, which the note and the alert of that signal say (handle.ts).
-const unrecorded = new Map<string, QuarantineSource>();
+// A quarantine whose row could not be written (the insert refused, even retried) is held here, in
+// this process, and retried on a timer until it is written: meanwhile its conversation, and once the
+// mirror answers, every conversation of its contact, is held. A restart before the write loses it,
+// which the note and the alert of that signal tell the team (handle.ts).
+interface UnrecordedHold {
+  source: QuarantineSource;
+  readingAgentId: bigint | null;
+}
+const unrecorded = new Map<string, UnrecordedHold>();
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+export const UNRECORDED_RETRY_MS = 30_000;
 function unrecordedKey(scope: MediaScope): string {
   return `${scope.tenantId}:${scope.instanceId}:${scope.chatwootConversationId}`;
 }
-export function holdUnrecorded(source: QuarantineSource): void {
-  unrecorded.set(unrecordedKey(source), source);
+export function holdUnrecorded(
+  source: QuarantineSource,
+  readingAgentId: bigint | null,
+  base: PrismaClient = basePrisma,
+): void {
+  unrecorded.set(unrecordedKey(source), { source, readingAgentId });
+  if (retryTimer === null) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void retryUnrecordedHolds(base);
+    }, UNRECORDED_RETRY_MS);
+    retryTimer.unref?.();
+  }
 }
-export function dropUnrecorded(source: MediaScope): void {
-  unrecorded.delete(unrecordedKey(source));
+// Writes the held quarantines it can; the ones still refused wait for the next timer.
+export async function retryUnrecordedHolds(
+  base: PrismaClient = basePrisma,
+): Promise<number> {
+  let left = 0;
+  for (const [key, hold] of [...unrecorded]) {
+    try {
+      await quarantineMedia(hold.source, base, {
+        readingAgentId: hold.readingAgentId,
+      });
+      unrecorded.delete(key);
+    } catch {
+      left += 1;
+    }
+  }
+  if (left > 0 && retryTimer === null) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void retryUnrecordedHolds(base);
+    }, UNRECORDED_RETRY_MS);
+    retryTimer.unref?.();
+  }
+  return left;
 }
 export function _resetUnrecordedHolds(): void {
   unrecorded.clear();
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
 }
 
-// How long a read finishing a quarantine's response holds it before another read may take it over.
-export const RESPONSE_LEASE_MS = 2 * 60 * 1000;
-
-// A quarantine in force whose handoff, note and alert have not gone out yet.
-export interface OwedResponse {
-  id: bigint;
-  source: QuarantineSource;
-}
-
-export type QuarantineState =
-  | { held: false }
-  | { held: true; owed: OwedResponse | null; unrecorded?: QuarantineSource };
-
-// Whether this conversation's media is held, and what is still owed on it. Asked before every
-// vision read, before the download. A read error answers HELD: a check that cannot run does not let
-// the file through.
-export async function mediaQuarantineState(
+// Whether a hold kept in this process covers this conversation: its own, or one of a conversation of
+// the same contact.
+async function heldUnrecorded(
+  db: ScopedDb,
   scope: MediaScope,
-  base: PrismaClient = basePrisma,
-): Promise<QuarantineState> {
-  const pending = unrecorded.get(unrecordedKey(scope));
-  try {
-    return await runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
-      const ref = await conversationRef(db, scope);
-      const row = await db.mediaQuarantine.findFirst({
-        where: await activeWhere(db, scope, ref),
-        select: {
-          id: true,
-          chatwootInstanceId: true,
-          chatwootConversationId: true,
-          messageId: true,
-          attachmentId: true,
-          signal: true,
-          provider: true,
-          respondedAt: true,
-        },
-        orderBy: { id: "asc" },
-      });
-      if (!row)
-        return pending
-          ? { held: true, owed: null, unrecorded: pending }
-          : { held: false };
-      return {
-        held: true,
-        owed:
-          row.respondedAt === null
-            ? {
-                id: row.id,
-                source: {
-                  tenantId: scope.tenantId,
-                  instanceId: row.chatwootInstanceId,
-                  chatwootConversationId: row.chatwootConversationId,
-                  messageId: row.messageId,
-                  attachmentId: row.attachmentId,
-                  signal: row.signal as ChildSafetySignal,
-                  provider: row.provider,
-                },
-              }
-            : null,
-        ...(pending ? { unrecorded: pending } : {}),
-      };
-    });
-  } catch {
-    return { held: true, owed: null };
-  }
+  ref: ConversationRef | null,
+): Promise<boolean> {
+  if (unrecorded.size === 0) return false;
+  if (unrecorded.has(unrecordedKey(scope))) return true;
+  if (ref?.contactId == null) return false;
+  const conversations = [...unrecorded.values()]
+    .filter(
+      (h) =>
+        h.source.tenantId === scope.tenantId &&
+        h.source.instanceId === scope.instanceId,
+    )
+    .map((h) => h.source.chatwootConversationId);
+  if (conversations.length === 0) return false;
+  const sibling = await db.conversation.findFirst({
+    where: {
+      tenantId: scope.tenantId,
+      chatwootInstanceId: scope.instanceId,
+      chatwootConversationId: { in: conversations },
+      contactId: ref.contactId,
+    },
+    select: { id: true },
+  });
+  return sibling !== null;
 }
 
+// Whether this conversation's media is held. Asked before every vision read, before the download.
+// A read error answers HELD: a check that cannot run does not let the file through.
 export async function isMediaQuarantined(
   scope: MediaScope,
   base: PrismaClient = basePrisma,
 ): Promise<boolean> {
-  return (await mediaQuarantineState(scope, base)).held;
+  if (unrecorded.has(unrecordedKey(scope))) return true;
+  try {
+    return await runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
+      const ref = await conversationRef(db, scope);
+      if ((await activeQuarantineId(db, scope, ref)) !== null) return true;
+      return heldUnrecorded(db, scope, ref);
+    });
+  } catch {
+    return true;
+  }
 }
 
-// The same question for a caller that holds our conversation row (the cross-inbox carry), which
-// covers both holders: the contact's quarantine and the one the conversation itself holds.
+// The same question for the cross-inbox carry, which holds our conversation row: both holders count.
 export async function isConversationMediaQuarantined(
   tenantId: bigint,
   conversationDbId: bigint,
@@ -215,48 +232,8 @@ export async function isConversationMediaQuarantined(
   } catch {
     return true;
   }
-  return scope === null ? false : isMediaQuarantined(scope, base);
-}
-
-// Claims the owed response of a quarantine for this read: true for the one read that will send it.
-export async function claimQuarantineResponse(
-  tenantId: bigint,
-  id: bigint,
-  base: PrismaClient = basePrisma,
-  now: Date = new Date(),
-): Promise<boolean> {
-  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.mediaQuarantine.updateMany({
-      where: {
-        id,
-        tenantId,
-        respondedAt: null,
-        OR: [
-          { respondClaimedAt: null },
-          {
-            respondClaimedAt: {
-              lt: new Date(now.getTime() - RESPONSE_LEASE_MS),
-            },
-          },
-        ],
-      },
-      data: { respondClaimedAt: now },
-    }),
-  );
-  return count === 1;
-}
-
-export async function markQuarantineResponded(
-  tenantId: bigint,
-  id: bigint,
-  base: PrismaClient = basePrisma,
-): Promise<void> {
-  await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.mediaQuarantine.updateMany({
-      where: { id, tenantId },
-      data: { respondedAt: new Date() },
-    }),
-  );
+  // A row that is gone cannot be told apart from a held one: the carry does not copy.
+  return scope === null ? true : isMediaQuarantined(scope, base);
 }
 
 export interface QuarantineSource extends MediaScope {
@@ -270,30 +247,24 @@ export interface QuarantineOutcome {
   id: bigint;
   // False when a quarantine was already in force: the signal joins it, and nothing new is raised.
   created: boolean;
-  contactId: bigint | null;
-  chatwootContactId: number | null;
-  chatwootInboxId: number | null;
-  conversationId: bigint | null;
 }
 
-// Puts the conversation's contact in quarantine. Idempotent: a second signal while one is in force
-// returns that one (`created: false`), so a burst of files is one row and one alert.
-// `responded`: the handoff, note and alert already went out (a hold that is written only now).
+// The job that sends a new quarantine's response (handle.ts `mediaQuarantineResponseHandler`).
+export const RESPONSE_JOB_KIND = "MEDIA_QUARANTINE_RESPONSE" as const;
+export function responseJobKey(id: bigint): string {
+  return `media-quarantine:${id}`;
+}
+
+// Puts the conversation's contact in quarantine and, in the same transaction, arms the job that
+// sends its handoff, note and alert, so the row never exists without the response owed on it.
+// Idempotent: a second signal while one is in force returns that one (`created: false`).
 export async function quarantineMedia(
   source: QuarantineSource,
   base: PrismaClient = basePrisma,
-  opts: { responded?: boolean } = {},
+  opts: { readingAgentId?: bigint | null } = {},
 ): Promise<QuarantineOutcome> {
   return runScopedOn(base, sysCtx(source.tenantId), async (db) => {
     const ref = await conversationRef(db, source);
-    const outcome = (id: bigint, created: boolean): QuarantineOutcome => ({
-      id,
-      created,
-      contactId: ref?.contactId ?? null,
-      chatwootContactId: ref?.chatwootContactId ?? null,
-      chatwootInboxId: ref?.chatwootInboxId ?? null,
-      conversationId: ref?.id ?? null,
-    });
     // SERIALIZED per holder, so two files of the same burst flagged at once open one quarantine: the
     // second waits here and finds the first one's row. The partial unique index is the backstop.
     const holder =
@@ -304,12 +275,8 @@ export async function quarantineMedia(
       db,
       `media-quarantine:${source.tenantId}:${holder}`,
       async () => {
-        const existing = await db.mediaQuarantine.findFirst({
-          where: await activeWhere(db, source, ref),
-          select: { id: true },
-          orderBy: { id: "asc" },
-        });
-        if (existing) return outcome(existing.id, false);
+        const existing = await activeQuarantineId(db, source, ref);
+        if (existing !== null) return { id: existing, created: false };
         const row = await db.mediaQuarantine.create({
           data: {
             tenantId: source.tenantId,
@@ -323,11 +290,19 @@ export async function quarantineMedia(
             attachmentId: source.attachmentId,
             signal: source.signal,
             provider: source.provider,
-            respondedAt: opts.responded ? new Date() : null,
+            readingAgentId: opts.readingAgentId ?? null,
           },
           select: { id: true },
         });
-        return outcome(row.id, true);
+        await upsertJobRow(db, {
+          tenantId: source.tenantId,
+          kind: RESPONSE_JOB_KIND,
+          dedupeKey: responseJobKey(row.id),
+          runAt: new Date(),
+          payload: { quarantineId: String(row.id) },
+          rearm: "once",
+        });
+        return { id: row.id, created: true };
       },
     );
   });

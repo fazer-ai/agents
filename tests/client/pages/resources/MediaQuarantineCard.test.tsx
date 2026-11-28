@@ -62,14 +62,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
           ],
           nextBefore: lastPage ? null : "2",
         });
-  if (
-    method === "POST" &&
-    url.pathname === "/api/v1/media-quarantines/1/release"
-  )
+  const released = /^\/api\/v1\/media-quarantines\/(\d+)\/release$/.exec(
+    url.pathname,
+  );
+  if (method === "POST" && released)
     return json({
       instance: {},
       quarantine: {
-        ...row("1", "Contato A", 51, "provider_refusal"),
+        ...row(released[1] as string, "Contato", 51, "provider_refusal"),
         releasedAt: "2026-11-28T13:00:00.000Z",
       },
     });
@@ -146,5 +146,45 @@ describe("the media quarantine card", () => {
       screen.getAllByTestId("media-quarantine-row")[2]?.textContent,
     ).toContain("Contato Z");
     expect(screen.queryByText("Show older")).toBeNull();
+  });
+
+  test("releasing the last loaded rows brings the older ones in, instead of an empty list", async () => {
+    lastPage = false;
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <MediaQuarantineCard />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    for (const id of ["1", "2"]) {
+      const rows = await waitFor(() => {
+        const r = screen.getAllByTestId("media-quarantine-row");
+        expect(r.length).toBeGreaterThan(0);
+        return r;
+      });
+      fireEvent.click(rows[0]?.querySelector("button") as HTMLButtonElement);
+      const dialog = await waitFor(() => screen.getByRole("dialog"));
+      fireEvent.click(
+        Array.from(dialog.querySelectorAll("button")).find(
+          (b) => b.textContent === "Release",
+        ) as HTMLButtonElement,
+      );
+      await waitFor(() =>
+        expect(
+          calls.some(
+            (c) =>
+              c.method === "POST" &&
+              c.path === `/api/v1/media-quarantines/${id}/release`,
+          ),
+        ).toBe(true),
+      );
+    }
+    await waitFor(() =>
+      expect(screen.getByTestId("media-quarantine-row").textContent).toContain(
+        "Contato Z",
+      ),
+    );
+    expect(screen.queryByText("No contact is in quarantine.")).toBeNull();
   });
 });

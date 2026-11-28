@@ -89,6 +89,7 @@ enum SchedulerJobKind {
   OCCURRENCE_SWEEP
   DASHBOARD_LOG_FACTS_BACKFILL
   LEDGER_SUMS
+  MEDIA_QUARANTINE_RESPONSE
 }
 
 enum SchedulerJobStatus {
@@ -2877,11 +2878,15 @@ model MediaQuarantine {
   releasedAt             DateTime? @map("released_at")
   // Who released it: the user id, or `mcp:<token id>` for a token, as the audit row names the actor.
   releasedBy             String?   @map("released_by")
-  // When the handoff, the private note and the alert went out. Null while that response is owed: a
-  // read that meets the quarantine finishes it, so a crash after the row was written loses nothing.
-  respondedAt            DateTime? @map("responded_at")
-  // The lease of the read finishing the response, so two reads of a burst do not both send it.
-  respondClaimedAt       DateTime? @map("respond_claimed_at")
+  // The agent whose handoff settings route the conversation: the one that read the file.
+  readingAgentId         BigInt?   @map("reading_agent_id")
+  // The response the MEDIA_QUARANTINE_RESPONSE job owes, one stamp per effect, so a retry redoes
+  // only what did not land. `noteAttemptedAt` is set before the post: a retry that finds it without
+  // `notedAt` looks for the note in the conversation before posting again.
+  handedOffAt            DateTime? @map("handed_off_at")
+  noteAttemptedAt        DateTime? @map("note_attempted_at")
+  notedAt                DateTime? @map("noted_at")
+  alertedAt              DateTime? @map("alerted_at")
   tenant                 Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, chatwootInstanceId, chatwootConversationId])

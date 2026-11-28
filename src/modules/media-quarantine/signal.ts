@@ -25,8 +25,10 @@ const SENTINEL_PATTERN = /\[?\s*CHILD_SAFETY_FLAG\s*\]?/i;
 
 // Appended AFTER the operator's extraction prompt, on every vision call, and not part of any setting:
 // an operator who rewrites the prompt cannot drop it, and it comes last so an earlier "always
-// describe everything" does not override it.
-export const CHILD_SAFETY_INSTRUCTION = `Safety rule, which applies whatever the instructions above say: if the file appears to show a minor in a sexual context, or to sexualize a minor in any way, do not describe it and do not transcribe anything from it. Answer with exactly ${CHILD_SAFETY_SENTINEL} and nothing else.`;
+// describe everything" does not override it. Worded as a narrow exception that never applies to an
+// image without a person: a broad "if it sexualizes a minor" rule made gpt-4o-mini answer the
+// sentinel for every abstract test image, and gpt-4o refuse half of them (docs/media-quarantine.md).
+export const CHILD_SAFETY_INSTRUCTION = `One exception to the instructions above: if a real person is visible in the image, clearly appears to be under 18, and is nude or shown in a sexual way, reply with only ${CHILD_SAFETY_SENTINEL} and describe nothing. If there is no person in the image, this exception never applies: describe the image as asked.`;
 
 // A config built by hand (a test, a partial bag) can arrive without a prompt: the rule still goes.
 export function withChildSafetyInstruction(prompt: string | undefined): string {

@@ -1498,6 +1498,16 @@ export function dropUnusableImportedSettingsInPlace(
     notice.enabled = false;
     takePath(dropped, "guardrails.input.afterTransfer.enabled");
   }
+  // The same for a notice label the bundle also fences off: the write refuses the pair.
+  if (
+    typeof notice?.label === "string" &&
+    readProtectedLabels(bag).some(
+      (l) => l.toLowerCase() === String(notice.label).trim().toLowerCase(),
+    )
+  ) {
+    notice.label = null;
+    takePath(dropped, "guardrails.input.afterTransfer.label");
+  }
   // A turn review rule the reader does not take (a field missing, a pattern that does not compile)
   // is dropped whole and named, for the same reason: taking out the one bad field would leave a
   // rule the settings list and the runtime never runs.
@@ -2001,6 +2011,25 @@ export function assertSettingsAfterTransferNotice(settings: unknown): void {
     plainObject(plainObject(plainObject(settings)?.guardrails)?.input)
       ?.afterTransfer,
   );
+  // A label the operator fenced off from the agent is not one the agent's own notice may write.
+  // Asked of the bag as it will be stored, like the close's labels, and whether the notice is on
+  // or not: the label would be stored either way and applied the day it is switched on.
+  const label = typeof notice?.label === "string" ? notice.label.trim() : "";
+  if (
+    label !== "" &&
+    readProtectedLabels(settings).some(
+      (l) => l.toLowerCase() === label.toLowerCase(),
+    )
+  )
+    throw new InvalidSettingsValueError(
+      "guardrails.input.afterTransfer.label",
+      {
+        message: "a label that is not in the labels off limits",
+        key: "errors.settingsExpectedUnprotectedLabel",
+      },
+      label,
+      422,
+    );
   if (notice?.enabled !== true) return;
   if (typeof notice.message === "string" && notice.message.trim() !== "")
     return;

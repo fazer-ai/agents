@@ -365,6 +365,7 @@
     "settingsExpectedPattern": "um valor no formato {{pattern}}",
     "settingsExpectedRegex": "uma expressão regular válida",
     "settingsExpectedType": "um valor do tipo {{type}}",
+    "settingsExpectedUnprotectedLabel": "uma etiqueta que não esteja entre as etiquetas protegidas",
     "settingsExpectedValid": "um valor válido",
     "settingsExpectedWholeNumber": "um número inteiro",
     "settingsTextTooLong": "O texto em {{field}} é longo demais: {{len}} caracteres (limite {{max}}).",

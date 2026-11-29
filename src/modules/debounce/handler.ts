@@ -2491,6 +2491,17 @@ export async function flushDebounceJob(
       );
       const handed = await handOverIfObserving();
       retryFlushOnFailedHandOver(handed, conversationId);
+      // The same silence as the gate on the way in, reached a round-trip later: the webhook saw the
+      // bot as owner, so this exit is the only place this burst's screening can be armed. Who holds
+      // the conversation is read from the mirror, as the recheck just read it.
+      await armAfterTransferScreen({
+        tenantId,
+        instanceId,
+        conversationId,
+        agentId: ctx.loaded.agentId,
+        coalesced: true,
+        base,
+      });
       const last = readLastMessageId(job.payload);
       if (last !== null && handed !== "unread" && handed !== "failed") {
         await advanceHandledWatermark({

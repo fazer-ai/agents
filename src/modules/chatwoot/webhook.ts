@@ -6339,6 +6339,7 @@ async function processDelivery(
           status: effectiveStatus ?? null,
           assigneeType: effectiveAssigneeType ?? null,
           agent: { enabled: rt.enabled, mode: rt.mode, settings: rt.settings },
+          messageId: n.message?.id ?? null,
           base,
         });
       }
@@ -6656,6 +6657,7 @@ async function processDelivery(
       assigneeType: effectiveAssigneeType ?? null,
       agent: { enabled: rt.enabled, mode: rt.mode, settings: rt.settings },
       lateMessageId: n.message.id,
+      messageId: n.message.id,
       base,
     });
   }

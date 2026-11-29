@@ -194,10 +194,18 @@ export async function armAfterTransferScreen(p: {
               chatwootConversationId: p.conversationId,
             },
           },
-          select: { status: true, assigneeType: true, resetAtMessageId: true },
+          select: {
+            status: true,
+            assigneeType: true,
+            resetAtMessageId: true,
+            inbox: { select: { agentId: true } },
+          },
         });
         if (p.status === undefined && !(conv && withTheTeam(conv)))
           return false;
+        // The row is one per conversation, whoever armed it: a caller that resolved its agent
+        // before the inbox was rebound must not replace the job the new agent armed since.
+        if (conv?.inbox && conv.inbox.agentId !== agentId) return false;
         // The /reset fence: a message at or below the command's id belongs to the episode it closed,
         // and arms nothing however late it shows up (a delayed flush, a transcription).
         const fence = conv?.resetAtMessageId ?? null;
@@ -316,12 +324,15 @@ export async function armAfterTransferScreen(p: {
       }),
     );
   } catch (e) {
+    // Not the same answer as "nothing to arm": the callers arm before they mark the message
+    // handled, so the throw leaves the delivery, or the flush, to its own retry, and the message is
+    // armed when the database answers again.
     logger.error(
       { err: e },
-      "after-transfer notice: could not arm the screening (conv=%s), the message is not screened",
+      "after-transfer notice: could not arm the screening (conv=%s), the caller retries",
       String(p.conversationId),
     );
-    return false;
+    throw e;
   }
 }
 
@@ -578,6 +589,8 @@ async function readMessages(
 const CATCH_UP_BATCH = 100;
 // How many batches one run reads forward from the reservation's boundary.
 const RECONCILE_MAX_BATCHES = 5;
+// And how many more it reads for the note once the notice was found.
+const RECONCILE_NOTE_BATCHES = 50;
 // How much later than the reservation a message must be to prove the send is not coming: a send
 // takes seconds, and the two clocks are different machines'.
 const RECONCILE_CLOCK_SLACK_MS = 15 * 60_000;
@@ -585,8 +598,9 @@ const RECONCILE_CLOCK_SLACK_MS = 15 * 60_000;
 // What became of a reserved send, asked of Chatwoot by the send's own id. The walk starts at the
 // message the reservation recorded as the newest one then, and goes FORWARD: a send that landed is
 // among the first messages after it, however far the conversation moved on since, and a run that
-// stops short saves where it got to, so the walk always ends. Absence is answered by the end of the history or by
-// a message well past the reservation's time. `landed` carries whether the team's note is there too.
+// stops short saves where it got to, so the walk always ends. Absence of the send is answered by
+// the end of the history or by a message well past the reservation's time, and absence of the note
+// only by the end of the history. `landed` carries whether the team's note is there too.
 async function findReservedSend(
   client: ChatwootClient,
   conversationId: number,
@@ -600,7 +614,10 @@ async function findReservedSend(
   let after = boundary ?? 0;
   let landed = false;
   let noted = false;
-  for (let batch = 0; batch < RECONCILE_MAX_BATCHES; batch += 1) {
+  // Once the notice is found the walk goes on for its note, with a budget of its own: nothing
+  // saved would remember the notice was found, so that search does not stop short and come back.
+  let budget = RECONCILE_MAX_BATCHES;
+  for (let batch = 0; batch < budget; batch += 1) {
     const rows = await readMessages(client, conversationId, after);
     const foundHere: boolean =
       !landed && rows.some((m) => m.sendId === ids.notice);
@@ -609,19 +626,18 @@ async function findReservedSend(
     // The note follows its notice, so once both are seen, or the history ends, that is the answer.
     if ((landed && noted) || rows.length < CATCH_UP_BATCH)
       return { landed, noted };
-    if (rows.some((m) => m.createdAt && m.createdAt.getTime() > ceiling))
+    // A message well past the reservation proves the SEND is not coming. It proves nothing about
+    // the note, which a recovery may have posted hours later before dying short of the stamp.
+    if (
+      !landed &&
+      rows.some((m) => m.createdAt && m.createdAt.getTime() > ceiling)
+    )
       return { landed, noted };
     after = Math.max(...rows.map((m) => m.id));
-    // A notice at the end of the last batch this run reads: its note is looked for in the one
-    // after it too, whatever the budget, since nothing saved would remember the notice was found.
-    if (foundHere && batch === RECONCILE_MAX_BATCHES - 1) {
-      const next = await readMessages(client, conversationId, after);
-      return {
-        landed,
-        noted: next.some((m) => m.sendId === ids.note),
-      };
-    }
+    if (foundHere) budget = batch + 1 + RECONCILE_NOTE_BATCHES;
   }
+  // The note was looked for as far as a run goes. Past that, the team is told again before it is
+  // left untold.
   if (landed) return { landed, noted };
   // Out of batches with no answer: it cannot tell yet. What it read is not read again.
   await saveCursor(after);
@@ -1063,7 +1079,13 @@ export async function afterTransferScreenHandler(
   // turn's gate answers for it. Asked only of a screening that would reach a provider, so a
   // configuration with nothing to ask, or with no key, is not reported as a budget refusal. One
   // line per burst, however many times the job retries.
-  if (inputScreeningCallsProvider(loaded.cfg, loaded.apiKey)) {
+  if (
+    inputScreeningCallsProvider(
+      loaded.cfg,
+      loaded.apiKey,
+      loaded.credentialBaseUrl,
+    )
+  ) {
     const ceiling = await (deps.spendCeiling ?? spendCeilingVerdict)({
       tenantId,
       source: "inbox",
@@ -1200,6 +1222,16 @@ export async function afterTransferScreenHandler(
     return { outcome: "reschedule", runAt: now() };
   }
   const notice = final.notice;
+  // The last statement before the send: the job is still claimed under this run's token. A /reset
+  // retired it, before clearing the reservation, and a newer message put the row back to waiting
+  // without moving the token: its own screening answers for the burst now, and a notice sent over
+  // it would silence that one for the interval. What stands between this read and the send is the
+  // request itself.
+  if (stopped()) return { outcome: "fail", error: "the run was called off" };
+  if (!(await claimIsMine())) {
+    await release(at);
+    return { outcome: "done" };
+  }
   try {
     // The operator's own text, sent as written (it keeps Chatwoot's Liquid, like the template).
     await client.sendMessage(conversationId, notice.message, {

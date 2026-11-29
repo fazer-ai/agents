@@ -38,14 +38,22 @@ import type { TURN_REVIEW_KEY } from "./turn-review";
 import { analysisFailed } from "./verdict";
 
 // Whether screening the input direction would reach a provider at all: the switches are on, at
-// least one check or a custom policy has something to ask, and a key resolved. A caller that gates
-// a billed call (the spend ceiling) asks this first, so a screening that was never going to spend is
-// not reported as refused for the budget.
+// least one check or a custom policy has something to ask, a key resolved, and the chat judge has
+// the endpoint its provider needs (the one thing `createChatModel` refuses locally). A caller that
+// gates a billed call (the spend ceiling) asks this first, so a screening that was never going to
+// spend is not reported as refused for the budget.
 export function inputScreeningCallsProvider(
   gr: GuardrailsConfig,
   apiKey: string,
+  credentialBaseUrl: string | null = null,
 ): boolean {
   if (!gr.enabled || !gr.input.enabled || apiKey === "") return false;
+  if (
+    gr.classifier !== "decisions" &&
+    gr.provider === "openai-compatible" &&
+    !(credentialBaseUrl ?? gr.baseURL)
+  )
+    return false;
   // Asked the classifier's own way: under Decisions a check can be on and still ask nothing.
   return screensDirection(gr, "input");
 }

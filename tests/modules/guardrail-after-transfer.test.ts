@@ -285,6 +285,29 @@ describe("whether a screening would reach a provider", () => {
     ).toBe(false);
   });
 
+  test("a chat judge with no endpoint for its provider would not build, and is not the budget's to refuse", () => {
+    const g = (over: Record<string, unknown> = {}) =>
+      cfg(
+        noticeSettings({ provider: "openai-compatible", model: "m", ...over }),
+      );
+    expect(inputScreeningCallsProvider(g(), "sk")).toBe(false);
+    expect(inputScreeningCallsProvider(g(), "sk", "http://llm.test/v1")).toBe(
+      true,
+    );
+    expect(
+      inputScreeningCallsProvider(g({ baseURL: "http://llm.test/v1" }), "sk"),
+    ).toBe(true);
+    // The classification API is not built from that provider.
+    expect(
+      inputScreeningCallsProvider(g({ classifier: "decisions" }), "sk"),
+    ).toBe(
+      inputScreeningCallsProvider(
+        cfg(noticeSettings({ classifier: "decisions" })),
+        "sk",
+      ),
+    );
+  });
+
   test("under the Decisions classifier, a check that asks nothing is nothing to pay for", () => {
     const only = (competitors: string[]) =>
       cfg({
@@ -646,6 +669,30 @@ function fakeChatwoot(opts: {
   return { sent, sendIds, labelWrites, reads, makeClient, token: () => token };
 }
 
+// The app's database, with `before` run ahead of every scoped transaction: what changes between
+// two of the job's own statements, where no network call stands.
+function beforeEachTransaction(before: () => Promise<void>): PrismaClient {
+  return new Proxy(appDb, {
+    get(target, key) {
+      if (key !== "$extends") return Reflect.get(target, key, target);
+      return (...args: unknown[]) => {
+        const extended = (
+          target.$extends as (...a: unknown[]) => Record<string, unknown>
+        )(...args);
+        return new Proxy(extended, {
+          get(ext, k) {
+            if (k !== "$transaction") return Reflect.get(ext, k, ext);
+            return async (...a: unknown[]) => {
+              await before();
+              return (ext.$transaction as (...x: unknown[]) => unknown)(...a);
+            };
+          },
+        });
+      };
+    },
+  }) as PrismaClient;
+}
+
 // A judge that trips, after running `during`: what changes while it thinks.
 function trippingAfter(during: () => Promise<unknown>) {
   return (() =>
@@ -940,6 +987,18 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     await arm(10, t0);
     await arm(11, t0 + 1_000);
     await arm(undefined, t0 + 2_000);
+    expect(readFirstMessageId(await payload())).toBe(10);
+    // A flush in flight can be superseded by the very message that re-arms it, without answering:
+    // the first message stays, while the high-water id starts over with the new burst.
+    await suDb.schedulerJob.updateMany({
+      where: {
+        tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: debounceDedupeKey(threadId),
+      },
+      data: { status: "CLAIMED" },
+    });
+    await arm(12, t0 + 3_000);
     expect(readFirstMessageId(await payload())).toBe(10);
     // A burst that is finished business starts over.
     await suDb.schedulerJob.updateMany({
@@ -2139,6 +2198,56 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
       expect((await convRow(conv)).afterTransferNoticeAt).toEqual(OLD);
     });
 
+    test("older, with a note a recovery posted hours later, or batches away: it is found, and not posted again", async () => {
+      const LATER = new Date(OLD.getTime() + 3 * 3_600_000);
+      const hours = ++convSeq;
+      await deliver(hours, HELD);
+      const dbId = await reserve(hours, OLD);
+      const cw = fakeChatwoot({
+        convId: hours,
+        held: HELD,
+        messages: [
+          ...transferred,
+          sentAs(4, afterTransferSendId(dbId, OLD)),
+          // Well past the reservation: proof that a send is not coming, and none about the note.
+          ...movedOn(5, 150, LATER, 1),
+          sentAs(155, noteId(dbId, OLD), true),
+        ],
+      });
+      await afterTransferScreenHandler(await claimed(hours), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: judge("trip").makeModel,
+        now: () => at,
+      });
+      expect(cw.reads).toEqual([3, 103]);
+      expect(cw.sent).toEqual([]);
+      expect((await convRow(hours)).afterTransferNoticeAt).toEqual(OLD);
+
+      // The notice in the last batch the run would read for a send, and the note two batches on.
+      const far = ++convSeq;
+      await deliver(far, HELD);
+      const farId = await reserve(far, OLD);
+      const cw2 = fakeChatwoot({
+        convId: far,
+        held: HELD,
+        messages: [
+          ...transferred,
+          ...movedOn(4, 400, OLD, 0),
+          sentAs(404, afterTransferSendId(farId, OLD)),
+          ...movedOn(405, 250, OLD, 0),
+          sentAs(655, noteId(farId, OLD), true),
+        ],
+      });
+      await afterTransferScreenHandler(await claimed(far), appDb, {
+        makeClient: cw2.makeClient,
+        makeModel: judge("trip").makeModel,
+        now: () => at,
+      });
+      expect(cw2.reads).toEqual([3, 103, 203, 303, 403, 503, 603]);
+      expect(cw2.sent).toEqual([]);
+      expect((await convRow(far)).afterTransferNoticeAt).toEqual(OLD);
+    });
+
     test("older, and nothing after its boundary carries the send: it never went out, so the burst is screened and the notice sent", async () => {
       const conv = ++convSeq;
       await deliver(conv, HELD);
@@ -3030,6 +3139,107 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     await setAgent({ settings: AGENT_SETTINGS });
     expect(again).toBe(1);
     expect(j.calls()).toBe(0);
+  });
+
+  test("an arm the database refused throws, so the caller's own retry arms it later", async () => {
+    const down = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("db down");
+        },
+      },
+    ) as unknown as PrismaClient;
+    await expect(
+      armAfterTransferScreen({
+        tenantId,
+        instanceId,
+        conversationId: ++convSeq,
+        agentId,
+        status: "open",
+        assigneeType: "User",
+        messageId: 1,
+        base: down,
+      }),
+    ).rejects.toThrow("db down");
+  });
+
+  test("a caller that resolved its agent before the inbox was rebound does not replace the new agent's job", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const before = await jobFor(conv);
+    const other = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Outro",
+        systemPrompt: "x",
+        enabled: true,
+        mode: "production",
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        settings: AGENT_SETTINGS as never,
+      },
+      select: { id: true },
+    });
+    const inbox = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_ID },
+      select: { id: true },
+    });
+    await suDb.inbox.update({
+      where: { id: inbox.id },
+      data: { agentId: other.id },
+    });
+    const armed = await armAfterTransferScreen({
+      tenantId,
+      instanceId,
+      conversationId: conv,
+      agentId,
+      status: "open",
+      assigneeType: "User",
+      messageId: 999_999,
+      base: appDb,
+    });
+    await suDb.inbox.update({ where: { id: inbox.id }, data: { agentId } });
+    await suDb.agent.delete({ where: { id: other.id } });
+    expect(armed).toBe(false);
+    expect((await jobFor(conv))?.payload).toEqual(before?.payload);
+  });
+
+  test("a newer message that re-arms the row after the reservation, before the send: the old verdict sends nothing and gives the reservation back", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    // The first database round trip after the reservation is the last read of the settings.
+    let fired = false;
+    const base = beforeEachTransaction(async () => {
+      if (fired) return;
+      if ((await convRow(conv)).afterTransferNoticePendingAt === null) return;
+      fired = true;
+      await armAfterTransferScreen({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        status: "open",
+        assigneeType: "User",
+        messageId: 4,
+        base: appDb,
+      });
+    });
+    const out = await afterTransferScreenHandler(await claimed(conv), base, {
+      makeClient: cw.makeClient,
+      makeModel: judge("trip").makeModel,
+    });
+    expect(fired).toBe(true);
+    expect(out).toEqual({ outcome: "done" });
+    expect(cw.sent).toEqual([]);
+    const after = await convRow(conv);
+    expect(after.afterTransferNoticePendingAt).toBeNull();
+    expect(after.afterTransferNoticeAt).toBeNull();
+    expect((await jobFor(conv))?.status).toBe("PENDING");
   });
 
   test("a run that changed and is still unanswered is screened again from the same bound, not closed", async () => {

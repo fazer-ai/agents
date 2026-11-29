@@ -409,8 +409,12 @@ export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
       const lastMessageId = lastCandidate > 0 ? lastCandidate : null;
       // Low-water message id across the same arms: which message opened the burst. Read by an exit
       // that hands the burst to another reader and has to say where it starts.
+      // Kept across a CLAIMED row too, unlike the high-water id: the flush in flight can be
+      // superseded by this very arm without answering its messages, and the exit that then hands
+      // the burst on has to start at the earliest of them. One the flush did answer is behind a
+      // reply by then, which its reader stops at.
       const firstCandidate = Math.min(
-        (continuingBurst ? readFirstMessageId(existing.payload) : null) ??
+        (stillLive ? readFirstMessageId(existing.payload) : null) ??
           Number.POSITIVE_INFINITY,
         params.lastMessageId ?? Number.POSITIVE_INFINITY,
       );

@@ -24,6 +24,9 @@ export async function applyTurnLimitHandoff(params: {
   stillWanted?: () => Promise<boolean>;
 }): Promise<boolean> {
   const { client, conversationId, flow } = params;
+  // Asked before the status change, which cannot be undone: the caller's own ask came before
+  // whatever it waited for since, and a turn withdrawn meanwhile opens nothing.
+  if (params.stillWanted && !(await params.stillWanted())) return false;
   try {
     await client.toggleStatus(conversationId, "open");
   } catch (err) {

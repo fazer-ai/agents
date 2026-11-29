@@ -29,6 +29,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   // Fail-open the same way: with no key the review never runs, so calls run and replies go out
   // unreviewed.
   turnReview: "blocking",
+  // Fail-open too: with no key the grounding check never runs and replies go out unchecked.
+  groundingKey: "blocking",
   // The gate fails closed, so the agent goes silent for every contact.
   contactAuth: "blocking",
   // The same, from the other direction: an enabled gate with no endpoint refuses every message.

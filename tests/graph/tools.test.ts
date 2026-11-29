@@ -8,7 +8,11 @@ import {
   buildNativeTools,
   type HandoffTurnState,
   handoffAnsweredTheTurn,
+  handoffLanded,
   NATIVE_TOOL_NAMES,
+  ownTransfer,
+  reserveHandoff,
+  transferUnderClaim,
 } from "@/graph/tools/native";
 import { applyToolPreconditions } from "@/graph/tools/precondition";
 import {
@@ -328,6 +332,236 @@ describe("native tools", () => {
       customerMessage: "Vou te transferir para um atendente, um momento.",
     });
     expect(handoffState.customerMessage).not.toBeNull();
+    expect(handoffState.completed).toBe(true);
+  });
+
+  // Every path that hands the conversation over takes the turn's one reservation first, and only
+  // its claim records. The bug it catches: a later or a concurrent transfer of the same turn (a
+  // second call, a case's fallback, a policy's hand-over) writing over a line still to be
+  // delivered, or sending a second status change.
+  test("the turn's transfer is reserved once, and only the claim records it", () => {
+    const state: HandoffTurnState = { customerMessage: null, completed: false };
+    const first = reserveHandoff(state);
+    if (typeof first === "string") throw new Error("no claim");
+    expect([reserveHandoff(state), state.transferring]).toEqual([
+      "in_flight",
+      true,
+    ]);
+    first.complete({
+      line: "Um atendente vai continuar.",
+      byOperator: false,
+      silent: false,
+    });
+    const recorded = { ...state };
+    expect(reserveHandoff(state)).toBe("completed");
+    // A claim that ended writes nothing more.
+    first.complete({ line: null, byOperator: true, silent: true });
+    first.release();
+    expect(state).toEqual(recorded);
+    expect(state).toMatchObject({
+      customerMessage: "Um atendente vai continuar.",
+      completed: true,
+      declinedToSpeak: false,
+      lineByOperator: false,
+      transferring: false,
+    });
+    // One given back leaves the turn free for a later call. Nobody waits for it: whoever asked
+    // meanwhile was told it was in flight and gave up.
+    const failed: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const lost = reserveHandoff(failed);
+    if (typeof lost === "string") throw new Error("no claim");
+    expect(reserveHandoff(failed)).toBe("in_flight");
+    lost.release();
+    const held = reserveHandoff(failed);
+    if (typeof held === "string") throw new Error("no claim");
+    held.complete();
+    expect(failed).toMatchObject({ customerMessage: null, completed: true });
+    // The fields are closed to every other writer: these lines stop compiling when one opens.
+    const closed = () => {
+      // @ts-expect-error written by the claim alone
+      state.customerMessage = "x";
+      // @ts-expect-error written by the claim alone
+      state.completed = false;
+      // @ts-expect-error written by the claim alone
+      state.declinedToSpeak = true;
+      // @ts-expect-error written by the claim alone
+      state.lineByOperator = true;
+      // @ts-expect-error written by the claim alone
+      state.transferring = true;
+    };
+    expect(typeof closed).toBe("function");
+  });
+
+  // The bug it catches: a policy's hand-over that found the model's transfer still in flight was
+  // read as a transfer that happened. The case was reported as handed by the policy and the owner
+  // marked as changed by the turn, and then the model's transfer failed.
+  test("a hand-over beside a transfer still in flight is not a transfer, and marks no owner change", async () => {
+    let fail: (() => void) | null = null;
+    const client = {
+      sendMessage: async () => ({}),
+      sendPrivateNote: async () => ({}),
+      toggleStatus: () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(new Error("chatwoot 502"));
+        }),
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    const first = handoff.invoke({ customerMessage: "Um humano já vem." });
+    await until(
+      "the model's transfer reaching the status change",
+      () => !!fail,
+    );
+    let sent = 0;
+    // As the runtime's bindings call it: the owner changes only on a transfer that landed.
+    const policy = await ownTransfer(
+      handoffState,
+      () =>
+        transferUnderClaim(
+          handoffState,
+          { line: "Do operador.", byOperator: true, silent: false },
+          async () => {
+            sent++;
+            return true;
+          },
+        ),
+      handoffLanded,
+    );
+    expect([policy, handoffLanded(policy), sent]).toEqual([
+      "in_flight",
+      false,
+      0,
+    ]);
+    (fail as unknown as () => void)();
+    await expect(first).rejects.toThrow();
+    expect(handoffState.completed).toBe(false);
+    expect(handoffState.ownerChanged ?? false).toBe(false);
+    expect(handoffState.customerMessage).toBeNull();
+    // A turn that did transfer answers `already`, which is one.
+    expect(
+      handoffLanded(
+        await transferUnderClaim(
+          { customerMessage: "x", completed: true },
+          undefined,
+          async () => true,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  // The bug it catches: a second call with an empty line replaced the line the first transfer had
+  // queued, and the customer of a turn that promised a person was told nothing.
+  test("a second handoff in the turn changes nothing and says it was already done", async () => {
+    const { client, calls } = recordingClient();
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    await handoff.invoke({
+      customerMessage: "Um humano já vai te atender.",
+      reason: "pediu humano",
+    });
+    const recorded = { ...handoffState };
+    const before = calls.length;
+    // Said as a call with no effect on the call's own config too, which is what a runner that
+    // invokes the tool directly reads (a monitoring rule), or it would record the call as run.
+    const reports: CallReport[] = [];
+    for (const args of [
+      { customerMessage: "", reason: "outro motivo" },
+      { customerMessage: "Outra frase." },
+    ]) {
+      const out = await handoff.invoke(
+        args,
+        withFenceReporter({}, (r) => reports.push(r)),
+      );
+      expect(String(out)).toContain("already handed off");
+    }
+    expect(reports).toEqual([{ noEffect: true }, { noEffect: true }]);
+    expect(calls.length).toBe(before);
+    expect(handoffState).toEqual(recorded);
+    expect(handoffState.customerMessage).toBe("Um humano já vai te atender.");
+  });
+
+  // Two calls of one model step run together, so the second arrives before the first has finished.
+  test("two handoffs of the same step transfer once, with the first one's line", async () => {
+    const calls: string[] = [];
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const client = {
+      sendMessage: async () => ({}),
+      sendPrivateNote: async () => ({}),
+      toggleStatus: async () => {
+        calls.push("toggleStatus");
+        await held;
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    const first = handoff.invoke({ customerMessage: "Um humano já vem." });
+    const reports: CallReport[] = [];
+    const second = handoff.invoke(
+      { customerMessage: "" },
+      withFenceReporter({}, (r) => reports.push(r)),
+    );
+    // The first one may still fail, so the second claims no transfer: it points at that result.
+    const answer = String(await second);
+    expect(answer).toContain("still transferring");
+    expect(answer).not.toContain("already handed off");
+    expect(reports).toEqual([{ noEffect: true }]);
+    release();
+    await first;
+    expect(calls).toEqual(["toggleStatus"]);
+    expect(handoffState.customerMessage).toBe("Um humano já vem.");
+    expect(handoffState.completed).toBe(true);
+  });
+
+  // A transfer that failed leaves the turn free to try again, with the line of the new attempt.
+  test("a handoff after one that failed transfers and records its own line", async () => {
+    let fail = true;
+    const client = {
+      sendMessage: async () => ({}),
+      sendPrivateNote: async () => ({}),
+      toggleStatus: async () => {
+        if (fail) throw new Error("chatwoot 502");
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const handoff = byName(
+      buildNativeTools({ client, conversationId: 42, handoffState }),
+      "handoff_to_human",
+    );
+    await expect(
+      handoff.invoke({ customerMessage: "Primeira." }),
+    ).rejects.toThrow();
+    fail = false;
+    await handoff.invoke({ customerMessage: "Segunda." });
+    expect(handoffState.customerMessage).toBe("Segunda.");
     expect(handoffState.completed).toBe(true);
   });
 
@@ -659,6 +893,89 @@ describe("native tools", () => {
     expect(calls.map((c) => c[0])).toEqual(["sendPrivateNote"]);
     expect(out).toContain("called off");
     expect(out).toContain("already filed");
+  });
+
+  // The status change is a wait too: a turn withdrawn while it is in flight is transferred (that
+  // landed) and not routed.
+  test("a /reset landing while the status change is in flight stops the assignment", async () => {
+    const { client, calls } = recordingClient();
+    let wanted = true;
+    const gated = {
+      ...client,
+      toggleStatus: async (
+        ...args: Parameters<ChatwootClient["toggleStatus"]>
+      ) => {
+        wanted = false;
+        return client.toggleStatus(...args);
+      },
+    } as unknown as ChatwootClient;
+    const handoffState: HandoffTurnState = {
+      customerMessage: null,
+      completed: false,
+    };
+    const tools = buildNativeTools({
+      client: gated,
+      conversationId: 7,
+      handoffState,
+      handoff: { mode: "pinned", targetAgentId: 9 } as never,
+      stillWanted: async () => wanted,
+    });
+    const out = String(
+      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+    );
+    expect(calls.map((c) => c[0])).toEqual(["toggleStatus"]);
+    expect(out).toContain("Not assigned");
+    expect(handoffState.completed).toBe(true);
+  });
+
+  // The bug it catches: an observation of a RESOLVED conversation refuses a run whose
+  // conversation is no longer resolved, and the transfer's own status change made it so. Asked
+  // before the assignment, that fence read the transfer as somebody reopening the conversation,
+  // and the configured agent or team was never assigned.
+  test("the transfer's own status change is not a withdrawal, and a reset during it still is", async () => {
+    const run = async (resetMeanwhile: boolean) => {
+      const { client, calls } = recordingClient();
+      let open = false;
+      let reset = false;
+      const assigned: unknown[][] = [];
+      const acting = {
+        ...client,
+        toggleStatus: async (
+          ...args: Parameters<ChatwootClient["toggleStatus"]>
+        ) => {
+          open = true;
+          reset = resetMeanwhile;
+          return client.toggleStatus(...args);
+        },
+        assignTeam: async (...args: unknown[]) => {
+          assigned.push(args);
+          return {};
+        },
+      } as unknown as ChatwootClient;
+      const asks: boolean[] = [];
+      const tools = buildNativeTools({
+        client: acting,
+        conversationId: 7,
+        handoff: { mode: "pinned", targetTeamId: 22 } as never,
+        // The observer's fence on a resolved conversation: reopened by anyone but the asker's own
+        // transfer, or reset, is a run no longer wanted.
+        stillWanted: async (asked) => {
+          asks.push(asked?.afterOwnTransfer === true);
+          return !reset && (!open || asked?.afterOwnTransfer === true);
+        },
+      });
+      const out = String(
+        await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+      );
+      return { out, assigned, asks, calls };
+    };
+    const own = await run(false);
+    expect(own.assigned).toEqual([[7, 22]]);
+    expect(own.asks).toEqual([true]);
+    expect(own.out).toContain("Assigned to the configured team");
+    const withdrawn = await run(true);
+    expect(withdrawn.assigned).toEqual([]);
+    expect(withdrawn.out).toContain("Not assigned");
   });
 
   test("without a note there is no wait, so the handoff is unchanged", async () => {
@@ -2749,6 +3066,46 @@ describe("handoff targeting", () => {
       customerMessage: "",
     });
     expect(calls).toContainEqual(["assignToAgent", [5, 9]]);
+  });
+
+  // The live read of the targets is a wait: a turn withdrawn during it is transferred already,
+  // and neither assigned nor told in a note that nobody was found.
+  test("a /reset landing while agent_choice reads the targets stops the assignment and the note", async () => {
+    for (const assignTo of ["maria", "ninguém"]) {
+      const { client, calls } = targetingClient(
+        [{ id: 9, name: "Maria" }],
+        [{ id: 2, name: "Vendas" }],
+      );
+      let wanted = true;
+      const reading = {
+        ...client,
+        listAgents: async () => {
+          wanted = false;
+          return client.listAgents();
+        },
+      } as unknown as ChatwootClient;
+      const tools = buildNativeTools({
+        client: reading,
+        conversationId: 5,
+        stillWanted: async () => wanted,
+        handoff: {
+          mode: "agent_choice",
+          targetAgentId: null,
+          targetTeamId: null,
+          targetInstanceId: null,
+          instructions: null,
+        },
+      });
+      const out = String(
+        await byName(tools, "handoff_to_human").invoke({
+          assignTo,
+          customerMessage: "",
+        }),
+      );
+      expect(out).toContain("Not assigned");
+      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+      expect(calls.map((c) => c[0])).not.toContain("sendPrivateNote");
+    }
   });
 
   // The name the model asked for is quoted in a note, which Chatwoot renders as Liquid.

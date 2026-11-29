@@ -1457,7 +1457,10 @@ export async function runObserve(
   let refusal: Refusal | null = null;
   // Whether the contact gate has conditions, as of the settings the last fence read.
   let gatedByRule = hasGateRule(loaded.settings);
-  const fence = async (): Promise<boolean> => {
+  // `afterOwnTransfer`: asked by a transfer of this tick right after ITS status change. The
+  // conversation it just opened is not somebody reopening it, so that one question is not asked,
+  // and every other withdrawal (a reset, the agent switched off, a superseding run) still is.
+  const fence = async (afterOwnTransfer = false): Promise<boolean> => {
     if (refusal !== null) return false;
     const observesNow = await agentObservesNow(tenantId, agentId, base);
     if (observesNow !== "yes") {
@@ -1576,6 +1579,7 @@ export async function runObserve(
     }
     if (
       reason === "resolved" &&
+      !afterOwnTransfer &&
       convNow !== null &&
       convNow.status !== "resolved"
     ) {
@@ -1656,7 +1660,7 @@ export async function runObserve(
           // for a nudge.
           ...(p.atMessageId != null ? { messageId: p.atMessageId } : {}),
           ...(deps.outboundFetch ? { outboundFetch: deps.outboundFetch } : {}),
-          stillWanted: () => fence(),
+          stillWanted: (asked) => fence(asked?.afterOwnTransfer === true),
           writesAlone: () => gatedByRule,
           onLabelsWritten: (write) => labelWrites.push(write),
           onNoEffect: (toolName: string) => {

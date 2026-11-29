@@ -4,25 +4,132 @@ import {
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import {
+  type GroundingKeyEndpoints,
   type GuardrailDirectionConfig,
   type GuardrailsConfig,
   groundingHasSources,
+  groundingOnChatKey,
   guardrailCredentialRef,
   readGuardrailsConfig,
+  readStoredTurnRules,
+  turnReviewJudges,
+  turnRulePatternProblem,
 } from "@/modules/guardrails/settings";
 import { overrideResolution } from "./modelOverrideForm";
 
 // Whether the tab draws the guardrails chat model's fields (provider, key, model): the chat
-// classifier screens on them, and turn review runs on them whichever classifier screens. The one
-// predicate the tab renders by and the editor routes a refusal of that key by.
-export function guardrailsChatModelShown(g: GuardrailsConfig): boolean {
-  return g.enabled && (g.classifier !== "decisions" || g.turnReview.enabled);
+// classifier screens on them, and turn review's model reviewer runs on them whichever classifier
+// screens (its rules need no model). The one predicate the tab renders by and the editor routes a
+// refusal of that key by.
+export function guardrailsChatModelShown(
+  g: GuardrailsConfig,
+  endpoints: GroundingKeyEndpoints = {},
+): boolean {
+  return (
+    g.enabled &&
+    (g.classifier !== "decisions" ||
+      turnReviewJudges(g) ||
+      // Factual grounding runs on these fields too when it inherits them: set to "Same as the
+      // guardrails", or on a model of its own on the same provider with no key of its own.
+      (g.factualGrounding.enabled &&
+        (g.factualGrounding.provider === null ||
+          groundingOnChatKey(g, endpoints))))
+  );
+}
+
+// Whether a rule in the form is one the server would refuse whatever its engine: a missing name
+// or note, or a pattern that is empty or too long. A pattern THIS browser cannot compile is not
+// one: the server's engine runs the rules and decides on the save, and the field only warns.
+const turnRuleIncomplete = (
+  r: GuardrailsConfig["turnReview"]["rules"][number],
+): boolean => {
+  const problem = turnRulePatternProblem(r.pattern);
+  return (
+    !r.name.trim() || !r.note.trim() || (!!problem && problem !== "invalid")
+  );
+};
+
+export function turnRulesIncomplete(
+  rules: GuardrailsConfig["turnReview"]["rules"],
+): boolean {
+  return rules.some(turnRuleIncomplete);
+}
+
+type TurnRules = GuardrailsConfig["turnReview"]["rules"];
+
+// The last whole version of each rule, by its place in the list: what a rule goes back to when an
+// edit that left it incomplete is hidden. Kept by the tab as the form changes (`rememberTurnRules`).
+export type LastWholeTurnRules = (TurnRules[number] | undefined)[];
+
+// A rule nobody can vouch for once its fields leave the screen: incomplete, or with a pattern this
+// browser cannot compile. On screen that pattern is the server's to judge, and the save says so
+// under the field. Hidden, a refusal would hold every save with nothing to fix.
+// A pattern equal to the last whole version's is vouched for already (the server stored it, or
+// this browser compiled it), so an edit to the rule's other fields stands.
+const turnRuleUnsure = (
+  r: TurnRules[number],
+  whole: TurnRules[number] | undefined,
+): boolean =>
+  turnRuleIncomplete(r) ||
+  (turnRulePatternProblem(r.pattern) === "invalid" &&
+    r.pattern !== whole?.pattern);
+
+// The rules as loaded from the server, each its own last whole version: what the server stored it
+// accepted, also a pattern this browser cannot compile.
+export function storedWholeTurnRules(rules: TurnRules): LastWholeTurnRules {
+  return rules.map((r) => (turnRuleIncomplete(r) ? undefined : r));
+}
+
+export function rememberTurnRules(
+  last: LastWholeTurnRules,
+  rules: TurnRules,
+): LastWholeTurnRules {
+  return rules.map((r, i) => (turnRuleUnsure(r, last[i]) ? last[i] : r));
+}
+
+// The form as it stands once the rules' fields leave the screen (turn review or guardrails switched
+// off): the save still sends the whole block, so a rule left incomplete or with a pattern the
+// browser cannot vouch for, which nobody can see or fix any more and the server would refuse with
+// the save of every tab, goes back to its last whole version. A rule that never had one (added
+// and not finished) is taken out. A stored rule left as loaded is its own last whole version.
+// `server`: the rules whose pattern the server refused on the last save (`refused`, by place) go
+// back to the version it holds (`stored`), whatever this browser thinks of the draft: its engine
+// is not the one that runs the rules. One the server never held is taken out.
+export function withoutIncompleteTurnRules(
+  g: GuardrailsConfig,
+  last: LastWholeTurnRules = [],
+  server: { stored: LastWholeTurnRules; refused: readonly boolean[] } = {
+    stored: [],
+    refused: [],
+  },
+): GuardrailsConfig {
+  if (
+    !g.turnReview.rules.some(
+      (r, i) => server.refused[i] || turnRuleUnsure(r, last[i]),
+    )
+  )
+    return g;
+  return {
+    ...g,
+    turnReview: {
+      ...g.turnReview,
+      rules: g.turnReview.rules.flatMap((r, i) => {
+        if (server.refused[i]) {
+          const held = server.stored[i];
+          return held ? [held] : [];
+        }
+        if (!turnRuleUnsure(r, last[i])) return [r];
+        const whole = last[i];
+        return whole ? [whole] : [];
+      }),
+    },
+  };
 }
 
 // Whether the playground's "Run guardrails" toggle is usable: the same hard requirements the runtime
 // has (modules/guardrails/gate), the feature switched on and its OWN credential. Under `hold` a
 // missing credential still screens (every turn is held), so the operator has to be able to turn it
-// off. A configured external check calls out on every turn, and so does a factual-grounding reviewer
+// off. Turn-review rules need no credential and still act on the turn. A configured external check calls out on every turn, and so does a factual-grounding reviewer
 // with its own key on a turn a source answered, so both need the switch. A direction
 // being off is not checked here: the gate returns "not-run" for it at no cost.
 // `credBaseUrls` are the endpoints the vault holds on the guardrails credential and on the reviewer's
@@ -36,7 +143,8 @@ export function playgroundGuardrailsUsable(
     (!!guardrailCredentialRef(g) ||
       g.onFailure === "hold" ||
       !!g.external.url ||
-      (g.turnReview.enabled && !!g.credentialRef) ||
+      (turnReviewJudges(g) && !!g.credentialRef) ||
+      (g.turnReview.enabled && g.turnReview.rules.length > 0) ||
       (g.factualGrounding.enabled &&
         groundingHasSources(g.factualGrounding) &&
         groundingReviewerCalls(g, credBaseUrls)))
@@ -128,10 +236,33 @@ export function readGuardrailsFormState(settings: unknown): GuardrailsConfig {
       : undefined;
   if (!block || typeof block !== "object") return read;
   const bag = block as Record<string, unknown>;
+  const review = bag.turnReview;
   return {
     ...read,
+    turnReview: {
+      ...read.turnReview,
+      rules: readStoredTurnRules(
+        review && typeof review === "object"
+          ? (review as Record<string, unknown>).rules
+          : undefined,
+      ),
+    },
     customPolicy: raw(bag.customPolicy, read.customPolicy, CUSTOM_POLICY_MAX),
     input: direction(bag.input, read.input),
     output: direction(bag.output, read.output),
   };
 }
+
+// The server's refusals of rule patterns, held by ROW and not by place: `ids` names each row of
+// the draft, in order, and `refused` keeps what the server said of a row and the pattern it said
+// it of. Kept beside the draft, by whoever owns it, so it outlives the tab that draws the rules.
+export interface TurnRuleRefusals {
+  seq: number;
+  ids: number[];
+  refused: Map<number, { pattern: string; message: string }>;
+}
+export const noTurnRuleRefusals = (): TurnRuleRefusals => ({
+  seq: 0,
+  ids: [],
+  refused: new Map(),
+});

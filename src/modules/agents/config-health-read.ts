@@ -32,7 +32,9 @@ import {
   readGuardrailHealth,
 } from "@/modules/guardrails/health";
 import {
+  chatKeyBesideDecisionsInput,
   guardrailCredentialRef,
+  guardrailsKeyUsed,
   readGuardrailsConfig,
 } from "@/modules/guardrails/settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
@@ -278,9 +280,11 @@ export async function readAgentConfigHealth(
     contactAuthDenyMessage: contactAuth.denyMessage ?? "",
     guardrailsEnabled: guardrails.enabled,
     guardrailsCredentialRef: guardrailCredentialRef(guardrails) ?? "",
-    ...(guardrails.classifier === "decisions" && guardrails.turnReview.enabled
-      ? { turnReviewCredentialRef: guardrails.credentialRef ?? "" }
-      : {}),
+    guardrailsKeyUnused: !guardrailsKeyUsed(guardrails),
+    ...chatKeyBesideDecisionsInput(guardrails, {
+      parent: vaultBaseUrl(guardrails.credentialRef),
+      own: vaultBaseUrl(guardrails.factualGrounding.credentialRef),
+    }),
     guardrailsFailures: guardrailHealth?.failures,
     guardrailsLastFailureAt: guardrailHealth?.lastAt,
     pendingRefs,

@@ -538,9 +538,8 @@ export class HandoffThenThrowModel {
   }
 }
 
-// Transfers TWICE in the same turn, both successfully: the first call promises a line, the second
-// declares silence. The later decision is the model's current one, and the tool records both fields
-// from the invocation it is in, so the promise does not outlive the call that made it.
+// Calls the transfer TWICE in the same turn: the first call promises a line, the second declares
+// silence. Only the first one transfers, and the second is told the conversation already went.
 export class HandoffTwiceModel {
   constructor(
     private firstLine: string,

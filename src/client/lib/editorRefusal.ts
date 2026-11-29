@@ -70,6 +70,11 @@ const TEXT_TARGETS: ReadonlyArray<{ match: RegExp } & EditorTarget> = [
     sectionId: "contactAuth",
   },
   {
+    match: /^guardrails\.turnReview\.rules\.\d+\.pattern$/,
+    tab: "guardrails",
+    sectionId: "gr-turn-review",
+  },
+  {
     match: /^guardrails\.customPolicy$/,
     tab: "guardrails",
     sectionId: "gr-policy",
@@ -230,6 +235,10 @@ export interface EditorControlsShown {
   // How many follow-up steps the Proactive section is showing. The note of a step that does not
   // exist is a name nothing can render, so the list stops where the editor's does.
   followUpSteps: number;
+  // The turn review rules in the form, and whether their fields are drawn (guardrails and turn
+  // review both on).
+  turnRules: number;
+  turnRulesShown: boolean;
   // The snoozed follow-up's steps are drawn while its switch is on, and an agent that only watches
   // never draws the section at all.
   snoozedFollowUpEnabled: boolean;
@@ -355,6 +364,11 @@ export function followUpStepField(index: number): string {
   return `followUp.steps[${index}].instructions`;
 }
 
+// The pattern of one turn review rule, by the server's name for it (dots: the schema's own path).
+export function turnRulePatternField(index: number): string {
+  return `guardrails.turnReview.rules.${index}.pattern`;
+}
+
 // One snoozed follow-up step's note, by the server's name for it, in the same bracket spelling.
 export function snoozedFollowUpStepField(
   cadence: number,
@@ -381,10 +395,15 @@ export function editorRefusalFields(view: EditorControlsShown): {
       snoozedFollowUpStepField(c, i),
     ),
   );
+  const rulePatterns = Array.from(
+    { length: Math.max(0, view.turnRules) },
+    (_, i) => turnRulePatternField(i),
+  );
   const owned = [
     ...OWNED_FIELDS.map((f) => f.field),
     ...steps,
     ...snoozedSteps,
+    ...rulePatterns,
   ];
   const drawn = [
     ...OWNED_FIELDS.filter(
@@ -394,6 +413,7 @@ export function editorRefusalFields(view: EditorControlsShown): {
     ...(view.tab === "behavior" && view.snoozedFollowUpEnabled
       ? snoozedSteps
       : []),
+    ...(view.tab === "guardrails" && view.turnRulesShown ? rulePatterns : []),
   ];
   return { drawn, owned };
 }

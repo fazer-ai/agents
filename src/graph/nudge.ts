@@ -174,8 +174,10 @@ import {
   type HandoffTurnState,
   handoffAnsweredTheTurn,
   handoffDeclaredSilence,
+  handoffLanded,
   ownerChangedByTurn,
   ownTransfer,
+  transferUnderClaim,
 } from "./tools/native";
 
 // agentNudge consumption: an inbound domain event (correlated to a conversation thread) is
@@ -1889,28 +1891,34 @@ async function runAgentNudgeBody(
                 // Asked after the screening and before the transfer: the screening was a wait, and inside
                 // `ownTransfer` the in-flight mark makes the ownership reads look past the turn's own change.
                 if (!(await toolFence())) return "drop";
+                // Under the turn's one reservation. A policy with no line is a SILENT transfer: said
+                // so, as the reactive binding does, or the model's own next reply could still reach
+                // the customer before the mirror catches up.
                 const handed = await ownTransfer(
                   handoffState,
-                  () =>
-                    applyGuardrailHandoff({
-                      client,
-                      conversationId,
-                      instanceId,
-                      handoff: nudgeCfg.handoffConfig,
-                      direction: "output",
-                      flow,
-                      stillWanted: toolFence,
-                    }),
+                  async () =>
+                    handoffLanded(
+                      await transferUnderClaim(
+                        handoffState,
+                        {
+                          line: d.reply,
+                          byOperator: true,
+                          silent: d.reply === null,
+                        },
+                        () =>
+                          applyGuardrailHandoff({
+                            client,
+                            conversationId,
+                            instanceId,
+                            handoff: nudgeCfg.handoffConfig,
+                            direction: "output",
+                            flow,
+                            stillWanted: toolFence,
+                          }),
+                      ),
+                    ),
                   (r) => r,
                 );
-                handoffState.completed = handed;
-                if (handed) {
-                  handoffState.customerMessage = d.reply;
-                  handoffState.lineByOperator = true;
-                  // A policy with no line is a SILENT transfer: said so, as the reactive binding does, or
-                  // the model's own next reply could still reach the customer before the mirror catches up.
-                  handoffState.declinedToSpeak = d.reply === null;
-                }
                 // Not landing is a failed transfer, not a dropped line (see the reactive binding).
                 return handed ? "handed" : "failed";
               },
@@ -3068,16 +3076,19 @@ async function runAgentNudgeBody(
         return refused("silent");
       }
       if (decision.kind === "handed-off" && canMessagePost) {
-        const handed = await applyGuardrailHandoff({
-          client,
-          conversationId,
-          instanceId,
-          handoff: cfg.handoffConfig,
-          direction: "output",
-          flow,
-          stillWanted,
-        });
-        handoffState.completed = handed;
+        const handed = handoffLanded(
+          await transferUnderClaim(handoffState, undefined, () =>
+            applyGuardrailHandoff({
+              client,
+              conversationId,
+              instanceId,
+              handoff: cfg.handoffConfig,
+              direction: "output",
+              flow,
+              stillWanted,
+            }),
+          ),
+        );
         // The transfer is one or two requests, and the send below is still ahead.
         if (!(await stillWanted())) return refused(standDown());
         // A transfer that did not land sends no line promising a person, and the ladder's resolve

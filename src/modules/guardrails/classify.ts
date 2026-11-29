@@ -7,7 +7,7 @@ import {
 } from "@/modules/decisions/providers";
 import type { GuardrailContextMessage } from "./context";
 import {
-  activeChecks,
+  askedChecks,
   checkKey,
   contextForReview,
   contextLines,
@@ -112,10 +112,7 @@ export function guardrailAsks(
   });
   const policyQs: Ask["questions"] = [];
   let relevanceQ: Ask["questions"][number] | null = null;
-  for (const k of activeChecks(p)) {
-    // No names, nothing to match: the chat verdict lists the policy anyway, but a question naming no
-    // competitor asks the provider to guess what "a competitor" is.
-    if (k === "competitorMentions" && p.competitors.length === 0) continue;
+  for (const k of askedChecks(p)) {
     const q = {
       name: checkKey(k),
       type: "yes_no" as const,

@@ -2000,6 +2000,7 @@ export async function flushDebounceJob(
       // Where the burst starts, as its own arms recorded it. Not the handled watermark: a message
       // that met the closed gate after this burst was armed has already moved that past it.
       messageId: readFirstMessageId(job.payload) ?? last,
+      lastMessageId: last,
       base,
     });
     if (
@@ -2506,6 +2507,7 @@ export async function flushDebounceJob(
         coalesced: true,
         messageId:
           readFirstMessageId(job.payload) ?? readLastMessageId(job.payload),
+        lastMessageId: readLastMessageId(job.payload),
         base,
       });
       const last = readLastMessageId(job.payload);

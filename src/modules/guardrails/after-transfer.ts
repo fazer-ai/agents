@@ -44,7 +44,6 @@ import { readDebugModes } from "@/modules/flowlog/debug-mode";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import {
   type ClaimedJob,
-  jobNotRetiredSql,
   jobRetiredStrict,
   upsertJobRow,
 } from "@/modules/scheduler/service";
@@ -153,6 +152,8 @@ export async function armAfterTransferScreen(p: {
   // The burst already waited out a debounce window where it was coalesced (the flush's gate exits):
   // the screening runs now.
   coalesced?: boolean;
+  // The last message of a burst that names more than one (the flush). `messageId` otherwise.
+  lastMessageId?: number | null;
   // Armed for a message whose text arrived late (a voice note's transcription), named so the
   // updates Chatwoot repeats for one message arm one screening.
   lateMessageId?: number;
@@ -215,6 +216,22 @@ export async function armAfterTransferScreen(p: {
           : [];
         if (p.lateMessageId !== undefined && heard.includes(p.lateMessageId))
           return false;
+        // A transcription says who holds the conversation NOW, not who held it when its message
+        // arrived. It arms only for a message this row was already armed for, by its creation or
+        // by the flush that carried it: one the bot answered, or handed off over, was never the
+        // notice's to screen, and its late words do not make it so.
+        const sameAgent = was?.agentId === String(agentId);
+        if (
+          p.lateMessageId !== undefined &&
+          !(
+            sameAgent &&
+            typeof was?.fromMessageId === "number" &&
+            typeof was.toMessageId === "number" &&
+            was.fromMessageId <= p.lateMessageId &&
+            p.lateMessageId <= was.toMessageId
+          )
+        )
+          return false;
         // A waiting row is the burst this message joins. Anything else is finished business, or a
         // run already reading, and this message opens a new burst for the timing.
         const joining = existing?.status === "PENDING" ? was : null;
@@ -229,7 +246,7 @@ export async function armAfterTransferScreen(p: {
         // agent's burst is not handed to the new one's judge.
         const unresolved =
           (existing?.status === "PENDING" || existing?.status === "CLAIMED") &&
-          was?.agentId === String(agentId)
+          sameAgent
             ? was
             : null;
         const joinedFrom =
@@ -242,6 +259,24 @@ export async function armAfterTransferScreen(p: {
             : joinedFrom === null
               ? from
               : Math.min(from, joinedFrom);
+        // The other end of the span, kept the same way. A late transcription keeps the row's own
+        // span, which is the one it was found in.
+        const upTo = p.lastMessageId ?? from;
+        const spanOf = p.lateMessageId !== undefined ? was : unresolved;
+        const joinedTo =
+          typeof spanOf?.toMessageId === "number" ? spanOf.toMessageId : null;
+        const toMessageId =
+          upTo === null
+            ? joinedTo
+            : joinedTo === null
+              ? upTo
+              : Math.max(upTo, joinedTo);
+        const spanFrom =
+          p.lateMessageId !== undefined &&
+          typeof was?.fromMessageId === "number" &&
+          fromMessageId !== null
+            ? Math.min(fromMessageId, was.fromMessageId)
+            : fromMessageId;
         const runAtMs =
           debounce.enabled && p.coalesced !== true
             ? Math.max(
@@ -267,7 +302,8 @@ export async function armAfterTransferScreen(p: {
             conversationId: p.conversationId,
             agentId: String(agentId),
             burstStartedAt,
-            ...(fromMessageId === null ? {} : { fromMessageId }),
+            ...(spanFrom === null ? {} : { fromMessageId: spanFrom }),
+            ...(toMessageId === null ? {} : { toMessageId }),
             lateMessageIds: remembered,
           },
           rearm: "new-work",
@@ -802,15 +838,23 @@ export async function afterTransferScreenHandler(
         // In the conversation's label queue: the write replaces the whole list, and one that raced
         // a turn's own label write would drop whichever landed first. Asked again inside it, since
         // the queue is a wait like any other.
-        await withConversationLabels(tenantId, conversationId, async () => {
-          if (!(await stillHolds(a.reservedAt))) return;
-          const current = await client.getConversationLabels(conversationId);
-          if (!current.includes(label))
-            await client.setConversationLabels(conversationId, [
-              ...current,
-              label,
-            ]);
-        });
+        const written = await withConversationLabels(
+          tenantId,
+          conversationId,
+          async () => {
+            if (!(await stillHolds(a.reservedAt))) return false;
+            const current = await client.getConversationLabels(conversationId);
+            if (!current.includes(label))
+              await client.setConversationLabels(conversationId, [
+                ...current,
+                label,
+              ]);
+            return true;
+          },
+        );
+        // Called off while it waited its turn: nothing was written, and saying otherwise would
+        // settle a notice whose label the retry could then never put back.
+        if (!written) return false;
         labeled = true;
       } catch (e) {
         if (stopped()) return false;
@@ -952,6 +996,9 @@ export async function afterTransferScreenHandler(
     screened = allowed;
   }
   const text = screened.map((m) => m.text).join("\n");
+  // The authorization is a network call a /reset can land in, and a retired run neither reports a
+  // budget nor bills a judgement.
+  if (await jobRetiredStrict(job, base)) return { outcome: "done" };
 
   if (stopped()) return { outcome: "fail", error: "the run was called off" };
   // The spend ceiling, immediately before the billed call: this judge runs outside any turn, so no
@@ -971,8 +1018,9 @@ export async function afterTransferScreenHandler(
     });
     if (ceiling.state === "over") return { outcome: "done" };
   }
-  // Again, next to the call: the ceiling's read is a wait the deadline can fall in.
+  // Again, next to the call: the ceiling's read is a wait the deadline, or a /reset, can fall in.
   if (stopped()) return { outcome: "fail", error: "the run was called off" };
+  if (await jobRetiredStrict(job, base)) return { outcome: "done" };
 
   let report: GuardrailReport | null = null;
   const decision = await buildGuardrailGate({
@@ -1021,15 +1069,22 @@ export async function afterTransferScreenHandler(
     fresh.inbox.chatwootInboxId,
     fromMessageId,
   );
-  if (again?.key !== unanswered.key) return { outcome: "done" };
+  if (again === null) return { outcome: "done" };
+  // The run changed and is still unanswered: Chatwoot has a newer message whose webhook may not have
+  // been processed yet. Ending here would close the row, and the arm that webhook brings would
+  // start at its own message, with nobody left to answer for this one. Screened again instead, from
+  // the same bound; a row the webhook already re-armed is left as it armed it.
+  if (again.key !== unanswered.key)
+    return { outcome: "reschedule", runAt: now() };
   if (stopped()) return { outcome: "fail", error: "the run was called off" };
   const { notice, intervalMs } = fresh;
 
   // The reservation, before the send: two runs of one conversation both reach here, and one notice
   // goes out. Not the stamp, which is written once the send landed and the team was told, so a run
   // that dies in between leaves something to reconcile. It records the newest message, where the
-  // lookup of this send starts. Retirement is part of the write: a /reset retires the job and then
-  // clears the row, and a check made before this statement could pass just before both.
+  // lookup of this send starts. The claim is part of the write: a /reset retires the job and then
+  // clears the row, and a newer message re-arms it without moving the claim's token, so the row has
+  // to be CLAIMED under this token in the statement that reserves, not in a read before it.
   const at = now();
   const floor = new Date(at.getTime() - intervalMs);
   const claimed = {
@@ -1042,7 +1097,14 @@ export async function afterTransferScreenHandler(
            AND after_transfer_notice_pending_at IS NULL
            AND (after_transfer_notice_at IS NULL
                 OR after_transfer_notice_at <= ${floor})
-           AND ${jobNotRetiredSql(job)}`,
+           AND EXISTS (
+                 SELECT 1
+                   FROM scheduler_jobs sj
+                  WHERE sj.id = ${job.id}
+                    AND sj.tenant_id = ${tenantId}
+                    AND sj.status = 'CLAIMED'
+                    AND sj.claim_seq = ${job.claimSeq}
+                    AND sj.payload->>'cancelledAt' IS NULL)`,
     ),
   };
   if (claimed.count === 0) {
@@ -1061,6 +1123,13 @@ export async function afterTransferScreenHandler(
   // Still this run's, asked next to the send: a reset that landed after the reservation cleared it,
   // and the notice of the episode it closed is not sent into the new one.
   if (!(await stillHolds(at))) return { outcome: "done" };
+  // And whether the agent may still speak, asked next to the send too: the last two reads of
+  // Chatwoot stood between the settings read above and here, long enough for an operator to switch
+  // the agent or the notice off. An unsent reservation is given back.
+  if (!(await load(false))?.eligible) {
+    await release(at);
+    return { outcome: "done" };
+  }
   try {
     // The operator's own text, sent as written (it keeps Chatwoot's Liquid, like the template).
     await client.sendMessage(conversationId, notice.message, {

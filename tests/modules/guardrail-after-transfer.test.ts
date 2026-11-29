@@ -554,6 +554,11 @@ async function claimed(
 ): Promise<ClaimedJob> {
   const job = await jobFor(convId);
   if (!job) throw new Error("the screening was not armed");
+  // Claimed for real: the reservation asks the row whether this claim is still its own.
+  await suDb.schedulerJob.update({
+    where: { id: job.id },
+    data: { status: "CLAIMED" },
+  });
   const { fromMessageId: _armed, ...rest } = job.payload as Record<
     string,
     unknown
@@ -818,6 +823,7 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
       burstStartedAt: expect.any(Number),
       // The message that met the closed gate: the screening reads nothing older.
       fromMessageId: messageSeq,
+      toMessageId: messageSeq,
       lateMessageIds: [],
     });
     const first = messageSeq;
@@ -842,6 +848,7 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     // The burst keeps its first message as the bound, however many joined it.
     expect((await jobFor(conv))?.payload).toMatchObject({
       fromMessageId: first,
+      toMessageId: messageSeq,
     });
   });
 
@@ -899,7 +906,7 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     // window later.
     expect(armed?.runAt.getTime()).toBeLessThanOrEqual(armedAt);
     // And it reads from the burst's own first message, as the debounce recorded it.
-    expect(armed?.payload).toMatchObject({ fromMessageId: 2 });
+    expect(armed?.payload).toMatchObject({ fromMessageId: 2, toMessageId: 3 });
   });
 
   test("the debounce records the first message of its burst, across the arms that join it", async () => {
@@ -1631,12 +1638,13 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
           ? [...transferred, row(4, 0, "agora ele não respira")]
           : transferred,
     });
-    await afterTransferScreenHandler(await claimed(conv), appDb, {
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
       makeClient: cw.makeClient,
       makeModel: trippingAfter(async () => {
         more = true;
       }),
     });
+    expect(out).toMatchObject({ outcome: "reschedule" });
     expect(cw.sent).toEqual([]);
     expect((await convRow(conv)).afterTransferNoticePendingAt).toBeNull();
   });
@@ -2631,6 +2639,14 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     expect((await jobFor(conv))?.runAt.getTime()).toBe(t0);
     expect(await arm({})).toBe(true);
     expect((await jobFor(conv))?.runAt.getTime()).toBe(t0 + 4_000);
+    // A transcription arms only for a message the row was armed for: none yet names 7.
+    expect(await arm({ lateMessageId: 7 })).toBe(false);
+    expect(await arm({ messageId: 7 })).toBe(true);
+    expect(await arm({ messageId: 8 })).toBe(true);
+    expect((await jobFor(conv))?.payload).toMatchObject({
+      fromMessageId: 7,
+      toMessageId: 8,
+    });
     expect(await arm({ lateMessageId: 7 })).toBe(true);
     expect(await arm({ lateMessageId: 7 })).toBe(false);
     expect(await arm({ lateMessageId: 8 })).toBe(true);
@@ -2640,8 +2656,240 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     expect(await arm({ lateMessageId: 7 })).toBe(false);
     expect(await arm({ lateMessageId: 8 })).toBe(false);
     expect((await jobFor(conv))?.payload).toMatchObject({
+      fromMessageId: 7,
+      toMessageId: 9,
       lateMessageIds: [7, 8],
     });
+    // Outside the span on either side: a message the bot answered before the transfer, or one
+    // nobody armed for.
+    expect(await arm({ lateMessageId: 6 })).toBe(false);
+    expect(await arm({ lateMessageId: 10 })).toBe(false);
+    expect(await arm({ messageId: 10 })).toBe(true);
+    // Finished business keeps its span for the transcriptions still to come, and a late one inside
+    // it arms without widening what the row reads.
+    await suDb.schedulerJob.updateMany({
+      where: {
+        tenantId,
+        kind: "AFTER_TRANSFER_SCREEN",
+        dedupeKey: afterTransferDedupeKey(instanceId, conv),
+      },
+      data: { status: "DONE" },
+    });
+    expect(await arm({ lateMessageId: 9, messageId: 9 })).toBe(true);
+    expect((await jobFor(conv))?.payload).toMatchObject({
+      fromMessageId: 7,
+      toMessageId: 10,
+    });
+    // Another agent's row is nobody's span.
+    const row0 = await jobFor(conv);
+    await suDb.schedulerJob.updateMany({
+      where: {
+        tenantId,
+        kind: "AFTER_TRANSFER_SCREEN",
+        dedupeKey: afterTransferDedupeKey(instanceId, conv),
+      },
+      data: {
+        payload: {
+          ...(row0?.payload as Record<string, unknown>),
+          agentId: "1",
+          lateMessageIds: [],
+        },
+      },
+    });
+    expect(await arm({ lateMessageId: 8, messageId: 8 })).toBe(false);
+  });
+
+  test("a run that changed and is still unanswered is screened again from the same bound, not closed", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    let more = false;
+    const at = new Date("2026-11-30T01:00:00Z");
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      // Chatwoot already has the follow-up; its webhook has not been processed.
+      messages: () =>
+        more ? [...transferred, row(4, 0, "alô?")] : transferred,
+    });
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: trippingAfter(async () => {
+        more = true;
+      }),
+      now: () => at,
+    });
+    expect(out).toEqual({ outcome: "reschedule", runAt: at });
+    expect(cw.sent).toEqual([]);
+    // The next pass reads both, under the bound it kept, and the emergency gets its notice.
+    const seen: string[] = [];
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: (() =>
+        guardrailModel(async (msgs) => {
+          seen.push(JSON.stringify(msgs));
+          return {
+            content: JSON.stringify({
+              violated: true,
+              categories: ["emergência"],
+              rationale: RATIONALE,
+            }),
+          };
+        })) as never,
+      now: () => at,
+    });
+    expect(seen[0]).toContain("desmaiou");
+    expect(seen[0]).toContain("alô?");
+    expect(cw.sent.filter((m) => !m.private)).toHaveLength(1);
+  });
+
+  test("a row a newer message re-armed while the judge ran is not this run's to reserve, even with the same text on the conversation", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      // The re-arm puts the row back to waiting and does not move the claim's token.
+      makeModel: trippingAfter(() =>
+        armAfterTransferScreen({
+          tenantId,
+          instanceId,
+          conversationId: conv,
+          agentId,
+          status: "open",
+          assigneeType: "User",
+          messageId: 3,
+          base: appDb,
+        }),
+      ),
+    });
+    expect(out).toEqual({ outcome: "done" });
+    expect(cw.sent).toEqual([]);
+    const after = await convRow(conv);
+    expect(after.afterTransferNoticePendingAt).toBeNull();
+    expect(after.afterTransferNoticeAt).toBeNull();
+    expect((await jobFor(conv))?.status).toBe("PENDING");
+    // And a row claimed again under a newer token, after this run's lease ran out, is the other
+    // run's.
+    const stale = ++convSeq;
+    await deliver(stale, HELD);
+    const cw2 = fakeChatwoot({
+      convId: stale,
+      held: HELD,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(stale), appDb, {
+      makeClient: cw2.makeClient,
+      makeModel: trippingAfter(async () => {
+        await suDb.schedulerJob.updateMany({
+          where: {
+            tenantId,
+            kind: "AFTER_TRANSFER_SCREEN",
+            dedupeKey: afterTransferDedupeKey(instanceId, stale),
+          },
+          data: { claimSeq: { increment: 1 } },
+        });
+      }),
+    });
+    expect(cw2.sent).toEqual([]);
+    expect((await convRow(stale)).afterTransferNoticePendingAt).toBeNull();
+  });
+
+  test("an agent switched off between the last read of Chatwoot and the send says nothing, and gives the reservation back", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    let reads = 0;
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+      // The second read of the newest page is the one after the judge, past the settings read.
+      onRead: async (after) => {
+        if (after === null && ++reads === 2) await setAgent({ enabled: false });
+      },
+    });
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: judge("trip").makeModel,
+    });
+    await setAgent({ enabled: true });
+    expect(reads).toBe(2);
+    expect(out).toEqual({ outcome: "done" });
+    expect(cw.sent).toEqual([]);
+    const after = await convRow(conv);
+    expect(after.afterTransferNoticePendingAt).toBeNull();
+    expect(after.afterTransferNoticeAt).toBeNull();
+  });
+
+  test("a /reset during the authorization call, or during the ceiling's read, bills nothing", async () => {
+    await setAgent({
+      settings: {
+        ...AGENT_SETTINGS,
+        contactAuth: { enabled: true, url: "https://203.0.113.9:9443/check" },
+      },
+    });
+    const retire = (conv: number) =>
+      retireJobsByDedupeKey(
+        tenantId,
+        "AFTER_TRANSFER_SCREEN",
+        afterTransferDedupeKey(instanceId, conv),
+        appDb,
+      );
+    const during = ++convSeq;
+    await deliver(during, HELD);
+    const contactId = (await convRow(during)).contactId;
+    if (contactId === null) throw new Error("no mirrored contact");
+    await suDb.contact.update({
+      where: { id: contactId },
+      data: { phone: "+5511988887777" },
+    });
+    const j = judge("trip");
+    const asked: string[] = [];
+    const ceiling = (async (p: { source: string }) => {
+      asked.push(p.source);
+      return { state: "allowed" };
+    }) as unknown as typeof spendCeilingVerdict;
+    const cw = fakeChatwoot({
+      convId: during,
+      held: HELD,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(during), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: j.makeModel,
+      spendCeiling: ceiling,
+      contactAuthFetch: (async () => {
+        await retire(during);
+        return new Response(JSON.stringify({ authorized: true }), {
+          status: 200,
+        });
+      }) as unknown as typeof fetch,
+    });
+    await setAgent({ settings: AGENT_SETTINGS });
+    // Retired before the spend gate: no budget is asked about, and no judge is paid.
+    expect(asked).toEqual([]);
+    expect(j.calls()).toBe(0);
+
+    const later = ++convSeq;
+    await deliver(later, HELD);
+    const cw2 = fakeChatwoot({
+      convId: later,
+      held: HELD,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(later), appDb, {
+      makeClient: cw2.makeClient,
+      makeModel: j.makeModel,
+      spendCeiling: (async () => {
+        await retire(later);
+        return { state: "allowed" };
+      }) as unknown as typeof spendCeilingVerdict,
+    });
+    expect(j.calls()).toBe(0);
+    expect(cw2.sent).toEqual([]);
   });
 
   test("armed with nobody's word on who holds it, the mirror answers", async () => {
@@ -3076,6 +3324,13 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     await holding;
     await running;
     expect(cw.labelWrites).toEqual([]);
+    // Not settled, and no line claiming a label: the reservation is what a retry would go by.
+    const after = await convRow(conv);
+    expect(after.afterTransferNoticeAt).toBeNull();
+    expect(after.afterTransferNoticePendingAt).not.toBeNull();
+    expect(
+      (await noticeLines(conv)).some((l) => l.detail.outcome === "notice_sent"),
+    ).toBe(false);
   });
 
   test("the input policy edited while the judge ran: the verdict is dropped and the burst is screened again", async () => {

@@ -115,6 +115,7 @@ import {
   reactionArmedOnThread,
   readBurstStart,
   readDeferringSince,
+  readFirstMessageId,
   readLastMessageId,
   readLiveSince,
   readMediaOnly,
@@ -1996,6 +1997,9 @@ export async function flushDebounceJob(
       assigneeType: ctx.gateAssigneeType,
       // This burst already waited out its window here: the screening runs now, not a window later.
       coalesced: true,
+      // Where the burst starts, as its own arms recorded it. Not the handled watermark: a message
+      // that met the closed gate after this burst was armed has already moved that past it.
+      messageId: readFirstMessageId(job.payload) ?? last,
       base,
     });
     if (
@@ -2500,6 +2504,8 @@ export async function flushDebounceJob(
         conversationId,
         agentId: ctx.loaded.agentId,
         coalesced: true,
+        messageId:
+          readFirstMessageId(job.payload) ?? readLastMessageId(job.payload),
         base,
       });
       const last = readLastMessageId(job.payload);

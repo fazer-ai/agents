@@ -4150,6 +4150,18 @@ async function maybeConsumeCommandOrGate(params: {
           String(conversationId),
           now.closed?.outcome ?? "identity_unresolved",
         );
+        // The gate was open on the way in, so the closed-gate branch below never sees this message:
+        // armed here, with who holds the conversation read from the mirror as `ownershipNow` read it.
+        if (n.message?.id != null) {
+          await armAfterTransferScreen({
+            tenantId,
+            instanceId,
+            conversationId,
+            agentId,
+            messageId: n.message.id,
+            base,
+          });
+        }
         return true;
       }
       // Allowed, and still ours: the facts the endpoint volunteered travel to the turn below.

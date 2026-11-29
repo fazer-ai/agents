@@ -20,6 +20,12 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import {
+  armDebounce,
+  debounceDedupeKey,
+  readFirstMessageId,
+} from "@/modules/debounce/service";
+import { readDebounceConfig } from "@/modules/debounce/settings";
+import {
   AFTER_TRANSFER_BURST_MAX,
   AFTER_TRANSFER_SEND_GRACE_MS,
   afterTransferAuthKey,
@@ -408,6 +414,20 @@ describe("the customer's unanswered messages", () => {
     ).toBe(FAINTED);
   });
 
+  test("a voice note sent with a caption is read by both, and the same words are not read twice", () => {
+    const audio = (transcribed_text: string) => ({
+      attachments: [{ id: 1, file_type: "audio", meta: { transcribed_text } }],
+    });
+    expect(
+      burst([
+        row(1, 1, "Vou te transferir."),
+        row(2, 0, "escuta isso", audio(FAINTED)),
+        row(3, 0, " ", audio("estou com falta de ar")),
+        row(4, 0, "alô", audio("alô")),
+      ]),
+    ).toBe(`escuta isso\n${FAINTED}\nestou com falta de ar\nalô`);
+  });
+
   test("nothing unanswered is nothing to screen", () => {
     expect(burst([row(1, 0, "oi"), row(2, 1, "Olá!")])).toBe("");
     expect(burst([])).toBe("");
@@ -477,6 +497,7 @@ async function deliverEvent(
   held: Held,
   message: Record<string, unknown> & { event: string; id: number },
   replay: { owesMemoryOnly?: boolean } = {},
+  contactAuthFetch?: typeof fetch,
 ) {
   eventSeq += 1;
   const n = normalizeChatwootEvent({
@@ -507,6 +528,7 @@ async function deliverEvent(
     ...replay,
     deps: {
       sleep: async () => {},
+      ...(contactAuthFetch ? { contactAuthFetch } : {}),
       makeModel: () => {
         throw new Error("the webhook runs no model: the job does");
       },
@@ -852,6 +874,7 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
           threadId: chatwootThreadId(tenantId, instanceId, conv),
           agentBotId: BOT_ID,
           burstStartedAt: 1,
+          firstMessageId: 2,
           lastMessageId: 3,
         },
         attempts: 0,
@@ -875,6 +898,50 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     // The burst already waited out its window in the flush: the screening runs now, not a second
     // window later.
     expect(armed?.runAt.getTime()).toBeLessThanOrEqual(armedAt);
+    // And it reads from the burst's own first message, as the debounce recorded it.
+    expect(armed?.payload).toMatchObject({ fromMessageId: 2 });
+  });
+
+  test("the debounce records the first message of its burst, across the arms that join it", async () => {
+    const threadId = `${tenantId}:${instanceId}:first-${process.pid}`;
+    const cfg = readDebounceConfig(AGENT_SETTINGS);
+    const arm = (lastMessageId: number | undefined, at: number) =>
+      armDebounce({
+        tenantId,
+        threadId,
+        agentBotId: BOT_ID,
+        cfg,
+        ...(lastMessageId === undefined ? {} : { lastMessageId }),
+        base: appDb,
+        now: new Date(at),
+      });
+    const payload = async () =>
+      (
+        await suDb.schedulerJob.findFirstOrThrow({
+          where: {
+            tenantId,
+            kind: "DEBOUNCE",
+            dedupeKey: debounceDedupeKey(threadId),
+          },
+        })
+      ).payload;
+    const t0 = Date.parse("2026-11-29T22:00:00Z");
+    await arm(10, t0);
+    await arm(11, t0 + 1_000);
+    await arm(undefined, t0 + 2_000);
+    expect(readFirstMessageId(await payload())).toBe(10);
+    // A burst that is finished business starts over.
+    await suDb.schedulerJob.updateMany({
+      where: {
+        tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: debounceDedupeKey(threadId),
+      },
+      data: { status: "DONE" },
+    });
+    await arm(15, t0 + 60_000);
+    expect(readFirstMessageId(await payload())).toBe(15);
+    expect(readFirstMessageId({})).toBeNull();
   });
 
   test("an open conversation nobody is assigned to arms it too", async () => {
@@ -2577,21 +2644,18 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     });
   });
 
-  test("armed with nobody's word on who holds it, the mirror answers, and the bound is the handled watermark", async () => {
+  test("armed with nobody's word on who holds it, the mirror answers", async () => {
     const conv = ++convSeq;
     await deliver(conv, HELD);
     const c = await convRow(conv);
-    await suDb.conversation.update({
-      where: { id: c.id },
-      data: { lastHandledMessageId: 40 },
-    });
-    await suDb.schedulerJob.deleteMany({
-      where: {
-        tenantId,
-        kind: "AFTER_TRANSFER_SCREEN",
-        dedupeKey: afterTransferDedupeKey(instanceId, conv),
-      },
-    });
+    const clear = () =>
+      suDb.schedulerJob.deleteMany({
+        where: {
+          tenantId,
+          kind: "AFTER_TRANSFER_SCREEN",
+          dedupeKey: afterTransferDedupeKey(instanceId, conv),
+        },
+      });
     const arm = () =>
       armAfterTransferScreen({
         tenantId,
@@ -2599,25 +2663,232 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
         conversationId: conv,
         agentId,
         coalesced: true,
+        messageId: 41,
         base: appDb,
       });
+    // The handled watermark is not the bound: a message that met the closed gate after the burst
+    // was armed has already moved it past the burst.
+    await suDb.conversation.update({
+      where: { id: c.id },
+      data: { lastHandledMessageId: 90 },
+    });
+    await clear();
     expect(await arm()).toBe(true);
-    // Everything above the watermark is what the flush was about to answer.
     expect((await jobFor(conv))?.payload).toMatchObject({ fromMessageId: 41 });
     // Back with the bot on the mirror: nothing to arm.
     await suDb.conversation.update({
       where: { id: c.id },
       data: { status: "pending", assigneeType: null },
     });
-    await suDb.schedulerJob.deleteMany({
-      where: {
-        tenantId,
-        kind: "AFTER_TRANSFER_SCREEN",
-        dedupeKey: afterTransferDedupeKey(instanceId, conv),
-      },
-    });
+    await clear();
     expect(await arm()).toBe(false);
     expect(await jobFor(conv)).toBeNull();
+  });
+
+  test("a message that lands while a run is reading keeps the earlier ones in the next screening, for the same agent only", async () => {
+    const conv = ++convSeq;
+    const key = {
+      tenantId,
+      kind: "AFTER_TRANSFER_SCREEN" as const,
+      dedupeKey: afterTransferDedupeKey(instanceId, conv),
+    };
+    const arm = (messageId: number) =>
+      armAfterTransferScreen({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        status: "open",
+        assigneeType: "User",
+        messageId,
+        base: appDb,
+      });
+    const from = async () =>
+      ((await jobFor(conv))?.payload as Record<string, unknown> | undefined)
+        ?.fromMessageId;
+    await arm(5);
+    // The worker claimed it and its run is at the judge when the customer writes again.
+    await suDb.schedulerJob.updateMany({
+      where: key,
+      data: { status: "CLAIMED" },
+    });
+    await arm(9);
+    expect(await from()).toBe(5);
+    expect((await jobFor(conv))?.status).toBe("PENDING");
+    // Finished business: the next message opens its own run.
+    await suDb.schedulerJob.updateMany({
+      where: key,
+      data: { status: "DONE" },
+    });
+    await arm(12);
+    expect(await from()).toBe(12);
+    // A waiting row another agent armed, before the inbox was rebound: this agent starts at its own
+    // message, and the other's burst is not handed to its judge.
+    const row0 = await jobFor(conv);
+    await suDb.schedulerJob.updateMany({
+      where: key,
+      data: {
+        payload: {
+          ...(row0?.payload as Record<string, unknown>),
+          agentId: "1",
+          fromMessageId: 3,
+        },
+      },
+    });
+    await arm(20);
+    expect(await from()).toBe(20);
+  });
+
+  test("the team taking the conversation while the webhook asks the contact gate still gets the message screened", async () => {
+    await setAgent({
+      settings: {
+        ...AGENT_SETTINGS,
+        // With no debounce the webhook asks the endpoint itself, where this exit is.
+        debounce: { enabled: false },
+        contactAuth: { enabled: true, url: "https://203.0.113.9:9443/check" },
+      },
+    });
+    const conv = ++convSeq;
+    // First on the mirror as the bot's, with a contact the endpoint can be asked about.
+    await deliver(conv, { assigneeType: null, status: "resolved" }, "oi");
+    const c = await convRow(conv);
+    if (c.contactId === null) throw new Error("no mirrored contact");
+    await suDb.contact.update({
+      where: { id: c.contactId },
+      data: { phone: "+5511988887777" },
+    });
+    // Reopened and back with the bot, as the mirror has it when the next message arrives.
+    await suDb.conversation.update({
+      where: { id: c.id },
+      data: { status: "pending", assigneeType: null, assigneeId: null },
+    });
+    let asked = 0;
+    await deliverEvent(
+      conv,
+      { assigneeType: null, status: "pending" },
+      { event: "message_created", id: ++messageSeq, content: FAINTED },
+      {},
+      // The endpoint allows, and a person takes the conversation while it thinks.
+      (async () => {
+        asked += 1;
+        await suDb.conversation.update({
+          where: { id: c.id },
+          data: { status: "open", assigneeType: "User", assigneeId: 17 },
+        });
+        return new Response(JSON.stringify({ authorized: true }), {
+          status: 200,
+        });
+      }) as unknown as typeof fetch,
+    );
+    await setAgent({ settings: AGENT_SETTINGS });
+    expect(asked).toBe(1);
+    const job = await jobFor(conv);
+    expect(job?.status).toBe("PENDING");
+    expect(job?.payload).toMatchObject({ fromMessageId: messageSeq });
+  });
+
+  test("a deadline that falls while the ceiling is read stops the run before the judge", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    const j = judge("trip");
+    const off = new AbortController();
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: j.makeModel,
+      signal: off.signal,
+      spendCeiling: (async () => {
+        off.abort();
+        return { state: "allowed" };
+      }) as unknown as typeof spendCeilingVerdict,
+    });
+    expect(out).toMatchObject({ outcome: "fail" });
+    expect(j.calls()).toBe(0);
+    expect(cw.sent).toEqual([]);
+  });
+
+  test("a deadline that falls while the note is posted leaves the reservation for the retry", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const at = new Date("2026-11-29T23:00:00Z");
+    const off = new AbortController();
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+      onPrivateNote: async () => {
+        off.abort();
+        throw new Error("The operation was aborted.");
+      },
+    });
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: judge("trip").makeModel,
+      signal: off.signal,
+      now: () => at,
+    });
+    expect(cw.sent.filter((m) => !m.private)).toHaveLength(1);
+    expect(cw.labelWrites).toEqual([]);
+    const after = await convRow(conv);
+    expect(after.afterTransferNoticePendingAt).toEqual(at);
+    expect(after.afterTransferNoticeAt).toBeNull();
+    // A note that failed with the run still wanted is the documented loss: logged, and stamped.
+    const other = ++convSeq;
+    await deliver(other, HELD);
+    const cw2 = fakeChatwoot({
+      convId: other,
+      held: HELD,
+      messages: transferred,
+      onPrivateNote: async () => {
+        throw new Error("chatwoot 502");
+      },
+    });
+    await afterTransferScreenHandler(await claimed(other), appDb, {
+      makeClient: cw2.makeClient,
+      makeModel: judge("trip").makeModel,
+      now: () => at,
+    });
+    expect((await convRow(other)).afterTransferNoticeAt).toEqual(at);
+    expect((await noticeLines(other)).at(-1)?.detail).toMatchObject({
+      noted: false,
+    });
+  });
+
+  test("the labels off limits are read from the same save as the notice's label", async () => {
+    const OTHER = "retorno-urgente";
+    const g = AGENT_SETTINGS.guardrails;
+    const withLabel = (label: string, fenced: string[]) => ({
+      ...AGENT_SETTINGS,
+      setLabels: { protected: fenced },
+      guardrails: {
+        ...g,
+        input: {
+          ...g.input,
+          afterTransfer: { ...g.input.afterTransfer, label },
+        },
+      },
+    });
+    // One valid edit while the judge runs: the label leaves the fenced list and becomes the notice's.
+    await setAgent({ settings: withLabel(LABEL, [OTHER]) });
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: trippingAfter(() =>
+        setAgent({ settings: withLabel(OTHER, []) }),
+      ),
+    });
+    await setAgent({ settings: AGENT_SETTINGS });
+    expect(cw.labelWrites).toEqual([[OTHER]]);
   });
 
   test("nothing older than the message that armed the burst is read, so a transfer with no public reply drags no earlier message in", async () => {

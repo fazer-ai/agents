@@ -108,10 +108,13 @@ export function unansweredMessages(
     if (m.private || m.messageType === "activity" || m.imported) continue;
     if (m.isReaction) continue;
     if (m.messageType !== "incoming") break;
-    const text = [m.emailSubject ?? "", m.content || m.transcribedText || ""]
-      .map((t) => t.trim())
-      .filter((t) => t !== "")
-      .join("\n");
+    // Every part that says something, once: a voice note sent with a caption is read by both.
+    const parts: string[] = [];
+    for (const part of [m.emailSubject, m.content, m.transcribedText]) {
+      const said = (part ?? "").trim();
+      if (said !== "" && !parts.includes(said)) parts.push(said);
+    }
+    const text = parts.join("\n");
     if (text !== "") run.unshift({ id: m.id, text });
     if (run.length === AFTER_TRANSFER_BURST_MAX) break;
   }
@@ -148,8 +151,7 @@ export async function armAfterTransferScreen(p: {
   // a turn already handled, back in front of the judge.
   messageId?: number | null;
   // The burst already waited out a debounce window where it was coalesced (the flush's gate exits):
-  // the screening runs now, and its bound is the conversation's handled watermark, since the flush
-  // is the one path that does not name its messages.
+  // the screening runs now.
   coalesced?: boolean;
   // Armed for a message whose text arrived late (a voice note's transcription), named so the
   // updates Chatwoot repeats for one message arm one screening.
@@ -182,8 +184,8 @@ export async function armAfterTransferScreen(p: {
     const dedupeKey = afterTransferDedupeKey(p.instanceId, p.conversationId);
     return await runScopedOn(base, sysCtx(p.tenantId), (db) =>
       withEntityLock(db, `after-transfer-arm:${dedupeKey}`, async () => {
-        let from = p.messageId ?? null;
-        if (p.status === undefined || p.coalesced === true) {
+        const from = p.messageId ?? null;
+        if (p.status === undefined) {
           const conv = await db.conversation.findUnique({
             where: {
               tenantId_chatwootInstanceId_chatwootConversationId: {
@@ -192,17 +194,9 @@ export async function armAfterTransferScreen(p: {
                 chatwootConversationId: p.conversationId,
               },
             },
-            select: {
-              status: true,
-              assigneeType: true,
-              lastHandledMessageId: true,
-            },
+            select: { status: true, assigneeType: true },
           });
-          if (p.status === undefined && !(conv && withTheTeam(conv)))
-            return false;
-          // Everything above the watermark is what the flush was about to answer.
-          if (p.coalesced === true)
-            from ??= (conv?.lastHandledMessageId ?? 0) + 1;
+          if (!(conv && withTheTeam(conv))) return false;
         }
         const existing = await db.schedulerJob.findFirst({
           where: { kind: "AFTER_TRANSFER_SCREEN", dedupeKey },
@@ -222,15 +216,25 @@ export async function armAfterTransferScreen(p: {
         if (p.lateMessageId !== undefined && heard.includes(p.lateMessageId))
           return false;
         // A waiting row is the burst this message joins. Anything else is finished business, or a
-        // run already reading, and this message opens a new burst.
+        // run already reading, and this message opens a new burst for the timing.
         const joining = existing?.status === "PENDING" ? was : null;
         const burstStartedAt =
           typeof joining?.burstStartedAt === "number"
             ? joining.burstStartedAt
             : nowMs;
+        // The BOUND outlives a claim: a run that is reading drops its verdict when a newer message
+        // lands (the unanswered run changed), and the screening this arm sets up has to read the
+        // earlier messages too, or neither run answers for them. A public reply still ends the run.
+        // Only for the same agent: an inbox rebound meanwhile starts at its own message, so the old
+        // agent's burst is not handed to the new one's judge.
+        const unresolved =
+          (existing?.status === "PENDING" || existing?.status === "CLAIMED") &&
+          was?.agentId === String(agentId)
+            ? was
+            : null;
         const joinedFrom =
-          typeof joining?.fromMessageId === "number"
-            ? joining.fromMessageId
+          typeof unresolved?.fromMessageId === "number"
+            ? unresolved.fromMessageId
             : null;
         const fromMessageId =
           from === null
@@ -756,6 +760,8 @@ export async function afterTransferScreenHandler(
   const afterNotice = async (a: {
     reservedAt: Date;
     noteSendId: string;
+    // The settings the label was read from: the labels off limits are read from the same ones.
+    settings: unknown;
     label: string | null;
     report: GuardrailReport | null;
     alreadyNoted: boolean;
@@ -771,6 +777,9 @@ export async function afterTransferScreenHandler(
           { sendId: a.noteSendId },
         );
       } catch (e) {
+        // Called off mid-request: the client refused it, which says nothing about the note. The
+        // reservation stays, and the retry looks the note up by its id before posting it.
+        if (stopped()) return false;
         noted = false;
         logger.warn(
           { err: e },
@@ -782,9 +791,7 @@ export async function afterTransferScreenHandler(
     let labeled: boolean | null = null;
     // A label the operator fenced off from the agent is not written, whatever a configuration
     // stored before the write refused the pair says.
-    const fenced = readProtectedLabels(agent.settings).map((l) =>
-      l.toLowerCase(),
-    );
+    const fenced = readProtectedLabels(a.settings).map((l) => l.toLowerCase());
     const label =
       a.label !== null && fenced.includes(a.label.toLowerCase())
         ? null
@@ -806,6 +813,7 @@ export async function afterTransferScreenHandler(
         });
         labeled = true;
       } catch (e) {
+        if (stopped()) return false;
         labeled = false;
         logger.warn(
           { err: e },
@@ -865,6 +873,7 @@ export async function afterTransferScreenHandler(
         !(await afterNotice({
           reservedAt: reserved,
           noteSendId: ids.note,
+          settings: agent.settings,
           label: loaded.notice.label,
           report: null,
           alreadyNoted: found.noted,
@@ -962,6 +971,8 @@ export async function afterTransferScreenHandler(
     });
     if (ceiling.state === "over") return { outcome: "done" };
   }
+  // Again, next to the call: the ceiling's read is a wait the deadline can fall in.
+  if (stopped()) return { outcome: "fail", error: "the run was called off" };
 
   let report: GuardrailReport | null = null;
   const decision = await buildGuardrailGate({
@@ -1066,6 +1077,7 @@ export async function afterTransferScreenHandler(
     await afterNotice({
       reservedAt: at,
       noteSendId: afterTransferSendId(convId, at, "note"),
+      settings: fresh.agent.settings,
       label: notice.label,
       report,
       alreadyNoted: false,

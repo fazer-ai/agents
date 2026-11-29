@@ -178,6 +178,13 @@ export function readBurstStart(payload: unknown): number | null {
 
 // The burst's newest known Chatwoot message id, kept in the job payload so a flush abandoned by the
 // human-takeover gate can still advance the handled watermark without a network fetch.
+// The burst's first message id, as its arms recorded it. Null on a row armed before this was kept.
+export function readFirstMessageId(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object") return null;
+  const v = (payload as Record<string, unknown>).firstMessageId;
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
 export function readLastMessageId(payload: unknown): number | null {
   if (!payload || typeof payload !== "object") return null;
   const v = (payload as Record<string, unknown>).lastMessageId;
@@ -400,6 +407,16 @@ export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
         : null;
       const lastCandidate = Math.max(prevLast ?? 0, params.lastMessageId ?? 0);
       const lastMessageId = lastCandidate > 0 ? lastCandidate : null;
+      // Low-water message id across the same arms: which message opened the burst. Read by an exit
+      // that hands the burst to another reader and has to say where it starts.
+      const firstCandidate = Math.min(
+        (continuingBurst ? readFirstMessageId(existing.payload) : null) ??
+          Number.POSITIVE_INFINITY,
+        params.lastMessageId ?? Number.POSITIVE_INFINITY,
+      );
+      const firstMessageId = Number.isFinite(firstCandidate)
+        ? firstCandidate
+        : null;
       const reactionArmed =
         params.reaction === true ||
         (stillLive && readReactionArmed(existing.payload));
@@ -455,6 +472,7 @@ export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
         burstStartedAt,
         liveSince,
         ...(lastMessageId !== null ? { lastMessageId } : {}),
+        ...(firstMessageId !== null ? { firstMessageId } : {}),
         ...(reactionArmed ? { reactionArmed: true } : {}),
         ...(reactionFrom !== null ? { reactionFrom } : {}),
         ...(deferringSince !== null ? { deferringSince } : {}),

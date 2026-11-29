@@ -183,6 +183,27 @@ function holdsVersionOf(scope: { tenantId: bigint; instanceId: bigint }) {
 function bumpHolds(scope: { tenantId: bigint; instanceId: bigint }): void {
   holdsVersions.set(instanceKey(scope), holdsVersionOf(scope) + 1);
 }
+// The holds' versions of every instance of the tenant, or of one instance.
+function holdsVersionsOf(tenantId: bigint, instanceId: bigint | null): number {
+  if (instanceId !== null) return holdsVersionOf({ tenantId, instanceId });
+  let sum = 0;
+  for (const [k, v] of holdsVersions)
+    if (k.startsWith(`${tenantId}:`)) sum += v;
+  return sum;
+}
+// Whether this process holds a signal of these accounts whose episode is not a row yet.
+export function hasUnrecordedHold(
+  tenantId: bigint,
+  instanceIds: bigint[],
+): boolean {
+  for (const h of unrecorded.values())
+    if (
+      h.source.tenantId === tenantId &&
+      instanceIds.includes(h.source.instanceId)
+    )
+      return true;
+  return false;
+}
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 export const UNRECORDED_RETRY_MS = 30_000;
 function conversationKey(scope: MediaScope): string {
@@ -565,6 +586,7 @@ export async function quarantineBlocksMerge(
   base: PrismaClient = basePrisma,
 ): Promise<boolean> {
   const { tenantId, instanceId, chatwootContactIds: ids } = params;
+  const version = holdsVersionsOf(tenantId, instanceId);
   for (const h of unrecorded.values())
     if (
       h.source.tenantId === tenantId &&
@@ -597,7 +619,8 @@ export async function quarantineBlocksMerge(
            )
          LIMIT 1`,
     );
-    return rows.length > 0;
+    // A hold raised while the lookup waited may not be a row yet: it refuses the merge too.
+    return rows.length > 0 || holdsVersionsOf(tenantId, instanceId) !== version;
   } catch {
     return true;
   }
@@ -704,9 +727,13 @@ export async function quarantineMedia(
         }
         // A share lock on the account until commit: its removal checks for episodes in force under a
         // lock that waits for this one, so it never deletes the account past a new episode.
-        await db.$queryRaw`
+        const account = await db.$queryRaw<{ id: bigint }[]>`
           SELECT id FROM chatwoot_instances
            WHERE id = ${source.instanceId} AND tenant_id = ${source.tenantId} FOR SHARE`;
+        // The account was removed meanwhile: no episode is recorded against an id that never comes
+        // back, and the hold stays in this process, retried, as one not yet recorded.
+        if (account.length === 0)
+          throw new Error("media quarantine: the account is gone");
         const row = await db.mediaQuarantine.create({
           data: {
             tenantId: source.tenantId,

@@ -2950,6 +2950,87 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       mediaAnnotationFor(tenantId, instanceId, 94_001)?.transcriptionHeld,
     ).toBeTrue();
   });
+  test("a merge whose lookup is overtaken by a hold is refused", async () => {
+    const racing = new Proxy(appDb, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop !== "$extends" || typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          const ext = v.apply(target, args);
+          return new Proxy(ext, {
+            get(t2, p2, r2) {
+              const w = Reflect.get(t2, p2, r2);
+              if (p2 !== "$transaction" || typeof w !== "function") return w;
+              return async (...a: unknown[]) => {
+                const out = await w.apply(t2, a);
+                holdProvisional({
+                  tenantId,
+                  instanceId,
+                  chatwootConversationId: CONV_B,
+                  chatwootContactId: 702,
+                  messageId: 2,
+                  attachmentId: 20,
+                  signal: "model_sentinel",
+                  provider: "openai",
+                });
+                return out;
+              };
+            },
+          });
+        };
+      },
+    }) as PrismaClient;
+    expect(
+      await quarantineBlocksMerge(
+        { tenantId, instanceId, chatwootContactIds: [703] },
+        racing,
+      ),
+    ).toBeTrue();
+  });
+  test("an account is not removed while a signal of it is held but not yet recorded", async () => {
+    holdProvisional({
+      tenantId,
+      instanceId,
+      chatwootConversationId: CONV_B,
+      chatwootContactId: 702,
+      messageId: 3,
+      attachmentId: 30,
+      signal: "model_sentinel",
+      provider: "openai",
+    });
+    const err = await removeChatwootInstance(
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      instanceId,
+      appDb,
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({
+      translationKey: "errors.chatwootRemovalMediaQuarantine",
+    });
+    expect(
+      await suDb.chatwootInstance.count({ where: { id: instanceId } }),
+    ).toBe(1);
+  });
+  test("no episode is recorded against an account that is gone", async () => {
+    await expect(
+      quarantineMedia(
+        {
+          tenantId,
+          instanceId: 987_654_321n,
+          chatwootConversationId: 1,
+          chatwootContactId: 1,
+          messageId: 1,
+          attachmentId: 10,
+          signal: "model_sentinel",
+          provider: "openai",
+        },
+        appDb,
+      ),
+    ).rejects.toThrow();
+    expect(await suDb.mediaQuarantine.count({ where: { tenantId } })).toBe(0);
+  });
   test("an episode opened after the removal claimed the account still stops its delete", async () => {
     const spare = await seedChatwootInstance(suDb, {
       tenantId,

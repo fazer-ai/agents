@@ -245,6 +245,73 @@ describe.skipIf(!dbUp)("disconnecting a large Chatwoot deployment", () => {
     expect(await suDb.agent.count({ where: { tenantId } })).toBe(1);
   }, 180_000);
 
+  // The deployment's cascade takes an account connected after the claims too, so it is checked for
+  // media quarantines in the transaction that deletes, not only at the claims.
+  test("an account connected during the disconnect with a quarantine in force stops the delete", async () => {
+    const t = await suDb.tenant.create({
+      data: { name: "late-mq", slug: `late-mq-disconnect-${process.pid}` },
+    });
+    tenants.push(t.id);
+    const baseUrl = `https://chat.late-mq-${process.pid}.example.com`;
+    await seedChatwootInstance(suDb, {
+      tenantId: t.id,
+      accountId: 1,
+      baseUrl,
+      adminToken: encryptJson("ADMIN"),
+    });
+    let late: bigint | null = null;
+    const racing = new Proxy(appDb, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop !== "$extends" || typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          const ext = v.apply(target, args);
+          return new Proxy(ext, {
+            get(t2, p2, r2) {
+              const w = Reflect.get(t2, p2, r2);
+              if (p2 !== "$transaction" || typeof w !== "function") return w;
+              return async (...a: unknown[]) => {
+                const out = await w.apply(t2, a);
+                if (late === null) {
+                  const inst = await seedChatwootInstance(suDb, {
+                    tenantId: t.id,
+                    accountId: 2,
+                    baseUrl,
+                    adminToken: encryptJson("ADMIN"),
+                  });
+                  late = inst.id;
+                  await suDb.mediaQuarantine.create({
+                    data: {
+                      tenantId: t.id,
+                      chatwootInstanceId: inst.id,
+                      chatwootConversationId: 1,
+                      messageId: 1,
+                      signal: "model_sentinel",
+                      provider: "openai",
+                    },
+                  });
+                }
+                return out;
+              };
+            },
+          });
+        };
+      },
+    }) as PrismaClient;
+    const err = await disconnectChatwootDeployment(ctx(t.id), racing).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(late).not.toBeNull();
+    expect(err).toMatchObject({
+      translationKey: "errors.chatwootRemovalMediaQuarantine",
+    });
+    expect(
+      await suDb.chatwootInstance.count({ where: { id: late as never } }),
+    ).toBe(1);
+    await suDb.mediaQuarantine.deleteMany({ where: { tenantId: t.id } });
+  }, 60_000);
+
   // Statistics trail the rows: an account that grew since the table was last analyzed is the normal
   // case, not the exception, and each batch still has to cost the same. The budget is the default one,
   // and the account is large enough that one batch walking it per picked row outlasts it.

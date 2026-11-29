@@ -704,13 +704,8 @@ async function run(
         step = "find_email_holder";
         const holder = await client.findContactIdByEmail(pendingEmail);
         if (holder === null || holder === contactId) throw err;
-        // A quarantined contact is never merged: the merge would move its conversations onto
-        // another contact before any mirror webhook says so, out of the quarantine's reach.
-        const blocked =
-          config.mergeContacts &&
-          input.mergeBlocked !== undefined &&
-          (await input.mergeBlocked(contactId, holder));
-        if (config.mergeContacts && !blocked) {
+        let merge = config.mergeContacts;
+        if (merge) {
           // The ORIGIN contact is the base: it is the one this conversation, and the platform's
           // mirror of it, point at. The holder's conversations and address move onto it.
           step = "merge_contacts";
@@ -720,6 +715,15 @@ async function run(
           if (input.stillWanted && !(await input.stillWanted())) {
             return { kind: "called_off" };
           }
+          // A quarantined contact is never merged: the merge would move its conversations onto
+          // another contact before any mirror webhook says so. Asked last, after every wait.
+          if (
+            input.mergeBlocked &&
+            (await input.mergeBlocked(contactId, holder))
+          )
+            merge = false;
+        }
+        if (merge) {
           await client.mergeContacts(contactId, holder);
           identity = "merged";
         } else {

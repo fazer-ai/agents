@@ -28,6 +28,7 @@ import {
   type WidgetHealth,
   type WidgetHealthStatus,
 } from "@/modules/channel-redirect/link";
+import { hasUnrecordedHold } from "@/modules/media-quarantine/service";
 import type { TemplateDefinition } from "@/modules/service-window/service";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import {
@@ -317,6 +318,16 @@ export async function disconnectChatwootDeployment(
       target: `chatwoot_deployment:${claimed.dep.id}`,
       before: claimed.before,
     });
+    // The accounts the cascade takes, connected since the claims included, are checked for media
+    // quarantines under a lock a new episode's share lock waits on.
+    const left = await db.$queryRaw<{ id: bigint }[]>`
+      SELECT id FROM chatwoot_instances WHERE deployment_id = ${claimed.dep.id} ORDER BY id FOR NO KEY UPDATE`;
+    if (left.length > 0)
+      await refuseWhileQuarantined(
+        db,
+        tenantId,
+        left.map((r) => r.id),
+      );
     await db.contact.deleteMany({});
     await db.chatwootDeployment.delete({ where: { id: claimed.dep.id } });
   });
@@ -1742,6 +1753,12 @@ async function refuseWhileQuarantined(
   tenantId: bigint,
   ids: bigint[],
 ): Promise<void> {
+  // A hold of this process whose episode is not a row yet counts as one in force.
+  if (hasUnrecordedHold(tenantId, ids))
+    throw new ConflictError(
+      "this Chatwoot account has media quarantines in force; release them before removing it",
+      "errors.chatwootRemovalMediaQuarantine",
+    );
   const inForce = await db.mediaQuarantine.count({
     where: { tenantId, chatwootInstanceId: { in: ids }, releasedAt: null },
   });

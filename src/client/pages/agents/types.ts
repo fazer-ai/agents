@@ -107,6 +107,7 @@ export interface GuardrailsRefusals {
   outputTemplateMessage: string | null;
   outputGenerationPrompt: string | null;
   inputHandoffMessage: string | null;
+  afterTransferMessage: string | null;
   outputHandoffMessage: string | null;
   externalUrl: string | null;
   externalSecret: string | null;

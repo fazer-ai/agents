@@ -89,6 +89,7 @@ enum SchedulerJobKind {
   OCCURRENCE_SWEEP
   DASHBOARD_LOG_FACTS_BACKFILL
   LEDGER_SUMS
+  AFTER_TRANSFER_SCREEN
 }
 
 enum SchedulerJobStatus {
@@ -1267,6 +1268,9 @@ model Conversation {
   // not activated; a "test" agent stays silent until this is set. /reset deliberately does NOT clear
   // it (the conversation keeps answering after a reset).
   testActivatedAt                 DateTime? @map("test_activated_at")
+  // When the after-transfer notice last went out on this conversation (the input guardrail tripping
+  // on a conversation already with the team). The interval between two notices is counted from it.
+  afterTransferNoticeAt           DateTime? @map("after_transfer_notice_at")
   // The Chatwoot message id of the last /reset that cleared this conversation — the EPISODE
   // boundary. A direct turn answering a message at or below it is from before the operator asked for
   // a clean slate and stands down (src/graph/reset-episode.ts). Every other caller of a turn answers

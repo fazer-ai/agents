@@ -169,6 +169,7 @@ import { emitForeignSend } from "@/modules/flowlog/foreign-send";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
 import { snoozedDedupeKey } from "@/modules/followups/snoozed-settings";
+import { armAfterTransferScreen } from "@/modules/guardrails/after-transfer";
 import { readTakeoverConfig } from "@/modules/handoff/settings";
 import { recordIngressLag } from "@/modules/instance-health/ingress";
 import { armCompaction } from "@/modules/memory/compact";
@@ -6304,6 +6305,20 @@ async function processDelivery(
         },
         { stage: "handoff", status: "ok", detail: closed },
       );
+      // The one thing the agent may still say here, when the operator switched it on: the fixed
+      // notice for a message the input checks trip on (modules/guardrails/after-transfer.ts).
+      if (n.conversationId !== null) {
+        await armAfterTransferScreen({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId: n.conversationId,
+          agentId: rt.agentId,
+          status: effectiveStatus ?? null,
+          assigneeType: effectiveAssigneeType ?? null,
+          agent: { enabled: rt.enabled, mode: rt.mode, settings: rt.settings },
+          base,
+        });
+      }
     }
   }
 

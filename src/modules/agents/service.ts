@@ -1980,6 +1980,28 @@ export function assertSettingsReviseToolCalls(
   );
 }
 
+// The after-transfer notice sends the operator's own text and nothing else, so switched on with no
+// text it could only stay silent while the editor says it is on. Asked of the merged bag, and only
+// when the bag carries the block: a write about another setting never meets this.
+export function assertSettingsAfterTransferNotice(settings: unknown): void {
+  const notice = plainObject(
+    plainObject(plainObject(plainObject(settings)?.guardrails)?.input)
+      ?.afterTransfer,
+  );
+  if (notice?.enabled !== true) return;
+  if (typeof notice.message === "string" && notice.message.trim() !== "")
+    return;
+  throw new InvalidSettingsValueError(
+    "guardrails.input.afterTransfer.message",
+    {
+      message: "a text that is not empty",
+      key: "errors.settingsExpectedNotEmpty",
+    },
+    typeof notice.message === "string" ? notice.message : "",
+    422,
+  );
+}
+
 function reviseMaxToolCallsAt(settings: unknown): unknown {
   const fg = plainObject(
     plainObject(plainObject(settings)?.guardrails)?.factualGrounding,
@@ -2395,6 +2417,7 @@ export async function updateAgentAndGrants(
     assertSettingsContactFields(rest.settings, before?.settings);
     assertSettingsServiceWindow(rest.settings, before?.settings);
     assertSettingsReviseToolCalls(rest.settings, before?.settings);
+    assertSettingsAfterTransferNotice(rest.settings);
     assertSettingsRetiredLabelKeys(rest.settings);
     keepCallsSystemFields(rest.settings, before?.settings);
     stripRetiredNoteFlagInPlace(rest.settings);
@@ -2662,6 +2685,7 @@ export function assertAgentCreatable(input: AgentCreate): {
   assertSettingsContactFields(input.settings, undefined);
   assertSettingsServiceWindow(input.settings, undefined);
   assertSettingsReviseToolCalls(input.settings, undefined);
+  assertSettingsAfterTransferNotice(input.settings);
   assertSettingsRetiredLabelKeys(input.settings);
   stripRetiredNoteFlagInPlace(input.settings);
   stripDerivedFullDetailInPlace(input.settings);

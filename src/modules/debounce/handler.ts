@@ -81,6 +81,7 @@ import { armNothingToAnswer } from "@/modules/conversations/nothing-to-answer";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import type { FlowStage } from "@/modules/flowlog/stages";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
+import { armAfterTransferScreen } from "@/modules/guardrails/after-transfer";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { armObserve } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
@@ -1833,6 +1834,9 @@ export async function flushDebounceJob(
         convDbId: conv.id,
         inboxDbId: conv.inboxId,
         agentId: inbox?.agentId ?? null,
+        // The pair the gate judged, for the after-transfer notice's own question below.
+        gateStatus: conv.status,
+        gateAssigneeType: conv.assigneeType,
         // Carried on this branch too, and it is not decoration: the exit below retires the ledger
         // rows of the burst it consumed, and this is that burst's LOWER bound. Missing, the range is
         // open at the bottom and reaches back over a strand an earlier message left behind.
@@ -1980,6 +1984,18 @@ export async function flushDebounceJob(
       deps,
     });
     retryFlushOnFailedHandOver(handedAtGate, conversationId);
+    // A transfer that landed inside the window leaves the burst unanswered here, so the notice's
+    // screening is armed from this exit as it is from the webhook's gate. It reads the agent itself
+    // and arms nothing for an observer or a switched-off agent.
+    await armAfterTransferScreen({
+      tenantId,
+      instanceId,
+      conversationId,
+      agentId: ctx.agentId,
+      status: ctx.gateStatus,
+      assigneeType: ctx.gateAssigneeType,
+      base,
+    });
     if (
       last !== null &&
       handedAtGate !== "unread" &&

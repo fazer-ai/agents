@@ -97,7 +97,8 @@ export type SchedulerJobKind =
   | "INGEST_FALLBACK"
   | "OTHER_INBOX_SUMMARY"
   | "DASHBOARD_LOG_FACTS_BACKFILL"
-  | "LEDGER_SUMS";
+  | "LEDGER_SUMS"
+  | "AFTER_TRANSFER_SCREEN";
 
 export interface ClaimedJob {
   id: bigint;

@@ -142,6 +142,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/capacity-wait-db.test.ts": 1,
   // NOTE: The lines a message on the bot token wrote, read by its conversation.
   "tests/modules/foreign-send.test.ts": 1,
+  "tests/modules/guardrail-after-transfer.test.ts": 1,
   // NOTE: The window-note line the redirect follow-up wrote, which hangs on no conversation of ours.
   "tests/modules/channel-redirect-followup.test.ts": 1,
   // NOTE: The repair line of one conversation's turn, read by its conversation.

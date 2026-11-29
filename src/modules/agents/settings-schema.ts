@@ -64,6 +64,7 @@ import {
 } from "@/modules/flowlog/settings";
 import { FOLLOW_UP_DELAY_UNITS } from "@/modules/followups/settings";
 import {
+  AFTER_TRANSFER_LABEL_MAX,
   GROUNDING_ACTIONS,
   GUARDRAIL_ACTIONS,
   GUARDRAIL_CLASSIFIERS,
@@ -1049,6 +1050,27 @@ const guardrailInput = z.looseObject({
     .optional()
     .describe(
       "earlier messages read as context, never judged; 0 = the message alone; new agents start at 4",
+    ),
+  afterTransfer: z
+    .looseObject({
+      enabled: z
+        .boolean()
+        .optional()
+        .describe("refused true while message is empty"),
+      message: z.string().optional().describe("sent verbatim"),
+      label: z
+        .string()
+        .max(AFTER_TRANSFER_LABEL_MAX)
+        .nullable()
+        .optional()
+        .describe("added to the conversation on a notice"),
+      intervalMinutes: ranged(GUARDRAIL_RANGES.afterTransferIntervalMinutes)
+        .optional()
+        .describe("between two notices on a conversation; default 30"),
+    })
+    .optional()
+    .describe(
+      "conversation already with the team: a message these checks trip on gets `message` and the team a note. `action` does not apply",
     ),
 });
 

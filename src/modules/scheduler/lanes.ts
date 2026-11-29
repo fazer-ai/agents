@@ -101,6 +101,9 @@ export const JOB_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   DOCUMENT_APPROVAL_OUTCOME: "shared",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "shared",
+  // Shared: one per transferred conversation whose customer wrote, and only for agents with the
+  // after-transfer notice on.
+  AFTER_TRANSFER_SCREEN: "shared",
 };
 
 // Which pool each kind's handler draws its connections from (src/lib/pool-class.ts). "main" is the
@@ -165,6 +168,8 @@ export const JOB_POOL: Record<SchedulerJobKind, PoolClass> = {
   DOCUMENT_APPROVAL_EXPIRY: "background",
   // Background: it deletes anonymous conversations nobody touched for days; no reply is sent.
   CLIENT_ANON_SWEEP: "background",
+  // Main: a customer is waiting on what this decides, with the team possibly away.
+  AFTER_TRANSFER_SCREEN: "main",
 };
 
 // Whether ONE job of this kind spends capacity at an external provider the rest of the product also
@@ -230,6 +235,8 @@ export const JOB_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: true,
+  // One call to the guardrails judge per burst.
+  AFTER_TRANSFER_SCREEN: true,
 };
 
 // How many OBSERVE rows one SHARED tick claims, when it is the one draining the lane (a caller of
@@ -326,6 +333,8 @@ export const JOB_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: false,
+  // One row per conversation, re-armed by its next message: bounded by conversations, reused.
+  AFTER_TRANSFER_SCREEN: false,
 };
 
 // How long a DONE row is kept before the retention pass deletes it (src/modules/flowlog/retention.ts),
@@ -375,6 +384,7 @@ export const JOB_DONE_RETENTION_MS: Record<SchedulerJobKind, number | null> = {
   // The snoozed sweep's watermark: the last run's start, which keeps an unchanged conversation out of
   // the next pass (`snoozedSweepSelectionSql`). One row per conversation.
   SNOOZED_FOLLOWUP: null,
+  AFTER_TRANSFER_SCREEN: DONE_RETENTION_MS,
 };
 
 // Whether the NUMBER of rows of this kind follows inbound traffic rather than a population the
@@ -451,6 +461,8 @@ export const JOB_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: false,
+  // Only messages on conversations already with the team, on agents that opted in.
+  AFTER_TRANSFER_SCREEN: false,
 };
 
 // The order the traffic drain claims in, lowest first and oldest by created_at within a rank. It only
@@ -496,6 +508,7 @@ export const JOB_TRAFFIC_RANK: Record<SchedulerJobKind, number> = {
   KNOWLEDGE_SOURCE_SYNC: 1,
   INBOUND_SWEEP: 1,
   CLIENT_ANON_SWEEP: 1,
+  AFTER_TRANSFER_SCREEN: 1,
 };
 
 // What one kind's death means to the operator, read by the generic dead-letter announcement in
@@ -595,6 +608,8 @@ export const JOB_DEATH_LEVEL: Record<SchedulerJobKind, FlowLevel> = {
   DOCUMENT_APPROVAL_OUTCOME: "error",
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: "error",
+  // `warn`: the conversation is with the team either way, and what was lost is the automatic notice.
+  AFTER_TRANSFER_SCREEN: "warn",
 };
 
 // What a kind's death costs, in the words the operator reads on the dead-letter line and in its
@@ -643,6 +658,8 @@ export const JOB_DEATH_CONSEQUENCE: Record<SchedulerJobKind, string> = {
   DOCUMENT_APPROVAL_OUTCOME:
     "the customer will not be told the approval decision",
   SNOOZED_FOLLOWUP: "this snoozed conversation's follow-up will not be sent",
+  AFTER_TRANSFER_SCREEN:
+    "a message on a transferred conversation was not screened for the after-transfer notice",
 };
 
 // Kinds that must never stay DEAD: one row per tenant that reschedules itself forever, whose death
@@ -687,6 +704,7 @@ export const JOB_NEVER_DEAD: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_EXPIRY: false,
   DOCUMENT_APPROVAL_OUTCOME: false,
   SNOOZED_FOLLOWUP: false,
+  AFTER_TRANSFER_SCREEN: false,
 };
 
 // The longest a never-dead kind waits between attempts once past its budget: long enough not to
@@ -740,6 +758,7 @@ export const JOB_RETRY_BASE_MS: Record<SchedulerJobKind, number> = {
   DOCUMENT_APPROVAL_OUTCOME: 2_000,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: 2_000,
+  AFTER_TRANSFER_SCREEN: 2_000,
 };
 
 export function kindsInLane(

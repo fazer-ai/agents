@@ -142,6 +142,17 @@ function cappedFields(settings: unknown): CappedField[] {
         `guardrails.${dir}.templateMessage`,
         TEMPLATE_MESSAGE_MAX,
       );
+      if (dir === "input") {
+        const notice = bagOf(d.afterTransfer);
+        if (notice) {
+          add(
+            notice,
+            "message",
+            `guardrails.${dir}.afterTransfer.message`,
+            TEMPLATE_MESSAGE_MAX,
+          );
+        }
+      }
       // NOTE: The hand-over sentence: the same customer-facing copy as the template.
       add(
         d,

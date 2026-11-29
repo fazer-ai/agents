@@ -122,6 +122,37 @@ export interface GuardrailInputConfig extends GuardrailDirectionConfig {
   // How many earlier messages travel beside the customer's as context, never judged themselves. 0 is
   // the message alone, which is what an agent saved before this setting existed keeps.
   contextMessages: number;
+  afterTransfer: GuardrailAfterTransferConfig;
+}
+
+// The notice a customer reads when the input check trips on a conversation the agent already handed
+// to the team (./after-transfer.ts). Off by default: past the transfer the agent says nothing.
+export interface GuardrailAfterTransferConfig {
+  enabled: boolean;
+  // The fixed text sent to the customer. No model writes it. Required to switch the notice on.
+  message: string;
+  // A label merged into the conversation's when the notice goes out; null adds none.
+  label: string | null;
+  // One notice per conversation per this many minutes, and no screening in between.
+  intervalMinutes: number;
+}
+
+export const AFTER_TRANSFER_LABEL_MAX = 64;
+export const AFTER_TRANSFER_DEFAULTS: GuardrailAfterTransferConfig = {
+  enabled: false,
+  message: "",
+  label: null,
+  intervalMinutes: 30,
+};
+
+// Whether the notice can run at all: its own switch, a text to send, and the screening it borrows.
+export function afterTransferNoticeActive(g: GuardrailsConfig): boolean {
+  return (
+    g.enabled &&
+    g.input.enabled &&
+    g.input.afterTransfer.enabled &&
+    g.input.afterTransfer.message.trim() !== ""
+  );
 }
 
 // What a NEW agent is born with (modules/agents/creation-defaults.ts): two exchanges.
@@ -409,6 +440,7 @@ export const GUARDRAILS_DEFAULTS: GuardrailsConfig = {
     generationPrompt: "",
     handoffMessage: DEFAULT_HANDOFF_MESSAGE,
     contextMessages: 0,
+    afterTransfer: AFTER_TRANSFER_DEFAULTS,
   },
   output: {
     enabled: true,
@@ -539,6 +571,25 @@ function readInput(v: unknown): GuardrailInputConfig {
       b.contextMessages,
       GUARDRAIL_RANGES.contextMessages,
       GUARDRAILS_DEFAULTS.input.contextMessages,
+    ),
+    afterTransfer: readAfterTransfer(b.afterTransfer),
+  };
+}
+
+function readAfterTransfer(v: unknown): GuardrailAfterTransferConfig {
+  const b = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  const label = str(b.label)?.trim() ?? "";
+  return {
+    enabled: bool(b.enabled, AFTER_TRANSFER_DEFAULTS.enabled),
+    message: clipText(
+      typeof b.message === "string" ? b.message.trim() : "",
+      TEMPLATE_MESSAGE_MAX,
+    ),
+    label: label === "" ? null : clipText(label, AFTER_TRANSFER_LABEL_MAX),
+    intervalMinutes: clampToRange(
+      b.intervalMinutes,
+      GUARDRAIL_RANGES.afterTransferIntervalMinutes,
+      AFTER_TRANSFER_DEFAULTS.intervalMinutes,
     ),
   };
 }

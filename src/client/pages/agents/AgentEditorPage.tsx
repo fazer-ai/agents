@@ -1533,6 +1533,8 @@ function AgentEditor() {
     "guardrails.input.templateMessage": guardrails.input.templateMessage,
     "guardrails.output.templateMessage": guardrails.output.templateMessage,
     "guardrails.input.handoffMessage": guardrails.input.handoffMessage,
+    "guardrails.input.afterTransfer.message":
+      guardrails.input.afterTransfer.message,
     "guardrails.output.handoffMessage": guardrails.output.handoffMessage,
     "guardrails.output.generationPrompt": guardrails.output.generationPrompt,
     "guardrails.external.url": guardrails.external.url,
@@ -5677,6 +5679,12 @@ function AgentEditor() {
                   inputHandoffMessage: refusal.at(
                     "guardrails.input.handoffMessage",
                     currentRef.current["guardrails.input.handoffMessage"],
+                  ),
+                  afterTransferMessage: refusal.at(
+                    "guardrails.input.afterTransfer.message",
+                    currentRef.current[
+                      "guardrails.input.afterTransfer.message"
+                    ],
                   ),
                   outputHandoffMessage: refusal.at(
                     "guardrails.output.handoffMessage",

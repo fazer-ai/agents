@@ -49,6 +49,7 @@ import type {
   GuardrailThresholdKey,
 } from "@/modules/guardrails/settings";
 import {
+  AFTER_TRANSFER_LABEL_MAX,
   GROUNDING_ACTIONS,
   type GroundingAction,
   guardrailsScreen,
@@ -528,6 +529,133 @@ export function GuardrailsTab({
     contextDraft && contextDraft.over === g.input
       ? contextDraft.raw
       : String(g.input.contextMessages);
+  // The after-transfer notice, a block of the input direction with a switch of its own.
+  const notice = g.input.afterTransfer;
+  const setNotice = (
+    patch: Partial<GuardrailsConfig["input"]["afterTransfer"]>,
+  ) =>
+    setG((s) => ({
+      ...s,
+      input: {
+        ...s.input,
+        afterTransfer: { ...s.input.afterTransfer, ...patch },
+      },
+    }));
+  // The interval as typed while it is not a whole number in range, like the context window above.
+  const [intervalDraft, setIntervalDraft] = useState<{
+    raw: string;
+    over: number;
+  } | null>(null);
+  const typeInterval = (raw: string) => {
+    if (
+      raw.trim() !== "" &&
+      inRange(Number(raw), GUARDRAIL_RANGES.afterTransferIntervalMinutes)
+    ) {
+      setIntervalDraft(null);
+      setNotice({ intervalMinutes: Number(raw) });
+    } else setIntervalDraft({ raw, over: notice.intervalMinutes });
+  };
+  const intervalText =
+    intervalDraft && intervalDraft.over === notice.intervalMinutes
+      ? intervalDraft.raw
+      : String(notice.intervalMinutes);
+  // Why the notice cannot run as configured, said where the operator switches it on.
+  const noticeNeeds = !g.enabled
+    ? t(
+        "editor.guardrails.afterTransferNeedsGuardrails",
+        "This notice only runs with guardrails enabled. Enable guardrails above to use it.",
+      )
+    : !g.input.enabled
+      ? t(
+          "editor.guardrails.afterTransferNeedsInput",
+          "This notice only runs with the input direction enabled. Enable it above to use it.",
+        )
+      : null;
+  const renderAfterTransfer = () => (
+    <div
+      className="border-border flex flex-col gap-4 border-t pt-4"
+      data-testid="gr-after-transfer"
+    >
+      <SwitchField
+        checked={notice.enabled}
+        onCheckedChange={(v) => setNotice({ enabled: v })}
+        label={t(
+          "editor.guardrails.afterTransferEnabled",
+          "Notice after the conversation was transferred",
+        )}
+        help={t(
+          "editor.guardrails.afterTransferHelp",
+          "Once a conversation is with the team, the agent no longer answers. With this on, a customer message that trips the input checks above still receives the fixed text below, and the team gets a private note saying why.\n\nNothing is generated: the customer reads exactly the text you write. The action chosen under “On violation” does not apply here, and the conversation keeps its status and its assignee.\n\nEach burst of messages on a transferred conversation costs one screening. After a notice, the conversation is not screened again until the interval passes.",
+        )}
+      />
+      {notice.enabled && noticeNeeds && (
+        <p
+          className="text-warning text-xs"
+          data-testid="gr-after-transfer-needs"
+        >
+          {noticeNeeds}
+        </p>
+      )}
+      {notice.enabled && (
+        <>
+          <FormField
+            label={t(
+              "editor.guardrails.afterTransferMessage",
+              "Text sent to the customer",
+            )}
+            description={t(
+              "editor.guardrails.afterTransferMessageHint",
+              "Sent as written when a check trips after the transfer. Required to use the notice.",
+            )}
+            error={refusals.afterTransferMessage}
+          >
+            <Textarea
+              value={notice.message}
+              onChange={(e) => setNotice({ message: e.target.value })}
+              rows={2}
+              maxLength={TEMPLATE_MESSAGE_MAX}
+              data-testid="gr-after-transfer-message"
+            />
+          </FormField>
+          <FormField
+            label={t("editor.guardrails.afterTransferLabel", "Label")}
+            description={t(
+              "editor.guardrails.afterTransferLabelHint",
+              "Added to the conversation when the notice is sent. Leave it empty to add none.",
+            )}
+          >
+            <Input
+              value={notice.label ?? ""}
+              onChange={(e) =>
+                setNotice({
+                  label: e.target.value === "" ? null : e.target.value,
+                })
+              }
+              maxLength={AFTER_TRANSFER_LABEL_MAX}
+              data-testid="gr-after-transfer-label"
+            />
+          </FormField>
+          <FormField
+            label={t(
+              "editor.guardrails.afterTransferInterval",
+              "Interval between notices (minutes)",
+            )}
+            description={t(
+              "editor.guardrails.afterTransferIntervalHint",
+              "One notice per conversation in this interval. 1-1440.",
+            )}
+          >
+            <NumberInput
+              range={GUARDRAIL_RANGES.afterTransferIntervalMinutes}
+              value={intervalText}
+              onChange={(e) => typeInterval(e.target.value)}
+              data-testid="gr-after-transfer-interval"
+            />
+          </FormField>
+        </>
+      )}
+    </div>
+  );
   const checkLabel = (k: keyof GuardrailChecks) =>
     ({
       toxicity: t("editor.guardrails.checkToxicity", "Toxicity / abuse"),
@@ -1078,6 +1206,21 @@ export function GuardrailsTab({
             )}
           </Section>
 
+          {/* With guardrails off the input section is drawn only for an agent that switched the
+              after-transfer notice on, so the operator reads why it is not running. */}
+          {!g.enabled && notice.enabled && (
+            <Section
+              id="gr-input"
+              icon={MessageCircle}
+              title={t("editor.guardrails.input", "Input (customer message)")}
+              description={t(
+                "editor.guardrails.inputDesc",
+                "Screen the customer's message before the agent processes it.",
+              )}
+            >
+              {renderAfterTransfer()}
+            </Section>
+          )}
           {g.enabled && (
             <>
               <Section
@@ -1090,6 +1233,7 @@ export function GuardrailsTab({
                 )}
               >
                 {renderDirection("input")}
+                {renderAfterTransfer()}
               </Section>
               <Section
                 id="gr-output"

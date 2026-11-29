@@ -52,6 +52,7 @@ export const PERSON_FACING = [
   "availability.awayMessage",
   "contactAuth.denyMessage",
   "guardrails.*.handoffMessage",
+  "guardrails.*.afterTransfer.message",
   "guardrails.*.templateMessage",
   "signature.text",
 ];

@@ -841,6 +841,12 @@ export async function fillMissingAudio(args: {
         cfg,
         base: args.base,
         author: m.author,
+        // Asked again after the note's upload turn and before each upload: a newer message may
+        // refuse the contact's media while the note waits behind another file of the conversation.
+        stillAllowed: async () => {
+          const ate = await refusalMarkOrClosed(args);
+          return ate === null || m.id > ate;
+        },
         signal: args.fill.signal,
         downloadRetryUntil: args.retryUntil,
         flow: {

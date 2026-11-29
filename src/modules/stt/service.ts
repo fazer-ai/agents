@@ -316,8 +316,9 @@ async function transcribeOnce(
       chatwootConversationId: params.conversationId,
     })
   )();
-  if (await quarantine()) return null;
+  // The admission first and the quarantine last: a hold raised while the admission was read is seen.
   if (params.stillAllowed && !(await params.stillAllowed())) return null;
+  if (await quarantine()) return null;
   const result = await withFlowStage(
     params.flow,
     "stt",
@@ -337,8 +338,8 @@ async function transcribeOnce(
         fetchImpl: params.deps?.fetchImpl ?? fetch,
         signal: params.signal,
         mayUpload: async () =>
-          (await quarantine()) === null &&
-          (!params.stillAllowed || (await params.stillAllowed())),
+          (!params.stillAllowed || (await params.stillAllowed())) &&
+          (await quarantine()) === null,
       }),
   ).catch((err: unknown) => {
     // NOTE: The provider's own time limit cut the call: the note was sent and nobody answered in

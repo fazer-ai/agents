@@ -213,6 +213,7 @@ export async function recoverReadingMedia(args: {
           cfg: stt,
           base,
           author: row.author,
+          stillAllowed: () => allowed(row.id),
           flow,
           signal: args.signal,
           deps: {

@@ -3111,6 +3111,52 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(text).toBeNull();
     expect(sttCalls).toBe(0);
   });
+  test("a hold raised while a voice note's admission is read stops its upload", async () => {
+    let sttCalls = 0;
+    const sttFetch = (async () => {
+      sttCalls += 1;
+      return new Response(JSON.stringify({ text: "quero meu reembolso" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const text = await transcribeInboundAudio({
+      tenantId,
+      instanceId,
+      author: AUTHOR_OF[CONV_B],
+      conversationId: CONV_B,
+      messageId: 95_201,
+      attachmentId: 952_010,
+      dataUrl: "https://chat.example.com/blobs/95201.ogg",
+      cfg: {
+        enabled: true,
+        provider: "openai",
+        model: "",
+        language: "pt",
+        credentialRef: keyRef,
+        baseURL: null,
+      },
+      // A vision read of the contact raises its hold while the admission is being read.
+      stillAllowed: async () => {
+        holdProvisional({
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_B,
+          chatwootContactId: 702,
+          messageId: 5,
+          attachmentId: 50,
+          signal: "model_sentinel",
+          provider: "openai",
+        });
+        return true;
+      },
+      base: appDb,
+      deps: { makeClient: fakeClient(calls), fetchImpl: sttFetch },
+    });
+    expect(text).toBeNull();
+    expect(sttCalls).toBe(0);
+  });
   test("the holds fence closes once a hold of the tenant is raised, and only then", async () => {
     const unchanged = quarantineHoldsFence(tenantId);
     const other = quarantineHoldsFence(otherTenantId);

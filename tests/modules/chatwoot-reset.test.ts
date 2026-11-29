@@ -26,6 +26,7 @@ import {
   receiveChatwootWebhook,
   recordAndProcessChatwootDelivery,
 } from "@/modules/chatwoot/webhook";
+import { afterTransferDedupeKey } from "@/modules/guardrails/after-transfer";
 import { enqueueJob } from "@/modules/scheduler/service";
 import { generateRouteToken } from "@/modules/webhooks/inbound/route-token";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -536,6 +537,53 @@ describe.skipIf(!dbUp)(
       });
       // cancelPendingJob retires a row as DONE (its vocabulary for "this will not run").
       expect(job?.status).toBe("DONE");
+    });
+
+    test("the after-transfer notice's interval, reservation and waiting screening go with the episode", async () => {
+      const key = afterTransferDedupeKey(instanceId, CONV_ID);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: CONV_ID },
+        data: {
+          afterTransferNoticeAt: new Date(),
+          afterTransferNoticePendingAt: new Date(),
+          afterTransferNoticePendingAfter: 41,
+        },
+      });
+      await suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "AFTER_TRANSFER_SCREEN",
+          dedupeKey: key,
+          runAt: new Date(Date.now() + 600_000),
+          status: "PENDING",
+          payload: { conversationId: CONV_ID },
+        },
+      });
+      const cw = fakeChatwoot();
+      globalThis.fetch = cw.impl;
+      await sendReset();
+
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: CONV_ID },
+        select: {
+          afterTransferNoticeAt: true,
+          afterTransferNoticePendingAt: true,
+          afterTransferNoticePendingAfter: true,
+        },
+      });
+      expect(conv).toEqual({
+        afterTransferNoticeAt: null,
+        afterTransferNoticePendingAt: null,
+        afterTransferNoticePendingAfter: null,
+      });
+      const job = await suDb.schedulerJob.findFirstOrThrow({
+        where: { tenantId, kind: "AFTER_TRANSFER_SCREEN", dedupeKey: key },
+      });
+      // Retired with the tombstone a claimed run reads before it writes.
+      expect(job.status).not.toBe("PENDING");
+      expect(
+        (job.payload as { cancelledAt?: unknown }).cancelledAt,
+      ).toBeDefined();
     });
 
     test("what another inbox reads of this conversation is withdrawn with it", async () => {

@@ -169,7 +169,10 @@ import { emitForeignSend } from "@/modules/flowlog/foreign-send";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
 import { snoozedDedupeKey } from "@/modules/followups/snoozed-settings";
-import { armAfterTransferScreen } from "@/modules/guardrails/after-transfer";
+import {
+  afterTransferDedupeKey,
+  armAfterTransferScreen,
+} from "@/modules/guardrails/after-transfer";
 import { readTakeoverConfig } from "@/modules/handoff/settings";
 import { recordIngressLag } from "@/modules/instance-health/ingress";
 import { armCompaction } from "@/modules/memory/compact";
@@ -3484,6 +3487,19 @@ async function maybeConsumeCommandOrGate(params: {
         base,
       ),
     );
+    // The after-transfer notice of the episode this command closes: a claimed screening would stamp,
+    // note and label a conversation that just started over. Its marks go with the watermarks below.
+    await step(
+      "cancel after-transfer screening",
+      "aviso após transferência",
+      () =>
+        retireJobsByDedupeKey(
+          tenantId,
+          "AFTER_TRANSFER_SCREEN",
+          afterTransferDedupeKey(instanceId, conversationId),
+          base,
+        ),
+    );
     await step(
       "cancel redirect follow-up",
       "follow-up de redirecionamento",
@@ -3581,6 +3597,11 @@ async function maybeConsumeCommandOrGate(params: {
             // ended.
             lastRepliedAt: null,
             testNoticeSentAt: null,
+            // The interval and any reservation of the after-transfer notice: the next episode's
+            // transfer is not silenced by this one's notice.
+            afterTransferNoticeAt: null,
+            afterTransferNoticePendingAt: null,
+            afterTransferNoticePendingAfter: null,
             outOfHoursNoticeSentAt: null,
             awayMessageSentAt: null,
             ...redirectAnchors,
@@ -6614,6 +6635,28 @@ async function processDelivery(
         n.conversationId === null ? "?" : String(n.conversationId),
         errMsg(err),
       );
+    });
+  }
+  // A voice note's words arrive on this later update, after the screening its creation armed may
+  // have run on a message with no text. Armed again for the transcription, once per message.
+  if (
+    rt !== null &&
+    carriesTranscription &&
+    !act &&
+    n.conversationId !== null &&
+    n.message?.id != null &&
+    params.owesMemoryOnly !== true
+  ) {
+    await armAfterTransferScreen({
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      conversationId: n.conversationId,
+      agentId: rt.agentId,
+      status: effectiveStatus ?? null,
+      assigneeType: effectiveAssigneeType ?? null,
+      agent: { enabled: rt.enabled, mode: rt.mode, settings: rt.settings },
+      lateMessageId: n.message.id,
+      base,
     });
   }
   // NOTE: For the type checker: the narrowing from `routeIngests` does not survive the const.

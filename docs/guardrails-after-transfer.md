@@ -23,10 +23,11 @@ The notice borrows the input screening, so it runs only with `guardrails.enabled
 
 ## When it runs
 
-A new customer message meets a closed ownership gate in two places, and both arm the same job:
+A customer message meets a closed ownership gate in these places, and all arm the same job:
 
 - the webhook's gate, for a message that arrives after the transfer.
-- the debounce flush's gate exit, for a burst that was waiting when the transfer landed.
+- the debounce flush's gate exit, for a burst that was waiting when the transfer landed. That burst already waited out its window, so its screening runs at once.
+- the update that carries a voice note's transcription, when the message had no words yet. Once per message, however many times Chatwoot repeats the update.
 
 A screening is armed when the conversation is `open` and no bot is its assignee (a person holds it, or nobody does), the agent is enabled and not in monitoring, and the notice is active. A conversation that is `pending` under another bot, resolved or snoozed is not a transfer, and arms nothing.
 
@@ -36,25 +37,31 @@ The job is `AFTER_TRANSFER_SCREEN`, one row per conversation (`after-transfer:<i
 
 ## What the job does
 
-1. Asks again everything the arming asked: the wait is long enough for the operator to switch the notice off or for the conversation to come back to the bot. An agent in test mode whose conversation never activated it stays silent here as everywhere else, and a redirect pair is activated by either half. An inbox bound to another agent since the arming ends the job.
-2. Stops if a notice went out on this conversation less than `intervalMinutes` ago. Nothing is screened inside the interval, which is the bound on what the notice costs.
-3. Reads the conversation live from Chatwoot and stops unless it is still with the team. A response that does not state the assignee is unreadable, and the job retries.
+1. Stops if the job was retired, by a `/reset` or by a newer arm. Then asks again everything the arming asked: the wait is long enough for the operator to switch the notice off or for the conversation to come back to the bot. An agent in test mode whose conversation never activated it stays silent here as everywhere else, and a redirect pair is activated by either half. An inbox bound to another agent since the arming ends the job.
+2. Stops if a notice went out on this conversation less than `intervalMinutes` ago, or if the channel's 24h service window has closed ([`service-window.md`](service-window.md)): a free-form text sent after it would be accepted by Chatwoot and refused by the channel. Nothing is screened in either case, which is the bound on what the notice costs.
+3. Reads the conversation live from Chatwoot and stops unless it is still with the team and on the inbox whose binding was read. A response that does not state the assignee is unreadable, and the job retries.
 4. Reads the latest page of messages and takes the customer's unanswered run: the incoming messages at the end, back to the last message somebody sent the customer. Private notes, activity lines and reactions from either side do not end the run. A voice note counts by its transcription when Chatwoot carries one, and an email by its subject and its body. At most the 10 newest are read.
-5. Asks the contact authorization gate, rule and endpoint, when the agent has one ([`contact-auth.md`](contact-auth.md)). Anything but an allow ends the job: a contact the agent refuses is not sent to the judge and gets no notice. The asking carries no message text, and it is this conversation's own: two conversations of one contact are two questions.
+5. Asks the contact authorization gate, rule and endpoint, when the agent has one ([`contact-auth.md`](contact-auth.md)). It is asked of each message of the run, with that message's text and under its own id, because a verdict is per message. A message that gets anything but an allow stays out of the screening, and a run with none left ends the job. One `contact_auth` line is written for the run: the first refusal, or the allow.
 6. Asks the inbox spend ceiling ([`spend-ceiling.md`](spend-ceiling.md)), when the screening would reach a provider at all: with no check and no policy to ask about, or with no key, the gate answers on its own and the budget is not blamed. Over the ceiling nothing is screened, and the ceiling's own line says so, once per burst.
 7. Screens that text with the input direction's own checks, policy and judge (chat model or classification API). What a trip does is replaced: the input `action` does not apply, and `onFailure: "hold"` does not either, because the conversation is already with the team.
 8. On a trip, asks steps 1 to 4 again, since the authorization and the judge took their time. The notice is dropped when the settings no longer allow it, when the conversation left the team, or when the unanswered text is no longer the one screened: a person answered, or a newer message armed its own screening. When what decides the verdict changed meanwhile (the checks, the policy, the judge), the verdict is dropped and the job runs again at once under the new policy. An edit to the notice's own text, label or interval does not do that: those are simply the ones used from here.
-9. Reserves the notice on the conversation row (`conversations.after_transfer_notice_pending_at`), sends `message` as the bot under a send id that names the reservation, then stamps `conversations.after_transfer_notice_at` and clears the reservation. Then it posts the private note with the categories and the judge's rationale (or its scores), and merges the label inside the conversation's label queue. A second run that screened the same burst loses the reservation and sends nothing.
+9. Reserves the notice on the conversation row (`after_transfer_notice_pending_at`, with the newest message id in `after_transfer_notice_pending_after`) and sends `message` as the bot under a send id derived from the reservation. The id is opaque: the widget shows a message's attributes to the contact. Then it posts the private note with the categories and the judge's rationale (or its scores), merges the label inside the conversation's label queue, and only then stamps `after_transfer_notice_at` and clears the reservation. A second run that screened the same burst loses the reservation and sends nothing.
 
 ## A reservation nobody settled
 
 A run can die between the reservation and the stamp, and a send can fail in a way that does not say whether Chatwoot created the message. The reservation is not proof of delivery, so the next run decides by asking Chatwoot, before it asks anything else. This comes first because a notice that landed is the newest reply on the conversation: nothing is unanswered any more, and no screening would ever come back to it.
 
 - Younger than 60 seconds: another run may be sending. The job is rescheduled to the end of that minute and counts the wait (`sendWaits` on the row).
-- Older: the conversation's messages are walked back, page by page, looking for the reservation's send id. The walk ends at the top of the history or at a message more than five minutes older than the reservation.
-- The send is there: the notice landed. The run stamps it, posts the note if it is missing, merges the label and writes the notice line with `recovered: true`, whatever the settings say by now. The verdict died with the run that sent it, so this note names no category.
+- Older: Chatwoot is asked for the messages after the reservation's boundary, oldest first, in batches of 100, looking for the reservation's send id and its note's. A send that landed is right after the boundary, however far the conversation moved on since. The walk ends at the end of the history or at a message more than 15 minutes later than the reservation.
+- The send is there: the notice landed. The run posts the note if it is missing, merges the label, writes the notice line with `recovered: true` and stamps it, whatever the settings say by now. The verdict died with the run that sent it, so this note names no category. If the interval already ran out since that notice, the job goes on to screen what the customer has unanswered now.
 - The walk ended without it: the send never went out. The reservation is cleared and the burst is screened like any other. After three waits on the same burst the job gives up instead, with an error on stdout, so a send that keeps vanishing does not cost a judgement a minute.
-- The walk ran out of pages (10) first: it cannot tell. The job fails for the scheduler's retry and sends nothing.
+- Five batches were read with no answer: it cannot tell yet. The run saves how far it read on the row and fails for the scheduler's retry, which goes on from there.
+
+The stamp comes after the team's note for the same reason: a run that dies between the send and the note leaves the reservation standing, and the next one posts the missing note instead of leaving the team untold.
+
+## `/reset`
+
+A `/reset` on the conversation retires the screening job and clears the interval and any reservation, so a transfer in the next episode is not silenced by this one's notice. A claimed run asks whether it was retired before it reconciles and again before it sends.
 
 A clean verdict sends nothing, notes nothing and labels nothing.
 

@@ -544,7 +544,7 @@ export function GuardrailsTab({
   // The interval as typed while it is not a whole number in range, like the context window above.
   const [intervalDraft, setIntervalDraft] = useState<{
     raw: string;
-    over: number;
+    over: GuardrailsConfig["input"]["afterTransfer"];
   } | null>(null);
   const typeInterval = (raw: string) => {
     if (
@@ -553,10 +553,10 @@ export function GuardrailsTab({
     ) {
       setIntervalDraft(null);
       setNotice({ intervalMinutes: Number(raw) });
-    } else setIntervalDraft({ raw, over: notice.intervalMinutes });
+    } else setIntervalDraft({ raw, over: notice });
   };
   const intervalText =
-    intervalDraft && intervalDraft.over === notice.intervalMinutes
+    intervalDraft && intervalDraft.over === notice
       ? intervalDraft.raw
       : String(notice.intervalMinutes);
   // Why the notice cannot run as configured, said where the operator switches it on.

@@ -29,7 +29,11 @@ import type { ExternalReport } from "./external";
 import type { FACTUAL_GROUNDING_KEY, GroundingClaim } from "./grounding";
 import { loggableCategories } from "./log-categories";
 import { judgesAnything } from "./prompts";
-import type { GuardrailAction, GuardrailsConfig } from "./settings";
+import {
+  type GuardrailAction,
+  type GuardrailsConfig,
+  screensDirection,
+} from "./settings";
 import type { TURN_REVIEW_KEY } from "./turn-review";
 import { analysisFailed } from "./verdict";
 
@@ -42,11 +46,8 @@ export function inputScreeningCallsProvider(
   apiKey: string,
 ): boolean {
   if (!gr.enabled || !gr.input.enabled || apiKey === "") return false;
-  return judgesAnything({
-    direction: "input",
-    checks: { ...gr.input.checks, answerRelevance: false },
-    customPolicy: gr.customPolicy,
-  });
+  // Asked the classifier's own way: under Decisions a check can be on and still ask nothing.
+  return screensDirection(gr, "input");
 }
 
 // The moderation gate both runtimes call, one unit so the reactive and proactive (follow-up) paths

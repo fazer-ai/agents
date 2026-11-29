@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -48,6 +49,8 @@ describe("GuardrailsTab after-transfer notice", () => {
   });
 
   let saved: GuardrailsConfig | null = null;
+  // What the page does on Discard: a new form object with the saved values.
+  let replaceForm: (next: GuardrailsConfig) => void = () => {};
   function Stateful({
     initial,
     refusals,
@@ -57,6 +60,7 @@ describe("GuardrailsTab after-transfer notice", () => {
   }) {
     const [g, setG] = useState(initial);
     saved = g;
+    replaceForm = setG;
     return (
       <GuardrailsTab
         agentId=""
@@ -151,6 +155,16 @@ describe("GuardrailsTab after-transfer notice", () => {
       target: { value: "5000" },
     });
     expect(saved?.input.afterTransfer.intervalMinutes).toBe(11);
+  });
+
+  test("an interval typed out of range is gone once the form is discarded, even with the same saved value", () => {
+    mount(on);
+    fireEvent.change(field<HTMLInputElement>("interval") as HTMLElement, {
+      target: { value: "0" },
+    });
+    expect(field<HTMLInputElement>("interval")?.value).toBe("0");
+    act(() => replaceForm(structuredClone(saved as GuardrailsConfig)));
+    expect(field<HTMLInputElement>("interval")?.value).toBe("11");
   });
 
   test("with guardrails off it is still drawn for an agent that has it on, saying why it does not run", () => {

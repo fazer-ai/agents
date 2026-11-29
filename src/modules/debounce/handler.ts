@@ -1994,6 +1994,8 @@ export async function flushDebounceJob(
       agentId: ctx.agentId,
       status: ctx.gateStatus,
       assigneeType: ctx.gateAssigneeType,
+      // This burst already waited out its window here: the screening runs now, not a window later.
+      coalesced: true,
       base,
     });
     if (

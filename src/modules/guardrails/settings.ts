@@ -307,6 +307,10 @@ export const guardrailsScreen = (g: GuardrailsConfig): boolean =>
   ((g.input.enabled && screens(g, "input")) ||
     (g.output.enabled && screens(g, "output")));
 // Under Decisions, by the questions its gate would ask (`askedChecks`), not the checks alone.
+export const screensDirection = (
+  g: GuardrailsConfig,
+  direction: "input" | "output",
+) => screens(g, direction);
 const screens = (g: GuardrailsConfig, direction: "input" | "output") =>
   g.classifier === "decisions"
     ? g.customPolicy.trim() !== "" ||

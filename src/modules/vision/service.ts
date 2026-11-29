@@ -329,6 +329,9 @@ export interface ExtractInboundParams {
   // The message's author, from the media quarantine's one resolver (media-quarantine/author.ts).
   // Omitted or unknown, the file is held whenever any quarantine is in force on the instance.
   author?: InboundAuthor;
+  // The caller's admission, asked again once this read has its upload turn: a newer message may have
+  // refused the contact's media while it waited behind another file of the conversation.
+  stillAllowed?: () => Promise<boolean>;
 }
 
 export interface ExtractResult {
@@ -739,6 +742,8 @@ async function extractInboundOnce(
   });
   let signalSource: QuarantineSource | null;
   try {
+    if (params.stillAllowed && !(await params.stillAllowed()))
+      return skip("media_refused");
     try {
       extracted = await extractWithRetry({
         provider,

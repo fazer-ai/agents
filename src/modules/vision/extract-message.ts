@@ -175,6 +175,7 @@ export async function extractMessageVisuals(params: {
       usageNode: params.usageNode,
       handoffAgentId: params.handoffAgentId,
       author: params.author,
+      stillAllowed: params.stillAllowed,
     };
     return visual.id === null
       ? extractBodyImage(comum)

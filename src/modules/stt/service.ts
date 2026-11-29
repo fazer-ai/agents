@@ -27,7 +27,10 @@ import {
   authorScope,
   type InboundAuthor,
 } from "@/modules/media-quarantine/author";
-import { mediaQuarantineCheck } from "@/modules/media-quarantine/service";
+import {
+  acquireUploadTurn,
+  mediaQuarantineCheck,
+} from "@/modules/media-quarantine/service";
 import { assertClientSpendCeiling } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
 import { getSttProvider, type SttResult } from "./providers";
@@ -301,6 +304,15 @@ async function transcribeOnce(
       ?.transcriptionUnavailable
   )
     stashMediaAnnotation(target, { transcriptionUnavailable: false });
+  // A vision read of this conversation still at its provider may answer with a signal: the note
+  // waits for that answer (and the hold it raises) before its own check, and uploads no later file.
+  (
+    await acquireUploadTurn({
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      chatwootConversationId: params.conversationId,
+    })
+  )();
   if (await quarantine()) return null;
   const result = await withFlowStage(
     params.flow,

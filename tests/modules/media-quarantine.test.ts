@@ -413,6 +413,7 @@ async function read(opts: {
   author?: InboundAuthor;
   gate?: Promise<void>;
   reached?: () => void;
+  stillAllowed?: () => Promise<boolean>;
 }) {
   const calls: Calls = opts.calls ?? {
     downloads: 0,
@@ -440,6 +441,7 @@ async function read(opts: {
     base: appDb,
     stashAnnotation: true,
     author: opts.author ?? AUTHOR_OF[opts.conv],
+    stillAllowed: opts.stillAllowed,
     flow: { tenantId, turnId, source: "inbox", agentId, base: appDb },
     deps: {
       makeClient: fakeClient(calls),
@@ -3008,6 +3010,73 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(flagged.fake.seen).toHaveLength(1);
     expect(next.fake.seen).toHaveLength(0);
     expect(next.r).toMatchObject({ unread: expect.any(String) });
+  });
+  test("a voice note sent while an image of the conversation is at its provider waits for its answer", async () => {
+    let open = () => {};
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    let atProvider = () => {};
+    const reached = new Promise<void>((r) => {
+      atProvider = r;
+    });
+    const image = read({
+      conv: CONV_A1,
+      answer: "refusal",
+      gate,
+      reached: atProvider,
+    });
+    await reached;
+    let sttCalls = 0;
+    const sttFetch = (async () => {
+      sttCalls += 1;
+      return new Response(JSON.stringify({ text: "quero meu reembolso" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const note = transcribeInboundAudio({
+      tenantId,
+      instanceId,
+      author: AUTHOR_OF[CONV_A1],
+      conversationId: CONV_A1,
+      messageId: 95_001,
+      attachmentId: 950_010,
+      dataUrl: "https://chat.example.com/blobs/95001.ogg",
+      cfg: {
+        enabled: true,
+        provider: "openai",
+        model: "",
+        language: "pt",
+        credentialRef: keyRef,
+        baseURL: null,
+      },
+      base: appDb,
+      deps: { makeClient: fakeClient(calls), fetchImpl: sttFetch },
+    });
+    await until(
+      "the voice note at its provider or queued behind the image",
+      () =>
+        sttCalls > 0 ||
+        _uploadTurnWaiters({
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_A1,
+        }) > 0,
+    );
+    open();
+    await image;
+    expect(await note).toBeNull();
+    expect(sttCalls).toBe(0);
+  });
+  test("a file whose media was refused while it waited for its upload turn is not sent", async () => {
+    const { r, fake } = await read({
+      conv: CONV_B,
+      stillAllowed: async () => false,
+    });
+    expect(fake.seen).toHaveLength(0);
+    expect(r).toMatchObject({ unread: expect.any(String) });
   });
   test("the holds fence closes once a hold of the tenant is raised, and only then", async () => {
     const unchanged = quarantineHoldsFence(tenantId);

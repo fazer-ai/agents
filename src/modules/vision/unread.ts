@@ -48,9 +48,13 @@ const CUSTOMER_SIDE = new Set([
 // contact sends after it is an `info` line, not a page (docs/media-quarantine.md). So is a file whose
 // author could not be told while a quarantine is in force: withheld by policy, not an outage.
 const ALREADY_ALERTED = new Set(["contact_quarantined", "author_unknown"]);
+// The contact's media refused by a newer message while the file waited: the policy, not an outage.
+const BY_POLICY = new Set(["media_refused"]);
 
 export function skipLevel(reason: string): "info" | "warn" {
-  return CUSTOMER_SIDE.has(reason) || ALREADY_ALERTED.has(reason)
+  return CUSTOMER_SIDE.has(reason) ||
+    ALREADY_ALERTED.has(reason) ||
+    BY_POLICY.has(reason)
     ? "info"
     : "warn";
 }

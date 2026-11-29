@@ -388,6 +388,9 @@ async function carryLocked(
       notCarried: files.map((f) => f.candidate.attachmentId),
     };
   }
+  // Asked once more after the turn fence: an episode another replica committed while it waited is
+  // a row, not a hold of this process, so only the database sees it.
+  if (input.mediaQuarantined && (await input.mediaQuarantined())) return held();
   if (unchanged && !unchanged()) return held();
 
   const originUrl = client.conversationLink(input.originConversationId);

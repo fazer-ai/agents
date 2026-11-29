@@ -729,6 +729,14 @@ async function run(
           if (input.stillWanted && !(await input.stillWanted())) {
             return { kind: "called_off" };
           }
+          // Asked once more after the withdrawal check: an episode another replica committed while
+          // it waited is a row, not a hold of this process, so only the database sees it.
+          if (
+            merge &&
+            input.mergeBlocked &&
+            (await input.mergeBlocked(contactId, holder))
+          )
+            merge = false;
           if (unchanged && !unchanged()) merge = false;
         }
         if (merge) {

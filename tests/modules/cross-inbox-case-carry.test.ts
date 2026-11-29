@@ -769,6 +769,34 @@ describe("carryCaseAttachments", () => {
     expect(uploads(f.calls)).toHaveLength(0);
   });
 
+  test("an episode another replica records while the turn fence is asked stops the copy", async () => {
+    const f = fake({
+      messages: [{ id: 1, createdAt: 10, files: [{ id: 11 }] }],
+    });
+    let recorded = false;
+    let asked = 0;
+    const out = await carryCaseAttachments(
+      f.client,
+      carryInput(
+        {},
+        {
+          // The episode lands as a row while the fence waits: no hold of this process moves.
+          stillWanted: async () => {
+            if (asked > 0) recorded = true;
+            return true;
+          },
+          mediaQuarantined: async () => {
+            asked += 1;
+            return recorded;
+          },
+          quarantineFence: () => () => true,
+        },
+      ),
+    );
+    expect(out).toMatchObject({ carried: 0, quarantined: true });
+    expect(uploads(f.calls)).toHaveLength(0);
+  });
+
   test("a turn withdrawn while the last quarantine check waits copies nothing", async () => {
     const f = fake({
       messages: [{ id: 1, createdAt: 10, files: [{ id: 11 }] }],

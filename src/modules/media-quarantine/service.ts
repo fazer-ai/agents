@@ -198,6 +198,52 @@ export function quarantineHoldsFence(tenantId: bigint): () => boolean {
   const version = holdsVersionsOf(tenantId, null);
   return () => holdsVersionsOf(tenantId, null) === version;
 }
+// One provider upload at a time per conversation in this process: the next waits for the one in
+// flight to release, which it does once its signal, if any, is a hold. A burst of files of one
+// conversation is then read one by one, and a file queued behind a flagged one is not sent.
+const uploadTurns = new Map<string, Promise<void>>();
+const uploadWaiters = new Map<string, number>();
+// Test seam: how many reads of this conversation wait for their upload turn.
+export function _uploadTurnWaiters(scope: {
+  tenantId: bigint;
+  instanceId: bigint;
+  chatwootConversationId: number;
+}): number {
+  return (
+    uploadWaiters.get(
+      `${scope.tenantId}:${scope.instanceId}:${scope.chatwootConversationId}`,
+    ) ?? 0
+  );
+}
+export async function acquireUploadTurn(scope: {
+  tenantId: bigint;
+  instanceId: bigint;
+  chatwootConversationId: number;
+}): Promise<() => void> {
+  const key = `${scope.tenantId}:${scope.instanceId}:${scope.chatwootConversationId}`;
+  const prev = uploadTurns.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((r) => {
+    release = r;
+  });
+  const tail = prev.then(() => mine);
+  uploadTurns.set(key, tail);
+  uploadWaiters.set(key, (uploadWaiters.get(key) ?? 0) + 1);
+  try {
+    await prev;
+  } finally {
+    const n = (uploadWaiters.get(key) ?? 1) - 1;
+    if (n > 0) uploadWaiters.set(key, n);
+    else uploadWaiters.delete(key);
+  }
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    release();
+    if (uploadTurns.get(key) === tail) uploadTurns.delete(key);
+  };
+}
 // Whether this process holds a signal of these accounts whose episode is not a row yet.
 export function hasUnrecordedHold(
   tenantId: bigint,

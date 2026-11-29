@@ -37,6 +37,7 @@ import {
 } from "@/modules/media-quarantine/handle";
 import {
   _resetUnrecordedHolds,
+  _uploadTurnWaiters,
   holdProvisional,
   isConversationMediaQuarantined,
   isMediaQuarantined,
@@ -68,6 +69,7 @@ import type { VisionConfig } from "@/modules/vision/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
+import { until } from "../utils/poll";
 
 // A vision read that raises a child-safety signal (docs/media-quarantine.md): the provider refused or
 // blocked the file, or the model answered with the sentinel. The contact enters quarantine, nothing
@@ -222,11 +224,19 @@ type Answer =
   | "http_long"
   // OpenAI-compatible: the image itself refused with an image-specific moderation code.
   | "http_image_policy";
-function providerFake(provider: string, answer: () => Answer) {
+function providerFake(
+  provider: string,
+  answer: () => Answer,
+  gate?: Promise<void>,
+  reached?: () => void,
+) {
   const seen: Array<{ prompt: string }> = [];
   const impl = (async (_url: string | URL, init?: RequestInit) => {
     const body = JSON.parse((init?.body as string) ?? "{}");
     const a = answer();
+    // The provider holds its answer until the test opens the gate.
+    reached?.();
+    if (gate) await gate;
     const json = (v: unknown) =>
       new Response(JSON.stringify(v), {
         status: 200,
@@ -401,6 +411,8 @@ async function read(opts: {
   calls?: Calls;
   prompt?: string;
   author?: InboundAuthor;
+  gate?: Promise<void>;
+  reached?: () => void;
 }) {
   const calls: Calls = opts.calls ?? {
     downloads: 0,
@@ -409,7 +421,12 @@ async function read(opts: {
     notes: [],
   };
   const provider = opts.provider ?? "openai";
-  const fake = providerFake(provider, () => opts.answer ?? "ordinary");
+  const fake = providerFake(
+    provider,
+    () => opts.answer ?? "ordinary",
+    opts.gate,
+    opts.reached,
+  );
   const messageId = 90_000 + ++seq;
   const turnId = `mq-${process.pid}-${messageId}`;
   const r = await readInboundFile({
@@ -2950,6 +2967,47 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(
       mediaAnnotationFor(tenantId, instanceId, 94_001)?.transcriptionHeld,
     ).toBeTrue();
+  });
+  test("a file read alongside a flagged one of the same burst reaches no provider", async () => {
+    // The flagged read's provider answers only after the next file had time to reach its own.
+    let open = () => {};
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    let atProvider = () => {};
+    const reached = new Promise<void>((r) => {
+      atProvider = r;
+    });
+    const first = read({
+      conv: CONV_A1,
+      answer: "refusal",
+      gate,
+      reached: atProvider,
+    });
+    await reached;
+    let secondAtProvider = false;
+    const second = read({
+      conv: CONV_A1,
+      reached: () => {
+        secondAtProvider = true;
+      },
+    });
+    // The gate opens once the next file either reached its provider or queued behind the first.
+    await until(
+      "the next file at its provider or queued for its upload",
+      () =>
+        secondAtProvider ||
+        _uploadTurnWaiters({
+          tenantId,
+          instanceId,
+          chatwootConversationId: CONV_A1,
+        }) > 0,
+    );
+    open();
+    const [flagged, next] = await Promise.all([first, second]);
+    expect(flagged.fake.seen).toHaveLength(1);
+    expect(next.fake.seen).toHaveLength(0);
+    expect(next.r).toMatchObject({ unread: expect.any(String) });
   });
   test("the holds fence closes once a hold of the tenant is raised, and only then", async () => {
     const unchanged = quarantineHoldsFence(tenantId);

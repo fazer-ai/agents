@@ -27,9 +27,11 @@ import {
 } from "@/modules/media-quarantine/author";
 import { handleChildSafetySignal } from "@/modules/media-quarantine/handle";
 import {
+  acquireUploadTurn,
   holdProvisional,
   mediaQuarantineCheck,
   type QuarantineAnswer,
+  type QuarantineSource,
 } from "@/modules/media-quarantine/service";
 import {
   childSafetySignalOf,
@@ -728,80 +730,93 @@ async function extractInboundOnce(
     : null;
   let extracted: VisionResult;
   const readStartedAt = performance.now();
+  // One upload at a time per conversation in this process, held until its signal (if any) is a
+  // hold: a burst's next file waits for the first's answer, then passes the check again.
+  const releaseUpload = await acquireUploadTurn({
+    tenantId: params.tenantId,
+    instanceId: params.instanceId,
+    chatwootConversationId: params.conversationId,
+  });
+  let signalSource: QuarantineSource | null;
   try {
-    extracted = await extractWithRetry({
-      provider,
-      providerName: cfg.provider,
-      model: cfg.model || provider.defaultModel,
-      flow: params.flow,
-      sleep: params.deps?.sleep,
-      signal: params.signal,
-      mayUpload: () =>
-        mediaQuarantineCheck(
-          {
+    try {
+      extracted = await extractWithRetry({
+        provider,
+        providerName: cfg.provider,
+        model: cfg.model || provider.defaultModel,
+        flow: params.flow,
+        sleep: params.deps?.sleep,
+        signal: params.signal,
+        mayUpload: () =>
+          mediaQuarantineCheck(
+            {
+              tenantId: params.tenantId,
+              instanceId: params.instanceId,
+              chatwootConversationId: params.conversationId,
+              ...authorScope(params.author),
+            },
+            base,
+          ),
+        req: {
+          bytes: converted.bytes,
+          mimeType:
+            converted.mimeType ??
+            (kind === "image" ? "image/jpeg" : "application/pdf"),
+          kind,
+          prompt: withChildSafetyInstruction(cfg.extractionPrompt),
+          model: cfg.model || provider.defaultModel,
+          apiKey: entry.secret,
+          baseURL: entry.baseUrl ?? cfg.baseURL,
+          fetchImpl: params.deps?.fetchImpl ?? fetch,
+          maxOutputTokens: cfg.maxOutputTokens,
+          reasoningEffort: cfg.reasoningEffort,
+          endUserId,
+        },
+      });
+    } catch (e) {
+      if (e instanceof MediaHeldError)
+        return skip(
+          e.answer === "unknown"
+            ? "quarantine_check_failed"
+            : e.answer === "withheld"
+              ? "author_unknown"
+              : "contact_quarantined",
+        );
+      // Best-effort: a provider error must not strand delivery. Log at error-level (ops alert channel)
+      // and leave the attachment unextracted → the agent sees the "couldn't extract" marker.
+      logger.error(
+        {
+          tenantId: String(params.tenantId),
+          conversationId: String(params.conversationId),
+          provider: cfg.provider,
+          mime: contentType,
+          err: e instanceof Error ? e.message : String(e),
+        },
+        "inbound vision extraction failed; leaving attachment unextracted",
+      );
+      return { unread: "failed" };
+    }
+    // A signal holds the conversation in this process AT ONCE, before its durable write is awaited, so
+    // a later file of the contact cannot pass the check in that window.
+    const signal = childSafetySignalOf(extracted);
+    signalSource =
+      signal === null
+        ? null
+        : {
             tenantId: params.tenantId,
             instanceId: params.instanceId,
             chatwootConversationId: params.conversationId,
             ...authorScope(params.author),
-          },
-          base,
-        ),
-      req: {
-        bytes: converted.bytes,
-        mimeType:
-          converted.mimeType ??
-          (kind === "image" ? "image/jpeg" : "application/pdf"),
-        kind,
-        prompt: withChildSafetyInstruction(cfg.extractionPrompt),
-        model: cfg.model || provider.defaultModel,
-        apiKey: entry.secret,
-        baseURL: entry.baseUrl ?? cfg.baseURL,
-        fetchImpl: params.deps?.fetchImpl ?? fetch,
-        maxOutputTokens: cfg.maxOutputTokens,
-        reasoningEffort: cfg.reasoningEffort,
-        endUserId,
-      },
-    });
-  } catch (e) {
-    if (e instanceof MediaHeldError)
-      return skip(
-        e.answer === "unknown"
-          ? "quarantine_check_failed"
-          : e.answer === "withheld"
-            ? "author_unknown"
-            : "contact_quarantined",
-      );
-    // Best-effort: a provider error must not strand delivery. Log at error-level (ops alert channel)
-    // and leave the attachment unextracted → the agent sees the "couldn't extract" marker.
-    logger.error(
-      {
-        tenantId: String(params.tenantId),
-        conversationId: String(params.conversationId),
-        provider: cfg.provider,
-        mime: contentType,
-        err: e instanceof Error ? e.message : String(e),
-      },
-      "inbound vision extraction failed; leaving attachment unextracted",
-    );
-    return { unread: "failed" };
+            messageId: params.messageId,
+            attachmentId: params.attachmentId,
+            signal,
+            provider: cfg.provider,
+          };
+    if (signalSource) holdProvisional(signalSource);
+  } finally {
+    releaseUpload();
   }
   const text = extracted.text.trim();
-  // A signal holds the conversation in this process AT ONCE, before its durable write is awaited, so
-  // a later file of the contact cannot pass the check in that window.
-  const signal = childSafetySignalOf(extracted);
-  const signalSource =
-    signal === null
-      ? null
-      : {
-          tenantId: params.tenantId,
-          instanceId: params.instanceId,
-          chatwootConversationId: params.conversationId,
-          ...authorScope(params.author),
-          messageId: params.messageId,
-          attachmentId: params.attachmentId,
-          signal,
-          provider: cfg.provider,
-        };
   // The usage row is written whether or not the extraction yielded text: a call that came back
   // empty was billed like one that came back full, so it is recorded before either early return.
   const durationMs = performance.now() - readStartedAt;
@@ -820,7 +835,6 @@ async function extractInboundOnce(
   // (docs/media-quarantine.md). Asked before the empty check: a blocked read usually has no text.
   // The quarantine's write is the first thing awaited, the accounting after it.
   if (signalSource) {
-    holdProvisional(signalSource);
     await handleChildSafetySignal({
       source: signalSource,
       client,

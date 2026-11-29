@@ -108,6 +108,9 @@ export interface TranscribeInboundParams {
   // The message's author, from the media quarantine's one resolver (media-quarantine/author.ts).
   // Omitted or unknown, the note is held whenever any quarantine is in force on the instance.
   author?: InboundAuthor;
+  // The caller's media admission, asked again once the note has its upload turn and before each
+  // upload: a newer message may have refused the contact's media while it waited.
+  stillAllowed?: () => Promise<boolean>;
 }
 
 // Downloads, transcribes, and writes the transcription back to Chatwoot. Returns the transcription
@@ -314,6 +317,7 @@ async function transcribeOnce(
     })
   )();
   if (await quarantine()) return null;
+  if (params.stillAllowed && !(await params.stillAllowed())) return null;
   const result = await withFlowStage(
     params.flow,
     "stt",
@@ -332,7 +336,9 @@ async function transcribeOnce(
         baseURL: effectiveBaseURL,
         fetchImpl: params.deps?.fetchImpl ?? fetch,
         signal: params.signal,
-        mayUpload: async () => (await quarantine()) === null,
+        mayUpload: async () =>
+          (await quarantine()) === null &&
+          (!params.stillAllowed || (await params.stillAllowed())),
       }),
   ).catch((err: unknown) => {
     // NOTE: The provider's own time limit cut the call: the note was sent and nobody answered in

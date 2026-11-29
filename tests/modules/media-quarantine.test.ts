@@ -3078,6 +3078,39 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(fake.seen).toHaveLength(0);
     expect(r).toMatchObject({ unread: expect.any(String) });
   });
+  test("a voice note whose media was refused while it waited for its upload turn is not sent", async () => {
+    let sttCalls = 0;
+    const sttFetch = (async () => {
+      sttCalls += 1;
+      return new Response(JSON.stringify({ text: "quero meu reembolso" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    const text = await transcribeInboundAudio({
+      tenantId,
+      instanceId,
+      author: AUTHOR_OF[CONV_B],
+      conversationId: CONV_B,
+      messageId: 95_101,
+      attachmentId: 951_010,
+      dataUrl: "https://chat.example.com/blobs/95101.ogg",
+      cfg: {
+        enabled: true,
+        provider: "openai",
+        model: "",
+        language: "pt",
+        credentialRef: keyRef,
+        baseURL: null,
+      },
+      stillAllowed: async () => false,
+      base: appDb,
+      deps: { makeClient: fakeClient(calls), fetchImpl: sttFetch },
+    });
+    expect(text).toBeNull();
+    expect(sttCalls).toBe(0);
+  });
   test("the holds fence closes once a hold of the tenant is raised, and only then", async () => {
     const unchanged = quarantineHoldsFence(tenantId);
     const other = quarantineHoldsFence(otherTenantId);

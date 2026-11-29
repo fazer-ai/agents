@@ -2152,6 +2152,7 @@ export async function runEagerMedia(
             cfg: sttCfg,
             base,
             author: n.message?.author,
+            stillAllowed: admitted,
             flow: flow(),
             deps: {
               makeClient: owner.deps?.makeClient,

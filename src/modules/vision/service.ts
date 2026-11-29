@@ -29,6 +29,7 @@ import { handleChildSafetySignal } from "@/modules/media-quarantine/handle";
 import {
   holdProvisional,
   mediaQuarantineCheck,
+  type QuarantineAnswer,
 } from "@/modules/media-quarantine/service";
 import {
   childSafetySignalOf,
@@ -135,7 +136,7 @@ const realSleep = (ms: number): Promise<void> =>
 // The upload was stopped because the contact's media is now held (docs/media-quarantine.md).
 export class MediaHeldError extends Error {
   // `unknown`: the check could not run, which holds the file too but is an outage to report.
-  constructor(readonly answer: "held" | "unknown") {
+  constructor(readonly answer: Exclude<QuarantineAnswer, "clear">) {
     super("media held by a child-safety quarantine");
   }
 }
@@ -155,7 +156,7 @@ export async function extractWithRetry(args: {
   signal?: AbortSignal;
   // Asked right before each attempt, after its wait: anything but `clear` stops the loop with
   // `MediaHeldError`, so a contact quarantined while this file waited gets no new upload.
-  mayUpload?: () => Promise<"held" | "clear" | "unknown">;
+  mayUpload?: () => Promise<QuarantineAnswer>;
 }): Promise<VisionResult> {
   const { kind } = args.req;
   // A `baseURL` means the operator chose the endpoint, so the latency is their hardware's and
@@ -599,6 +600,7 @@ async function extractInboundOnce(
     base,
   );
   if (held === "held") return skip("contact_quarantined");
+  if (held === "withheld") return skip("author_unknown");
   if (held === "unknown") return skip("quarantine_check_failed");
 
   const provider = getVisionProvider(cfg.provider);
@@ -765,7 +767,9 @@ async function extractInboundOnce(
       return skip(
         e.answer === "unknown"
           ? "quarantine_check_failed"
-          : "contact_quarantined",
+          : e.answer === "withheld"
+            ? "author_unknown"
+            : "contact_quarantined",
       );
     // Best-effort: a provider error must not strand delivery. Log at error-level (ops alert channel)
     // and leave the attachment unextracted → the agent sees the "couldn't extract" marker.

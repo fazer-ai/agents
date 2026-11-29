@@ -37,6 +37,10 @@ describe("the inbound author resolver", () => {
     expect(
       resolveInboundAuthor({ sender: { id: 701 }, sender_type: "Contact" }),
     ).toEqual(contact(701));
+    // The REST integer spelled as a string, an untyped nested sender.
+    expect(
+      resolveInboundAuthor({ message_type: "0", sender: { id: 701 } }),
+    ).toEqual(contact(701));
     // A nested type, the id flat.
     expect(
       resolveInboundAuthor({ sender: { type: "contact" }, sender_id: 701 }),
@@ -81,6 +85,10 @@ describe("the inbound author resolver", () => {
         sender: { id: 701, type: "contact" },
         sender_id: 702,
       }),
+    ).toEqual(unknown);
+    // A blank message type is not 0.
+    expect(
+      resolveInboundAuthor({ message_type: " ", sender: { id: 701 } }),
     ).toEqual(unknown);
     // An untyped sender on a message that is not incoming.
     expect(

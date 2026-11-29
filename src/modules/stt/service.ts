@@ -234,12 +234,16 @@ async function transcribeOnce(
     if (params.flow)
       emitFlowEvent(params.flow, {
         stage: "stt",
-        level: held === "held" ? "info" : "warn",
+        level: held === "unknown" ? "warn" : "info",
         status: "skipped",
         provider: cfg.provider,
         detail: {
           reason:
-            held === "held" ? "contact_quarantined" : "quarantine_check_failed",
+            held === "held"
+              ? "contact_quarantined"
+              : held === "withheld"
+                ? "author_unknown"
+                : "quarantine_check_failed",
         },
       });
     // A confirmed hold is settled (no words are coming); a check that failed may pass next time.

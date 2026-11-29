@@ -45,8 +45,9 @@ const CUSTOMER_SIDE = new Set([
 ]);
 
 // A file held by a media quarantine: the alert went out when the quarantine opened, so each file the
-// contact sends after it is an `info` line, not a page (docs/media-quarantine.md).
-const ALREADY_ALERTED = new Set(["contact_quarantined"]);
+// contact sends after it is an `info` line, not a page (docs/media-quarantine.md). So is a file whose
+// author could not be told while a quarantine is in force: withheld by policy, not an outage.
+const ALREADY_ALERTED = new Set(["contact_quarantined", "author_unknown"]);
 
 export function skipLevel(reason: string): "info" | "warn" {
   return CUSTOMER_SIDE.has(reason) || ALREADY_ALERTED.has(reason)

@@ -373,12 +373,17 @@ async function heldUnrecorded(
   return sibling !== null;
 }
 
+// `held`: a quarantine covers the file. `withheld`: who sent it could not be told (an unknown author,
+// or a conversation nobody is mirrored on) while a quarantine is in force on the instance, so it is
+// not cleared; policy, not an outage. `unknown`: the check itself could not run. Only `clear` reads.
+export type QuarantineAnswer = "held" | "withheld" | "clear" | "unknown";
+
 // Whether this conversation's media is held, or `unknown` when the check could not run. Asked
 // before every vision read, before the download, and again before each upload attempt.
 export async function mediaQuarantineCheck(
   scope: MediaScope,
   base: PrismaClient = basePrisma,
-): Promise<"held" | "clear" | "unknown"> {
+): Promise<QuarantineAnswer> {
   // A clear answer stands only if no hold was raised in this process while it was being read: a
   // signal of another read can hold this conversation before its row commits. Asked again then, and
   // a check that keeps being overtaken answers undecided, which holds the file.
@@ -393,7 +398,7 @@ export async function mediaQuarantineCheck(
 async function checkOnce(
   scope: MediaScope,
   base: PrismaClient,
-): Promise<"held" | "clear" | "unknown"> {
+): Promise<QuarantineAnswer> {
   if (conversationHeld(scope)) return "held";
   try {
     return await runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
@@ -425,7 +430,7 @@ async function checkOnce(
             h.source.tenantId === scope.tenantId &&
             h.source.instanceId === scope.instanceId,
         );
-        if (anyHold) return "unknown";
+        if (anyHold) return "withheld";
         const anyHeld = await db.mediaQuarantine.findFirst({
           where: {
             tenantId: scope.tenantId,
@@ -434,7 +439,7 @@ async function checkOnce(
           },
           select: { id: true },
         });
-        if (anyHeld) return "unknown";
+        if (anyHeld) return "withheld";
       }
       return "clear";
     });

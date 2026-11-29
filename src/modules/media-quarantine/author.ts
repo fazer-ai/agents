@@ -35,10 +35,20 @@ function kindOf(v: unknown): Kind | "unrecognized" | null {
   return "unrecognized";
 }
 
-// A message is incoming when Chatwoot says so in either spelling: the webhook's enum string or the
-// REST integer.
+// A message is incoming when Chatwoot says so in any spelling: the webhook's enum string, the REST
+// integer, or that integer as a string. The same rule as `messageTypeOf` (chatwoot/normalize.ts),
+// kept here because normalize reads its authors from this module: only the exact digits count, so a
+// blank string is not 0.
 function incoming(raw: Record<string, unknown>): boolean {
-  return raw.message_type === "incoming" || raw.message_type === 0;
+  const v = raw.message_type;
+  if (v === "incoming") return true;
+  const n =
+    typeof v === "number"
+      ? v
+      : typeof v === "string" && /^[0-9]+$/.test(v)
+        ? Number(v)
+        : Number.NaN;
+  return n === 0;
 }
 
 // Reads a RAW message object (a webhook payload's message, a REST row, or a replay's rebuilt body).

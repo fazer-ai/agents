@@ -1598,7 +1598,7 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
         { tenantId, instanceId, chatwootConversationId: CONV_ORPHAN },
         appDb,
       ),
-    ).toBe("unknown");
+    ).toBe("withheld");
     const r = await read({ conv: CONV_ORPHAN });
     expect(r.fake.seen).toHaveLength(0);
     // With the sender's id off the message, the check names it: another contact's file is read,
@@ -1830,14 +1830,14 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       signal: "model_sentinel",
       provider: "openai",
     });
-    expect(await unnamed()).toBe("unknown");
+    expect(await unnamed()).toBe("withheld");
     _resetUnrecordedHolds();
     await read({ conv: CONV_ORPHAN, answer: "blocked" });
     const row = await suDb.mediaQuarantine.findFirstOrThrow({
       where: { tenantId },
     });
     expect(row.contactId).toBeNull();
-    expect(await unnamed()).toBe("unknown");
+    expect(await unnamed()).toBe("withheld");
   });
 
   test("the retry timer leaves a provisional hold to the read that raised it", async () => {
@@ -2732,6 +2732,17 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     // B's conversation, a message whose author is not certain: held, nothing reaches the provider.
     const unsure = await read({ conv: CONV_B, author: { kind: "unknown" } });
     expect(unsure.fake.seen).toHaveLength(0);
+    // Withheld by policy, on an `info` line of its own: not a failed check that would page anyone.
+    await settleFlowEvents();
+    // flowlog-scope: this read's own turn.
+    const lines = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: { tenantId, turnId: unsure.turnId, stage: "vision" },
+      select: { level: true, detail: true },
+    });
+    expect(
+      lines.map((l) => [l.level, (l.detail as { reason?: string })?.reason]),
+    ).toContainEqual(["info", "author_unknown"]);
     // The same conversation, its author read with certainty as B: read as before.
     const sure = await read({ conv: CONV_B });
     expect(sure.fake.seen).toHaveLength(1);

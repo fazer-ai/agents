@@ -247,7 +247,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   // from naming the wrong message.
   "tests/modules/human-agent-ingest.test.ts": 1,
   "tests/modules/inbound-sweep.test.ts": 1,
-  "tests/modules/media-quarantine.test.ts": 4,
+  "tests/modules/media-quarantine.test.ts": 5,
   // NOTE: The `human_reply_recovery_gone` line, the only durable record that a colleague's reply will not be
   // recovered.
   "tests/modules/chatwoot-recover-human-reply.test.ts": 1,

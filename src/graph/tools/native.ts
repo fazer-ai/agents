@@ -95,9 +95,9 @@ import {
 } from "@/modules/images/settings";
 import type { SideEffectErrorReporter } from "@/modules/integrations/toolpacks";
 import {
-  carryQuarantineOnMerge,
   instanceOfConversationRow,
   isConversationMediaQuarantined,
+  quarantineBlocksMerge,
 } from "@/modules/media-quarantine/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import {
@@ -3117,11 +3117,12 @@ function openCaseInInboxTool(ctx: ToolCtx) {
         config: cic.config,
         originConversationId: ctx.conversationId,
         originContactId: cic.contactId,
-        // A merge this case makes moves the merged contact's quarantine onto the survivor at once.
-        onContactsMerged:
+        // A quarantined contact is never merged by this case: asked on this conversation's account,
+        // or on every account of the tenant when its row cannot say.
+        mergeBlocked:
           ctx.tenantId != null
-            ? async (from, into) => {
-                await carryQuarantineOnMerge(
+            ? async (origin, holder) =>
+                quarantineBlocksMerge(
                   {
                     tenantId: ctx.tenantId as bigint,
                     instanceId:
@@ -3130,14 +3131,12 @@ function openCaseInInboxTool(ctx: ToolCtx) {
                             ctx.tenantId as bigint,
                             ctx.conversationDbId,
                             ctx.base,
-                          )
+                          ).catch(() => null)
                         : null,
-                    fromChatwootContactId: from,
-                    intoChatwootContactId: into,
+                    chatwootContactIds: [origin, holder],
                   },
                   ctx.base,
-                );
-              }
+                )
             : undefined,
         // The contact's files stay where they are while their media is quarantined: the selected
         // contact's quarantine, the conversation's contact's, or the one this conversation holds. With
@@ -3585,21 +3584,19 @@ function detachedOpenCaseTool(
       originConversationId: 0,
       originContactId: contact.id,
       freshCase: contact.addressUpdated,
-      // The destination account's instance is not named here: the tenant's episodes of the merged
-      // contact's Chatwoot id are moved, which can only hold more.
-      onContactsMerged:
+      // The destination account's instance is not named here: every account of the tenant is asked,
+      // which can only refuse more merges.
+      mergeBlocked:
         ctx.tenantId != null
-          ? async (from, into) => {
-              await carryQuarantineOnMerge(
+          ? (origin, holder) =>
+              quarantineBlocksMerge(
                 {
                   tenantId: ctx.tenantId as bigint,
                   instanceId: null,
-                  fromChatwootContactId: from,
-                  intoChatwootContactId: into,
+                  chatwootContactIds: [origin, holder],
                 },
                 ctx.base,
-              );
-            }
+              )
           : undefined,
       recipientEmail: contact.email,
       ...(typedAs && contact.email === typed ? { emailTypedAs: typedAs } : {}),

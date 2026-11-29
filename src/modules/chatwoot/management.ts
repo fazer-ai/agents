@@ -1737,6 +1737,21 @@ export async function deleteBatch(
   return db.$executeRaw`DELETE FROM ${name} WHERE ${col} = ANY(${ids})`;
 }
 
+async function refuseWhileQuarantined(
+  db: ScopedDb,
+  tenantId: bigint,
+  ids: bigint[],
+): Promise<void> {
+  const inForce = await db.mediaQuarantine.count({
+    where: { tenantId, chatwootInstanceId: { in: ids }, releasedAt: null },
+  });
+  if (inForce > 0)
+    throw new ConflictError(
+      "this Chatwoot account has media quarantines in force; release them before removing it",
+      "errors.chatwootRemovalMediaQuarantine",
+    );
+}
+
 // The first step of removing accounts, inside the caller's transaction: their inboxes unbound, their
 // observers deleted and the accounts marked disconnected, so no new delivery is admitted under them
 // and no follow-up, nudge or observe tick finds an agent on their inboxes to send through while they
@@ -1751,14 +1766,7 @@ async function claimForRemoval(db: ScopedDb, tenantId: bigint, ids: bigint[]) {
   // A media quarantine in force holds by this account's ids, which a removal deletes and a reconnect
   // does not bring back: the account is removed only once each of them was released, on purpose and
   // audited (docs/media-quarantine.md), never by the removal.
-  const inForce = await db.mediaQuarantine.count({
-    where: { tenantId, chatwootInstanceId: { in: ids }, releasedAt: null },
-  });
-  if (inForce > 0)
-    throw new ConflictError(
-      "this Chatwoot account has media quarantines in force; release them before removing it",
-      "errors.chatwootRemovalMediaQuarantine",
-    );
+  await refuseWhileQuarantined(db, tenantId, ids);
   // Every inbox of the accounts locked first, in id order, bound or not: deleting an observer row
   // bumps its inbox (`bump_binding_generation_on_observer`), and `unobserveInbox` locks the inbox
   // before the observer, so taking the observer first would invert that order.
@@ -1909,6 +1917,8 @@ async function emptyAndDeleteAccount(
     }
     const done = await runScopedOn(base, ctx, async (db) => {
       if (!(await stillRemoving(db, true))) return false;
+      // An episode opened since the claim: its creation holds a share lock on this row until it commits.
+      await refuseWhileQuarantined(db, tenantId, [id]);
       await onDelete?.(db);
       await db.chatwootInstance.delete({ where: { id } });
       return true;

@@ -1813,7 +1813,6 @@ describe("openCaseInInbox", () => {
         ],
         incoming: ["ana@exemplo.com"],
       });
-      const merged: Array<[number, number]> = [];
       const r = await openCaseInInbox(
         f.client,
         input({
@@ -1823,17 +1822,14 @@ describe("openCaseInInbox", () => {
             targetInboxId: 40,
             mergeContacts: true,
           },
-          onContactsMerged: async (from, into) => {
-            merged.push([from, into]);
-          },
+          mergeBlocked: async () => false,
         }),
       );
       expect(r).toMatchObject({ kind: "opened", identity: "merged" });
       expect(f.calls.find((c) => c.fn === "mergeContacts")?.args).toEqual([
         5, 9,
       ]);
-      // The media quarantine hears of the merge right away: the holder moved onto the origin.
-      expect(merged).toEqual([[9, 5]]);
+
       expect([...f.contacts.keys()]).toEqual([5]);
       expect(f.contacts.get(5)?.email).toBe("ana@exemplo.com");
       expect(
@@ -1842,6 +1838,45 @@ describe("openCaseInInbox", () => {
           .map((c) => c.id)
           .sort(),
       ).toEqual([100, 30, 7].sort());
+    });
+
+    test("a contact under a media quarantine is not merged: the case goes to the address holder", async () => {
+      const f = fakeChatwoot({
+        contacts: { ...noEmail, 9: { email: "ana@example.com" } },
+        convs: [
+          {
+            id: 7,
+            inboxId: 10,
+            contactId: 5,
+            status: "pending",
+            attrs: {},
+            labels: [],
+          },
+          {
+            id: 30,
+            inboxId: 40,
+            contactId: 9,
+            status: "resolved",
+            attrs: {},
+            labels: [],
+          },
+        ],
+        incoming: ["ana@example.com"],
+      });
+      const r = await openCaseInInbox(
+        f.client,
+        input({
+          email: "ana@example.com",
+          config: {
+            ...CROSS_INBOX_CASE_DEFAULTS,
+            targetInboxId: 40,
+            mergeContacts: true,
+          },
+          mergeBlocked: async (origin, holder) => origin === 5 && holder === 9,
+        }),
+      );
+      expect(r).toMatchObject({ kind: "opened", identity: "other_contact" });
+      expect(f.calls.some((c) => c.fn === "mergeContacts")).toBe(false);
     });
 
     test("called off while the email write waits on the contact's queue: no write, no case", async () => {

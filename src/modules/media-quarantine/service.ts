@@ -551,73 +551,56 @@ export async function instanceOfConversationRow(
   return row?.chatwootInstanceId ?? null;
 }
 
-// A Chatwoot contact merge this app makes (the cross-inbox case, `mergeContacts`) moves the merged
-// contact's conversations onto the surviving one before any mirror webhook says so: an episode of the
-// merged contact is rebound to the survivor right away, so a file in one of the survivor's own
-// conversations is held meanwhile. A survivor already under an episode of its own keeps that one.
-// With no instance (a detached case), the tenant's episodes naming that Chatwoot id are rebound.
-export async function carryQuarantineOnMerge(
+// Whether a media quarantine covers any of these Chatwoot contacts: an episode naming one of them,
+// held by its mirrored contact, or opened in a conversation the mirror gives one of them, or a hold
+// kept in this process. Asked before a merge this app would make (the cross-inbox case), which is
+// then not made. With no instance (a detached case), every account of the tenant is asked, which can
+// only refuse more. A lookup that fails answers yes.
+export async function quarantineBlocksMerge(
   params: {
     tenantId: bigint;
     instanceId: bigint | null;
-    fromChatwootContactId: number;
-    intoChatwootContactId: number;
+    chatwootContactIds: number[];
   },
   base: PrismaClient = basePrisma,
-): Promise<number> {
-  const { tenantId, instanceId } = params;
-  return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const scope = instanceId !== null ? { chatwootInstanceId: instanceId } : {};
-    const merged = await db.contact.findMany({
-      where: {
-        tenantId,
-        ...scope,
-        chatwootContactId: params.fromChatwootContactId,
-      },
-      select: { id: true },
-    });
-    const episodes = await db.mediaQuarantine.findMany({
-      where: {
-        tenantId,
-        releasedAt: null,
-        ...scope,
-        OR: [
-          { chatwootContactId: params.fromChatwootContactId },
-          ...(merged.length > 0
-            ? [{ contactId: { in: merged.map((c) => c.id) } }]
-            : []),
-        ],
-      },
-      select: { id: true, chatwootInstanceId: true },
-    });
-    let moved = 0;
-    for (const e of episodes) {
-      const survivor = await db.contact.findFirst({
-        where: {
-          tenantId,
-          chatwootInstanceId: e.chatwootInstanceId,
-          chatwootContactId: params.intoChatwootContactId,
-        },
-        select: { id: true },
-      });
-      const own =
-        survivor &&
-        (await db.mediaQuarantine.findFirst({
-          where: { tenantId, contactId: survivor.id, releasedAt: null },
-          select: { id: true },
-        }));
-      if (own) continue;
-      await db.mediaQuarantine.updateMany({
-        where: { id: e.id, tenantId },
-        data: {
-          contactId: survivor?.id ?? null,
-          chatwootContactId: params.intoChatwootContactId,
-        },
-      });
-      moved += 1;
-    }
-    return moved;
-  });
+): Promise<boolean> {
+  const { tenantId, instanceId, chatwootContactIds: ids } = params;
+  for (const h of unrecorded.values())
+    if (
+      h.source.tenantId === tenantId &&
+      (instanceId === null || h.source.instanceId === instanceId)
+    )
+      return true;
+  try {
+    const rows = await runScopedOn(
+      base,
+      sysCtx(tenantId),
+      (db) =>
+        db.$queryRaw<Array<{ id: bigint }>>`
+        SELECT mq.id FROM media_quarantines mq
+         WHERE mq.tenant_id = ${tenantId}
+           AND mq.released_at IS NULL
+           AND (${instanceId}::bigint IS NULL OR mq.chatwoot_instance_id = ${instanceId}::bigint)
+           AND (
+             mq.chatwoot_contact_id = ANY(${ids}::int[])
+             OR EXISTS (
+               SELECT 1 FROM contacts ct
+                WHERE ct.id = mq.contact_id
+                  AND ct.chatwoot_contact_id = ANY(${ids}::int[]))
+             OR EXISTS (
+               SELECT 1 FROM conversations c
+                 JOIN contacts ct ON ct.id = c.contact_id
+                WHERE c.tenant_id = mq.tenant_id
+                  AND c.chatwoot_instance_id = mq.chatwoot_instance_id
+                  AND c.chatwoot_conversation_id = mq.chatwoot_conversation_id
+                  AND ct.chatwoot_contact_id = ANY(${ids}::int[]))
+           )
+         LIMIT 1`,
+    );
+    return rows.length > 0;
+  } catch {
+    return true;
+  }
 }
 
 export interface QuarantineSource extends MediaScope {
@@ -719,6 +702,11 @@ export async function quarantineMedia(
           }
           return { id: existing, created: false };
         }
+        // A share lock on the account until commit: its removal checks for episodes in force under a
+        // lock that waits for this one, so it never deletes the account past a new episode.
+        await db.$queryRaw`
+          SELECT id FROM chatwoot_instances
+           WHERE id = ${source.instanceId} AND tenant_id = ${source.tenantId} FOR SHARE`;
         const row = await db.mediaQuarantine.create({
           data: {
             tenantId: source.tenantId,

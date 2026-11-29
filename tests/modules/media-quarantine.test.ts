@@ -37,13 +37,13 @@ import {
 } from "@/modules/media-quarantine/handle";
 import {
   _resetUnrecordedHolds,
-  carryQuarantineOnMerge,
   holdProvisional,
   isConversationMediaQuarantined,
   isMediaQuarantined,
   listMediaQuarantines,
   MEDIA_QUARANTINE_PAGE,
   mediaQuarantineCheck,
+  quarantineBlocksMerge,
   quarantineMedia,
   releaseMediaQuarantine,
   retryUnrecordedHolds,
@@ -2807,46 +2807,45 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     });
     void resolveInboundAuthor;
   });
-  test("a merge this app makes moves the merged contact's quarantine onto the survivor at once", async () => {
+  test("a merge this app would make is refused while either contact is quarantined", async () => {
+    const blocks = (ids: number[]) =>
+      quarantineBlocksMerge(
+        { tenantId, instanceId, chatwootContactIds: ids },
+        appDb,
+      );
+    expect(await blocks([702, 703])).toBeFalse();
     await read({ conv: CONV_A1, answer: "refusal" });
-    // A merged into B in Chatwoot; no mirror webhook has said so yet.
+    expect(await blocks([701, 702])).toBeTrue();
+    expect(await blocks([702, 703])).toBeFalse();
+    // An episode opened before its contact was mirrored covers that contact once the mirror knows it.
+    await clearQuarantines();
+    await read({ conv: CONV_LATE, answer: "refusal" });
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: CONV_LATE },
+      data: { contactId: contactC },
+    });
+    expect(await blocks([703])).toBeTrue();
+    // Any other account of the tenant, asked when the instance is not known.
     expect(
-      await carryQuarantineOnMerge(
-        {
-          tenantId,
-          instanceId,
-          fromChatwootContactId: 701,
-          intoChatwootContactId: 702,
-        },
+      await quarantineBlocksMerge(
+        { tenantId, instanceId: null, chatwootContactIds: [703] },
         appDb,
       ),
-    ).toBe(1);
-    // A file in one of B's own conversations, authored by B: held.
-    const r = await read({ conv: CONV_B });
-    expect(r.fake.seen).toHaveLength(0);
-    // Into a survivor nobody mirrored yet: held by its Chatwoot id alone.
-    await carryQuarantineOnMerge(
-      {
-        tenantId,
-        instanceId,
-        fromChatwootContactId: 702,
-        intoChatwootContactId: 799,
+    ).toBeTrue();
+    // A lookup that fails refuses the merge too.
+    await clearQuarantines();
+    const broken = new Proxy(appDb, {
+      get() {
+        throw new Error("db down");
       },
-      appDb,
-    );
+    });
     expect(
-      await mediaQuarantineCheck(
-        {
-          tenantId,
-          instanceId,
-          chatwootConversationId: 5198,
-          chatwootContactId: 799,
-        },
-        appDb,
+      await quarantineBlocksMerge(
+        { tenantId, instanceId, chatwootContactIds: [702] },
+        broken,
       ),
-    ).toBe("held");
+    ).toBeTrue();
   });
-
   test("an untyped nested sender whose flat id agrees is still the contact", () => {
     expect(
       resolveInboundAuthor({
@@ -2950,6 +2949,67 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(
       mediaAnnotationFor(tenantId, instanceId, 94_001)?.transcriptionHeld,
     ).toBeTrue();
+  });
+  test("an episode opened after the removal claimed the account still stops its delete", async () => {
+    const spare = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 4402,
+      baseUrl: "https://chat.example.com",
+      adminToken: encryptJson("ADMIN"),
+    });
+    let opened = false;
+    const racing = new Proxy(appDb, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop !== "$extends" || typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          const ext = v.apply(target, args);
+          return new Proxy(ext, {
+            get(t2, p2, r2) {
+              const w = Reflect.get(t2, p2, r2);
+              if (p2 !== "$transaction" || typeof w !== "function") return w;
+              return async (...a: unknown[]) => {
+                const out = await w.apply(t2, a);
+                // A signal of the account lands right after the claim found it clear.
+                if (!opened) {
+                  opened = true;
+                  await suDb.mediaQuarantine.create({
+                    data: {
+                      tenantId,
+                      chatwootInstanceId: spare.id,
+                      chatwootConversationId: 1,
+                      messageId: 1,
+                      signal: "model_sentinel",
+                      provider: "openai",
+                    },
+                  });
+                }
+                return out;
+              };
+            },
+          });
+        };
+      },
+    }) as PrismaClient;
+    const err = await removeChatwootInstance(
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      spare.id,
+      racing,
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(opened).toBeTrue();
+    expect(err).toMatchObject({
+      translationKey: "errors.chatwootRemovalMediaQuarantine",
+    });
+    expect(await suDb.chatwootInstance.count({ where: { id: spare.id } })).toBe(
+      1,
+    );
+    await suDb.mediaQuarantine.deleteMany({
+      where: { chatwootInstanceId: spare.id },
+    });
+    await suDb.chatwootInstance.delete({ where: { id: spare.id } });
   });
   test("an account with a quarantine in force is not removed until it is released", async () => {
     await read({ conv: CONV_A1, answer: "refusal" });

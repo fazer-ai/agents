@@ -823,7 +823,7 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
       burstStartedAt: expect.any(Number),
       // The message that met the closed gate: the screening reads nothing older.
       fromMessageId: messageSeq,
-      toMessageId: messageSeq,
+      armed: [[messageSeq, messageSeq]],
       lateMessageIds: [],
     });
     const first = messageSeq;
@@ -848,7 +848,11 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     // The burst keeps its first message as the bound, however many joined it.
     expect((await jobFor(conv))?.payload).toMatchObject({
       fromMessageId: first,
-      toMessageId: messageSeq,
+      armed: [
+        [first, first],
+        [messageSeq - 1, messageSeq - 1],
+        [messageSeq, messageSeq],
+      ],
     });
   });
 
@@ -906,7 +910,7 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     // window later.
     expect(armed?.runAt.getTime()).toBeLessThanOrEqual(armedAt);
     // And it reads from the burst's own first message, as the debounce recorded it.
-    expect(armed?.payload).toMatchObject({ fromMessageId: 2, toMessageId: 3 });
+    expect(armed?.payload).toMatchObject({ fromMessageId: 2, armed: [[2, 3]] });
   });
 
   test("the debounce records the first message of its burst, across the arms that join it", async () => {
@@ -2643,43 +2647,66 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     expect(await arm({ lateMessageId: 7 })).toBe(false);
     expect(await arm({ messageId: 7 })).toBe(true);
     expect(await arm({ messageId: 8 })).toBe(true);
+    expect(await arm({ messageId: 8 })).toBe(true);
     expect((await jobFor(conv))?.payload).toMatchObject({
       fromMessageId: 7,
-      toMessageId: 8,
+      armed: [
+        [7, 7],
+        [8, 8],
+      ],
     });
-    expect(await arm({ lateMessageId: 7 })).toBe(true);
-    expect(await arm({ lateMessageId: 7 })).toBe(false);
-    expect(await arm({ lateMessageId: 8 })).toBe(true);
+    expect(await arm({ lateMessageId: 7, messageId: 7 })).toBe(true);
+    expect(await arm({ lateMessageId: 7, messageId: 7 })).toBe(false);
+    expect(await arm({ lateMessageId: 8, messageId: 8 })).toBe(true);
     // An ordinary message in between, and the first transcription repeated out of order: the row
     // still knows both.
     expect(await arm({ messageId: 9 })).toBe(true);
-    expect(await arm({ lateMessageId: 7 })).toBe(false);
-    expect(await arm({ lateMessageId: 8 })).toBe(false);
+    expect(await arm({ lateMessageId: 7, messageId: 7 })).toBe(false);
+    expect(await arm({ lateMessageId: 8, messageId: 8 })).toBe(false);
     expect((await jobFor(conv))?.payload).toMatchObject({
       fromMessageId: 7,
-      toMessageId: 9,
       lateMessageIds: [7, 8],
     });
-    // Outside the span on either side: a message the bot answered before the transfer, or one
-    // nobody armed for.
-    expect(await arm({ lateMessageId: 6 })).toBe(false);
-    expect(await arm({ lateMessageId: 10 })).toBe(false);
-    expect(await arm({ messageId: 10 })).toBe(true);
-    // Finished business keeps its span for the transcriptions still to come, and a late one inside
-    // it arms without widening what the row reads.
-    await suDb.schedulerJob.updateMany({
-      where: {
-        tenantId,
-        kind: "AFTER_TRANSFER_SCREEN",
-        dedupeKey: afterTransferDedupeKey(instanceId, conv),
-      },
-      data: { status: "DONE" },
-    });
+    // A message nobody armed for: one the bot answered before the transfer, or one never seen.
+    expect(await arm({ lateMessageId: 6, messageId: 6 })).toBe(false);
+    expect(await arm({ lateMessageId: 10, messageId: 10 })).toBe(false);
+    // A flush names a whole burst, and every message inside it is one the row was armed for.
+    expect(
+      await arm({ coalesced: true, messageId: 20, lastMessageId: 24 }),
+    ).toBe(true);
+    const done = () =>
+      suDb.schedulerJob.updateMany({
+        where: {
+          tenantId,
+          kind: "AFTER_TRANSFER_SCREEN",
+          dedupeKey: afterTransferDedupeKey(instanceId, conv),
+        },
+        data: { status: "DONE" },
+      });
+    // The burst finished and another began: the bound starts over, and what the row was armed for
+    // does not. A voice note of the first burst, transcribed only now, is still screened, and the
+    // run it arms reads from it.
+    await done();
+    expect(await arm({ messageId: 30 })).toBe(true);
+    expect((await jobFor(conv))?.payload).toMatchObject({ fromMessageId: 30 });
     expect(await arm({ lateMessageId: 9, messageId: 9 })).toBe(true);
+    expect((await jobFor(conv))?.payload).toMatchObject({ fromMessageId: 9 });
+    await done();
+    expect(await arm({ lateMessageId: 22, messageId: 22 })).toBe(true);
     expect((await jobFor(conv))?.payload).toMatchObject({
-      fromMessageId: 7,
-      toMessageId: 10,
+      fromMessageId: 22,
+      armed: [
+        [7, 7],
+        [8, 8],
+        [9, 9],
+        [20, 24],
+        [30, 30],
+      ],
     });
+    // Only so many are kept, newest first to stay.
+    for (let id = 101; id <= 120; id += 1) await arm({ messageId: id });
+    expect(await arm({ lateMessageId: 21, messageId: 21 })).toBe(false);
+    expect(await arm({ lateMessageId: 101, messageId: 101 })).toBe(true);
     // Another agent's row is nobody's span.
     const row0 = await jobFor(conv);
     await suDb.schedulerJob.updateMany({
@@ -2696,7 +2723,313 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
         },
       },
     });
-    expect(await arm({ lateMessageId: 8, messageId: 8 })).toBe(false);
+    expect(await arm({ lateMessageId: 110, messageId: 110 })).toBe(false);
+  });
+
+  test("nothing at or behind a /reset arms a screening, and no run reads behind it", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const c = await convRow(conv);
+    const key = {
+      tenantId,
+      kind: "AFTER_TRANSFER_SCREEN" as const,
+      dedupeKey: afterTransferDedupeKey(instanceId, conv),
+    };
+    await suDb.schedulerJob.deleteMany({ where: key });
+    const arm = (over: Record<string, unknown>) =>
+      armAfterTransferScreen({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        status: "open",
+        assigneeType: "User",
+        base: appDb,
+        ...over,
+      });
+    expect(await arm({ messageId: 40 })).toBe(true);
+    // The command, as it marks the row: retirement keeps the payload, span included.
+    await retireJobsByDedupeKey(tenantId, key.kind, key.dedupeKey, appDb);
+    await suDb.conversation.update({
+      where: { id: c.id },
+      data: { resetAtMessageId: 50 },
+    });
+    expect(await arm({ lateMessageId: 40, messageId: 40 })).toBe(false);
+    expect(await arm({ messageId: 50 })).toBe(false);
+    expect(
+      await arm({ coalesced: true, messageId: 45, lastMessageId: 50 }),
+    ).toBe(false);
+    expect((await jobFor(conv))?.status).toBe("DONE");
+    // A burst the command landed in the middle of starts after it.
+    expect(
+      await arm({ coalesced: true, messageId: 45, lastMessageId: 55 }),
+    ).toBe(true);
+    expect((await jobFor(conv))?.payload).toMatchObject({
+      fromMessageId: 51,
+      armed: [[45, 55]],
+    });
+    expect(await arm({ lateMessageId: 47 })).toBe(false);
+    expect(await arm({ lateMessageId: 52, messageId: 52 })).toBe(true);
+
+    // And a run armed before the fence moved reads nothing behind it.
+    const other = ++convSeq;
+    await deliver(other, HELD);
+    await suDb.conversation.update({
+      where: { id: (await convRow(other)).id },
+      data: { resetAtMessageId: 3 },
+    });
+    const seen: string[] = [];
+    const cw = fakeChatwoot({
+      convId: other,
+      held: HELD,
+      messages: [
+        row(1, 1, "Vou te transferir."),
+        row(2, 0, "isso foi no episódio anterior"),
+        row(3, 0, "/reset"),
+        row(4, 0, FAINTED),
+      ],
+    });
+    await afterTransferScreenHandler(await claimed(other, 2), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: (() =>
+        guardrailModel(async (msgs) => {
+          seen.push(JSON.stringify(msgs));
+          return {
+            content: JSON.stringify({
+              violated: true,
+              categories: ["emergência"],
+              rationale: RATIONALE,
+            }),
+          };
+        })) as never,
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain("desmaiou");
+    expect(seen[0]).not.toContain("episódio anterior");
+    expect(seen[0]).not.toContain("/reset");
+    // The read after the judge stands on the same floor, so the run is the one it screened.
+    expect(cw.sent.filter((m) => !m.private)).toHaveLength(1);
+  });
+
+  test("what is sent is what is saved at the send, and a verdict or an allow the settings no longer stand behind is given back", async () => {
+    const g = AGENT_SETTINGS.guardrails;
+    const AUTH = {
+      enabled: true,
+      url: "https://203.0.113.9:9443/check",
+      method: "POST",
+      mode: "perMessage",
+    };
+    // Each edit lands in the second read of the newest page: after the judge, past the settings
+    // read that follows it.
+    const editedAtTheSend = async (
+      settings: Record<string, unknown>,
+      before: Record<string, unknown> = AGENT_SETTINGS,
+    ) => {
+      await setAgent({ settings: before });
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      let reads = 0;
+      const at = new Date("2026-11-30T02:00:00Z");
+      const cw = fakeChatwoot({
+        convId: conv,
+        held: HELD,
+        messages: transferred,
+        onRead: async (after) => {
+          if (after === null && ++reads === 2) await setAgent({ settings });
+        },
+      });
+      const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: judge("trip").makeModel,
+        now: () => at,
+      });
+      await setAgent({ settings: AGENT_SETTINGS });
+      return { conv, cw, out, at };
+    };
+    // The notice's own text and label, and the labels off limits: the ones that count are the ones
+    // saved now. The new label was fenced off until this very edit.
+    const text = await editedAtTheSend(
+      {
+        ...AGENT_SETTINGS,
+        guardrails: {
+          ...g,
+          input: {
+            ...g.input,
+            afterTransfer: {
+              ...g.input.afterTransfer,
+              message: "Ligue 193.",
+              label: "retorno-urgente",
+            },
+          },
+        },
+      },
+      { ...AGENT_SETTINGS, setLabels: { protected: ["retorno-urgente"] } },
+    );
+    expect(text.cw.sent.filter((m) => !m.private).map((m) => m.text)).toEqual([
+      "Ligue 193.",
+    ]);
+    expect(text.cw.labelWrites).toEqual([["retorno-urgente"]]);
+    // The policy the verdict answered, and the contact gate the allow came from: nothing is sent,
+    // the reservation is given back and the burst is screened again.
+    for (const settings of [
+      { ...AGENT_SETTINGS, guardrails: { ...g, customPolicy: "Outra." } },
+      { ...AGENT_SETTINGS, contactAuth: AUTH },
+    ]) {
+      const r = await editedAtTheSend(settings);
+      expect(r.out).toEqual({ outcome: "reschedule", runAt: r.at });
+      expect(r.cw.sent).toEqual([]);
+      const after = await convRow(r.conv);
+      expect(after.afterTransferNoticePendingAt).toBeNull();
+      expect(after.afterTransferNoticeAt).toBeNull();
+    }
+
+    // While the judge ran: the contact gate switched on, and the contact merged away.
+    for (const during of [
+      () => setAgent({ settings: { ...AGENT_SETTINGS, contactAuth: AUTH } }),
+      async (conv: number) => {
+        await suDb.conversation.update({
+          where: { id: (await convRow(conv)).id },
+          data: { contactId: null },
+        });
+      },
+    ]) {
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      const at = new Date("2026-11-30T02:30:00Z");
+      const cw = fakeChatwoot({
+        convId: conv,
+        held: HELD,
+        messages: transferred,
+      });
+      const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: trippingAfter(() => during(conv)),
+        now: () => at,
+      });
+      await setAgent({ settings: AGENT_SETTINGS });
+      expect(out).toEqual({ outcome: "reschedule", runAt: at });
+      expect(cw.sent).toEqual([]);
+      expect((await convRow(conv)).afterTransferNoticePendingAt).toBeNull();
+    }
+  });
+
+  test("a run a newer message superseded stops before the judge, and a run called off stops asking the contact gate", async () => {
+    await setAgent({
+      settings: {
+        ...AGENT_SETTINGS,
+        contactAuth: {
+          enabled: true,
+          url: "https://203.0.113.9:9443/check",
+          method: "POST",
+          mode: "perMessage",
+        },
+      },
+    });
+    const three = [
+      row(1, 1, "Vou te transferir."),
+      row(2, 0, FAINTED),
+      row(3, 0, "alô?"),
+      row(4, 0, "tem alguém aí?"),
+    ];
+    const start = async () => {
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      const contactId = (await convRow(conv)).contactId;
+      if (contactId === null) throw new Error("no mirrored contact");
+      await suDb.contact.update({
+        where: { id: contactId },
+        data: { phone: `+55119${String(conv).padStart(8, "0")}` },
+      });
+      return {
+        conv,
+        cw: fakeChatwoot({ convId: conv, held: HELD, messages: three }),
+      };
+    };
+    const rearm = (conv: number) =>
+      armAfterTransferScreen({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        status: "open",
+        assigneeType: "User",
+        messageId: 5,
+        base: appDb,
+      });
+    const allow = () =>
+      new Response(JSON.stringify({ authorized: true }), { status: 200 });
+    const j = judge("trip");
+
+    // A newer message re-arms the row during the first authorization call: the rest of the burst
+    // is not forwarded, and nothing is billed.
+    const a = await start();
+    let asked = 0;
+    await afterTransferScreenHandler(await claimed(a.conv), appDb, {
+      makeClient: a.cw.makeClient,
+      makeModel: j.makeModel,
+      contactAuthFetch: (async () => {
+        asked += 1;
+        await rearm(a.conv);
+        return allow();
+      }) as unknown as typeof fetch,
+    });
+    expect(asked).toBe(1);
+    expect(j.calls()).toBe(0);
+    expect((await jobFor(a.conv))?.status).toBe("PENDING");
+
+    // The same during the ceiling's read.
+    const b = await start();
+    await afterTransferScreenHandler(await claimed(b.conv), appDb, {
+      makeClient: b.cw.makeClient,
+      makeModel: j.makeModel,
+      contactAuthFetch: (async () => allow()) as unknown as typeof fetch,
+      spendCeiling: (async () => {
+        await rearm(b.conv);
+        return { state: "allowed" };
+      }) as unknown as typeof spendCeilingVerdict,
+    });
+    expect(j.calls()).toBe(0);
+
+    // A shutdown during the first call reaches the request in flight, and no other is made.
+    const c = await start();
+    const off = new AbortController();
+    const signals: Array<boolean | undefined> = [];
+    const out = await afterTransferScreenHandler(await claimed(c.conv), appDb, {
+      makeClient: c.cw.makeClient,
+      makeModel: j.makeModel,
+      signal: off.signal,
+      contactAuthFetch: (async (_url: unknown, init?: RequestInit) => {
+        off.abort();
+        signals.push(init?.signal?.aborted);
+        return allow();
+      }) as unknown as typeof fetch,
+    });
+    expect(signals).toEqual([true]);
+    expect(out).toMatchObject({ outcome: "fail" });
+    expect(j.calls()).toBe(0);
+
+    // A row another worker claimed under a newer token, after this run's lease ran out.
+    const d = await start();
+    let again = 0;
+    await afterTransferScreenHandler(await claimed(d.conv), appDb, {
+      makeClient: d.cw.makeClient,
+      makeModel: j.makeModel,
+      contactAuthFetch: (async () => {
+        again += 1;
+        await suDb.schedulerJob.updateMany({
+          where: {
+            tenantId,
+            kind: "AFTER_TRANSFER_SCREEN",
+            dedupeKey: afterTransferDedupeKey(instanceId, d.conv),
+          },
+          data: { claimSeq: { increment: 1 } },
+        });
+        return allow();
+      }) as unknown as typeof fetch,
+    });
+    await setAgent({ settings: AGENT_SETTINGS });
+    expect(again).toBe(1);
+    expect(j.calls()).toBe(0);
   });
 
   test("a run that changed and is still unanswered is screened again from the same bound, not closed", async () => {

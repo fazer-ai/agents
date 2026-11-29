@@ -186,19 +186,24 @@ export async function armAfterTransferScreen(p: {
     return await runScopedOn(base, sysCtx(p.tenantId), (db) =>
       withEntityLock(db, `after-transfer-arm:${dedupeKey}`, async () => {
         const from = p.messageId ?? null;
-        if (p.status === undefined) {
-          const conv = await db.conversation.findUnique({
-            where: {
-              tenantId_chatwootInstanceId_chatwootConversationId: {
-                tenantId: p.tenantId,
-                chatwootInstanceId: p.instanceId,
-                chatwootConversationId: p.conversationId,
-              },
+        const conv = await db.conversation.findUnique({
+          where: {
+            tenantId_chatwootInstanceId_chatwootConversationId: {
+              tenantId: p.tenantId,
+              chatwootInstanceId: p.instanceId,
+              chatwootConversationId: p.conversationId,
             },
-            select: { status: true, assigneeType: true },
-          });
-          if (!(conv && withTheTeam(conv))) return false;
-        }
+          },
+          select: { status: true, assigneeType: true, resetAtMessageId: true },
+        });
+        if (p.status === undefined && !(conv && withTheTeam(conv)))
+          return false;
+        // The /reset fence: a message at or below the command's id belongs to the episode it closed,
+        // and arms nothing however late it shows up (a delayed flush, a transcription).
+        const fence = conv?.resetAtMessageId ?? null;
+        const upTo = p.lastMessageId ?? from;
+        for (const id of [upTo, p.lateMessageId])
+          if (fence !== null && id != null && id <= fence) return false;
         const existing = await db.schedulerJob.findFirst({
           where: { kind: "AFTER_TRANSFER_SCREEN", dedupeKey },
           select: { status: true, payload: true },
@@ -219,17 +224,24 @@ export async function armAfterTransferScreen(p: {
         // A transcription says who holds the conversation NOW, not who held it when its message
         // arrived. It arms only for a message this row was already armed for, by its creation or
         // by the flush that carried it: one the bot answered, or handed off over, was never the
-        // notice's to screen, and its late words do not make it so.
+        // notice's to screen, and its late words do not make it so. What the row was armed for is
+        // kept as spans of message ids, apart from the bound the next run reads from, so a burst
+        // that finished and the next one that started do not forget a voice note still to be
+        // transcribed. Another agent's spans, and those behind the fence, are nobody's.
         const sameAgent = was?.agentId === String(agentId);
+        const known = (
+          sameAgent && Array.isArray(was?.armed) ? (was.armed as unknown[]) : []
+        ).filter(
+          (span): span is [number, number] =>
+            Array.isArray(span) &&
+            typeof span[0] === "number" &&
+            typeof span[1] === "number" &&
+            (fence === null || span[1] > fence),
+        );
+        const late = p.lateMessageId;
         if (
-          p.lateMessageId !== undefined &&
-          !(
-            sameAgent &&
-            typeof was?.fromMessageId === "number" &&
-            typeof was.toMessageId === "number" &&
-            was.fromMessageId <= p.lateMessageId &&
-            p.lateMessageId <= was.toMessageId
-          )
+          late !== undefined &&
+          !known.some(([a, b]) => a <= late && late <= b)
         )
           return false;
         // A waiting row is the burst this message joins. Anything else is finished business, or a
@@ -253,30 +265,22 @@ export async function armAfterTransferScreen(p: {
           typeof unresolved?.fromMessageId === "number"
             ? unresolved.fromMessageId
             : null;
-        const fromMessageId =
+        const bound =
           from === null
             ? joinedFrom
             : joinedFrom === null
               ? from
               : Math.min(from, joinedFrom);
-        // The other end of the span, kept the same way. A late transcription keeps the row's own
-        // span, which is the one it was found in.
-        const upTo = p.lastMessageId ?? from;
-        const spanOf = p.lateMessageId !== undefined ? was : unresolved;
-        const joinedTo =
-          typeof spanOf?.toMessageId === "number" ? spanOf.toMessageId : null;
-        const toMessageId =
-          upTo === null
-            ? joinedTo
-            : joinedTo === null
-              ? upTo
-              : Math.max(upTo, joinedTo);
-        const spanFrom =
-          p.lateMessageId !== undefined &&
-          typeof was?.fromMessageId === "number" &&
-          fromMessageId !== null
-            ? Math.min(fromMessageId, was.fromMessageId)
-            : fromMessageId;
+        const fromMessageId =
+          bound !== null && fence !== null ? Math.max(bound, fence + 1) : bound;
+        const armed =
+          late === undefined &&
+          from !== null &&
+          upTo !== null &&
+          !known.some(([a, b]) => a <= from && upTo <= b)
+            ? [...known, [Math.min(from, upTo), upTo]]
+            : known;
+        while (armed.length > ARMED_SPANS_KEPT) armed.shift();
         const runAtMs =
           debounce.enabled && p.coalesced !== true
             ? Math.max(
@@ -302,8 +306,8 @@ export async function armAfterTransferScreen(p: {
             conversationId: p.conversationId,
             agentId: String(agentId),
             burstStartedAt,
-            ...(spanFrom === null ? {} : { fromMessageId: spanFrom }),
-            ...(toMessageId === null ? {} : { toMessageId }),
+            ...(fromMessageId === null ? {} : { fromMessageId }),
+            armed,
             lateMessageIds: remembered,
           },
           rearm: "new-work",
@@ -323,6 +327,8 @@ export async function armAfterTransferScreen(p: {
 
 // How many transcribed messages a row remembers having been armed for.
 const LATE_IDS_KEPT = 20;
+// And how many spans of messages it remembers being armed with, newest kept.
+const ARMED_SPANS_KEPT = 20;
 
 // The same judge as the input direction, with what a trip DOES replaced: the fixed text, whatever
 // the input action says, and no hold on failure, since the conversation is already with the team.
@@ -455,6 +461,7 @@ async function loadScreening(p: {
         assigneeType: true,
         testActivatedAt: true,
         lastInboundAt: true,
+        resetAtMessageId: true,
         afterTransferNoticeAt: true,
         afterTransferNoticePendingAt: true,
         afterTransferNoticePendingAfter: true,
@@ -693,6 +700,42 @@ export async function afterTransferScreenHandler(
     typeof p.fromMessageId === "number" ? p.fromMessageId : null;
   const stopped = () => deps.signal?.aborted === true;
   const tenantId = job.tenantId;
+  // Whether the row is still claimed under this run's token: false once a /reset retired it, and
+  // once a newer message put it back to waiting, which does not move the token. Asked before every
+  // step that costs something a superseded run has no use for.
+  const claimIsMine = async (): Promise<boolean> => {
+    const rows = await runScopedOn(
+      base,
+      sysCtx(tenantId),
+      (db) => db.$queryRaw<{ ok: number }[]>`
+        SELECT 1 AS ok
+          FROM scheduler_jobs sj
+         WHERE sj.id = ${job.id}
+           AND sj.tenant_id = ${tenantId}
+           AND sj.status = 'CLAIMED'
+           AND sj.claim_seq = ${job.claimSeq}
+           AND sj.payload->>'cancelledAt' IS NULL`,
+    );
+    return rows.length > 0;
+  };
+  // What a verdict and an authorization were earned under, as one comparable value: the screening
+  // policy, the contact gate's own configuration and who the contact is. A change to any of them
+  // while the run worked means the run answers a question nobody is asking any more.
+  const judgedUnder = (l: {
+    cfg: GuardrailsConfig;
+    agent: { settings: unknown };
+    conv: { contactId: bigint | null };
+  }) =>
+    JSON.stringify([
+      screeningPolicyKey(l.cfg),
+      readContactAuthConfig(l.agent.settings),
+      l.conv.contactId === null ? null : String(l.conv.contactId),
+    ]);
+  // The first message a run may read: the bound it was armed with, and never behind a /reset.
+  const floorOf = (
+    from: number,
+    l: { conv: { resetAtMessageId: number | null } },
+  ) => Math.max(from, (l.conv.resetAtMessageId ?? 0) + 1);
   const now = deps.now ?? (() => new Date());
   const load = (withKey: boolean) =>
     loadScreening({
@@ -950,7 +993,7 @@ export async function afterTransferScreenHandler(
     client,
     conversationId,
     loaded.inbox.chatwootInboxId,
-    fromMessageId,
+    floorOf(fromMessageId, loaded),
   );
   if (unanswered === null) return { outcome: "done" };
 
@@ -965,7 +1008,22 @@ export async function afterTransferScreenHandler(
     const allowed: typeof screened = [];
     let refusal: Parameters<typeof contactAuthFlowEvent>[0] | null = null;
     let last: Parameters<typeof contactAuthFlowEvent>[0] | null = null;
+    // The scheduler's signal reaches the request in flight, so a shutdown does not wait out the
+    // endpoint's own timeout once per message.
+    const sig = deps.signal;
+    const authFetch: typeof fetch | undefined = sig
+      ? (((input, init) =>
+          (deps.contactAuthFetch ?? fetch)(input, {
+            ...init,
+            signal: init?.signal ? AbortSignal.any([init.signal, sig]) : sig,
+          })) as typeof fetch)
+      : deps.contactAuthFetch;
     for (const message of unanswered.messages) {
+      // Before each request: a burst is several of them, and a run called off or superseded during
+      // the first has no business forwarding the rest to the operator's endpoint.
+      if (stopped())
+        return { outcome: "fail", error: "the run was called off" };
+      if (!(await claimIsMine())) return { outcome: "done" };
       const auth = await authorizeContact({
         tenantId,
         agentId: agent.id,
@@ -983,7 +1041,7 @@ export async function afterTransferScreenHandler(
         stage: "both",
         cfg: authCfg,
         base,
-        ...(deps.contactAuthFetch ? { fetchImpl: deps.contactAuthFetch } : {}),
+        ...(authFetch ? { fetchImpl: authFetch } : {}),
       });
       last = auth;
       if (auth.outcome === "allowed") allowed.push(message);
@@ -996,9 +1054,9 @@ export async function afterTransferScreenHandler(
     screened = allowed;
   }
   const text = screened.map((m) => m.text).join("\n");
-  // The authorization is a network call a /reset can land in, and a retired run neither reports a
-  // budget nor bills a judgement.
-  if (await jobRetiredStrict(job, base)) return { outcome: "done" };
+  // The authorization is a network call a /reset or a newer message can land in, and a run that
+  // is no longer the row's neither reports a budget nor bills a judgement.
+  if (!(await claimIsMine())) return { outcome: "done" };
 
   if (stopped()) return { outcome: "fail", error: "the run was called off" };
   // The spend ceiling, immediately before the billed call: this judge runs outside any turn, so no
@@ -1020,7 +1078,7 @@ export async function afterTransferScreenHandler(
   }
   // Again, next to the call: the ceiling's read is a wait the deadline, or a /reset, can fall in.
   if (stopped()) return { outcome: "fail", error: "the run was called off" };
-  if (await jobRetiredStrict(job, base)) return { outcome: "done" };
+  if (!(await claimIsMine())) return { outcome: "done" };
 
   let report: GuardrailReport | null = null;
   const decision = await buildGuardrailGate({
@@ -1061,13 +1119,16 @@ export async function afterTransferScreenHandler(
   if (!fresh?.eligible) return { outcome: "done" };
   // A verdict is the answer to the policy it was asked under. With the checks or the policy edited
   // meanwhile, it answers a question nobody is asking any more, and the burst is screened again.
-  if (screeningPolicyKey(fresh.cfg) !== screeningPolicyKey(loaded.cfg))
+  // The same for the allow: a contact rule edited meanwhile, or a contact merged into another, and
+  // the authorization was given under another policy or to another person.
+  const judged = judgedUnder(loaded);
+  if (judgedUnder(fresh) !== judged)
     return { outcome: "reschedule", runAt: now() };
   const again = await readUnanswered(
     client,
     conversationId,
     fresh.inbox.chatwootInboxId,
-    fromMessageId,
+    floorOf(fromMessageId, fresh),
   );
   if (again === null) return { outcome: "done" };
   // The run changed and is still unanswered: Chatwoot has a newer message whose webhook may not have
@@ -1077,7 +1138,7 @@ export async function afterTransferScreenHandler(
   if (again.key !== unanswered.key)
     return { outcome: "reschedule", runAt: now() };
   if (stopped()) return { outcome: "fail", error: "the run was called off" };
-  const { notice, intervalMs } = fresh;
+  const { intervalMs } = fresh;
 
   // The reservation, before the send: two runs of one conversation both reach here, and one notice
   // goes out. Not the stamp, which is written once the send landed and the team was told, so a run
@@ -1126,10 +1187,19 @@ export async function afterTransferScreenHandler(
   // And whether the agent may still speak, asked next to the send too: the last two reads of
   // Chatwoot stood between the settings read above and here, long enough for an operator to switch
   // the agent or the notice off. An unsent reservation is given back.
-  if (!(await load(false))?.eligible) {
+  // What is sent is what this last read says: the text, the label and the labels off limits. And a
+  // verdict or an allow it no longer stands behind is not acted on: the reservation is given back
+  // and the burst is screened again under what is saved now.
+  const final = await load(false);
+  if (!final?.eligible) {
     await release(at);
     return { outcome: "done" };
   }
+  if (judgedUnder(final) !== judged) {
+    await release(at);
+    return { outcome: "reschedule", runAt: now() };
+  }
+  const notice = final.notice;
   try {
     // The operator's own text, sent as written (it keeps Chatwoot's Liquid, like the template).
     await client.sendMessage(conversationId, notice.message, {
@@ -1146,7 +1216,7 @@ export async function afterTransferScreenHandler(
     await afterNotice({
       reservedAt: at,
       noteSendId: afterTransferSendId(convId, at, "note"),
-      settings: fresh.agent.settings,
+      settings: final.agent.settings,
       label: notice.label,
       report,
       alreadyNoted: false,

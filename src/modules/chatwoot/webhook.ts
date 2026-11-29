@@ -170,8 +170,8 @@ import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
 import { snoozedDedupeKey } from "@/modules/followups/snoozed-settings";
 import {
-  afterTransferDedupeKey,
   armAfterTransferScreen,
+  retireAfterTransferScreenAtReset,
 } from "@/modules/guardrails/after-transfer";
 import { readTakeoverConfig } from "@/modules/handoff/settings";
 import { recordIngressLag } from "@/modules/instance-health/ingress";
@@ -3489,16 +3489,18 @@ async function maybeConsumeCommandOrGate(params: {
     );
     // The after-transfer notice of the episode this command closes: a claimed screening would stamp,
     // note and label a conversation that just started over. Its marks go with the watermarks below.
+    // What a message newer than the command armed stays armed.
     await step(
       "cancel after-transfer screening",
       "aviso após transferência",
       () =>
-        retireJobsByDedupeKey(
+        retireAfterTransferScreenAtReset({
           tenantId,
-          "AFTER_TRANSFER_SCREEN",
-          afterTransferDedupeKey(instanceId, conversationId),
+          instanceId,
+          conversationId,
+          commandMessageId: params.n.message?.id ?? null,
           base,
-        ),
+        }),
     );
     await step(
       "cancel redirect follow-up",
@@ -3602,6 +3604,7 @@ async function maybeConsumeCommandOrGate(params: {
             afterTransferNoticeAt: null,
             afterTransferNoticePendingAt: null,
             afterTransferNoticePendingAfter: null,
+            afterTransferNoticePendingAgentId: null,
             outOfHoursNoticeSentAt: null,
             awayMessageSentAt: null,
             ...redirectAnchors,

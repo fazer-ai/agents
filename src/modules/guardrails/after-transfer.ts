@@ -45,6 +45,7 @@ import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import {
   type ClaimedJob,
   jobRetiredStrict,
+  retireJobsByDedupeKeyOn,
   upsertJobRow,
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
@@ -299,6 +300,22 @@ export async function armAfterTransferScreen(p: {
                 ),
               )
             : nowMs;
+        // A run armed by nothing but transcriptions answers for those messages only: the others
+        // above its bound were screened by their own runs, or were never the notice's to screen.
+        // An ordinary arm makes it an ordinary run again.
+        const lateOnly = Array.isArray(unresolved?.onlyFor)
+          ? unresolved.onlyFor.filter(
+              (id): id is number => typeof id === "number",
+            )
+          : null;
+        const onlyFor =
+          late === undefined
+            ? null
+            : unresolved === null
+              ? [late]
+              : lateOnly === null
+                ? null
+                : [...lateOnly, late];
         const remembered =
           p.lateMessageId === undefined ? heard : [...heard, p.lateMessageId];
         while (remembered.length > LATE_IDS_KEPT) remembered.shift();
@@ -317,6 +334,7 @@ export async function armAfterTransferScreen(p: {
             ...(fromMessageId === null ? {} : { fromMessageId }),
             armed,
             lateMessageIds: remembered,
+            ...(onlyFor === null ? {} : { onlyFor }),
           },
           rearm: "new-work",
         });
@@ -334,6 +352,65 @@ export async function armAfterTransferScreen(p: {
     );
     throw e;
   }
+}
+
+// What a /reset does to the screening row: the claim in flight and the waiting run are retired, and
+// what a message NEWER than the command armed is armed again, from the command on. A command whose
+// delivery was late, or a customer who wrote during its cleanup, already has a message of the new
+// episode on the row, and nothing else would arm it again. Under the arm's own lock.
+export async function retireAfterTransferScreenAtReset(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  commandMessageId: number | null;
+  base?: PrismaClient;
+  now?: () => Date;
+}): Promise<void> {
+  const dedupeKey = afterTransferDedupeKey(p.instanceId, p.conversationId);
+  const command = p.commandMessageId;
+  await runScopedOn(p.base ?? basePrisma, sysCtx(p.tenantId), (db) =>
+    withEntityLock(db, `after-transfer-arm:${dedupeKey}`, async () => {
+      const row = await db.schedulerJob.findFirst({
+        where: { kind: "AFTER_TRANSFER_SCREEN", dedupeKey },
+        select: { status: true, payload: true, runAt: true },
+      });
+      await retireJobsByDedupeKeyOn(
+        db,
+        p.tenantId,
+        "AFTER_TRANSFER_SCREEN",
+        dedupeKey,
+      );
+      if (command === null) return;
+      if (row?.status !== "PENDING" && row?.status !== "CLAIMED") return;
+      const was = row.payload as Record<string, unknown>;
+      const newer = (Array.isArray(was.armed) ? (was.armed as unknown[]) : [])
+        .filter(
+          (span): span is [number, number] =>
+            Array.isArray(span) &&
+            typeof span[0] === "number" &&
+            typeof span[1] === "number",
+        )
+        .filter(([, to]) => to > command);
+      if (newer.length === 0) return;
+      const nowMs = (p.now?.() ?? new Date()).getTime();
+      await upsertJobRow(db, {
+        tenantId: p.tenantId,
+        kind: "AFTER_TRANSFER_SCREEN",
+        dedupeKey,
+        runAt: new Date(Math.max(row.runAt.getTime(), nowMs)),
+        payload: {
+          instanceId: was.instanceId,
+          conversationId: was.conversationId,
+          agentId: was.agentId,
+          burstStartedAt: was.burstStartedAt,
+          fromMessageId: command + 1,
+          armed: newer,
+          lateMessageIds: was.lateMessageIds,
+        } as Record<string, unknown>,
+        rearm: "new-work",
+      });
+    }),
+  );
 }
 
 // How many transcribed messages a row remembers having been armed for.
@@ -406,8 +483,12 @@ export function afterTransferAuthKey(
   instanceId: bigint,
   conversationId: number,
   messageId: number,
+  // What the message says as it is asked about: a voice note is one message whose text grows when
+  // its transcription lands, and an allow given for the caption is not one for the words.
+  text: string,
 ): string {
-  return `after-transfer:${instanceId}:${conversationId}:${messageId}`;
+  const said = createHash("sha256").update(text).digest();
+  return `after-transfer:${instanceId}:${conversationId}:${messageId}:${said.subarray(0, 16).toString("hex")}`;
 }
 
 // What of the configuration decides the VERDICT of an input screening, as one comparable value: the
@@ -476,6 +557,7 @@ async function loadScreening(p: {
         afterTransferNoticeAt: true,
         afterTransferNoticePendingAt: true,
         afterTransferNoticePendingAfter: true,
+        afterTransferNoticePendingAgentId: true,
       },
     });
     if (!conv?.inboxId) return null;
@@ -778,6 +860,7 @@ export async function afterTransferScreenHandler(
           afterTransferNoticeAt: reservedAt,
           afterTransferNoticePendingAt: null,
           afterTransferNoticePendingAfter: null,
+          afterTransferNoticePendingAgentId: null,
         },
       }),
     );
@@ -788,6 +871,7 @@ export async function afterTransferScreenHandler(
         data: {
           afterTransferNoticePendingAt: null,
           afterTransferNoticePendingAfter: null,
+          afterTransferNoticePendingAgentId: null,
         },
       }),
     );
@@ -811,6 +895,11 @@ export async function afterTransferScreenHandler(
     now().getTime() - reserved.getTime() < AFTER_TRANSFER_SEND_GRACE_MS
   )
     return waitOut(reserved);
+  // With no reservation to reconcile, a job that has nothing to screen ends here, before the bot's
+  // token is read and Chatwoot's address resolved: an outage there is not a reason to retry, and
+  // dead-letter, a job for a notice switched off or inside its interval.
+  if (reserved === null && (!loaded.eligible || fromMessageId === null))
+    return { outcome: "done" };
   const client: ChatwootClient = await loadChatwootClient(
     tenantId,
     instanceId,
@@ -903,6 +992,9 @@ export async function afterTransferScreenHandler(
           async () => {
             if (!(await stillHolds(a.reservedAt))) return false;
             const current = await client.getConversationLabels(conversationId);
+            // And again after the read, next to the write: a /reset that lands during it retires
+            // the job, and a label posted then could set off an automation nothing takes back.
+            if (!(await stillHolds(a.reservedAt))) return false;
             if (!current.includes(label))
               await client.setConversationLabels(conversationId, [
                 ...current,
@@ -967,7 +1059,16 @@ export async function afterTransferScreenHandler(
           }),
         ),
     );
-    if (found.landed) {
+    // Another agent's reservation, left across a rebind: this run neither judged nor sent it. The
+    // customer has that notice, so it is stamped and counts for the interval, and nothing of this
+    // agent's goes with it: no label of its configuration, no line under its name.
+    const foreign =
+      conv.afterTransferNoticePendingAgentId !== null &&
+      conv.afterTransferNoticePendingAgentId !== agentId;
+    if (found.landed && foreign) {
+      await settle(reserved);
+      since = reserved;
+    } else if (found.landed) {
       // The team's half first and the stamp last: a run that dies in between leaves the reservation
       // standing, and the next one finds the note by its own id instead of posting it twice. The
       // verdict died with the run that sent the notice, so a note posted here names no category.
@@ -1012,6 +1113,16 @@ export async function afterTransferScreenHandler(
     floorOf(fromMessageId, loaded),
   );
   if (unanswered === null) return { outcome: "done" };
+  // Armed by a transcription alone: when its message is no longer unanswered (a person replied to
+  // it), what the customer wrote since is another run's, and is not judged again for this one.
+  const onlyFor = Array.isArray(p.onlyFor)
+    ? p.onlyFor.filter((id): id is number => typeof id === "number")
+    : null;
+  if (
+    onlyFor !== null &&
+    !unanswered.messages.some((m) => onlyFor.includes(m.id))
+  )
+    return { outcome: "done" };
 
   // The contact gate, whole and before anything is sent to a provider: the webhook's closed-gate
   // branch never asked it. It is asked of each message the judge would read, with the message's own
@@ -1053,6 +1164,7 @@ export async function afterTransferScreenHandler(
           instanceId,
           conversationId,
           message.id,
+          message.text,
         ),
         stage: "both",
         cfg: authCfg,
@@ -1175,7 +1287,8 @@ export async function afterTransferScreenHandler(
       (db) => db.$executeRaw`
         UPDATE conversations
            SET after_transfer_notice_pending_at = ${at},
-               after_transfer_notice_pending_after = ${again.newestId}
+               after_transfer_notice_pending_after = ${again.newestId},
+               after_transfer_notice_pending_agent_id = ${agentId}
          WHERE id = ${convId}
            AND after_transfer_notice_pending_at IS NULL
            AND (after_transfer_notice_at IS NULL

@@ -1277,6 +1277,9 @@ model Conversation {
   // The newest Chatwoot message id on the conversation when that reservation was taken: the send, if
   // it landed, is right after it, however far the conversation moved on since.
   afterTransferNoticePendingAfter Int?      @map("after_transfer_notice_pending_after")
+  // The agent whose run took that reservation. An inbox bound to another agent before it is settled
+  // leaves it to a run that neither judged nor sent it, which stamps it and adds nothing of its own.
+  afterTransferNoticePendingAgentId BigInt? @map("after_transfer_notice_pending_agent_id")
   // The Chatwoot message id of the last /reset that cleared this conversation — the EPISODE
   // boundary. A direct turn answering a message at or below it is from before the operator asked for
   // a clean slate and stands down (src/graph/reset-episode.ts). Every other caller of a turn answers

@@ -547,6 +547,7 @@ describe.skipIf(!dbUp)(
           afterTransferNoticeAt: new Date(),
           afterTransferNoticePendingAt: new Date(),
           afterTransferNoticePendingAfter: 41,
+          afterTransferNoticePendingAgentId: 7n,
         },
       });
       await suDb.schedulerJob.create({
@@ -569,12 +570,14 @@ describe.skipIf(!dbUp)(
           afterTransferNoticeAt: true,
           afterTransferNoticePendingAt: true,
           afterTransferNoticePendingAfter: true,
+          afterTransferNoticePendingAgentId: true,
         },
       });
       expect(conv).toEqual({
         afterTransferNoticeAt: null,
         afterTransferNoticePendingAt: null,
         afterTransferNoticePendingAfter: null,
+        afterTransferNoticePendingAgentId: null,
       });
       const job = await suDb.schedulerJob.findFirstOrThrow({
         where: { tenantId, kind: "AFTER_TRANSFER_SCREEN", dedupeKey: key },
@@ -584,6 +587,38 @@ describe.skipIf(!dbUp)(
       expect(
         (job.payload as { cancelledAt?: unknown }).cancelledAt,
       ).toBeDefined();
+
+      // A row that a message newer than the command already armed (the command's delivery was
+      // late) is not lost with the episode: it waits again, for that message alone.
+      await suDb.schedulerJob.update({
+        where: { id: job.id },
+        data: {
+          status: "PENDING",
+          payload: {
+            instanceId: String(instanceId),
+            conversationId: CONV_ID,
+            agentId: "1",
+            burstStartedAt: 1,
+            fromMessageId: 5,
+            armed: [
+              [5, 5],
+              [1_000_000, 1_000_000],
+            ],
+            lateMessageIds: [],
+          },
+        },
+      });
+      await sendReset();
+      const kept = await suDb.schedulerJob.findFirstOrThrow({
+        where: { tenantId, kind: "AFTER_TRANSFER_SCREEN", dedupeKey: key },
+      });
+      expect(kept.status).toBe("PENDING");
+      expect(kept.payload).toMatchObject({
+        armed: [[1_000_000, 1_000_000]],
+      });
+      expect(
+        (kept.payload as { cancelledAt?: unknown }).cancelledAt,
+      ).toBeUndefined();
     });
 
     test("what another inbox reads of this conversation is withdrawn with it", async () => {

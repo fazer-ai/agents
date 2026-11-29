@@ -33,6 +33,22 @@ import type { GuardrailAction, GuardrailsConfig } from "./settings";
 import type { TURN_REVIEW_KEY } from "./turn-review";
 import { analysisFailed } from "./verdict";
 
+// Whether screening the input direction would reach a provider at all: the switches are on, at
+// least one check or a custom policy has something to ask, and a key resolved. A caller that gates
+// a billed call (the spend ceiling) asks this first, so a screening that was never going to spend is
+// not reported as refused for the budget.
+export function inputScreeningCallsProvider(
+  gr: GuardrailsConfig,
+  apiKey: string,
+): boolean {
+  if (!gr.enabled || !gr.input.enabled || apiKey === "") return false;
+  return judgesAnything({
+    direction: "input",
+    checks: { ...gr.input.checks, answerRelevance: false },
+    customPolicy: gr.customPolicy,
+  });
+}
+
 // The moderation gate both runtimes call, one unit so the reactive and proactive (follow-up) paths
 // cannot drift. `GuardrailDecision` is what one screening DID, as a single union: separate flags for
 // "was anything written down" invite a caller to read one answer for another's question.

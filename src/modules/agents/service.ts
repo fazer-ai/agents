@@ -1485,6 +1485,19 @@ export function dropUnusableImportedSettingsInPlace(
     delete (guards as Record<string, unknown>)[name];
     takePath(dropped, `toolPreconditions.${name}`);
   }
+  // An after-transfer notice switched on with no text cannot run, and the write refuses it
+  // (`assertSettingsAfterTransferNotice`): stored as it came, every later save of this agent would
+  // be refused for a field the operator never touched. Switched off and named instead.
+  const notice = plainObject(
+    plainObject(plainObject(bag.guardrails)?.input)?.afterTransfer,
+  );
+  if (
+    notice?.enabled === true &&
+    !(typeof notice.message === "string" && notice.message.trim() !== "")
+  ) {
+    notice.enabled = false;
+    takePath(dropped, "guardrails.input.afterTransfer.enabled");
+  }
   // A turn review rule the reader does not take (a field missing, a pattern that does not compile)
   // is dropped whole and named, for the same reason: taking out the one bad field would leave a
   // rule the settings list and the runtime never runs.

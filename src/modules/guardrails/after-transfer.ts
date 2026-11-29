@@ -13,7 +13,13 @@ import { withEntityLock } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
+import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+  ChatwootMissingTokenError,
+} from "@/modules/chatwoot/client";
 import {
   type LoadChatwootClientDeps,
   loadChatwootClient,
@@ -42,7 +48,12 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
-import { buildGuardrailGate, type GuardrailReport, scoresLine } from "./gate";
+import {
+  buildGuardrailGate,
+  type GuardrailReport,
+  inputScreeningCallsProvider,
+  scoresLine,
+} from "./gate";
 import {
   afterTransferNoticeActive,
   type GuardrailsConfig,
@@ -81,8 +92,9 @@ export function unansweredBurst(rows: readonly ChatwootMessageRow[]): string {
   const texts: string[] = [];
   for (const m of rows.toReversed()) {
     if (m.private || m.messageType === "activity" || m.imported) continue;
-    if (m.messageType !== "incoming") break;
+    // A reaction answers nothing, whoever sent it: an operator's emoji on the report is not a reply.
     if (m.isReaction) continue;
+    if (m.messageType !== "incoming") break;
     const text = [m.emailSubject ?? "", m.content || m.transcribedText || ""]
       .map((t) => t.trim())
       .filter((t) => t !== "")
@@ -229,9 +241,23 @@ export function afterTransferSendId(
   return `after-transfer:${conversationDbId}:${at.getTime()}`;
 }
 
+// What of the configuration decides the VERDICT, as one comparable value: everything the judge is
+// given, and nothing of what a trip sends. An edit to the notice's own text, label or interval
+// leaves it equal; a check switched off or a policy rewritten does not.
+export function screeningPolicyKey(g: GuardrailsConfig): string {
+  const {
+    afterTransfer: _notice,
+    templateMessage: _text,
+    ...input
+  } = noticeScreeningConfig(g).input;
+  return JSON.stringify({ ...noticeScreeningConfig(g), input });
+}
+
 // The database's half of the judgement, asked before the screening and again after it: the job
 // waited out a window and the judge took its time, and meanwhile the operator may have switched the
 // notice or the agent off, rebound the inbox, or the conversation may have come back to the bot.
+// Null when the conversation is not this agent's to reach at all. `eligible` is everything else,
+// kept apart because a reservation left by a dead run is settled whatever it says.
 async function loadScreening(p: {
   tenantId: bigint;
   instanceId: bigint;
@@ -274,17 +300,7 @@ async function loadScreening(p: {
       where: { id: p.agentId },
       select: { id: true, enabled: true, mode: true, settings: true },
     });
-    if (!agent?.enabled || isMonitoring(agent.mode)) return null;
-    if (isTestSilenced(agent.mode, conv.testActivatedAt)) return null;
-    const cfg = readGuardrailsConfig(agent.settings);
-    if (!afterTransferNoticeActive(cfg)) return null;
-    if (!withTheTeam(conv)) return null;
-    const notice = cfg.input.afterTransfer;
-    const intervalMs = notice.intervalMinutes * 60_000;
-    const since = conv.afterTransferNoticeAt;
-    // Inside the interval nothing is screened either: that is the bound on what the notice costs.
-    if (since !== null && p.now.getTime() - since.getTime() < intervalMs)
-      return null;
+    if (!agent) return null;
     const bot = await db.chatwootAgentBot.findUnique({
       where: {
         tenantId_chatwootInstanceId_agentId: {
@@ -299,7 +315,36 @@ async function loadScreening(p: {
       },
     });
     if (!bot || bot.instance.disconnectedAt !== null) return null;
-    const ref = p.withKey ? guardrailCredentialRef(cfg) : null;
+    const cfg = readGuardrailsConfig(agent.settings);
+    const notice = cfg.input.afterTransfer;
+    const intervalMs = notice.intervalMinutes * 60_000;
+    const since = conv.afterTransferNoticeAt;
+    const eligible =
+      agent.enabled &&
+      !isMonitoring(agent.mode) &&
+      afterTransferNoticeActive(cfg) &&
+      withTheTeam(conv) &&
+      // Inside the interval nothing is screened either: that is the bound on what the notice costs.
+      !(since !== null && p.now.getTime() - since.getTime() < intervalMs) &&
+      // Either half of a linked pair activates the test, so the episode is asked, as every other
+      // path that may speak asks it.
+      !isTestSilenced(
+        agent.mode,
+        await episodeTestActivatedAt({
+          tenantId,
+          instanceId,
+          cfg: readChannelRedirectConfig(agent.settings),
+          agentMode: agent.mode,
+          conv: {
+            testActivatedAt: conv.testActivatedAt,
+            contactId: conv.contactId,
+            chatwootInboxId: inbox.chatwootInboxId,
+          },
+          base: p.base,
+          scoped: db,
+        }),
+      );
+    const ref = p.withKey && eligible ? guardrailCredentialRef(cfg) : null;
     const key = ref ? await tryResolveApiKeyEntry(db, ref) : null;
     return {
       conv,
@@ -310,6 +355,7 @@ async function loadScreening(p: {
       cfg,
       notice,
       intervalMs,
+      eligible,
       apiKey: key?.state === "ok" ? key.secret : "",
       credentialBaseUrl: key?.state === "ok" ? key.baseUrl : null,
       langfuseCfg: p.withKey ? await resolveLangfuseConfig(db, tenantId) : null,
@@ -322,14 +368,62 @@ async function loadScreening(p: {
 async function readMessages(
   client: ChatwootClient,
   conversationId: number,
+  before?: number,
 ): Promise<ChatwootMessageRow[]> {
-  const raw = await client.getMessages(conversationId);
+  const raw = await client.getMessages(
+    conversationId,
+    before === undefined ? undefined : { before },
+  );
   const rows = parseChatwootMessages(raw);
   if (chatwootMessageListLength(raw) !== rows.length)
     throw new Error(
       "after-transfer notice: the conversation's messages did not read",
     );
   return rows;
+}
+
+// Chatwoot's page of messages, and how far back a reservation is looked for before giving up.
+const MESSAGES_PAGE = 20;
+const RECONCILE_MAX_PAGES = 10;
+// How much older than the reservation a message must be to prove the walk went past it: the two
+// clocks are different machines'.
+const RECONCILE_CLOCK_SLACK_MS = 5 * 60_000;
+
+// What became of a reserved send, asked of Chatwoot by the send's own id. `landed` carries whether
+// the team's note is there too. Absence is only answered from a walk that reached the top of the
+// history or a message from before the reservation: the newest page alone proves nothing once the
+// conversation moved on. A walk that ran out of pages could not tell, and throws for a retry.
+async function findReservedSend(
+  client: ChatwootClient,
+  conversationId: number,
+  sendId: string,
+  reservedAt: Date,
+): Promise<{ landed: boolean; noted: boolean }> {
+  const floor = reservedAt.getTime() - RECONCILE_CLOCK_SLACK_MS;
+  let before: number | undefined;
+  let noted = false;
+  for (let page = 0; page < RECONCILE_MAX_PAGES; page += 1) {
+    const rows = await readMessages(client, conversationId, before);
+    noted ||= rows.some((m) => m.sendId === `${sendId}:note`);
+    if (rows.some((m) => m.sendId === sendId)) return { landed: true, noted };
+    if (rows.length < MESSAGES_PAGE) return { landed: false, noted };
+    if (rows.some((m) => m.createdAt && m.createdAt.getTime() < floor))
+      return { landed: false, noted };
+    before = Math.min(...rows.map((m) => m.id));
+  }
+  throw new Error(
+    "after-transfer notice: could not tell whether a reserved notice was sent",
+  );
+}
+
+// A rejection that could not have created a message. Anything else (a timeout, a 5xx, a dropped
+// connection) may have landed with only the answer lost.
+function refusedBeforeCreate(err: unknown): boolean {
+  return (
+    err instanceof ChatwootMissingTokenError ||
+    (err instanceof ChatwootApiError &&
+      [400, 401, 403, 404, 405, 422].includes(err.status))
+  );
 }
 
 // Chatwoot's half, read live: who holds the conversation NOW (the mirror can be a webhook behind)
@@ -350,6 +444,10 @@ async function readUnanswered(
   return text === "" ? null : text;
 }
 
+// How many times one burst may wait out a reservation whose send nobody can account for before the
+// job stops trying: each round is another judgement.
+const MAX_SEND_WAITS = 3;
+
 export async function afterTransferScreenHandler(
   job: ClaimedJob,
   base: PrismaClient,
@@ -363,6 +461,7 @@ export async function afterTransferScreenHandler(
     typeof p.conversationId === "number" ? p.conversationId : null;
   if (instanceId === null || conversationId === null || agentId === null)
     return { outcome: "done" };
+  const sendWaits = typeof p.sendWaits === "number" ? p.sendWaits : 0;
   const tenantId = job.tenantId;
   const now = deps.now ?? (() => new Date());
   const load = (withKey: boolean) =>
@@ -378,17 +477,47 @@ export async function afterTransferScreenHandler(
   const loaded = await load(true);
   if (!loaded) return { outcome: "done" };
   const { conv, agent } = loaded;
-  // Another run reserved a notice and may be sending it right now. Asked before the screening, so
-  // waiting for it costs no judgement.
+  const convId = conv.id;
+  const scoped = <T>(fn: Parameters<typeof runScopedOn<T>>[2]) =>
+    runScopedOn(base, sysCtx(tenantId), fn);
+  // The stamp: the reservation becomes the notice's time, and only if it is still this reservation.
+  const settle = (reservedAt: Date) =>
+    scoped((db) =>
+      db.conversation.updateMany({
+        where: { id: convId, afterTransferNoticePendingAt: reservedAt },
+        data: {
+          afterTransferNoticeAt: reservedAt,
+          afterTransferNoticePendingAt: null,
+        },
+      }),
+    );
+  const release = (reservedAt: Date) =>
+    scoped((db) =>
+      db.conversation.updateMany({
+        where: { id: convId, afterTransferNoticePendingAt: reservedAt },
+        data: { afterTransferNoticePendingAt: null },
+      }),
+    );
+  // A reservation another run holds: it may be sending right now, so the job comes back once the
+  // send had time to land, and counts the wait.
+  const waitOut = (reservedAt: Date): JobResult => ({
+    outcome: "reschedule",
+    runAt: new Date(
+      Math.max(
+        reservedAt.getTime() + AFTER_TRANSFER_SEND_GRACE_MS,
+        now().getTime(),
+      ),
+    ),
+    payloadPatch: { sendWaits: sendWaits + 1 },
+  });
+
   const reserved = conv.afterTransferNoticePendingAt;
+  // Asked before anything else, so waiting costs no judgement.
   if (
     reserved !== null &&
     now().getTime() - reserved.getTime() < AFTER_TRANSFER_SEND_GRACE_MS
   )
-    return {
-      outcome: "reschedule",
-      runAt: new Date(reserved.getTime() + AFTER_TRANSFER_SEND_GRACE_MS),
-    };
+    return waitOut(reserved);
   const client: ChatwootClient = await loadChatwootClient(
     tenantId,
     instanceId,
@@ -398,9 +527,6 @@ export async function afterTransferScreenHandler(
       ...(deps.makeClient ? { makeClient: deps.makeClient } : {}),
     },
   );
-  const text = await readUnanswered(client, conversationId);
-  if (text === null) return { outcome: "done" };
-
   // The tenant's half of the debug modes is about what leaves for Langfuse, which this line never does.
   const debug = readDebugModes(agent.settings, null, now());
   const flow: FlowContext = {
@@ -414,11 +540,112 @@ export async function afterTransferScreenHandler(
     base,
     fullDetail: debug.fullDetail,
   };
+  // What follows a notice the customer has: the team's note, the label and the line. A note or a
+  // label that fails is logged and does not fail the job, whose retry would be refused by the
+  // interval anyway.
+  const afterNotice = async (a: {
+    sendId: string;
+    label: string | null;
+    report: GuardrailReport | null;
+    alreadyNoted: boolean;
+    recovered: boolean;
+  }) => {
+    let noted = true;
+    if (!a.alreadyNoted) {
+      try {
+        await client.sendPrivateNote(
+          conversationId,
+          literalForChatwoot(noticeNote(a.report)),
+          { sendId: `${a.sendId}:note` },
+        );
+      } catch (e) {
+        noted = false;
+        logger.warn(
+          { err: e },
+          "after-transfer notice: the private note was not posted (conv=%s)",
+          String(conversationId),
+        );
+      }
+    }
+    let labeled: boolean | null = null;
+    const label = a.label;
+    if (label !== null) {
+      try {
+        // In the conversation's label queue: the write replaces the whole list, and one that raced
+        // a turn's own label write would drop whichever landed first.
+        await withConversationLabels(tenantId, conversationId, async () => {
+          const current = await client.getConversationLabels(conversationId);
+          if (!current.includes(label))
+            await client.setConversationLabels(conversationId, [
+              ...current,
+              label,
+            ]);
+        });
+        labeled = true;
+      } catch (e) {
+        labeled = false;
+        logger.warn(
+          { err: e },
+          "after-transfer notice: the label was not applied (conv=%s)",
+          String(conversationId),
+        );
+      }
+    }
+    emitFlowEvent(flow, {
+      stage: "guardrail",
+      status: "ok",
+      detail: {
+        direction: "input",
+        afterTransfer: true,
+        outcome: "notice_sent",
+        noted,
+        ...(labeled === null ? {} : { labeled }),
+        ...(a.recovered ? { recovered: true } : {}),
+      },
+    });
+  };
+
+  // A reservation nobody settled, reconciled before anything else is asked: when its send landed,
+  // the notice itself is the newest reply, nothing is unanswered, and no screening would ever come
+  // back to it. Whatever the settings say by now, the customer has that text and the team is told.
+  if (reserved !== null) {
+    const sendId = afterTransferSendId(convId, reserved);
+    const found = await findReservedSend(
+      client,
+      conversationId,
+      sendId,
+      reserved,
+    );
+    if (found.landed) {
+      await settle(reserved);
+      // The verdict died with the run that sent it, so the note names no category.
+      await afterNotice({
+        sendId,
+        label: loaded.notice.label,
+        report: null,
+        alreadyNoted: found.noted,
+        recovered: true,
+      });
+      return { outcome: "done" };
+    }
+    await release(reserved);
+    if (sendWaits >= MAX_SEND_WAITS) {
+      logger.error(
+        "after-transfer notice: sends keep failing with no trace on the conversation (conv=%s), giving up on this burst",
+        String(conversationId),
+      );
+      return { outcome: "done" };
+    }
+  }
+  if (!loaded.eligible) return { outcome: "done" };
+  const text = await readUnanswered(client, conversationId);
+  if (text === null) return { outcome: "done" };
 
   // The contact gate, whole and before anything is sent to a provider: the webhook's closed-gate
   // branch never asked it, and a contact the agent refuses is not screened and gets no notice. It
   // carries no message text, like every asking that is not one message, and anything but an allow
-  // stops here.
+  // stops here. The asking is this conversation's own: two conversations of one contact are two
+  // questions to an endpoint that is told which conversation it answers for.
   const authCfg = readContactAuthConfig(agent.settings);
   if (authCfg.enabled) {
     const auth = await authorizeContact({
@@ -430,7 +657,7 @@ export async function afterTransferScreenHandler(
       inboxId: loaded.inbox.chatwootInboxId,
       channelType: loaded.inbox.channelType,
       messageText: null,
-      requestKey: "after-transfer",
+      requestKey: `after-transfer:${instanceId}:${conversationId}`,
       stage: "both",
       cfg: authCfg,
       base,
@@ -441,17 +668,22 @@ export async function afterTransferScreenHandler(
   }
 
   // The spend ceiling, immediately before the billed call: this judge runs outside any turn, so no
-  // turn's gate answers for it. One line per burst, however many times the job retries.
-  const ceiling = await (deps.spendCeiling ?? spendCeilingVerdict)({
-    tenantId,
-    source: "inbox",
-    base,
-  });
-  announceSpendCeiling(flow, ceiling, "inbox", tenantId, {
-    key: afterTransferDedupeKey(instanceId, conversationId),
-    windowMs: SPEND_CEILING_BURST_WINDOW_MS,
-  });
-  if (ceiling.state === "over") return { outcome: "done" };
+  // turn's gate answers for it. Asked only of a screening that would reach a provider, so a
+  // configuration with nothing to ask, or with no key, is not reported as a budget refusal. One
+  // line per burst, however many times the job retries.
+  if (inputScreeningCallsProvider(loaded.cfg, loaded.apiKey)) {
+    const ceiling = await (deps.spendCeiling ?? spendCeilingVerdict)({
+      tenantId,
+      source: "inbox",
+      base,
+    });
+    const burst = typeof p.burstStartedAt === "number" ? p.burstStartedAt : 0;
+    announceSpendCeiling(flow, ceiling, "inbox", tenantId, {
+      key: `${afterTransferDedupeKey(instanceId, conversationId)}:${burst}`,
+      windowMs: SPEND_CEILING_BURST_WINDOW_MS,
+    });
+    if (ceiling.state === "over") return { outcome: "done" };
+  }
 
   let report: GuardrailReport | null = null;
   const decision = await buildGuardrailGate({
@@ -473,6 +705,14 @@ export async function afterTransferScreenHandler(
   // fail the same way. The gate already wrote the line an operator reads.
   if (decision.kind === "unavailable" && decision.modelRan)
     throw new Error("after-transfer notice: the screening could not judge");
+  // A screening that ran and approved is a billed call with nothing else to show for it: the gate
+  // writes a line for a trip and for a failure, and this is the one for neither. No text on it.
+  if (decision.kind === "clean")
+    emitFlowEvent(flow, {
+      stage: "guardrail",
+      status: "ok",
+      detail: { direction: "input", afterTransfer: true, outcome: "clean" },
+    });
   if (decision.kind !== "replaced") return { outcome: "done" };
 
   // Everything asked again, now that the authorization and the judge took their time: the settings
@@ -480,7 +720,11 @@ export async function afterTransferScreenHandler(
   // conversation, and whether what was screened is still what the customer has unanswered. A person
   // who answered meanwhile leaves nothing to notify, and a newer message armed its own screening.
   const fresh = await load(false);
-  if (!fresh) return { outcome: "done" };
+  if (!fresh?.eligible) return { outcome: "done" };
+  // A verdict is the answer to the policy it was asked under. With the checks or the policy edited
+  // meanwhile, it answers a question nobody is asking any more, and the burst is screened again.
+  if (screeningPolicyKey(fresh.cfg) !== screeningPolicyKey(loaded.cfg))
+    return { outcome: "reschedule", runAt: now() };
   if ((await readUnanswered(client, conversationId)) !== text)
     return { outcome: "done" };
   const { notice, intervalMs } = fresh;
@@ -490,32 +734,18 @@ export async function afterTransferScreenHandler(
   // reservation and not the stamp: `afterTransferNoticeAt` is written only once the send landed, so
   // a run that dies in between leaves something the next one can tell from a delivered notice.
   const at = now();
-  const free = {
-    OR: [
-      { afterTransferNoticeAt: null },
-      { afterTransferNoticeAt: { lte: new Date(at.getTime() - intervalMs) } },
-    ],
-  };
-  const convId = conv.id;
-  const scoped = <T>(fn: Parameters<typeof runScopedOn<T>>[2]) =>
-    runScopedOn(base, sysCtx(tenantId), fn);
-  const settle = (reservedAt: Date) =>
-    scoped((db) =>
-      db.conversation.updateMany({
-        where: { id: convId, afterTransferNoticePendingAt: reservedAt },
-        data: {
-          afterTransferNoticeAt: reservedAt,
-          afterTransferNoticePendingAt: null,
-        },
-      }),
-    );
-  let sentAt = at;
-  // True when the notice this run accounts for was sent by a run that died before stamping it.
-  let recovered = false;
-  let recoveredRows: ChatwootMessageRow[] = [];
   const claimed = await scoped((db) =>
     db.conversation.updateMany({
-      where: { id: convId, afterTransferNoticePendingAt: null, ...free },
+      where: {
+        id: convId,
+        afterTransferNoticePendingAt: null,
+        OR: [
+          { afterTransferNoticeAt: null },
+          {
+            afterTransferNoticeAt: { lte: new Date(at.getTime() - intervalMs) },
+          },
+        ],
+      },
       data: { afterTransferNoticePendingAt: at },
     }),
   );
@@ -528,109 +758,28 @@ export async function afterTransferScreenHandler(
         }),
       )
     )?.afterTransferNoticePendingAt;
-    // No reservation stands: the interval belongs to a notice that went out meanwhile.
-    if (!standing) return { outcome: "done" };
-    if (at.getTime() - standing.getTime() < AFTER_TRANSFER_SEND_GRACE_MS)
-      return {
-        outcome: "reschedule",
-        runAt: new Date(standing.getTime() + AFTER_TRANSFER_SEND_GRACE_MS),
-      };
-    // A reservation nobody settled. Chatwoot says whether its send landed.
-    recoveredRows = await readMessages(client, conversationId);
-    if (
-      recoveredRows.some(
-        (m) => m.sendId === afterTransferSendId(convId, standing),
-      )
-    ) {
-      await settle(standing);
-      recovered = true;
-      sentAt = standing;
-    } else {
-      const taken = await scoped((db) =>
-        db.conversation.updateMany({
-          where: {
-            id: convId,
-            afterTransferNoticePendingAt: standing,
-            ...free,
-          },
-          data: { afterTransferNoticePendingAt: at },
-        }),
-      );
-      if (taken.count === 0) return { outcome: "done" };
-    }
+    // No reservation stands: the interval belongs to a notice that went out meanwhile. One that
+    // does is another run's, and the next pass of this job reconciles it first.
+    return standing ? waitOut(standing) : { outcome: "done" };
   }
-  const sendId = afterTransferSendId(convId, sentAt);
-  if (!recovered) {
-    try {
-      // The operator's own text, sent as written (it keeps Chatwoot's Liquid, like the template).
-      await client.sendMessage(conversationId, notice.message, { sendId });
-    } catch (e) {
-      // Given back, so the retry is not held by the reservation of a notice nobody received.
-      await scoped((db) =>
-        db.conversation.updateMany({
-          where: { id: convId, afterTransferNoticePendingAt: at },
-          data: { afterTransferNoticePendingAt: null },
-        }),
-      );
-      throw e;
-    }
-    await settle(at);
+  const sendId = afterTransferSendId(convId, at);
+  try {
+    // The operator's own text, sent as written (it keeps Chatwoot's Liquid, like the template).
+    await client.sendMessage(conversationId, notice.message, { sendId });
+  } catch (e) {
+    // Given back only when Chatwoot provably created nothing. Any other failure may have landed
+    // with the answer lost, and the reservation is the one thing that can tell: it stays, and the
+    // retry asks Chatwoot for this send by its id before sending anything.
+    if (refusedBeforeCreate(e)) await release(at);
+    throw e;
   }
-  // From here the customer has the notice: a note or a label that fails is logged and does not fail
-  // the job, whose retry would be refused by the interval anyway.
-  const noteSendId = `${sendId}:note`;
-  let noted = true;
-  if (!recoveredRows.some((m) => m.sendId === noteSendId)) {
-    try {
-      await client.sendPrivateNote(
-        conversationId,
-        literalForChatwoot(noticeNote(report)),
-        { sendId: noteSendId },
-      );
-    } catch (e) {
-      noted = false;
-      logger.warn(
-        { err: e },
-        "after-transfer notice: the private note was not posted (conv=%s)",
-        String(conversationId),
-      );
-    }
-  }
-  let labeled: boolean | null = null;
-  const label = notice.label;
-  if (label !== null) {
-    try {
-      // In the conversation's label queue: the write replaces the whole list, and one that raced a
-      // turn's own label write would drop whichever landed first.
-      await withConversationLabels(tenantId, conversationId, async () => {
-        const current = await client.getConversationLabels(conversationId);
-        if (!current.includes(label))
-          await client.setConversationLabels(conversationId, [
-            ...current,
-            label,
-          ]);
-      });
-      labeled = true;
-    } catch (e) {
-      labeled = false;
-      logger.warn(
-        { err: e },
-        "after-transfer notice: the label was not applied (conv=%s)",
-        String(conversationId),
-      );
-    }
-  }
-  emitFlowEvent(flow, {
-    stage: "guardrail",
-    status: "ok",
-    detail: {
-      direction: "input",
-      afterTransfer: true,
-      outcome: "notice_sent",
-      noted,
-      ...(labeled === null ? {} : { labeled }),
-      ...(recovered ? { recovered: true } : {}),
-    },
+  await settle(at);
+  await afterNotice({
+    sendId,
+    label: notice.label,
+    report,
+    alreadyNoted: false,
+    recovered: false,
   });
   return { outcome: "done" };
 }

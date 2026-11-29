@@ -6306,8 +6306,10 @@ async function processDelivery(
         { stage: "handoff", status: "ok", detail: closed },
       );
       // The one thing the agent may still say here, when the operator switched it on: the fixed
-      // notice for a message the input checks trip on (modules/guardrails/after-transfer.ts).
-      if (n.conversationId !== null) {
+      // notice for a message the input checks trip on (modules/guardrails/after-transfer.ts). Not on
+      // a replay that only owes the memory: its first pass already armed, and a second arm would
+      // screen, and maybe notify, again for the same message.
+      if (n.conversationId !== null && params.owesMemoryOnly !== true) {
         await armAfterTransferScreen({
           tenantId: params.tenantId,
           instanceId: params.instanceId,

@@ -1271,6 +1271,9 @@ model Conversation {
   // When the after-transfer notice last went out on this conversation (the input guardrail tripping
   // on a conversation already with the team). The interval between two notices is counted from it.
   afterTransferNoticeAt           DateTime? @map("after_transfer_notice_at")
+  // The reservation of a notice whose send is not confirmed yet: taken before the send, cleared when
+  // it lands (stamped above) or fails. One that outlives the send is reconciled against Chatwoot.
+  afterTransferNoticePendingAt    DateTime? @map("after_transfer_notice_pending_at")
   // The Chatwoot message id of the last /reset that cleared this conversation — the EPISODE
   // boundary. A direct turn answering a message at or below it is from before the operator asked for
   // a clean slate and stands down (src/graph/reset-episode.ts). Every other caller of a turn answers

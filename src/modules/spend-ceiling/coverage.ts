@@ -28,6 +28,9 @@ export const SPEND_GATE_FOR_NODE: Readonly<Record<string, SpendGateSite>> =
     // decide a safety question. On the output direction the reply is already written and paid for,
     // so refusing here either posts it unscreened or drops a reply the customer is waiting for; on
     // the input direction the turn behind it was already allowed. The unit is the right granularity.
+    // The same judge also runs from the AFTER_TRANSFER_SCREEN job, outside any turn, and there it
+    // asks the ceiling itself, right before the call (guardrails/after-transfer.ts): a refusal sends
+    // no notice, and the conversation is with the team either way.
     guardrail: "covered-by-the-unit",
     // The factual-grounding reviewer, for the same reason: it reviews a reply already written and paid
     // for, inside the turn that was allowed.

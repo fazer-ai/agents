@@ -461,8 +461,9 @@ export const JOB_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_OUTCOME: true,
   // The snoozed ladder is the same kind of work as FOLLOWUP: one nudge per row.
   SNOOZED_FOLLOWUP: false,
-  // Only messages on conversations already with the team, on agents that opted in.
-  AFTER_TRANSFER_SCREEN: false,
+  // One per transferred conversation whose customer wrote: it grows with traffic, and each is a
+  // provider call that must not crowd a reminder out of the fixed-rate batch.
+  AFTER_TRANSFER_SCREEN: true,
 };
 
 // The order the traffic drain claims in, lowest first and oldest by created_at within a rank. It only
@@ -508,7 +509,8 @@ export const JOB_TRAFFIC_RANK: Record<SchedulerJobKind, number> = {
   KNOWLEDGE_SOURCE_SYNC: 1,
   INBOUND_SWEEP: 1,
   CLIENT_ANON_SWEEP: 1,
-  AFTER_TRANSFER_SCREEN: 1,
+  // With the recoveries: a customer is waiting on what it decides.
+  AFTER_TRANSFER_SCREEN: 0,
 };
 
 // What one kind's death means to the operator, read by the generic dead-letter announcement in

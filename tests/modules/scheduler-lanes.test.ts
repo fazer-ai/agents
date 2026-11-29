@@ -221,7 +221,7 @@ const EXPECTED_TRAFFIC_PROPORTIONAL: Record<SchedulerJobKind, boolean> = {
   DOCUMENT_APPROVAL_EXPIRY: true,
   // One per decided or expired request, and an expiry arms a whole backlog at once.
   DOCUMENT_APPROVAL_OUTCOME: true,
-  AFTER_TRANSFER_SCREEN: false,
+  AFTER_TRANSFER_SCREEN: true,
 };
 
 const EXPECTED_DELETE_ON_DONE: Record<SchedulerJobKind, boolean> = {

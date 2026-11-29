@@ -30,16 +30,29 @@ A new customer message meets a closed ownership gate in two places, and both arm
 
 A screening is armed when the conversation is `open` and no bot is its assignee (a person holds it, or nobody does), the agent is enabled and not in monitoring, and the notice is active. A conversation that is `pending` under another bot, resolved or snoozed is not a transfer, and arms nothing.
 
-The job is `AFTER_TRANSFER_SCREEN`, one row per conversation (`after-transfer:<instance>:<conversation>`). Each new message pushes it forward by the agent's debounce window, so a burst is judged once.
+A delivery replayed only to repay its memory duty arms nothing: its first pass already did.
+
+The job is `AFTER_TRANSFER_SCREEN`, one row per conversation (`after-transfer:<instance>:<conversation>`). Each new message pushes it forward by the agent's debounce window, so a burst is judged once, and never past `debounce.maxWindowSeconds` counted from the burst's first message, so a customer who keeps typing does not keep the screening from running. The row carries the agent that armed it. The kind is traffic-proportional in the scheduler ([`scheduler.md`](scheduler.md)): it is claimed by the traffic drain, ranked with the recoveries, and never takes the fixed-rate batch from a reminder.
 
 ## What the job does
 
-1. Asks again everything the arming asked: the wait is long enough for the operator to switch the notice off or for the conversation to come back to the bot. An agent in test mode whose conversation never activated it stays silent here as everywhere else.
+1. Asks again everything the arming asked: the wait is long enough for the operator to switch the notice off or for the conversation to come back to the bot. An agent in test mode whose conversation never activated it stays silent here as everywhere else. An inbox bound to another agent since the arming ends the job.
 2. Stops if a notice went out on this conversation less than `intervalMinutes` ago. Nothing is screened inside the interval, which is the bound on what the notice costs.
-3. Reads the conversation live from Chatwoot and stops unless it is still with the team.
-4. Reads the latest page of messages and takes the customer's unanswered run: the incoming messages at the end, back to the last message somebody sent the customer. Private notes and activity lines do not end the run. A voice note counts by its transcription when Chatwoot carries one. At most the 10 newest are read.
-5. Screens that text with the input direction's own checks, policy and judge (chat model or classification API). What a trip does is replaced: the input `action` does not apply, and `onFailure: "hold"` does not either, because the conversation is already with the team.
-6. On a trip, claims the interval on the conversation row (`conversations.after_transfer_notice_at`), sends `message` as the bot, posts the private note with the categories and the judge's rationale (or its scores), and merges the label. A second run that screened the same burst loses the claim and sends nothing.
+3. Reads the conversation live from Chatwoot and stops unless it is still with the team. A response that does not state the assignee is unreadable, and the job retries.
+4. Reads the latest page of messages and takes the customer's unanswered run: the incoming messages at the end, back to the last message somebody sent the customer. Private notes and activity lines do not end the run. A voice note counts by its transcription when Chatwoot carries one, and an email by its subject and its body. At most the 10 newest are read.
+5. Asks the contact authorization gate, rule and endpoint, when the agent has one ([`contact-auth.md`](contact-auth.md)). Anything but an allow ends the job: a contact the agent refuses is not sent to the judge and gets no notice. The asking carries no message text.
+6. Asks the inbox spend ceiling ([`spend-ceiling.md`](spend-ceiling.md)). Over the ceiling nothing is screened, and the ceiling's own line says so, once per burst.
+7. Screens that text with the input direction's own checks, policy and judge (chat model or classification API). What a trip does is replaced: the input `action` does not apply, and `onFailure: "hold"` does not either, because the conversation is already with the team.
+8. On a trip, asks steps 1 to 4 again, since the authorization and the judge took their time. The notice is dropped when the settings no longer allow it, when the conversation left the team, or when the unanswered text is no longer the one screened: a person answered, or a newer message armed its own screening. The text, the label and the interval used from here are the ones saved now.
+9. Reserves the notice on the conversation row (`conversations.after_transfer_notice_pending_at`), sends `message` as the bot under a send id that names the reservation, then stamps `conversations.after_transfer_notice_at` and clears the reservation. Then it posts the private note with the categories and the judge's rationale (or its scores), and merges the label inside the conversation's label queue. A second run that screened the same burst loses the reservation and sends nothing.
+
+## A reservation nobody settled
+
+A run can die between the reservation and the stamp. The reservation is not proof of delivery, so the next run that reaches it decides by asking Chatwoot:
+
+- Younger than 60 seconds: another run may be sending. The job is rescheduled to the end of that minute, before any screening.
+- Older, and a message with the reservation's send id is on the conversation: the notice landed. The run stamps it, posts the note if it is missing, merges the label, and writes the notice line with `recovered: true`.
+- Older, and no such message: the run takes the reservation over and sends.
 
 A clean verdict sends nothing, notes nothing and labels nothing.
 
@@ -50,12 +63,12 @@ Status and assignee are never changed, and the agent's own model is never called
 ## Failures
 
 - **The judge could not answer.** Nothing is sent. The gate writes its usual `guardrail` line (`status: "error"`, level `warn`) on the conversation, and the job fails for the scheduler's retry, up to its attempt budget. A judge that never ran (no key, a model that will not build) is not retried.
-- **The send failed.** The interval claim is given back and the job retries.
+- **The send failed.** The reservation is given back and the job retries.
 - **The note or the label failed.** The customer already has the notice. The failure is logged and the job ends.
 
 ## Log lines
 
-Each screening writes the gate's `guardrail` line with `direction: "input"`. A notice that went out writes one more: `stage: "guardrail"`, `detail: { direction: "input", afterTransfer: true, outcome: "notice_sent", noted, labeled? }`.
+Each screening writes the gate's `guardrail` line with `direction: "input"`. A notice that went out writes one more: `stage: "guardrail"`, `detail: { direction: "input", afterTransfer: true, outcome: "notice_sent", noted, labeled?, recovered? }`. A refused contact writes the `contact_auth` line, and a tenant over its ceiling the spend ceiling line.
 
 ## Limits
 

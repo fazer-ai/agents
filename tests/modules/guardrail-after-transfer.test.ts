@@ -9,14 +9,18 @@ import {
   InvalidSettingsValueError,
 } from "@/modules/agents/service";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { CHATWOOT_SEND_ID_KEY } from "@/modules/chatwoot/constants";
+import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import {
   AFTER_TRANSFER_BURST_MAX,
+  AFTER_TRANSFER_SEND_GRACE_MS,
   afterTransferDedupeKey,
   afterTransferScreenHandler,
+  afterTransferSendId,
   armAfterTransferScreen,
   noticeScreeningConfig,
   unansweredBurst,
@@ -27,6 +31,7 @@ import {
   readGuardrailsConfig,
 } from "@/modules/guardrails/settings";
 import type { ClaimedJob } from "@/modules/scheduler/service";
+import type { spendCeilingVerdict } from "@/modules/spend-ceiling/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
@@ -232,6 +237,19 @@ describe("the customer's unanswered messages", () => {
     ).toBe(FAINTED);
   });
 
+  test("an email is read by its subject and its body, and by the subject alone when that is all it has", () => {
+    const email = (subject: string) => ({
+      content_attributes: { email: { subject } },
+    });
+    expect(
+      burst([
+        row(1, 1, "Vou te transferir."),
+        row(2, 0, "segue o exame", email("Ele desmaiou agora")),
+        row(3, 0, "", email("URGENTE falta de ar")),
+      ]),
+    ).toBe("Ele desmaiou agora\nsegue o exame\nURGENTE falta de ar");
+  });
+
   test("nothing unanswered is nothing to screen", () => {
     expect(burst([row(1, 0, "oi"), row(2, 1, "Olá!")])).toBe("");
     expect(burst([])).toBe("");
@@ -279,7 +297,12 @@ function conversation(convId: number, held: Held) {
   };
 }
 
-async function deliver(convId: number, held: Held, content = FAINTED) {
+async function deliver(
+  convId: number,
+  held: Held,
+  content = FAINTED,
+  replay: { owesMemoryOnly?: boolean } = {},
+) {
   messageSeq += 1;
   const n = normalizeChatwootEvent({
     event: "message_created",
@@ -308,6 +331,7 @@ async function deliver(convId: number, held: Held, content = FAINTED) {
     agentBotId: BOT_ID,
     normalized: n,
     base: appDb,
+    ...replay,
     deps: {
       sleep: async () => {},
       makeModel: () => {
@@ -341,33 +365,50 @@ async function claimed(convId: number): Promise<ClaimedJob> {
 }
 
 // A Chatwoot that answers the reads the job makes and records its writes. It has no method that
-// changes status or assignee, so a job that reached for one would throw.
+// changes status or assignee, so a job that reached for one would throw. `held` and `messages` may
+// be functions, for a conversation that changes while the job works.
 function fakeChatwoot(opts: {
   convId: number;
-  held: Held;
-  messages: unknown[];
+  held: Held | (() => Held);
+  messages: unknown[] | (() => unknown[]);
   labels?: string[];
   failSend?: boolean;
+  // What the conversation read returns instead, for a body that states no assignee.
+  conversationRaw?: () => unknown;
 }) {
   const sent: Array<{ text: string; private: boolean }> = [];
+  const sendIds: Array<string | undefined> = [];
   const labelWrites: string[][] = [];
   let token = "";
   const makeClient = (async (config: { botToken?: string }) => {
     token = config.botToken ?? "";
     return {
-      getConversation: async () => conversation(opts.convId, opts.held),
-      getMessages: async () => opts.messages,
+      getConversation: async () =>
+        opts.conversationRaw
+          ? opts.conversationRaw()
+          : conversation(
+              opts.convId,
+              typeof opts.held === "function" ? opts.held() : opts.held,
+            ),
+      getMessages: async () =>
+        typeof opts.messages === "function" ? opts.messages() : opts.messages,
       sendMessage: async (
         _conv: number,
         text: string,
-        o?: { private?: boolean },
+        o?: { private?: boolean; sendId?: string },
       ) => {
         if (opts.failSend && !o?.private) throw new Error("chatwoot 502");
         sent.push({ text, private: o?.private === true });
+        sendIds.push(o?.sendId);
         return {};
       },
-      sendPrivateNote: async (_conv: number, text: string) => {
+      sendPrivateNote: async (
+        _conv: number,
+        text: string,
+        o?: { sendId?: string },
+      ) => {
         sent.push({ text, private: true });
+        sendIds.push(o?.sendId);
         return {};
       },
       getConversationLabels: async () => opts.labels ?? [],
@@ -377,7 +418,22 @@ function fakeChatwoot(opts: {
       },
     } as unknown as ChatwootClient;
   }) as never;
-  return { sent, labelWrites, makeClient, token: () => token };
+  return { sent, sendIds, labelWrites, makeClient, token: () => token };
+}
+
+// A judge that trips, after running `during`: what changes while it thinks.
+function trippingAfter(during: () => Promise<unknown>) {
+  return (() =>
+    guardrailModel(async () => {
+      await during();
+      return {
+        content: JSON.stringify({
+          violated: true,
+          categories: ["emergência"],
+          rationale: RATIONALE,
+        }),
+      };
+    })) as never;
 }
 
 function judge(verdict: "trip" | "clean" | "fail") {
@@ -436,6 +492,8 @@ const convRow = (convId: number) =>
       assigneeType: true,
       assigneeId: true,
       afterTransferNoticeAt: true,
+      afterTransferNoticePendingAt: true,
+      contactId: true,
     },
   });
 
@@ -535,6 +593,8 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
     expect(job?.payload).toEqual({
       instanceId: String(instanceId),
       conversationId: conv,
+      agentId: String(agentId),
+      burstStartedAt: expect.any(Number),
     });
     const wait = (job?.runAt.getTime() ?? 0) - before;
     expect(wait).toBeGreaterThanOrEqual(3_900);
@@ -1025,12 +1085,560 @@ describe.skipIf(!dbUp)("the after-transfer notice", () => {
       thrown = e;
     }
     expect((thrown as Error | undefined)?.message).toContain("502");
-    expect((await convRow(conv)).afterTransferNoticeAt).toBeNull();
+    const failed = await convRow(conv);
+    expect(failed.afterTransferNoticeAt).toBeNull();
+    expect(failed.afterTransferNoticePendingAt).toBeNull();
     const up = fakeChatwoot({ convId: conv, held, messages: transferred });
     await afterTransferScreenHandler(await claimed(conv), appDb, {
       makeClient: up.makeClient,
       makeModel: judge("trip").makeModel,
     });
     expect(up.sent.filter((m) => !m.private)).toHaveLength(1);
+  });
+  const HELD: Held = { assigneeType: "User", status: "open" };
+
+  test("the notice travels under a send id that names its reservation, and the stamp is the reservation's", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const at = new Date("2026-11-29T16:00:00Z");
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: judge("trip").makeModel,
+      now: () => at,
+    });
+    const after = await convRow(conv);
+    const id = afterTransferSendId(after.id, at);
+    expect(cw.sendIds).toEqual([id, `${id}:note`]);
+    expect(after.afterTransferNoticeAt).toEqual(at);
+    expect(after.afterTransferNoticePendingAt).toBeNull();
+  });
+
+  test("a contact the agent's rule refuses is not screened and gets no notice, and an allowed one is", async () => {
+    await setAgent({
+      settings: {
+        ...AGENT_SETTINGS,
+        contactAuth: {
+          enabled: true,
+          rule: { kind: "allowlist", phones: ["+5511988887777"] },
+        },
+      },
+    });
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const refused = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    const j1 = judge("trip");
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: refused.makeClient,
+      makeModel: j1.makeModel,
+    });
+    expect(out).toEqual({ outcome: "done" });
+    expect(j1.calls()).toBe(0);
+    expect(refused.sent).toEqual([]);
+    expect(refused.labelWrites).toEqual([]);
+    const row0 = await convRow(conv);
+    expect(row0.afterTransferNoticeAt).toBeNull();
+    const authLines = await flowLogRows(suDb, {
+      where: { tenantId, stage: "contact_auth", conversationId: row0.id },
+      orderBy: { id: "asc" },
+    });
+    expect(authLines).toHaveLength(1);
+    expect(authLines[0]?.detail).not.toMatchObject({ outcome: "allowed" });
+
+    // The same contact, now on the list.
+    if (row0.contactId === null) throw new Error("no mirrored contact");
+    await suDb.contact.update({
+      where: { id: row0.contactId },
+      data: { phone: "+5511988887777" },
+    });
+    const allowed = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    const j2 = judge("trip");
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: allowed.makeClient,
+      makeModel: j2.makeModel,
+    });
+    await setAgent({ settings: AGENT_SETTINGS });
+    expect(j2.calls()).toBe(1);
+    expect(allowed.sent.filter((m) => !m.private)).toEqual([
+      { text: NOTICE, private: false },
+    ]);
+  });
+
+  test("a tenant over its inbox ceiling is not screened, and the ceiling is asked for the inbox", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    const j = judge("trip");
+    const asked: string[] = [];
+    const ceiling = (state: string) =>
+      (async (p: { source: string }) => {
+        asked.push(p.source);
+        return { state };
+      }) as unknown as typeof spendCeilingVerdict;
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: j.makeModel,
+      spendCeiling: ceiling("over"),
+    });
+    expect(out).toEqual({ outcome: "done" });
+    expect(asked).toEqual(["inbox"]);
+    expect(j.calls()).toBe(0);
+    expect(cw.sent).toEqual([]);
+    expect((await convRow(conv)).afterTransferNoticeAt).toBeNull();
+    // Under it, the same job screens and notifies.
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: j.makeModel,
+      spendCeiling: ceiling("allowed"),
+    });
+    expect(j.calls()).toBe(1);
+    expect(cw.sent.filter((m) => !m.private)).toHaveLength(1);
+  });
+
+  test("a person who answered while the judge ran leaves nothing to notify", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    let answered = false;
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: () =>
+        answered
+          ? [...transferred, row(4, 1, "Oi, aqui é a Ana. Ligue 192 agora.")]
+          : transferred,
+    });
+    const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: trippingAfter(async () => {
+        answered = true;
+      }),
+    });
+    expect(out).toEqual({ outcome: "done" });
+    expect(cw.sent).toEqual([]);
+    expect(cw.labelWrites).toEqual([]);
+    const after = await convRow(conv);
+    expect(after.afterTransferNoticeAt).toBeNull();
+    expect(after.afterTransferNoticePendingAt).toBeNull();
+  });
+
+  test("a newer customer message that arrived while the judge ran is left to its own screening", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    let more = false;
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: () =>
+        more
+          ? [...transferred, row(4, 0, "agora ele não respira")]
+          : transferred,
+    });
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: trippingAfter(async () => {
+        more = true;
+      }),
+    });
+    expect(cw.sent).toEqual([]);
+    expect((await convRow(conv)).afterTransferNoticePendingAt).toBeNull();
+  });
+
+  test("a conversation that went back to the bot while the judge ran gets no notice", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    let held: Held = HELD;
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: () => held,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: trippingAfter(async () => {
+        held = { assigneeType: null, status: "pending" };
+      }),
+    });
+    expect(cw.sent).toEqual([]);
+    expect((await convRow(conv)).afterTransferNoticeAt).toBeNull();
+  });
+
+  test("the settings saved while the judge ran are the ones that count: switched off sends nothing, a new text and label are the ones sent", async () => {
+    const g = AGENT_SETTINGS.guardrails;
+    const withNotice = (afterTransfer: Record<string, unknown>) => ({
+      ...AGENT_SETTINGS,
+      guardrails: {
+        ...g,
+        input: {
+          ...g.input,
+          afterTransfer: { ...g.input.afterTransfer, ...afterTransfer },
+        },
+      },
+    });
+    const off = ++convSeq;
+    await deliver(off, HELD);
+    const cwOff = fakeChatwoot({
+      convId: off,
+      held: HELD,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(off), appDb, {
+      makeClient: cwOff.makeClient,
+      makeModel: trippingAfter(() =>
+        setAgent({ settings: withNotice({ enabled: false }) }),
+      ),
+    });
+    await setAgent({ settings: AGENT_SETTINGS });
+    expect(cwOff.sent).toEqual([]);
+
+    const edited = ++convSeq;
+    await deliver(edited, HELD);
+    const cwEdited = fakeChatwoot({
+      convId: edited,
+      held: HELD,
+      messages: transferred,
+    });
+    await afterTransferScreenHandler(await claimed(edited), appDb, {
+      makeClient: cwEdited.makeClient,
+      makeModel: trippingAfter(() =>
+        setAgent({
+          settings: withNotice({ message: "Ligue 193.", label: "novo" }),
+        }),
+      ),
+    });
+    await setAgent({ settings: AGENT_SETTINGS });
+    expect(cwEdited.sent.filter((m) => !m.private)).toEqual([
+      { text: "Ligue 193.", private: false },
+    ]);
+    expect(cwEdited.labelWrites).toEqual([["novo"]]);
+  });
+
+  test("a replay that only owes the memory arms nothing, and the first pass of the same message does", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD, FAINTED, { owesMemoryOnly: true });
+    expect(await jobFor(conv)).toBeNull();
+    await deliver(conv, HELD);
+    expect((await jobFor(conv))?.status).toBe("PENDING");
+  });
+
+  test("an inbox bound to another agent since the arming is not screened, nor is a row that names no agent", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const job = await claimed(conv);
+    const other = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Outro",
+        systemPrompt: "x",
+        enabled: true,
+        mode: "production",
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        settings: AGENT_SETTINGS as never,
+      },
+      select: { id: true },
+    });
+    const inbox = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_ID },
+      select: { id: true },
+    });
+    await suDb.inbox.update({
+      where: { id: inbox.id },
+      data: { agentId: other.id },
+    });
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+    });
+    const j = judge("trip");
+    const rebound = await afterTransferScreenHandler(job, appDb, {
+      makeClient: cw.makeClient,
+      makeModel: j.makeModel,
+    });
+    await suDb.inbox.update({ where: { id: inbox.id }, data: { agentId } });
+    await suDb.agent.delete({ where: { id: other.id } });
+    expect(rebound).toEqual({ outcome: "done" });
+    const { agentId: _armed, ...nameless } = job.payload;
+    const unnamed = await afterTransferScreenHandler(
+      { ...job, payload: nameless },
+      appDb,
+      { makeClient: cw.makeClient, makeModel: j.makeModel },
+    );
+    expect(unnamed).toEqual({ outcome: "done" });
+    expect(j.calls()).toBe(0);
+    expect(cw.sent).toEqual([]);
+  });
+
+  test("a live read that does not state the assignee is unreadable: the job fails for a retry and screens nothing", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+      conversationRaw: () => {
+        const { meta: _meta, ...rest } = conversation(conv, HELD);
+        return rest;
+      },
+    });
+    const j = judge("trip");
+    let thrown: unknown;
+    try {
+      await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: j.makeModel,
+      });
+    } catch (e) {
+      thrown = e;
+    }
+    expect((thrown as Error | undefined)?.message).toContain("did not read");
+    expect(j.calls()).toBe(0);
+    expect(cw.sent).toEqual([]);
+  });
+
+  test("the label is merged inside the conversation's label queue, behind a write already there", async () => {
+    const conv = ++convSeq;
+    await deliver(conv, HELD);
+    const cw = fakeChatwoot({
+      convId: conv,
+      held: HELD,
+      messages: transferred,
+      labels: ["vip"],
+    });
+    let release: () => void = () => {};
+    const holding = withConversationLabels(
+      tenantId,
+      conv,
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const running = afterTransferScreenHandler(await claimed(conv), appDb, {
+      makeClient: cw.makeClient,
+      makeModel: judge("trip").makeModel,
+    });
+    // The note is posted before the label step: once it is there, the job is at the queue.
+    for (let i = 0; i < 200 && cw.sent.length < 2; i++)
+      await new Promise((r) => setTimeout(r, 10));
+    expect(cw.sent).toHaveLength(2);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(cw.labelWrites).toEqual([]);
+    release();
+    await holding;
+    await running;
+    expect(cw.labelWrites).toEqual([["vip", LABEL]]);
+  });
+
+  test("a customer who keeps typing does not push the screening past the debounce ceiling", async () => {
+    const conv = ++convSeq;
+    const agent = {
+      enabled: true,
+      mode: "production",
+      settings: {
+        ...AGENT_SETTINGS,
+        debounce: { enabled: true, windowSeconds: 4, maxWindowSeconds: 10 },
+      },
+    };
+    const t0 = Date.parse("2026-11-29T17:00:00Z");
+    const arm = (at: number) =>
+      armAfterTransferScreen({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        status: "open",
+        assigneeType: "User",
+        agent,
+        base: appDb,
+        now: () => new Date(at),
+      });
+    const runAt = async () => (await jobFor(conv))?.runAt.getTime() ?? 0;
+    expect(await arm(t0)).toBe(true);
+    expect(await runAt()).toBe(t0 + 4_000);
+    await arm(t0 + 3_000);
+    expect(await runAt()).toBe(t0 + 7_000);
+    await arm(t0 + 6_000);
+    await arm(t0 + 9_000);
+    // Ten seconds from the first message, however many followed.
+    expect(await runAt()).toBe(t0 + 10_000);
+    expect((await jobFor(conv))?.payload).toMatchObject({ burstStartedAt: t0 });
+    // Past the ceiling it runs now, never in the past and never later.
+    await arm(t0 + 12_000);
+    expect(await runAt()).toBe(t0 + 12_000);
+    // A row that is not waiting is finished business: the next message opens a new burst.
+    await suDb.schedulerJob.updateMany({
+      where: {
+        tenantId,
+        kind: "AFTER_TRANSFER_SCREEN",
+        dedupeKey: afterTransferDedupeKey(instanceId, conv),
+      },
+      data: { status: "DONE" },
+    });
+    await arm(t0 + 60_000);
+    expect(await runAt()).toBe(t0 + 64_000);
+  });
+
+  describe("a reservation nobody settled", () => {
+    const at = new Date("2026-11-29T18:00:00Z");
+    const reserve = async (conv: number, pending: Date) => {
+      const c = await convRow(conv);
+      await suDb.conversation.update({
+        where: { id: c.id },
+        data: { afterTransferNoticePendingAt: pending },
+      });
+      return c.id;
+    };
+    const sentAs = (id: number, sendId: string, isPrivate = false) =>
+      row(id, 1, isPrivate ? "nota" : NOTICE, {
+        private: isPrivate,
+        content_attributes: { [CHATWOOT_SEND_ID_KEY]: sendId },
+      });
+
+    test("younger than the grace: another run may be sending, so the job waits it out with no screening", async () => {
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      const pending = new Date(at.getTime() - 20_000);
+      await reserve(conv, pending);
+      const cw = fakeChatwoot({
+        convId: conv,
+        held: HELD,
+        messages: transferred,
+      });
+      const j = judge("trip");
+      const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: j.makeModel,
+        now: () => at,
+      });
+      expect(out).toEqual({
+        outcome: "reschedule",
+        runAt: new Date(pending.getTime() + AFTER_TRANSFER_SEND_GRACE_MS),
+      });
+      expect(j.calls()).toBe(0);
+      expect(cw.sent).toEqual([]);
+      expect((await convRow(conv)).afterTransferNoticePendingAt).toEqual(
+        pending,
+      );
+    });
+
+    test("taken by another run while this one screened: nothing is sent, and the job comes back after the grace", async () => {
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      const pending = new Date(at.getTime() - 1_000);
+      const cw = fakeChatwoot({
+        convId: conv,
+        held: HELD,
+        messages: transferred,
+      });
+      const out = await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: trippingAfter(() => reserve(conv, pending)),
+        now: () => at,
+      });
+      expect(out).toEqual({
+        outcome: "reschedule",
+        runAt: new Date(pending.getTime() + AFTER_TRANSFER_SEND_GRACE_MS),
+      });
+      expect(cw.sent).toEqual([]);
+      expect((await convRow(conv)).afterTransferNoticeAt).toBeNull();
+    });
+
+    test("older, and its send is on the conversation: the notice landed, so it is stamped and not sent again, and the note is posted", async () => {
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      const pending = new Date(at.getTime() - 5 * 60_000);
+      const dbId = await reserve(conv, pending);
+      const id = afterTransferSendId(dbId, pending);
+      const cw = fakeChatwoot({
+        convId: conv,
+        held: HELD,
+        // The customer wrote again after the notice that landed.
+        messages: [...transferred, sentAs(4, id), row(5, 0, "ainda desmaiado")],
+      });
+      await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: judge("trip").makeModel,
+        now: () => at,
+      });
+      expect(cw.sent.filter((m) => !m.private)).toEqual([]);
+      expect(cw.sent.filter((m) => m.private)).toHaveLength(1);
+      expect(cw.sendIds).toEqual([`${id}:note`]);
+      const after = await convRow(conv);
+      expect(after.afterTransferNoticeAt).toEqual(pending);
+      expect(after.afterTransferNoticePendingAt).toBeNull();
+      expect((await noticeLines(conv)).at(-1)?.detail).toMatchObject({
+        outcome: "notice_sent",
+        recovered: true,
+      });
+    });
+
+    test("older, with its send and its note both on the conversation: nothing is posted again", async () => {
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      const pending = new Date(at.getTime() - 5 * 60_000);
+      const dbId = await reserve(conv, pending);
+      const id = afterTransferSendId(dbId, pending);
+      const cw = fakeChatwoot({
+        convId: conv,
+        held: HELD,
+        messages: [
+          ...transferred,
+          sentAs(4, id),
+          sentAs(5, `${id}:note`, true),
+          row(6, 0, "ainda desmaiado"),
+        ],
+      });
+      await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: judge("trip").makeModel,
+        now: () => at,
+      });
+      expect(cw.sent).toEqual([]);
+      expect((await convRow(conv)).afterTransferNoticeAt).toEqual(pending);
+    });
+
+    test("older, and no such send on the conversation: the run died before sending, so this one takes it over and sends", async () => {
+      const conv = ++convSeq;
+      await deliver(conv, HELD);
+      const pending = new Date(at.getTime() - AFTER_TRANSFER_SEND_GRACE_MS);
+      const dbId = await reserve(conv, pending);
+      const cw = fakeChatwoot({
+        convId: conv,
+        held: HELD,
+        // Another notice's send id, from another reservation, proves nothing about this one.
+        messages: [
+          sentAs(0, afterTransferSendId(dbId, new Date(0))),
+          ...transferred,
+        ],
+      });
+      await afterTransferScreenHandler(await claimed(conv), appDb, {
+        makeClient: cw.makeClient,
+        makeModel: judge("trip").makeModel,
+        now: () => at,
+      });
+      expect(cw.sent.filter((m) => !m.private)).toEqual([
+        { text: NOTICE, private: false },
+      ]);
+      expect(cw.sendIds[0]).toBe(afterTransferSendId(dbId, at));
+      const after = await convRow(conv);
+      expect(after.afterTransferNoticeAt).toEqual(at);
+      expect(after.afterTransferNoticePendingAt).toBeNull();
+    });
   });
 });

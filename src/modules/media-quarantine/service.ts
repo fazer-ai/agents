@@ -536,6 +536,90 @@ async function anyQuarantineOnce(
   }
 }
 
+// The Chatwoot instance of one of our conversation rows, or null when it cannot be read.
+export async function instanceOfConversationRow(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<bigint | null> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findFirst({
+      where: { id: conversationDbId, tenantId },
+      select: { chatwootInstanceId: true },
+    }),
+  );
+  return row?.chatwootInstanceId ?? null;
+}
+
+// A Chatwoot contact merge this app makes (the cross-inbox case, `mergeContacts`) moves the merged
+// contact's conversations onto the surviving one before any mirror webhook says so: an episode of the
+// merged contact is rebound to the survivor right away, so a file in one of the survivor's own
+// conversations is held meanwhile. A survivor already under an episode of its own keeps that one.
+// With no instance (a detached case), the tenant's episodes naming that Chatwoot id are rebound.
+export async function carryQuarantineOnMerge(
+  params: {
+    tenantId: bigint;
+    instanceId: bigint | null;
+    fromChatwootContactId: number;
+    intoChatwootContactId: number;
+  },
+  base: PrismaClient = basePrisma,
+): Promise<number> {
+  const { tenantId, instanceId } = params;
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const scope = instanceId !== null ? { chatwootInstanceId: instanceId } : {};
+    const merged = await db.contact.findMany({
+      where: {
+        tenantId,
+        ...scope,
+        chatwootContactId: params.fromChatwootContactId,
+      },
+      select: { id: true },
+    });
+    const episodes = await db.mediaQuarantine.findMany({
+      where: {
+        tenantId,
+        releasedAt: null,
+        ...scope,
+        OR: [
+          { chatwootContactId: params.fromChatwootContactId },
+          ...(merged.length > 0
+            ? [{ contactId: { in: merged.map((c) => c.id) } }]
+            : []),
+        ],
+      },
+      select: { id: true, chatwootInstanceId: true },
+    });
+    let moved = 0;
+    for (const e of episodes) {
+      const survivor = await db.contact.findFirst({
+        where: {
+          tenantId,
+          chatwootInstanceId: e.chatwootInstanceId,
+          chatwootContactId: params.intoChatwootContactId,
+        },
+        select: { id: true },
+      });
+      const own =
+        survivor &&
+        (await db.mediaQuarantine.findFirst({
+          where: { tenantId, contactId: survivor.id, releasedAt: null },
+          select: { id: true },
+        }));
+      if (own) continue;
+      await db.mediaQuarantine.updateMany({
+        where: { id: e.id, tenantId },
+        data: {
+          contactId: survivor?.id ?? null,
+          chatwootContactId: params.intoChatwootContactId,
+        },
+      });
+      moved += 1;
+    }
+    return moved;
+  });
+}
+
 export interface QuarantineSource extends MediaScope {
   messageId: number;
   attachmentId: number | null;

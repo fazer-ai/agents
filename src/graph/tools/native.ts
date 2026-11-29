@@ -94,7 +94,11 @@ import {
   type SendImageConfig,
 } from "@/modules/images/settings";
 import type { SideEffectErrorReporter } from "@/modules/integrations/toolpacks";
-import { isConversationMediaQuarantined } from "@/modules/media-quarantine/service";
+import {
+  carryQuarantineOnMerge,
+  instanceOfConversationRow,
+  isConversationMediaQuarantined,
+} from "@/modules/media-quarantine/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import {
   DEFAULT_TIMEZONE,
@@ -3113,6 +3117,28 @@ function openCaseInInboxTool(ctx: ToolCtx) {
         config: cic.config,
         originConversationId: ctx.conversationId,
         originContactId: cic.contactId,
+        // A merge this case makes moves the merged contact's quarantine onto the survivor at once.
+        onContactsMerged:
+          ctx.tenantId != null
+            ? async (from, into) => {
+                await carryQuarantineOnMerge(
+                  {
+                    tenantId: ctx.tenantId as bigint,
+                    instanceId:
+                      ctx.conversationDbId != null
+                        ? await instanceOfConversationRow(
+                            ctx.tenantId as bigint,
+                            ctx.conversationDbId,
+                            ctx.base,
+                          )
+                        : null,
+                    fromChatwootContactId: from,
+                    intoChatwootContactId: into,
+                  },
+                  ctx.base,
+                );
+              }
+            : undefined,
         // The contact's files stay where they are while their media is quarantined: the selected
         // contact's quarantine, the conversation's contact's, or the one this conversation holds. With
         // no contact selected (any sender's files), any quarantine of the instance holds the copy. With
@@ -3559,6 +3585,22 @@ function detachedOpenCaseTool(
       originConversationId: 0,
       originContactId: contact.id,
       freshCase: contact.addressUpdated,
+      // The destination account's instance is not named here: the tenant's episodes of the merged
+      // contact's Chatwoot id are moved, which can only hold more.
+      onContactsMerged:
+        ctx.tenantId != null
+          ? async (from, into) => {
+              await carryQuarantineOnMerge(
+                {
+                  tenantId: ctx.tenantId as bigint,
+                  instanceId: null,
+                  fromChatwootContactId: from,
+                  intoChatwootContactId: into,
+                },
+                ctx.base,
+              );
+            }
+          : undefined,
       recipientEmail: contact.email,
       ...(typedAs && contact.email === typed ? { emailTypedAs: typedAs } : {}),
       detachedOrigin: detached.origin,

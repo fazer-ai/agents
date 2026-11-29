@@ -74,7 +74,8 @@ export function resolveInboundAuthor(raw: unknown): InboundAuthor {
       : UNKNOWN_AUTHOR;
   // No type stated anywhere: the webhook's own shape for a contact, a nested `sender` with an id on
   // an incoming message (only contacts send incoming messages). Nothing else is read as one.
-  if (nested && nestedId !== null && flatId === null && incoming(raw))
+  // A flat id that disagrees was refused above: one that agrees adds nothing.
+  if (nested && nestedId !== null && incoming(raw))
     return { kind: "contact", chatwootContactId: nestedId };
   return UNKNOWN_AUTHOR;
 }

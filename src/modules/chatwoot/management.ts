@@ -1748,6 +1748,17 @@ async function claimForRemoval(db: ScopedDb, tenantId: bigint, ids: bigint[]) {
   const accounts = Prisma.join(ids);
   await db.$queryRaw`
     SELECT id FROM chatwoot_instances WHERE id IN (${accounts}) ORDER BY id FOR NO KEY UPDATE`;
+  // A media quarantine in force holds by this account's ids, which a removal deletes and a reconnect
+  // does not bring back: the account is removed only once each of them was released, on purpose and
+  // audited (docs/media-quarantine.md), never by the removal.
+  const inForce = await db.mediaQuarantine.count({
+    where: { tenantId, chatwootInstanceId: { in: ids }, releasedAt: null },
+  });
+  if (inForce > 0)
+    throw new ConflictError(
+      "this Chatwoot account has media quarantines in force; release them before removing it",
+      "errors.chatwootRemovalMediaQuarantine",
+    );
   // Every inbox of the accounts locked first, in id order, bound or not: deleting an observer row
   // bumps its inbox (`bump_binding_generation_on_observer`), and `unobserveInbox` locks the inbox
   // before the observer, so taking the observer first would invert that order.

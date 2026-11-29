@@ -7,6 +7,7 @@
 // customer writes again, and closing here would lose that protection.
 
 import { domainToASCII } from "node:url";
+import logger from "@/api/lib/logger";
 import { withKeyedQueue } from "@/lib/locks";
 import {
   ChatwootApiError,
@@ -87,6 +88,10 @@ export interface OpenCaseInput {
   originContactId: number | null;
   // Whether the origin's contact is under a media quarantine: their files are not carried.
   mediaQuarantined?: () => Promise<boolean>;
+  // Called right after this case merges `from` into `into` in Chatwoot, so a media quarantine of the
+  // merged contact moves to the survivor before any mirror webhook does
+  // (media-quarantine/service.ts `carryQuarantineOnMerge`).
+  onContactsMerged?: (from: number, into: number) => Promise<void>;
   // Set when the origin is not a Chatwoot conversation (see DetachedCaseOrigin).
   detachedOrigin?: DetachedCaseOrigin;
   // The contact's address was just changed to reach the user: no case the contact already has is
@@ -712,6 +717,15 @@ async function run(
           }
           await client.mergeContacts(contactId, holder);
           identity = "merged";
+          // Nothing undoes the merge: a failure here is logged, and the case goes on.
+          await input
+            .onContactsMerged?.(holder, contactId)
+            .catch((err) =>
+              logger.error(
+                { err },
+                "cross-inbox case: a media quarantine could not follow a contact merge",
+              ),
+            );
         } else {
           caseContactId = holder;
           identity = "other_contact";

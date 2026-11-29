@@ -38,6 +38,7 @@
     "chatwootProfileFailed": "Não foi possível acessar o Chatwoot com a URL e o token informados.",
     "chatwootRebindFailed": "Não foi possível reconectar o bot ao Chatwoot.",
     "chatwootRemovalReconnected": "Esta conta do Chatwoot foi reconectada durante a remoção; remova de novo para concluir.",
+    "chatwootRemovalMediaQuarantine": "Esta conta do Chatwoot tem quarentenas de mídia ativas. Libere-as em Componentes, Avançado, Quarentena de mídia antes de removê-la.",
     "chatwootRemovalTurnRunning": "Uma conversa desta conta do Chatwoot está sendo respondida agora; remova de novo em instantes para concluir.",
     "chatwootTooManyAccounts": "Contas demais em uma única requisição ({{count}}); no máximo {{max}} contas podem ser definidas de uma vez.",
     "clientContextTooLarge": "O contexto da página é grande demais: no máximo {{max}} caracteres.",

@@ -246,10 +246,11 @@ async function transcribeOnce(
                 : "quarantine_check_failed",
         },
       });
-    // A confirmed hold is settled (no words are coming); a check that failed may pass next time.
+    // A hold, by a quarantine or by the unknown-author policy, is settled (no words are coming); a
+    // check that failed may pass next time.
     stashMediaAnnotation(target, {
       transcriptionUnavailable: false,
-      ...(held === "held" ? { transcriptionHeld: true } : {}),
+      ...(held !== "unknown" ? { transcriptionHeld: true } : {}),
     });
     return "held";
   };

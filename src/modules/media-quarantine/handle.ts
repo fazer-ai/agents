@@ -424,64 +424,74 @@ export async function mediaQuarantineResponseHandler(
   let openedHere = false;
   let routed = row.handedOffAt !== null;
   if (client && !routed) {
-    if (!opened && (await mayWrite())) {
-      // The live status is read before any open, the first one included: `pending` (the agent's
-      // own) is opened, from `pending` only; already `open`, it is left as it is and its owner is
-      // asked below; resolved or snoozed, a person settled it (while the read or the job ran, or
-      // after an open whose stamp was lost), and it is not reopened.
-      const prior = await conversationStatus(client, conversationId);
-      if (prior === null) failed.push("handoff");
-      else if (prior !== "pending") {
-        await stamp({ openedAt: new Date() });
-        opened = true;
-      } else {
-        await stamp({ openAttemptedAt: new Date() });
-        // Eligibility asked again after the stamp, right before the Chatwoot call, and a retry that
-        // read `pending` opens only from `pending`, so a person's change since that read wins.
-        if (await mayWrite()) {
-          if (await openConversation(client, conversationId, "pending")) {
-            await stamp({ openedAt: new Date() });
-            opened = true;
-            openedHere = true;
-          } else failed.push("handoff");
+    // A stamp or a read that throws fails the handoff for the retry, never the pass: the note and the
+    // alert below are independent of it, and still go.
+    try {
+      if (!opened && (await mayWrite())) {
+        // The live status is read before any open, the first one included: `pending` (the agent's
+        // own) is opened, from `pending` only; already `open`, it is left as it is and its owner is
+        // asked below; resolved or snoozed, a person settled it (while the read or the job ran, or
+        // after an open whose stamp was lost), and it is not reopened.
+        const prior = await conversationStatus(client, conversationId);
+        if (prior === null) failed.push("handoff");
+        else if (prior !== "pending") {
+          await stamp({ openedAt: new Date() });
+          opened = true;
+        } else {
+          await stamp({ openAttemptedAt: new Date() });
+          // Eligibility asked again after the stamp, right before the Chatwoot call, and a retry that
+          // read `pending` opens only from `pending`, so a person's change since that read wins.
+          if (await mayWrite()) {
+            if (await openConversation(client, conversationId, "pending")) {
+              await stamp({ openedAt: new Date() });
+              opened = true;
+              openedHere = true;
+            } else failed.push("handoff");
+          }
         }
       }
-    }
-    // A routing after an open this pass did not make (an earlier pass's, or one read back as landed):
-    // a person may have claimed or settled the conversation since, and it stays theirs. The note and
-    // the alert still go.
-    if (
-      opened &&
-      !openedHere &&
-      !failed.includes("handoff") &&
-      (await mayWrite())
-    ) {
-      const owner = await conversationOwner(client, conversationId);
-      if (owner === null) failed.push("handoff");
-      else if (owner === "person") {
-        await stamp({ handedOffAt: new Date() });
-        routed = true;
+      // A routing after an open this pass did not make (an earlier pass's, or one read back as landed):
+      // a person may have claimed or settled the conversation since, and it stays theirs. The note and
+      // the alert still go.
+      if (
+        opened &&
+        !openedHere &&
+        !failed.includes("handoff") &&
+        (await mayWrite())
+      ) {
+        const owner = await conversationOwner(client, conversationId);
+        if (owner === null) failed.push("handoff");
+        else if (owner === "person") {
+          await stamp({ handedOffAt: new Date() });
+          routed = true;
+        }
       }
-    }
-    if (
-      opened &&
-      !routed &&
-      !failed.includes("handoff") &&
-      (await mayWrite())
-    ) {
-      const route = await routeConversation(
-        client,
-        tenantId,
-        row.chatwootInstanceId,
-        conversationId,
-        row.readingAgentId,
-        base,
-        mayWrite,
+      if (
+        opened &&
+        !routed &&
+        !failed.includes("handoff") &&
+        (await mayWrite())
+      ) {
+        const route = await routeConversation(
+          client,
+          tenantId,
+          row.chatwootInstanceId,
+          conversationId,
+          row.readingAgentId,
+          base,
+          mayWrite,
+        );
+        if (route === true) {
+          await stamp({ handedOffAt: new Date() });
+          routed = true;
+        } else if (route === false) failed.push("handoff");
+      }
+    } catch (err) {
+      logger.warn(
+        { err, quarantine: String(id) },
+        "child safety: the handoff step failed",
       );
-      if (route === true) {
-        await stamp({ handedOffAt: new Date() });
-        routed = true;
-      } else if (route === false) failed.push("handoff");
+      if (!failed.includes("handoff")) failed.push("handoff");
     }
   }
 

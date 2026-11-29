@@ -16,6 +16,7 @@ import {
   mediaAnnotationFor,
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { removeChatwootInstance } from "@/modules/chatwoot/management";
 import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { buildRecoveryPayload } from "@/modules/chatwoot/recover-payload";
@@ -36,6 +37,7 @@ import {
 } from "@/modules/media-quarantine/handle";
 import {
   _resetUnrecordedHolds,
+  carryQuarantineOnMerge,
   holdProvisional,
   isConversationMediaQuarantined,
   isMediaQuarantined,
@@ -2804,5 +2806,173 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
       chatwootContactId: 701,
     });
     void resolveInboundAuthor;
+  });
+  test("a merge this app makes moves the merged contact's quarantine onto the survivor at once", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    // A merged into B in Chatwoot; no mirror webhook has said so yet.
+    expect(
+      await carryQuarantineOnMerge(
+        {
+          tenantId,
+          instanceId,
+          fromChatwootContactId: 701,
+          intoChatwootContactId: 702,
+        },
+        appDb,
+      ),
+    ).toBe(1);
+    // A file in one of B's own conversations, authored by B: held.
+    const r = await read({ conv: CONV_B });
+    expect(r.fake.seen).toHaveLength(0);
+    // Into a survivor nobody mirrored yet: held by its Chatwoot id alone.
+    await carryQuarantineOnMerge(
+      {
+        tenantId,
+        instanceId,
+        fromChatwootContactId: 702,
+        intoChatwootContactId: 799,
+      },
+      appDb,
+    );
+    expect(
+      await mediaQuarantineCheck(
+        {
+          tenantId,
+          instanceId,
+          chatwootConversationId: 5198,
+          chatwootContactId: 799,
+        },
+        appDb,
+      ),
+    ).toBe("held");
+  });
+
+  test("an untyped nested sender whose flat id agrees is still the contact", () => {
+    expect(
+      resolveInboundAuthor({
+        message_type: 0,
+        sender: { id: 701 },
+        sender_id: 701,
+      }),
+    ).toEqual({ kind: "contact", chatwootContactId: 701 });
+  });
+
+  test("a handoff stamp that fails leaves the note and the alert to go", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    // The open's stamp hits a lock timeout; every other write lands.
+    const failing = (inner: object) =>
+      new Proxy(inner, {
+        get(t, p, r) {
+          const v = Reflect.get(t, p, r);
+          if (p !== "mediaQuarantine") return v;
+          return new Proxy(v as object, {
+            get(t2, p2, r2) {
+              const w = Reflect.get(t2, p2, r2);
+              if (p2 !== "updateMany" || typeof w !== "function") return w;
+              return (args: { data?: Record<string, unknown> }) => {
+                if (args?.data && "openAttemptedAt" in args.data)
+                  return Promise.reject(new Error("lock timeout"));
+                return w.call(t2, args);
+              };
+            },
+          });
+        },
+      });
+    const locking = new Proxy(appDb, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop !== "$extends" || typeof v !== "function") return v;
+        return (...args: unknown[]) => {
+          const ext = v.apply(target, args);
+          return new Proxy(ext, {
+            get(t2, p2, r2) {
+              const w = Reflect.get(t2, p2, r2);
+              if (p2 !== "$transaction" || typeof w !== "function") return w;
+              return (fn: unknown, ...rest: unknown[]) =>
+                typeof fn === "function"
+                  ? w.call(
+                      t2,
+                      (tx: object) =>
+                        (fn as (tx: object) => unknown)(failing(tx)),
+                      ...rest,
+                    )
+                  : w.call(t2, fn, ...rest);
+            },
+          });
+        };
+      },
+    }) as PrismaClient;
+    const job = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId, kind: "MEDIA_QUARANTINE_RESPONSE" },
+    });
+    const out = await mediaQuarantineResponseHandler(
+      {
+        id: job.id,
+        tenantId,
+        kind: job.kind,
+        payload: job.payload as Record<string, unknown>,
+        attempts: 0,
+      } as ClaimedJob,
+      locking,
+      { makeClient: fakeClient(calls) },
+    );
+    expect(out.outcome).toBe("fail");
+    const row = await suDb.mediaQuarantine.findFirstOrThrow({
+      where: { tenantId },
+    });
+    expect(calls.opened).toEqual([]);
+    expect(row.notedAt).not.toBeNull();
+    expect(row.alertedAt).not.toBeNull();
+  });
+  test("a voice note withheld for an unknown author is settled too", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    const calls: Calls = { downloads: 0, metaWrites: 0, opened: [], notes: [] };
+    await transcribeInboundAudio({
+      tenantId,
+      instanceId,
+      conversationId: CONV_B,
+      messageId: 94_001,
+      attachmentId: 940_010,
+      dataUrl: "https://chat.example.com/blobs/94001.ogg",
+      cfg: {
+        enabled: true,
+        provider: "openai",
+        model: "",
+        language: "pt",
+        credentialRef: keyRef,
+        baseURL: null,
+      },
+      author: { kind: "unknown" },
+      base: appDb,
+      deps: { makeClient: fakeClient(calls) },
+    });
+    expect(
+      mediaAnnotationFor(tenantId, instanceId, 94_001)?.transcriptionHeld,
+    ).toBeTrue();
+  });
+  test("an account with a quarantine in force is not removed until it is released", async () => {
+    await read({ conv: CONV_A1, answer: "refusal" });
+    const err = await removeChatwootInstance(
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      instanceId,
+      appDb,
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({
+      translationKey: "errors.chatwootRemovalMediaQuarantine",
+    });
+    // Nothing was removed: the account and its quarantine are still there.
+    expect(
+      await suDb.chatwootInstance.count({ where: { id: instanceId } }),
+    ).toBe(1);
+    expect(
+      await mediaQuarantineCheck(
+        { tenantId, instanceId, chatwootConversationId: CONV_A2 },
+        appDb,
+      ),
+    ).toBe("held");
   });
 });

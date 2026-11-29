@@ -1813,6 +1813,7 @@ describe("openCaseInInbox", () => {
         ],
         incoming: ["ana@exemplo.com"],
       });
+      const merged: Array<[number, number]> = [];
       const r = await openCaseInInbox(
         f.client,
         input({
@@ -1822,12 +1823,17 @@ describe("openCaseInInbox", () => {
             targetInboxId: 40,
             mergeContacts: true,
           },
+          onContactsMerged: async (from, into) => {
+            merged.push([from, into]);
+          },
         }),
       );
       expect(r).toMatchObject({ kind: "opened", identity: "merged" });
       expect(f.calls.find((c) => c.fn === "mergeContacts")?.args).toEqual([
         5, 9,
       ]);
+      // The media quarantine hears of the merge right away: the holder moved onto the origin.
+      expect(merged).toEqual([[9, 5]]);
       expect([...f.contacts.keys()]).toEqual([5]);
       expect(f.contacts.get(5)?.email).toBe("ana@exemplo.com");
       expect(

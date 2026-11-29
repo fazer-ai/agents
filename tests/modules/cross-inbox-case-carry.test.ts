@@ -758,10 +758,39 @@ describe("carryCaseAttachments", () => {
             asked += 1;
             return held;
           },
+          quarantineFence: () => {
+            const at = held;
+            return () => held === at;
+          },
         },
       ),
     );
     expect(out).toMatchObject({ carried: 0, quarantined: true });
+    expect(uploads(f.calls)).toHaveLength(0);
+  });
+
+  test("a turn withdrawn while the last quarantine check waits copies nothing", async () => {
+    const f = fake({
+      messages: [{ id: 1, createdAt: 10, files: [{ id: 11 }] }],
+    });
+    let withdrawn = false;
+    let asked = 0;
+    const out = await carryCaseAttachments(
+      f.client,
+      carryInput(
+        {},
+        {
+          stillWanted: async () => !withdrawn,
+          // A newer customer message supersedes the turn during the final lookup.
+          mediaQuarantined: async () => {
+            asked += 1;
+            if (asked > 1) withdrawn = true;
+            return false;
+          },
+        },
+      ),
+    );
+    expect(out).toMatchObject({ carried: 0, calledOff: true });
     expect(uploads(f.calls)).toHaveLength(0);
   });
 });

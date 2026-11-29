@@ -1879,6 +1879,49 @@ describe("openCaseInInbox", () => {
       expect(f.calls.some((c) => c.fn === "mergeContacts")).toBe(false);
     });
 
+    test("a turn withdrawn while the merge lookup waits does not merge", async () => {
+      const f = fakeChatwoot({
+        contacts: { ...noEmail, 9: { email: "ana@example.com" } },
+        convs: [
+          {
+            id: 7,
+            inboxId: 10,
+            contactId: 5,
+            status: "pending",
+            attrs: {},
+            labels: [],
+          },
+          {
+            id: 30,
+            inboxId: 40,
+            contactId: 9,
+            status: "resolved",
+            attrs: {},
+            labels: [],
+          },
+        ],
+        incoming: ["ana@example.com"],
+      });
+      let withdrawn = false;
+      const r = await openCaseInInbox(
+        f.client,
+        input({
+          email: "ana@example.com",
+          config: {
+            ...CROSS_INBOX_CASE_DEFAULTS,
+            targetInboxId: 40,
+            mergeContacts: true,
+          },
+          stillWanted: async () => !withdrawn,
+          mergeBlocked: async () => {
+            withdrawn = true;
+            return false;
+          },
+        }),
+      );
+      expect(r).toMatchObject({ kind: "called_off" });
+      expect(f.calls.some((c) => c.fn === "mergeContacts")).toBe(false);
+    });
     test("a quarantine raised while the merge waits on the withdrawal check still stops the merge", async () => {
       const f = fakeChatwoot({
         contacts: { ...noEmail, 9: { email: "ana@example.com" } },
@@ -1919,6 +1962,10 @@ describe("openCaseInInbox", () => {
             return true;
           },
           mergeBlocked: async () => raised,
+          quarantineFence: () => {
+            const at = raised;
+            return () => raised === at;
+          },
         }),
       );
       expect(r).toMatchObject({ kind: "opened", identity: "other_contact" });

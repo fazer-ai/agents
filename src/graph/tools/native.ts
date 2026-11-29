@@ -98,6 +98,7 @@ import {
   instanceOfConversationRow,
   isConversationMediaQuarantined,
   quarantineBlocksMerge,
+  quarantineHoldsFence,
 } from "@/modules/media-quarantine/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import {
@@ -3119,6 +3120,10 @@ function openCaseInInboxTool(ctx: ToolCtx) {
         originContactId: cic.contactId,
         // A quarantined contact is never merged by this case: asked on this conversation's account,
         // or on every account of the tenant when its row cannot say.
+        quarantineFence:
+          ctx.tenantId != null
+            ? () => quarantineHoldsFence(ctx.tenantId as bigint)
+            : undefined,
         mergeBlocked:
           ctx.tenantId != null
             ? async (origin, holder) =>
@@ -3586,6 +3591,10 @@ function detachedOpenCaseTool(
       freshCase: contact.addressUpdated,
       // The destination account's instance is not named here: every account of the tenant is asked,
       // which can only refuse more merges.
+      quarantineFence:
+        ctx.tenantId != null
+          ? () => quarantineHoldsFence(ctx.tenantId as bigint)
+          : undefined,
       mergeBlocked:
         ctx.tenantId != null
           ? (origin, holder) =>

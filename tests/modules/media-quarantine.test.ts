@@ -44,6 +44,7 @@ import {
   MEDIA_QUARANTINE_PAGE,
   mediaQuarantineCheck,
   quarantineBlocksMerge,
+  quarantineHoldsFence,
   quarantineMedia,
   releaseMediaQuarantine,
   retryUnrecordedHolds,
@@ -2949,6 +2950,23 @@ describe.skipIf(!dbUp)("child-safety signal and media quarantine", () => {
     expect(
       mediaAnnotationFor(tenantId, instanceId, 94_001)?.transcriptionHeld,
     ).toBeTrue();
+  });
+  test("the holds fence closes once a hold of the tenant is raised, and only then", async () => {
+    const unchanged = quarantineHoldsFence(tenantId);
+    const other = quarantineHoldsFence(otherTenantId);
+    expect(unchanged()).toBeTrue();
+    holdProvisional({
+      tenantId,
+      instanceId,
+      chatwootConversationId: CONV_B,
+      chatwootContactId: 702,
+      messageId: 4,
+      attachmentId: 40,
+      signal: "model_sentinel",
+      provider: "openai",
+    });
+    expect(unchanged()).toBeFalse();
+    expect(other()).toBeTrue();
   });
   test("a merge whose lookup is overtaken by a hold is refused", async () => {
     const racing = new Proxy(appDb, {

@@ -191,6 +191,13 @@ function holdsVersionsOf(tenantId: bigint, instanceId: bigint | null): number {
     if (k.startsWith(`${tenantId}:`)) sum += v;
   return sum;
 }
+// Taken before a decision's database reads: the function it returns answers, synchronously, whether
+// no hold of the tenant was raised in this process since. Checked at the write boundary, after the
+// last await, so a hold raised during any wait in between stops the write.
+export function quarantineHoldsFence(tenantId: bigint): () => boolean {
+  const version = holdsVersionsOf(tenantId, null);
+  return () => holdsVersionsOf(tenantId, null) === version;
+}
 // Whether this process holds a signal of these accounts whose episode is not a row yet.
 export function hasUnrecordedHold(
   tenantId: bigint,

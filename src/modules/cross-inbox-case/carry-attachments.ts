@@ -47,6 +47,8 @@ export interface CarryInput {
   // Whether the origin's contact is under a media quarantine (docs/media-quarantine.md): true ⇒ none
   // of their files is copied anywhere. Absent ⇒ not asked.
   mediaQuarantined?: () => Promise<boolean>;
+  // See OpenCaseInput `quarantineFence`: false at the upload ⇒ nothing is copied.
+  quarantineFence?: () => () => boolean;
 }
 
 export interface CarryOutcome {
@@ -366,6 +368,18 @@ async function carryLocked(
     }
   }
 
+  // Asked again right before the copy: a read of the contact's files can raise the quarantine while
+  // this one paged or downloaded. The fence, taken before that check, covers it and the turn fence
+  // after it, and is read with no await before the upload.
+  const unchanged = input.quarantineFence?.();
+  const held = (): CarryOutcome => ({
+    ...outcome,
+    carried: 0,
+    quarantined: true,
+    notCarried: files.map((f) => f.candidate.attachmentId),
+  });
+  if (input.mediaQuarantined && (await input.mediaQuarantined())) return held();
+
   if (input.stillWanted && !(await input.stillWanted())) {
     return {
       ...outcome,
@@ -374,17 +388,7 @@ async function carryLocked(
       notCarried: files.map((f) => f.candidate.attachmentId),
     };
   }
-
-  // Asked again right before the copy, after the turn fence and as the last await before the upload:
-  // a read of the contact's files can raise the quarantine while this one paged, downloaded or asked
-  // the fence, and the buffered files are dropped then.
-  if (input.mediaQuarantined && (await input.mediaQuarantined()))
-    return {
-      ...outcome,
-      carried: 0,
-      quarantined: true,
-      notCarried: files.map((f) => f.candidate.attachmentId),
-    };
+  if (unchanged && !unchanged()) return held();
 
   const originUrl = client.conversationLink(input.originConversationId);
   let posted = false;

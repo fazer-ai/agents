@@ -91,6 +91,10 @@ export interface OpenCaseInput {
   // are not merged, and the case is opened for the contact that holds the address, as with
   // `mergeContacts` off (media-quarantine/service.ts `quarantineBlocksMerge`).
   mergeBlocked?: (origin: number, holder: number) => Promise<boolean>;
+  // Taken before the quarantine checks: the function it returns says, synchronously, that no media
+  // quarantine hold was raised since (media-quarantine/service.ts `quarantineHoldsFence`). False at
+  // the write boundary ⇒ no merge, and no files copied.
+  quarantineFence?: () => () => boolean;
   // Set when the origin is not a Chatwoot conversation (see DetachedCaseOrigin).
   detachedOrigin?: DetachedCaseOrigin;
   // The contact's address was just changed to reach the user: no case the contact already has is
@@ -410,6 +414,7 @@ async function carryInto(
       attendanceStartedAt: input.attendanceStartedAt,
       stillWanted: input.stillWanted,
       mediaQuarantined: input.mediaQuarantined,
+      quarantineFence: input.quarantineFence,
     });
   } catch {
     return { carried: 0, skipped: 0, failed: 0, unread: "case" };
@@ -712,16 +717,19 @@ async function run(
           // Asked right before the one write nothing can undo: the address write and the holder
           // search above were both waits, and a withdrawal inside them must not still move another
           // contact's history onto this one.
-          if (input.stillWanted && !(await input.stillWanted())) {
-            return { kind: "called_off" };
-          }
           // A quarantined contact is never merged: the merge would move its conversations onto
-          // another contact before any mirror webhook says so. Asked last, after every wait.
+          // another contact before any mirror webhook says so. The fence covers the waits after the
+          // lookup, the withdrawal check included, and is read with no await before the merge.
+          const unchanged = input.quarantineFence?.();
           if (
             input.mergeBlocked &&
             (await input.mergeBlocked(contactId, holder))
           )
             merge = false;
+          if (input.stillWanted && !(await input.stillWanted())) {
+            return { kind: "called_off" };
+          }
+          if (unchanged && !unchanged()) merge = false;
         }
         if (merge) {
           await client.mergeContacts(contactId, holder);

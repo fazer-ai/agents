@@ -290,6 +290,10 @@ export async function deliverReply(
             heldBack: true,
           };
         }
+        // NOTE: the gate can wait on the claim's row lock, so the run is asked again at the write.
+        if (beforeFirstSend && (await calledOff())) {
+          return { delivered: 0, failed: false, unproven: false };
+        }
         try {
           await client.sendMessage(conversationId, single, { sendId });
           return landed;
@@ -385,9 +389,13 @@ export async function deliverReply(
           // Paced by what the customer reads, not by the escape's extra syntax.
           await sleep(typingDelayMs(asRendered(chunk), cfg));
           if (await calledOff()) break;
-          if (i === 0 && beforeFirstSend && !(await beforeFirstSend())) {
-            heldBack = true;
-            break;
+          if (i === 0 && beforeFirstSend) {
+            if (!(await beforeFirstSend())) {
+              heldBack = true;
+              break;
+            }
+            // NOTE: the gate can wait on the claim's row lock, so the run is asked again at the write.
+            if (await calledOff()) break;
           }
           // Minted before the request, because the send that times out never returns anything.
           const sendId = replySendId(replyKey);

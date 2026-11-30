@@ -369,6 +369,38 @@ describe("deliverReply: the first send's gate (issue #1876)", () => {
     ]);
   });
 
+  // The gate can wait on the claim's row lock, and an operator can switch the agent off meanwhile.
+  test.each([
+    [true, ["typing:on", "pause", "gate", "typing:off"]],
+    [false, ["gate"]],
+  ])(
+    "a run called off while the gate waited sends nothing (split %p)",
+    async (enabled, events) => {
+      const r = recorder();
+      let gateAsked = false;
+      const out = await deliverReply(
+        r.client,
+        1,
+        "Olá!\n\nComo vai?",
+        { ...SPLIT_DEFAULTS, enabled },
+        r.sleep,
+        undefined,
+        async () => gateAsked,
+        null,
+        null,
+        true,
+        "k1",
+        async () => {
+          r.events.push("gate");
+          gateAsked = true;
+          return true;
+        },
+      );
+      expect(out).toEqual({ delivered: 0, failed: false, unproven: false });
+      expect(r.events).toEqual(events);
+    },
+  );
+
   test("a no sends nothing, clears the indicator and comes back held back", async () => {
     const r = recorder();
     const out = await deliver(r, true, async () => false);

@@ -2058,6 +2058,25 @@ describe.skipIf(!dbUp)("debounce", () => {
         claimLost: c.lost,
       });
     }
+    // A read that fails proves nothing either way, so the real claim is left to decide.
+    const unreachable = {
+      $extends: () => ({
+        $transaction: async () => {
+          throw new Error("connection refused");
+        },
+      }),
+    } as unknown as typeof appDb;
+    expect(
+      await replyClaimAlreadyLost({
+        tenantId,
+        conversationDbId: 1n,
+        toMessageId: 1,
+        maxHandledAllowed: null,
+        messageIds: [1],
+        initiatedBy: "automatic",
+        base: unreachable,
+      }),
+    ).toBe(false);
     expect(
       await replyClaimAlreadyLost({
         tenantId,

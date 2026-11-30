@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { resetLandedAfter } from "@/graph/reset-episode";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
@@ -369,7 +370,7 @@ export async function claimReplyBurst(params: {
 // show a typing indicator asks this first, so a burst another turn already holds is stood down before
 // the customer sees anything. Only "lost" is decisive: a "no" here proves nothing, since another turn
 // can claim between this read and the real claim, which still settles it. Claims only accumulate, so a
-// "lost" read here stays lost.
+// "lost" read here stays lost. A read that fails is inconclusive, and the real claim decides.
 export async function replyClaimAlreadyLost(params: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -386,7 +387,7 @@ export async function replyClaimAlreadyLost(params: {
   return runScopedOn(
     params.base ?? basePrisma,
     sysCtx(params.tenantId),
-    async (db) => {
+    async (db): Promise<boolean> => {
       const rows = await db.$queryRaw<
         Array<{
           claimed: number | null;
@@ -418,7 +419,14 @@ export async function replyClaimAlreadyLost(params: {
       if (!overturnsSilence && row.dispensed > 0n) return true;
       return row.taken > 0n;
     },
-  );
+  ).catch((err) => {
+    logger.warn(
+      { err },
+      "reply claim peek failed (conv=%s); the claim decides",
+      String(params.conversationDbId),
+    );
+    return false;
+  });
 }
 
 // Which of these messages a turn has already claimed. Read only by the operator's re-engage, which

@@ -109,25 +109,34 @@ function routeTokenOf(outgoingUrl: string): string | null {
 
 // The console's address as the fork's contact panel reads it from the bot (`bot_config.console_url`):
 // PUBLIC_URL, the address people open, never the webhook base Chatwoot calls, which may be private.
-// Null on a loopback host, which is also what an unset PUBLIC_URL defaults to: the fork's own
-// fallback, the webhook origin, is never worse than an address only this machine can open.
+// Only the origin and path are published: every connected Chatwoot stores the value, so credentials,
+// a query or a fragment PUBLIC_URL may carry stay here. Null for a scheme other than http(s) and on a
+// loopback host, which is also what an unset PUBLIC_URL defaults to: the fork's own fallback, the
+// webhook origin, is never worse than an address only this machine can open.
 export function consoleAddress(
   publicUrl: string = config.publicUrl,
 ): string | null {
-  let host: string;
+  let url: URL;
   try {
-    host = new URL(publicUrl).hostname;
+    url = new URL(publicUrl);
   } catch {
     return null;
   }
-  if (
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (isLoopbackHost(url.hostname)) return null;
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+// The hostname as `URL` gives it: lowercased, IPv4 in dotted quad, IPv6 in brackets. A trailing dot
+// is the fully qualified spelling of the same name, and 127/8 is loopback only as an address literal.
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/\.$/, "");
+  return (
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host === "[::1]" ||
-    host.startsWith("127.")
-  )
-    return null;
-  return publicUrl.replace(/\/+$/, "");
+    /^127\.\d+\.\d+\.\d+$/.test(host)
+  );
 }
 
 // The bot_config that makes a bot carry the console's address, or null when it already does or when

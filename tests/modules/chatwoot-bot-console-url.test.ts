@@ -55,15 +55,37 @@ describe("the console address a bot may carry", () => {
       "http://app.localhost:3000",
       "http://127.0.0.1:3000",
       "http://[::1]:3000",
+      "http://localhost.:3000",
+      "http://127.1:3000",
       "not a url",
     ])
       expect(consoleAddress(url)).toBeNull();
+  });
+
+  test("keeps a host that only starts like a loopback address", () => {
+    expect(consoleAddress("https://127.console.example.com")).toBe(
+      "https://127.console.example.com",
+    );
+  });
+
+  test("publishes the origin and path only, never credentials, query or fragment", () => {
+    expect(
+      consoleAddress("https://user:secret@example.com:8443/agents/?t=tok#x"),
+    ).toBe("https://example.com:8443/agents");
+  });
+
+  test("is none for a scheme the panel cannot open", () => {
+    expect(consoleAddress("ftp://console.example.com")).toBeNull();
+    expect(consoleAddress("javascript:alert(1)")).toBeNull();
   });
 });
 
 let tenantId = 0n;
 let instanceId = 0n;
+// Bound to Chatwoot bot 60 in the suite setup, so every case below about a live bot runs on its own.
 let agentId = 0n;
+// Never bound: the case about creating a bot.
+let newAgentId = 0n;
 
 type Patch = { id: number; botConfig?: AgentBotConfig };
 
@@ -103,6 +125,21 @@ describe.skipIf(!dbUp)("the console's address on the Agent Bot", () => {
       data: { tenantId, name: "Vendas", systemPrompt: "x" },
     });
     agentId = agent.id;
+    const fresh = await suDb.agent.create({
+      data: { tenantId, name: "Suporte", systemPrompt: "x" },
+    });
+    newAgentId = fresh.id;
+    const seedClient = {
+      createAgentBot: async () => ({
+        id: 60,
+        access_token: "ACCESS_60",
+        secret: "secret-60",
+      }),
+    } as unknown as ChatwootClient;
+    await ensureAgentBot(tenantId, instanceId, agentId, "Vendas", seedClient, {
+      base: appDb,
+      consoleUrl: null,
+    });
   });
 
   afterAll(async () => {
@@ -129,10 +166,10 @@ describe.skipIf(!dbUp)("the console's address on the Agent Bot", () => {
         botConfig?: AgentBotConfig;
       }) => {
         created.push(p);
-        return { id: 60, access_token: "ACCESS_60", secret: "secret-60" };
+        return { id: 61, access_token: "ACCESS_61", secret: "secret-61" };
       },
     } as unknown as ChatwootClient;
-    await ensureAgentBot(tenantId, instanceId, agentId, "Vendas", client, {
+    await ensureAgentBot(tenantId, instanceId, newAgentId, "Suporte", client, {
       base: appDb,
       webhookBaseUrl: "http://10.40.10.20:3000",
       consoleUrl: CONSOLE_URL,

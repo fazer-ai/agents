@@ -35,12 +35,10 @@ export function loggedPath(pathname: string, route: string | null): string {
     .join("/");
 }
 
-// A request can reach the log middleware without a target `new URL` accepts: HTTP/1.1 with an empty
-// `Host` header, a malformed absolute-form target a proxy rewrote, or a bare path on a connection
-// with no authority. The throw used to escape `onAfterResponse`, and an uncaught throw there ends
-// the process instead of the request, so one such request restarted every replica. The target is not
-// echoed when it cannot be parsed — a credential can sit in any position — but the matched route is
-// a template, so naming it keeps the line worth reading.
+// A request can reach the access log with a target `new URL` rejects: HTTP/1.1 with an empty `Host`
+// header, or a bare path on a connection with no authority. A throw from `onAfterResponse` ends the
+// process, not the request, so this never throws. An unparsable target is not echoed, since a
+// credential can sit in any position of it, but the matched route is a template and safe to name.
 export const UNPARSABLE_URL = "[unparsable-url]";
 
 export function loggedUrl(url: string, route: string | null): string {

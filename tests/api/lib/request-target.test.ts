@@ -71,14 +71,13 @@ describe("loggedUrl", () => {
     ).toBe("http://localhost/api/v1/chatwoot/webhook/[redacted]");
   });
 
-  // An unparsable target used to throw out of the `onAfterResponse` log hook, and an uncaught throw
-  // there ends the process rather than the request: HTTP/1.1 with an empty `Host` restarted the app.
+  // A throw from the `onAfterResponse` log hook ends the process, so no target may throw here.
   test.each([
     ["an empty target", ""],
     ["a bare path with no authority", "/api/health"],
-    ["an empty-host absolute form", "http:///api/health"],
-  ])("never throws on %s", (_name, url) => {
-    expect(() => loggedUrl(url, "/api/health")).not.toThrow();
+    ["an absolute form with an empty authority", "http://"],
+  ])("names only the route for %s", (_name, url) => {
+    expect(loggedUrl(url, "/api/health")).toBe("[unparsable-url] /api/health");
   });
 
   test("names the matched route instead of echoing an unparsable target", () => {

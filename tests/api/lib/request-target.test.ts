@@ -70,4 +70,27 @@ describe("loggedUrl", () => {
       ),
     ).toBe("http://localhost/api/v1/chatwoot/webhook/[redacted]");
   });
+
+  // A throw from the `onAfterResponse` log hook ends the process, so no target may throw here.
+  test.each([
+    ["an empty target", ""],
+    ["a bare path with no authority", "/api/health"],
+    ["an absolute form with an empty authority", "http://"],
+  ])("names only the route for %s", (_name, url) => {
+    expect(loggedUrl(url, "/api/health")).toBe("[unparsable-url] /api/health");
+  });
+
+  test("names the matched route instead of echoing an unparsable target", () => {
+    // The credential can sit anywhere in a target that does not parse, so nothing of it is printed.
+    expect(
+      loggedUrl(
+        "/api/v1/chatwoot/webhook/tok3n",
+        "/api/v1/chatwoot/webhook/:routeToken",
+      ),
+    ).toBe("[unparsable-url] /api/v1/chatwoot/webhook/:routeToken");
+  });
+
+  test("prints only the marker when nothing matched", () => {
+    expect(loggedUrl("", null)).toBe("[unparsable-url]");
+  });
 });

@@ -127,15 +127,17 @@ export function consoleAddress(
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
-// The hostname as `URL` gives it: lowercased, IPv4 in dotted quad, IPv6 in brackets. A trailing dot
-// is the fully qualified spelling of the same name, and 127/8 is loopback only as an address literal.
+// The hostname as `URL` gives it: lowercased, IPv4 in dotted quad, IPv6 in brackets and compressed,
+// an IPv4-mapped address in hex (`[::ffff:7f00:1]`). A trailing dot is the fully qualified spelling of
+// the same name, and 127/8 is loopback only as an address literal, plain or mapped.
 function isLoopbackHost(hostname: string): boolean {
   const host = hostname.replace(/\.$/, "");
   return (
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host === "[::1]" ||
-    /^127\.\d+\.\d+\.\d+$/.test(host)
+    /^127\.\d+\.\d+\.\d+$/.test(host) ||
+    /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host)
   );
 }
 

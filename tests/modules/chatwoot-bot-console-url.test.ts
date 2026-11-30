@@ -57,6 +57,8 @@ describe("the console address a bot may carry", () => {
       "http://[::1]:3000",
       "http://localhost.:3000",
       "http://127.1:3000",
+      "http://[::ffff:127.0.0.1]:3000",
+      "http://[::ffff:127.9.8.7]:3000",
       "not a url",
     ])
       expect(consoleAddress(url)).toBeNull();

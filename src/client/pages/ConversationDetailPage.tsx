@@ -266,11 +266,19 @@ function MessageBubble({
   }
 
   if (!incoming && !outgoing) {
-    return (
+    const line = (
       <p className="text-text-muted text-center text-xs">
         {m.content}
         {when ? ` · ${when}` : ""}
       </p>
+    );
+    // NOTE: a public template (message_type 3) is the one kind here the channel can refuse.
+    if (!failedDelivery) return line;
+    return (
+      <div className="mx-auto flex max-w-xl flex-col items-center">
+        {line}
+        <FailedDeliveryNote delivery={failedDelivery} />
+      </div>
     );
   }
 

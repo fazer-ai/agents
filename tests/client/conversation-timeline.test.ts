@@ -262,11 +262,13 @@ describe("a refused bubble", () => {
     messageId: number,
     action: ChannelFailure["action"],
     cls: ChannelFailure["class"] = "unknown",
+    resend: ChannelFailure["resend"] = null,
   ): ChannelFailure => ({
     messageId,
     code: "131000",
     class: cls,
     action,
+    resend,
     at: new Date(T0).toISOString(),
   });
   const refused = (id: number) =>
@@ -286,7 +288,7 @@ describe("a refused bubble", () => {
   });
 
   test("a resend is scheduled until it is on the thread, then it reads as resent", () => {
-    const line = [failure(2, "resend")];
+    const line = [failure(2, "resend", "unknown", "pending")];
     const before = failedDeliveries([refused(2)], line).get(2);
     const after = failedDeliveries(
       [refused(2), sent(3, { resendOf: 2 })],
@@ -315,15 +317,38 @@ describe("a refused bubble", () => {
     const text = (f: ChannelFailure | null) =>
       failedDeliveryActionText({ reason: null, failure: f, resent: false }, t);
     expect(text(null)).toBeNull();
-    expect(text(failure(2, "text_fallback"))).toBe("Resend as text scheduled");
+    expect(text(failure(2, "text_fallback", "media", "pending"))).toBe(
+      "Resend as text scheduled",
+    );
     expect(text(failure(2, "no_text"))).toBe(
       "Not resent: there is no text to send in its place",
     );
-    expect(text(failure(2, "none", "delivery"))).toBe(
-      "Not resent: the channel will not deliver to this contact",
+    // The class decides the retry, not the cause: the channel's own reason names that.
+    for (const cls of ["delivery", "account"] as const) {
+      expect(text(failure(2, "none", cls))).toBe(
+        "Not resent: the channel reported an error that a resend would not fix",
+      );
+    }
+  });
+
+  test("a resend whose job ran without sending says so, and one with no job left says only that it was scheduled", () => {
+    const text = (f: ChannelFailure) =>
+      failedDeliveryActionText({ reason: null, failure: f, resent: false }, t);
+    expect(text(failure(2, "resend", "unknown", "ended"))).toBe(
+      "The resend did not go out",
     );
-    expect(text(failure(2, "none", "account"))).toBe(
-      "Not resent: the channel restricted the sending account",
+    expect(text(failure(2, "text_fallback", "media", "ended"))).toBe(
+      "The resend did not go out",
     );
+    expect(text(failure(2, "resend"))).toBe("A resend was scheduled");
+    expect(text(failure(2, "text_fallback", "media"))).toBe(
+      "A resend as text was scheduled",
+    );
+  });
+
+  test("a line marks a message whose loaded status is older than the refusal", () => {
+    const map = failedDeliveries([sent(1), sent(2)], [failure(2, "none")]);
+    expect([...map.keys()]).toEqual([2]);
+    expect(map.get(2)?.reason).toBeNull();
   });
 });

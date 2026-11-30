@@ -716,14 +716,16 @@
     },
     "delivery": {
       "failed": "Não entregue: o canal recusou a mensagem",
-      "notResentAccount": "Não reenviada: o canal restringiu a conta que envia",
-      "notResentDelivery": "Não reenviada: o canal não entrega para este contato",
       "notResentNoText": "Não reenviada: não há texto para enviar no lugar",
+      "notResentPermanent": "Não reenviada: o canal informou um erro que um reenvio não resolveria",
       "notResentRepeat": "Não reenviada: ela já era um reenvio",
+      "resendNotSent": "O reenvio não saiu",
       "resendScheduled": "Reenvio agendado",
+      "resendWasScheduled": "Um reenvio foi agendado",
       "resent": "Reenviada",
       "resentAsText": "Reenviada como texto",
-      "textResendScheduled": "Reenvio como texto agendado"
+      "textResendScheduled": "Reenvio como texto agendado",
+      "textResendWasScheduled": "Um reenvio como texto foi agendado"
     },
     "error": "Não foi possível carregar a conversa.",
     "followUp": {

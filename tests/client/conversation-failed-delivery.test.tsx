@@ -159,4 +159,24 @@ describe("a refused reply on the conversation page", () => {
       { timeout: 3_000 },
     );
   });
+
+  test("a refused template carries the mark and the reason too", async () => {
+    const stub = stubConversationApi();
+    stub.messages = [
+      message({
+        id: 930,
+        content: "Lembrete da sua consulta amanhã.",
+        messageType: 3,
+        senderName: "Ana",
+        senderType: "user",
+        status: "failed",
+        externalError: "(#132001) Template name does not exist",
+      }),
+    ];
+    await renderConversation(stub);
+
+    const text = document.body.textContent ?? "";
+    expect(text.includes("Not delivered: the channel refused it")).toBe(true);
+    expect(text.includes("(#132001) Template name does not exist")).toBe(true);
+  });
 });

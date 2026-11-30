@@ -27,8 +27,9 @@ export type FailedDelivery = {
   resent: boolean;
 };
 
-// Message id → its failed delivery, for every message Chatwoot marks `failed`. Every other message
-// renders as delivered.
+// Message id → its failed delivery, for every message Chatwoot marks `failed` or that has a
+// `channel_error` line. The line counts on its own because an older loaded message keeps the status
+// it had when it was fetched. Every other message renders as delivered.
 export function failedDeliveries(
   messages: Message[],
   failures: ChannelFailure[],
@@ -39,7 +40,7 @@ export function failedDeliveries(
   );
   const out = new Map<number, FailedDelivery>();
   for (const m of messages) {
-    if (m.id == null || m.status !== "failed") continue;
+    if (m.id == null || (m.status !== "failed" && !lines.has(m.id))) continue;
     out.set(m.id, {
       reason: m.externalError,
       failure: lines.get(m.id) ?? null,
@@ -50,7 +51,7 @@ export function failedDeliveries(
 }
 
 // What the agents did about a refused bubble, in the operator's words, or null when it did nothing
-// it recorded. `none` is only ever written for the two classes the channel documents as permanent.
+// it recorded.
 export function failedDeliveryActionText(
   d: FailedDelivery,
   t: TFunction,
@@ -59,16 +60,27 @@ export function failedDeliveryActionText(
     case undefined:
       return null;
     case "resend":
-      return d.resent
-        ? t("conversation.delivery.resent", "Resent")
-        : t("conversation.delivery.resendScheduled", "Resend scheduled");
+      if (d.resent) return t("conversation.delivery.resent", "Resent");
+      return resendState(d.failure.resend, t, {
+        pending: t("conversation.delivery.resendScheduled", "Resend scheduled"),
+        unknown: t(
+          "conversation.delivery.resendWasScheduled",
+          "A resend was scheduled",
+        ),
+      });
     case "text_fallback":
-      return d.resent
-        ? t("conversation.delivery.resentAsText", "Resent as text")
-        : t(
-            "conversation.delivery.textResendScheduled",
-            "Resend as text scheduled",
-          );
+      if (d.resent)
+        return t("conversation.delivery.resentAsText", "Resent as text");
+      return resendState(d.failure.resend, t, {
+        pending: t(
+          "conversation.delivery.textResendScheduled",
+          "Resend as text scheduled",
+        ),
+        unknown: t(
+          "conversation.delivery.textResendWasScheduled",
+          "A resend as text was scheduled",
+        ),
+      });
     case "not_resent":
       return t(
         "conversation.delivery.notResentRepeat",
@@ -80,16 +92,28 @@ export function failedDeliveryActionText(
         "Not resent: there is no text to send in its place",
       );
     case "none":
-      return d.failure.class === "account"
-        ? t(
-            "conversation.delivery.notResentAccount",
-            "Not resent: the channel restricted the sending account",
-          )
-        : t(
-            "conversation.delivery.notResentDelivery",
-            "Not resent: the channel will not deliver to this contact",
-          );
+      // NOTE: the class decides the retry, not the cause, which the channel's own reason states.
+      return t(
+        "conversation.delivery.notResentPermanent",
+        "Not resent: the channel reported an error that a resend would not fix",
+      );
   }
+}
+
+// A resend that is not on the thread: still waiting to run, run without going out (the job stands
+// down when the conversation moved on), or a job no longer there to ask.
+function resendState(
+  state: ChannelFailure["resend"],
+  t: TFunction,
+  words: { pending: string; unknown: string },
+): string {
+  if (state === "pending") return words.pending;
+  if (state === "ended")
+    return t(
+      "conversation.delivery.resendNotSent",
+      "The resend did not go out",
+    );
+  return words.unknown;
 }
 
 // What a proactive bubble says about where it came from: an inactivity follow-up (with its step), a

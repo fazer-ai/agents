@@ -698,14 +698,16 @@
     },
     "delivery": {
       "failed": "Not delivered: the channel refused it",
-      "notResentAccount": "Not resent: the channel restricted the sending account",
-      "notResentDelivery": "Not resent: the channel will not deliver to this contact",
       "notResentNoText": "Not resent: there is no text to send in its place",
+      "notResentPermanent": "Not resent: the channel reported an error that a resend would not fix",
       "notResentRepeat": "Not resent: it was already a resend",
+      "resendNotSent": "The resend did not go out",
       "resendScheduled": "Resend scheduled",
+      "resendWasScheduled": "A resend was scheduled",
       "resent": "Resent",
       "resentAsText": "Resent as text",
-      "textResendScheduled": "Resend as text scheduled"
+      "textResendScheduled": "Resend as text scheduled",
+      "textResendWasScheduled": "A resend as text was scheduled"
     },
     "error": "Could not load the conversation.",
     "followUp": {

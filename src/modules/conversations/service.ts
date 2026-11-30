@@ -1928,7 +1928,12 @@ export async function getConversationDetail(
     chatwootBaseUrl: chatwootLinkBase(conv.instance.deployment),
     accountId: conv.instance.accountId,
     trail,
-    channelFailures: await getConversationChannelFailures(ctx, id, base),
+    channelFailures: await getConversationChannelFailures(
+      ctx,
+      id,
+      conv.chatwootInstanceId,
+      base,
+    ),
     usage: await getConversationUsage(ctx, id, base),
   };
 }

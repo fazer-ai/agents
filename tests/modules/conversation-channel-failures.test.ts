@@ -3,10 +3,16 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { TenantContext } from "@/lib/tenancy";
-import { replacedMessageId } from "@/modules/chatwoot/channel-failure";
+import {
+  mediaFallbackDedupeKey,
+  replacedMessageId,
+} from "@/modules/chatwoot/channel-failure";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CHATWOOT_SEND_ID_KEY } from "@/modules/chatwoot/constants";
-import { channelFailuresFromRows } from "@/modules/conversations/channel-failures";
+import {
+  CHANNEL_FAILURE_CAP,
+  channelFailuresFromRows,
+} from "@/modules/conversations/channel-failures";
 import {
   getConversationDetail,
   getConversationMessages,
@@ -83,6 +89,7 @@ describe("the channel_error lines a conversation shows", () => {
         code: "131000",
         class: "unknown",
         action: "not_resent",
+        resend: null,
         at: at(3).toISOString(),
       },
       {
@@ -90,6 +97,7 @@ describe("the channel_error lines a conversation shows", () => {
         code: "131000",
         class: "unknown",
         action: "resend",
+        resend: null,
         at: at(2).toISOString(),
       },
     ]);
@@ -122,6 +130,7 @@ const suDb = su as PrismaClient;
 let tenantId = 0n;
 let convId = 0n;
 let otherConvId = 0n;
+let instanceId = 0n;
 const ctx = (): TenantContext => ({
   tenantId,
   userId: null,
@@ -157,6 +166,7 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
       accountId: 1,
       adminToken: encryptJson("ADMIN"),
     });
+    instanceId = inst.id;
     const inbox = await suDb.inbox.create({
       data: {
         tenantId,
@@ -194,6 +204,7 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
   afterAll(async () => {
     if (tenantId) {
       await clearFlowLog(suDb, { tenantId });
+      await suDb.$executeRaw`DELETE FROM scheduler_jobs WHERE tenant_id = ${tenantId}`;
       await suDb.$executeRaw`DELETE FROM conversations WHERE tenant_id = ${tenantId}`;
       await suDb.$executeRaw`DELETE FROM contacts WHERE tenant_id = ${tenantId}`;
       await suDb.$executeRaw`DELETE FROM inboxes WHERE tenant_id = ${tenantId}`;
@@ -290,5 +301,64 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     ]);
     // The lines stay off the activity trail: they annotate a bubble, they are not a marker.
     expect(detail.trail).toEqual([]);
+  });
+
+  test("a resend reads as pending until its job has run, and as nothing when the job is gone", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    await suDb.$executeRaw`DELETE FROM scheduler_jobs WHERE tenant_id = ${tenantId}`;
+    for (const messageId of [910, 911, 912, 913]) {
+      await channelErrorLine(convId, {
+        messageId,
+        code: "131000",
+        codeRead: true,
+        class: "unknown",
+        action: messageId === 913 ? "text_fallback" : "resend",
+      });
+    }
+    const job = (messageId: number, status: "PENDING" | "DONE" | "FAILED") =>
+      suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "MEDIA_TEXT_FALLBACK",
+          dedupeKey: mediaFallbackDedupeKey(instanceId, messageId),
+          runAt: new Date(),
+          status,
+          payload: {},
+        },
+      });
+    await job(910, "PENDING");
+    await job(911, "DONE");
+    await job(913, "FAILED");
+    const detail = await getConversationDetail(ctx(), convId, appDb);
+    expect(
+      detail.channelFailures.map((f) => [f.messageId, f.action, f.resend]),
+    ).toEqual([
+      [913, "text_fallback", "pending"],
+      [912, "resend", null],
+      [911, "resend", "ended"],
+      [910, "resend", "pending"],
+    ]);
+  });
+
+  test("the cap counts refused messages, not the lines a redelivered webhook repeats", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    await channelErrorLine(convId, {
+      messageId: 920,
+      code: "131026",
+      codeRead: true,
+      class: "delivery",
+      action: "none",
+    });
+    for (let i = 0; i <= CHANNEL_FAILURE_CAP; i++) {
+      await channelErrorLine(convId, {
+        messageId: 921,
+        code: "131000",
+        codeRead: true,
+        class: "unknown",
+        action: "resend",
+      });
+    }
+    const detail = await getConversationDetail(ctx(), convId, appDb);
+    expect(detail.channelFailures.map((f) => f.messageId)).toEqual([921, 920]);
   });
 });

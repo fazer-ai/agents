@@ -1,9 +1,10 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import type {
-  ChannelFailureAction,
-  ChannelFailureClass,
+import {
+  type ChannelFailureAction,
+  type ChannelFailureClass,
+  mediaFallbackDedupeKey,
 } from "@/modules/chatwoot/channel-failure";
 
 // What the agents did about each reply of a conversation the channel refused after Chatwoot took it,
@@ -18,6 +19,10 @@ export interface ConversationChannelFailure {
   code: string | null;
   class: ChannelFailureClass;
   action: ChannelFailureAction;
+  // For a `resend` or `text_fallback`: whether the job that sends it is still waiting to run
+  // (`pending`) or has run (`ended`, so a resend not on the thread did not go out). null for every
+  // other action, and when the job is no longer there to ask.
+  resend: "pending" | "ended" | null;
   at: string;
 }
 
@@ -61,6 +66,7 @@ export function channelFailuresFromRows(
       code: typeof d.code === "string" ? d.code : null,
       class: d.class as ChannelFailureClass,
       action: d.action as ChannelFailureAction,
+      resend: null,
       at: r.createdAt.toISOString(),
     });
   }
@@ -70,21 +76,51 @@ export function channelFailuresFromRows(
 export async function getConversationChannelFailures(
   ctx: TenantContext,
   conversationId: bigint,
+  instanceId: bigint,
   base: PrismaClient = basePrisma,
 ): Promise<ConversationChannelFailure[]> {
   const tenantId = ctx.tenantId as bigint;
-  const rows = await runScopedOn(base, ctx, (db) =>
-    db.executionLog.findMany({
+  return runScopedOn(base, ctx, async (db) => {
+    // The newest line per message, capped after that: a webhook Chatwoot redelivers writes the line
+    // again, and capping the raw rows would let the repeats push a refused message out of the list.
+    const rows = await db.$queryRaw<
+      Array<{ detail: unknown; createdAt: Date }>
+    >`
+      SELECT "detail", "createdAt" FROM (
+        SELECT DISTINCT ON ("detail"->>'messageId') "detail", "created_at" AS "createdAt", "id"
+        FROM "execution_logs"
+        WHERE "tenant_id" = ${tenantId} AND "conversation_id" = ${conversationId}
+          AND "source" = 'inbox' AND "stage" = 'channel_error'
+        ORDER BY "detail"->>'messageId', "id" DESC
+      ) newest
+      ORDER BY "id" DESC
+      LIMIT ${CHANNEL_FAILURE_CAP}`;
+    const failures = channelFailuresFromRows(rows);
+    const resends = failures.filter(
+      (f) => f.action === "resend" || f.action === "text_fallback",
+    );
+    if (resends.length === 0) return failures;
+    const jobs = await db.schedulerJob.findMany({
       where: {
-        tenantId,
-        conversationId,
-        source: "inbox",
-        stage: "channel_error",
+        kind: "MEDIA_TEXT_FALLBACK",
+        dedupeKey: {
+          in: resends.map((f) =>
+            mediaFallbackDedupeKey(instanceId, f.messageId),
+          ),
+        },
       },
-      orderBy: { id: "desc" },
-      take: CHANNEL_FAILURE_CAP,
-      select: { detail: true, createdAt: true },
-    }),
-  );
-  return channelFailuresFromRows(rows);
+      select: { dedupeKey: true, status: true },
+    });
+    const statusOf = new Map(jobs.map((j) => [j.dedupeKey, j.status]));
+    return failures.map((f) => {
+      const status = statusOf.get(
+        mediaFallbackDedupeKey(instanceId, f.messageId),
+      );
+      if (status === undefined) return f;
+      return {
+        ...f,
+        resend: status === "DONE" || status === "DEAD" ? "ended" : "pending",
+      };
+    });
+  });
 }

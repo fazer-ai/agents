@@ -1,11 +1,16 @@
 /// <reference lib="dom" />
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import {
   renderConversation,
   stubConversationApi,
 } from "../utils/conversation-page";
+import {
+  installFakeWebSocket,
+  openSocket,
+  restoreWebSocket,
+} from "../utils/fake-websocket";
 
 // The conversation page marks a reply the channel refused after Chatwoot took it: error tone instead
 // of the accent fill, the channel's reason, and what the agents did. A delivered reply renders as it
@@ -18,6 +23,7 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   cleanup();
   globalThis.fetch = realFetch;
+  restoreWebSocket();
 });
 
 const message = (over: Record<string, unknown>) => ({
@@ -104,5 +110,53 @@ describe("a refused reply on the conversation page", () => {
       refused.textContent?.includes("(#131047) Re-engagement message"),
     ).toBe(true);
     expect(/Resen|resen/.test(refused.textContent ?? "")).toBe(false);
+  });
+
+  test("a refusal that lands while the page is open re-renders the bubble it refuses", async () => {
+    installFakeWebSocket();
+    const stub = stubConversationApi({}, "TENANT_ADMIN", "t1");
+    stub.messages = [message({ id: 920, content: "Até amanhã." })];
+    await renderConversation(stub);
+    expect(bubbleOf("Até amanhã.").className).toContain("bg-accent-solid");
+    const socket = await waitFor(openSocket);
+    const changed = () =>
+      act(() => {
+        socket.deliver({
+          type: "conversation",
+          tenantId: "t1",
+          conversationId: "77",
+          lastEventAt: Date.now(),
+        });
+      });
+
+    // Same id and content each time: first only the status turns, then the channel's reason arrives.
+    stub.messages = [
+      message({ id: 920, content: "Até amanhã.", status: "failed" }),
+    ];
+    changed();
+    await waitFor(
+      () =>
+        expect(bubbleOf("Até amanhã.").className).toContain("bg-error-soft"),
+      { timeout: 3_000 },
+    );
+
+    stub.messages = [
+      message({
+        id: 920,
+        content: "Até amanhã.",
+        status: "failed",
+        externalError: "(#131026) Message undeliverable",
+      }),
+    ];
+    changed();
+    await waitFor(
+      () =>
+        expect(
+          bubbleOf("Até amanhã.").textContent?.includes(
+            "(#131026) Message undeliverable",
+          ),
+        ).toBe(true),
+      { timeout: 3_000 },
+    );
   });
 });

@@ -61,6 +61,7 @@ import {
   claimReplyBurst,
   foreignReplyBoundary,
   readSelectionState,
+  replyClaimAlreadyLost,
   selectOpenMessages,
 } from "@/modules/debounce/watermark";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
@@ -874,7 +875,25 @@ export async function runLoadedTurn(
     transferDecided = claim.won;
     return transferDecided;
   };
-  return runTurnBody({ ...params, claimBeforeSend, claimForTransfer });
+  // Read-only: whether the claim above would lose now. Once it was asked its answer stands.
+  const claimAlreadyLost = async (): Promise<boolean> => {
+    if (decided !== null) return !decided;
+    return replyClaimAlreadyLost({
+      tenantId: params.tenantId,
+      conversationDbId: target.conversationDbId,
+      toMessageId: target.toMessageId,
+      maxHandledAllowed: target.maxHandledAllowed,
+      messageIds: target.messageIds,
+      initiatedBy: target.initiatedBy,
+      base,
+    });
+  };
+  return runTurnBody({
+    ...params,
+    claimBeforeSend,
+    claimForTransfer,
+    claimAlreadyLost,
+  });
 }
 
 // `RunLoadedTurnParams` plus the claim gate the wrapper above built. Not on the public type because
@@ -882,6 +901,7 @@ export async function runLoadedTurn(
 type RunTurnBodyParams = RunLoadedTurnParams & {
   claimBeforeSend?: () => Promise<boolean>;
   claimForTransfer?: () => Promise<boolean>;
+  claimAlreadyLost?: () => Promise<boolean>;
 };
 
 // Whether a read receipt on this channel can reach anything. Unknown counts as WhatsApp: the
@@ -1707,7 +1727,12 @@ async function runTurnBody(
     // stays here, before the indicator, so a turn that lost it shows the customer nothing.
     const gatedAfterPause =
       loaded.splitConfig.enabled && claimAfterPause !== claim;
-    if (!gatedAfterPause && !(await claim())) return "superseded";
+    // A burst another turn already holds is stood down here, before the indicator, through the claim
+    // itself, which loses without writing and reports the loss as it always has.
+    const claimLostBeforePause =
+      gatedAfterPause && ((await params.claimAlreadyLost?.()) ?? false);
+    if ((!gatedAfterPause || claimLostBeforePause) && !(await claim()))
+      return "superseded";
     const balloons = await deliverReply(
       client,
       conversationId,

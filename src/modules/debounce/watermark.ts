@@ -170,6 +170,45 @@ export async function advanceHandledWatermark(
   });
 }
 
+// What the conversation's own columns already decide about a claim, before any message row is read.
+// The claim asks it under the row lock and the read-only peek without one, so the two cannot disagree.
+function scalarClaimRefusal(
+  row: { claimed: number | null; handled: number | null; floor: number | null },
+  params: {
+    toMessageId: number;
+    maxHandledAllowed: number | null;
+    initiatedBy: "automatic" | "operator" | "transfer";
+  },
+  lowest: number,
+): "claimed" | "handled" | null {
+  // The per-message floor decides which era answers. At or below it no rows exist, so the
+  // scalars answer in full (which keeps a redelivery from before the table from being answered
+  // twice); above it the absence of a row is evidence, because every decision there writes one.
+  const reachesBelowFloor = row.floor === null || lowest <= row.floor;
+  const overturnsSilence = params.initiatedBy !== "automatic";
+  if (
+    reachesBelowFloor &&
+    row.claimed !== null &&
+    row.claimed >= params.toMessageId
+  ) {
+    return "claimed";
+  }
+  // NOTE: for the operator the ceiling also applies above the floor. The click ignores
+  // dispensals, so a skip recorded between its read of the mark and this claim would otherwise
+  // be walked over. Automatic callers get that protection from the claim rows and need only the
+  // below-floor check.
+  if (
+    (reachesBelowFloor || overturnsSilence) &&
+    params.initiatedBy !== "transfer" &&
+    row.handled !== null &&
+    (params.maxHandledAllowed === null ||
+      row.handled > params.maxHandledAllowed)
+  ) {
+    return "handled";
+  }
+  return null;
+}
+
 // The reply claim every posting path takes, so one set of messages has one winner. Not the watermark,
 // which also moves on deliberate skips and cannot say "did anything claim to answer this".
 //
@@ -228,30 +267,10 @@ export async function claimReplyBurst(params: {
       // NOTE: conversation deleted under a running turn: nothing may be posted for it.
       if (row === undefined) return { won: false, reason: "claimed" };
 
-      // The per-message floor decides which era answers. At or below it no rows exist, so the
-      // scalars answer in full (which keeps a redelivery from before the table from being answered
-      // twice); above it the absence of a row is evidence, because every decision there writes one.
       const floor = row.floor;
-      const reachesBelowFloor = floor === null || lowest <= floor;
       const overturnsSilence = params.initiatedBy !== "automatic";
-      if (reachesBelowFloor && row.claimed !== null) {
-        if (row.claimed >= params.toMessageId) {
-          return { won: false, reason: "claimed" };
-        }
-      }
-      // NOTE: for the operator the ceiling also applies above the floor. The click ignores
-      // dispensals, so a skip recorded between its read of the mark and this claim would otherwise
-      // be walked over. Automatic callers get that protection from the claim rows and need only the
-      // below-floor check.
-      if (
-        (reachesBelowFloor || overturnsSilence) &&
-        params.initiatedBy !== "transfer" &&
-        row.handled !== null &&
-        (params.maxHandledAllowed === null ||
-          row.handled > params.maxHandledAllowed)
-      ) {
-        return { won: false, reason: "handled" };
-      }
+      const refusal = scalarClaimRefusal(row, params, lowest);
+      if (refusal) return { won: false, reason: refusal };
 
       // Membership of the actual ids, not overlap with the interval they span: a burst is not
       // dense, so a range can intersect its hull without covering any member. Counted per message so
@@ -344,6 +363,62 @@ export async function claimReplyBurst(params: {
     }
     throw e;
   });
+}
+
+// Whether `claimReplyBurst` would lose right now, read without its lock or its insert. A turn about to
+// show a typing indicator asks this first, so a burst another turn already holds is stood down before
+// the customer sees anything. Only "lost" is decisive: a "no" here proves nothing, since another turn
+// can claim between this read and the real claim, which still settles it. Claims only accumulate, so a
+// "lost" read here stays lost.
+export async function replyClaimAlreadyLost(params: {
+  tenantId: bigint;
+  conversationDbId: bigint;
+  toMessageId: number;
+  maxHandledAllowed: number | null;
+  messageIds: readonly number[];
+  initiatedBy: "automatic" | "operator" | "transfer";
+  base?: PrismaClient;
+}): Promise<boolean> {
+  const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);
+  const lowest = ids[0];
+  if (lowest === undefined) return true;
+  const overturnsSilence = params.initiatedBy !== "automatic";
+  return runScopedOn(
+    params.base ?? basePrisma,
+    sysCtx(params.tenantId),
+    async (db) => {
+      const rows = await db.$queryRaw<
+        Array<{
+          claimed: number | null;
+          handled: number | null;
+          floor: number | null;
+          dispensed: bigint;
+          taken: bigint;
+        }>
+      >`SELECT c."last_replied_message_id" AS "claimed",
+             c."last_handled_message_id" AS "handled",
+             c."reply_claim_floor_message_id" AS "floor",
+             (SELECT count(*)
+                FROM unnest(${ids}::int[]) AS m
+               WHERE EXISTS (
+                       SELECT 1 FROM "reply_dispensals" d
+                        WHERE d."conversation_id" = c."id"
+                          AND m <= d."to_message_id"
+                          AND (d."from_message_id" IS NULL OR m > d."from_message_id"))) AS "dispensed",
+             (SELECT count(*)
+                FROM "message_reply_claims" r
+               WHERE r."conversation_id" = c."id"
+                 AND r."message_id" = ANY(${ids}::int[])
+                 AND (${!overturnsSilence} OR r."reason" = 'CLAIMED'::"ReplyClaimReason")) AS "taken"
+        FROM "conversations" c
+       WHERE c."id" = ${params.conversationDbId}`;
+      const row = rows[0];
+      if (row === undefined) return true;
+      if (scalarClaimRefusal(row, params, lowest)) return true;
+      if (!overturnsSilence && row.dispensed > 0n) return true;
+      return row.taken > 0n;
+    },
+  );
 }
 
 // Which of these messages a turn has already claimed. Read only by the operator's re-engage, which

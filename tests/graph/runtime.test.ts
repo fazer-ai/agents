@@ -8371,7 +8371,11 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     };
 
     // The thread as Chatwoot answers it: the trigger, and a newer customer message once `arrived`.
-    function pausingClient(opts: { arrivesDuringPause: boolean }) {
+    function pausingClient(opts: {
+      arrivesDuringPause: boolean;
+      arrival?: Record<string, unknown>;
+      onPause?: () => Promise<void>;
+    }) {
       const rec = {
         sent: [] as string[],
         typing: [] as boolean[],
@@ -8384,7 +8388,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             { id: 1, content: "oi", message_type: 0, private: false },
             ...(arrived
               ? [
-                  {
+                  opts.arrival ?? {
                     id: 2,
                     content: "queria agendar uma visita",
                     message_type: 0,
@@ -8406,9 +8410,128 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       const sleep = async () => {
         rec.paused += 1;
         if (opts.arrivesDuringPause) arrived = true;
+        await opts.onPause?.();
       };
       return { client, sleep, rec };
     }
+
+    // Another turn's claim on this burst, as `runLoadedTurn` takes it.
+    const claimAsAnotherTurn = async (convId: number) => {
+      const { id } = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      const claim = await claimReplyBurst({
+        tenantId,
+        conversationDbId: id,
+        toMessageId: 1,
+        maxHandledAllowed: null,
+        messageIds: [1],
+        initiatedBy: "automatic",
+        base: appDb,
+      });
+      expect(claim.won).toBe(true);
+    };
+
+    // A model that answers once another turn has claimed the burst, as a turn that waited on the
+    // thread behind the one that answered.
+    class ClaimedWhileGeneratingModel {
+      constructor(private readonly convId: number) {}
+      async invoke() {
+        await claimAsAnotherTurn(this.convId);
+        return new AIMessage(REPLY);
+      }
+      bindTools() {
+        return { invoke: () => this.invoke() };
+      }
+    }
+
+    test("a burst another turn already holds is stood down before the indicator", async () => {
+      await withSplit(async () => {
+        await seedConversation(18764, null);
+        const { client, sleep, rec } = pausingClient({
+          arrivesDuringPause: false,
+        });
+        const model = new ClaimedWhileGeneratingModel(18764);
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: 18764 }),
+          base: appDb,
+          deps: {
+            makeModel: () => model as unknown as BaseChatModel,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+            sleep,
+          },
+        });
+        expect(outcome).toBe("superseded");
+        expect(rec.typing).toEqual([]);
+        expect(rec.paused).toBe(0);
+        expect(rec.sent).toEqual([]);
+      });
+    });
+
+    test("a claim another turn takes during the pause stands the reply down after it", async () => {
+      await withSplit(async () => {
+        await seedConversation(18765, null);
+        const { client, sleep, rec } = pausingClient({
+          arrivesDuringPause: false,
+          onPause: () => claimAsAnotherTurn(18765),
+        });
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: 18765 }),
+          base: appDb,
+          deps: {
+            makeModel: fakeModel,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+            sleep,
+          },
+        });
+        expect(outcome).toBe("superseded");
+        expect(rec.paused).toBe(1);
+        expect(rec.sent).toEqual([]);
+        expect(rec.typing).toEqual([true, false]);
+      });
+    });
+
+    test("a person who answers during the pause closes the turn as answered elsewhere", async () => {
+      await withSplit(async () => {
+        await seedConversation(18766, null);
+        const { client, sleep, rec } = pausingClient({
+          arrivesDuringPause: true,
+          arrival: {
+            id: 2,
+            content: "oi, sou a Ana do suporte",
+            message_type: 1,
+            private: false,
+            sender: { id: 41, type: "user" },
+          },
+        });
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: 18766 }),
+          base: appDb,
+          deps: {
+            makeModel: fakeModel,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+            sleep,
+          },
+        });
+        expect(outcome).toBe("answered-elsewhere");
+        expect(rec.paused).toBe(1);
+        expect(rec.sent).toEqual([]);
+        expect(rec.typing).toEqual([true, false]);
+      });
+    });
 
     test("supersedes the reply: nothing is sent and the burst stays open", async () => {
       await withSplit(async () => {

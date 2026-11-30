@@ -1292,7 +1292,13 @@ const guardrails = z
     onFailure: oneOf(GUARDRAIL_FAILURE_MODES)
       .optional()
       .describe(
-        "when a check cannot judge (timeout, error, missing credential): pass = the message continues unchecked (default); hold = it is stopped and the conversation goes to the team with the direction's handoffMessage. Proactive sends always pass",
+        "when a check cannot judge (timeout, error, missing credential): pass = the message continues unchecked (default); hold = it is stopped and the conversation goes to the team with holdMessage. Proactive sends always pass",
+      ),
+    holdMessage: z
+      .string()
+      .optional()
+      .describe(
+        `sent when onFailure holds; empty = the direction's handoffMessage. Refused above ${TEMPLATE_MESSAGE_MAX} characters, not trimmed`,
       ),
   })
   .superRefine(

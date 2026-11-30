@@ -35,6 +35,7 @@ const NO_REFUSALS: GuardrailsRefusals = {
   outputGenerationPrompt: null,
   inputHandoffMessage: null,
   outputHandoffMessage: null,
+  holdMessage: null,
   externalUrl: null,
   externalSecret: null,
   groundingCredential: null,

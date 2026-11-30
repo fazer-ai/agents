@@ -131,6 +131,13 @@ function cappedFields(settings: unknown): CappedField[] {
       "guardrails.customPolicy",
       CUSTOM_POLICY_MAX,
     );
+    // NOTE: The customer's line for a hold: the same customer-facing copy as the template.
+    add(
+      guardrails,
+      "holdMessage",
+      "guardrails.holdMessage",
+      TEMPLATE_MESSAGE_MAX,
+    );
     // Per direction: the template message is what the CUSTOMER reads when a check trips, and the
     // generation prompt steers the model that rewrites the reply. Both are clamped by readDirection.
     for (const dir of ["input", "output"] as const) {

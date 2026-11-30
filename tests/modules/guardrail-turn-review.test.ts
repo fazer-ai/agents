@@ -1030,7 +1030,15 @@ describe("the gate", () => {
     async () => {
       const r = reviewer([VIOLATED]);
       const reports: GuardrailReport[] = [];
-      const { f, g } = gate(cfg({ maxAttempts: 1 }), r.make, reports);
+      // A hold line set beside it: a flag past the limit is a verdict, so the fallback never says it.
+      const { f, g } = gate(
+        cfg(
+          { maxAttempts: 1 },
+          { onFailure: "hold", holdMessage: "LINHA-RETIDA" },
+        ),
+        r.make,
+        reports,
+      );
       const note = await g?.reviewCall(turn(), HANDOFF_CALL);
       expect(note).toContain(TURN_REVIEW_NOTE_MARK);
       expect(note).toContain("handoff_to_human NÃO foi executada");
@@ -1470,6 +1478,25 @@ describe("the gate", () => {
       expect(hg?.halted()).toBe(true);
       await hg?.reviewReply(turn(), "Oi de novo");
       expect(held.calls).toHaveLength(1);
+    },
+  );
+
+  // The bug it catches: a held step sending the Output hand-off line, written for a
+  // violation, when the operator set a line of its own for a hold.
+  test.skipIf(!dbUp)(
+    "a reviewer failure under hold sends the hold line when one is set",
+    async () => {
+      const r = reviewer([new Error("boom")]);
+      const { g } = gate(
+        cfg({}, { onFailure: "hold", holdMessage: "LINHA-RETIDA" }),
+        r.make,
+      );
+      expect(await g?.reviewCall(turn(), HANDOFF_CALL)).toBeNull();
+      expect(g?.pending()).toEqual({
+        kind: "handed-off",
+        reply: "LINHA-RETIDA",
+      });
+      expect(g?.halted()).toBe(true);
     },
   );
 

@@ -13,7 +13,7 @@ import type {
   GuardrailDecision,
   GuardrailReport,
 } from "./gate";
-import type { GuardrailsConfig } from "./settings";
+import { type GuardrailsConfig, heldReply } from "./settings";
 
 // The external check (docs/guardrails-external.md): before a reply to a customer
 // message is delivered, the turn is POSTed to an endpoint the operator runs, and its answer decides.
@@ -376,7 +376,7 @@ export function buildExternalCheck(
         ...(answer.status ? { status: answer.status } : {}),
       };
       if (held) {
-        d = { kind: "handed-off", reply: out.handoffMessage || null };
+        d = { kind: "handed-off", reply: heldReply(gr, "output") };
         r = {
           direction: "output",
           outcome: "handed-off",

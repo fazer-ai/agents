@@ -248,6 +248,7 @@ export function readGuardrailsFormState(settings: unknown): GuardrailsConfig {
       ),
     },
     customPolicy: raw(bag.customPolicy, read.customPolicy, CUSTOM_POLICY_MAX),
+    holdMessage: raw(bag.holdMessage, read.holdMessage, TEMPLATE_MESSAGE_MAX),
     input: direction(bag.input, read.input),
     output: direction(bag.output, read.output),
   };

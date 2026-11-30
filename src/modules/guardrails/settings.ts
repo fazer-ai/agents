@@ -147,6 +147,12 @@ export interface GuardrailsConfig {
   input: GuardrailInputConfig;
   output: GuardrailDirectionConfig;
   onFailure: GuardrailFailureMode;
+  // What the CUSTOMER reads when a check could not judge and `onFailure: "hold"` handed over. Not a
+  // direction's `handoffMessage`, which is written for a violation the check found (an emergency
+  // instruction, say) and is the wrong sentence for "we could not check your message". EMPTY means
+  // no line of its own: the hold falls back to the failing direction's `handoffMessage`, which is
+  // what every agent saved before this field existed keeps.
+  holdMessage: string;
   external: GuardrailExternalConfig;
   factualGrounding: GuardrailGroundingConfig;
   turnReview: GuardrailTurnReviewConfig;
@@ -425,6 +431,7 @@ export const GUARDRAILS_DEFAULTS: GuardrailsConfig = {
     handoffMessage: DEFAULT_HANDOFF_MESSAGE,
   },
   onFailure: "pass",
+  holdMessage: "",
   external: { url: null, credentialRef: null, sendToolValues: true },
   factualGrounding: {
     enabled: false,
@@ -823,6 +830,17 @@ export function resolveGroundingReviewer(
   };
 }
 
+// The customer's line for a hold on `direction`: the hold's own line when the operator wrote one, the
+// direction's hand-off line otherwise, and null (hand over saying nothing) when both are empty. Every
+// path where `onFailure: "hold"` hands over reads it here, and only those paths: a verdict a check
+// actually reached sends its action's own text.
+export function heldReply(
+  gr: Pick<GuardrailsConfig, "holdMessage" | "input" | "output">,
+  direction: "input" | "output",
+): string | null {
+  return gr.holdMessage || gr[direction].handoffMessage || null;
+}
+
 export function readGuardrailsConfig(settings: unknown): GuardrailsConfig {
   const s =
     settings && typeof settings === "object"
@@ -853,6 +871,10 @@ export function readGuardrailsConfig(settings: unknown): GuardrailsConfig {
     input: readInput(bag.input),
     output: readDirection(bag.output, GUARDRAILS_DEFAULTS.output),
     onFailure: bag.onFailure === "hold" ? "hold" : "pass",
+    holdMessage:
+      typeof bag.holdMessage === "string"
+        ? clipText(bag.holdMessage.trim(), TEMPLATE_MESSAGE_MAX)
+        : "",
     external: readExternal(bag.external),
     factualGrounding: readGrounding(bag.factualGrounding),
     turnReview: readTurnReview(bag.turnReview),

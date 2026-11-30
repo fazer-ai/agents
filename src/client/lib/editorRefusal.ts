@@ -80,7 +80,8 @@ const TEXT_TARGETS: ReadonlyArray<{ match: RegExp } & EditorTarget> = [
     sectionId: "gr-policy",
   },
   {
-    match: /^guardrails\.(classifier$|decisions\.)/,
+    // The hold line sits beside the failure choice, in the model card.
+    match: /^guardrails\.(classifier$|decisions\.|holdMessage$)/,
     tab: "guardrails",
     sectionId: "gr-model",
   },
@@ -335,6 +336,11 @@ const OWNED_FIELDS: readonly OwnedField[] = [
   },
   {
     field: "guardrails.output.handoffMessage",
+    tab: "guardrails",
+    needs: "guardrailsEnabled",
+  },
+  {
+    field: "guardrails.holdMessage",
     tab: "guardrails",
     needs: "guardrailsEnabled",
   },

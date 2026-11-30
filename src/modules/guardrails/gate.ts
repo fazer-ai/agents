@@ -29,7 +29,11 @@ import type { ExternalReport } from "./external";
 import type { FACTUAL_GROUNDING_KEY, GroundingClaim } from "./grounding";
 import { loggableCategories } from "./log-categories";
 import { judgesAnything } from "./prompts";
-import type { GuardrailAction, GuardrailsConfig } from "./settings";
+import {
+  type GuardrailAction,
+  type GuardrailsConfig,
+  heldReply,
+} from "./settings";
 import type { TURN_REVIEW_KEY } from "./turn-review";
 import { analysisFailed } from "./verdict";
 
@@ -746,15 +750,15 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
     );
   };
 
-  // `hold`: a screening that could not judge stops the message as a hand-over does, with the
-  // direction's own customer line, and the note says why there is no verdict. The scores of the
+  // `hold`: a screening that could not judge stops the message as a hand-over does, with the hold's
+  // own customer line (the direction's when there is none), and the note says why there is no verdict. The scores of the
   // checks that did answer stay, so the note and the trace still say which ones failed.
   const held = (
     direction: "input" | "output",
     subject: string,
     from: GuardrailReport | null,
   ): { d: GuardrailDecision; r: GuardrailReport } => ({
-    d: { kind: "handed-off", reply: gr[direction].handoffMessage || null },
+    d: { kind: "handed-off", reply: heldReply(gr, direction) },
     r: {
       direction,
       outcome: "handed-off",

@@ -47,6 +47,7 @@ import {
   type GroundingReviewerModel,
   type GuardrailsConfig,
   groundingHasSources,
+  heldReply,
 } from "./settings";
 import { replyAnchor } from "./turn-review";
 import { analysisFailed } from "./verdict";
@@ -206,10 +207,7 @@ export function buildGroundingGate(
         ? "analysis_failed"
         : outcome;
     if (holds) {
-      decision = {
-        kind: "handed-off",
-        reply: gr.output.handoffMessage || null,
-      };
+      decision = { kind: "handed-off", reply: heldReply(gr, "output") };
       await p.announce?.({
         ...base,
         outcome: "handed-off",

@@ -722,7 +722,8 @@ export function GuardrailsTab({
                 check is what tripped. It is the message customers actually receive then. */}
             {/* The hand-over's own sentence. Not the template: that one is a refusal, and this says
                 a person will continue. Empty is a choice, so the box may be left blank on purpose.
-                Shown under hold too, where a check that cannot run sends it. */}
+                Shown under hold too, where a check that cannot run sends it when the hold has no
+                line of its own. */}
             {(d.action === "handoff" ||
               (g.onFailure === "hold" && d.action !== "observe")) && (
               <FormField
@@ -913,7 +914,7 @@ export function GuardrailsTab({
                   g.onFailure === "hold"
                     ? t(
                         "editor.guardrails.onFailureHoldHint",
-                        "The message is stopped and the conversation goes to your team, with the direction's handoff message. Follow-ups the agent starts on its own still go out.",
+                        "The message is stopped and the conversation goes to your team, with the message below. Follow-ups the agent starts on its own still go out.",
                       )
                     : t(
                         "editor.guardrails.onFailurePassHint",
@@ -944,6 +945,32 @@ export function GuardrailsTab({
                     )}
                   </option>
                 </Select>
+              </FormField>
+            )}
+            {/* The hold's own customer line. A direction's handoff message is written for a
+                violation the check found, and an outage would send it to every customer: this one
+                says the message could not be checked. Empty keeps the direction's line. */}
+            {g.enabled && g.onFailure === "hold" && (
+              <FormField
+                label={t(
+                  "editor.guardrails.holdMessage",
+                  "Message when a check cannot run",
+                )}
+                description={t(
+                  "editor.guardrails.holdMessageHint",
+                  "Sent to the customer when the conversation is held because a check could not run, never for a violation a check found. Leave it empty to send the direction's handoff message.",
+                )}
+                error={refusals.holdMessage}
+              >
+                <Textarea
+                  value={g.holdMessage}
+                  onChange={(e) =>
+                    setG((s) => ({ ...s, holdMessage: e.target.value }))
+                  }
+                  rows={2}
+                  maxLength={TEMPLATE_MESSAGE_MAX}
+                  data-testid="gr-hold-message"
+                />
               </FormField>
             )}
             {g.enabled && byClassifier && (

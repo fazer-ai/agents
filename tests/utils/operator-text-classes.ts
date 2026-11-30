@@ -53,6 +53,8 @@ export const PERSON_FACING = [
   "contactAuth.denyMessage",
   "guardrails.*.handoffMessage",
   "guardrails.*.templateMessage",
+  // The customer's line when a check could not judge and `onFailure: "hold"` handed over.
+  "guardrails.holdMessage",
   "signature.text",
 ];
 

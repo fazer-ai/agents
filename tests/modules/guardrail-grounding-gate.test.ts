@@ -424,7 +424,8 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
     const h = buildGroundingGate({
       langfuseCfg: null,
       clock: CLOCK,
-      cfg: cfg("handoff"),
+      // A hold line set beside it: a verdict the review reached is a violation, never a hold.
+      cfg: cfg("handoff", { onFailure: "hold", holdMessage: "LINHA-RETIDA" }),
       reviewer: RUNS,
       flow: flow(),
       makeModel: reviewer(VIOLATED).make,
@@ -856,6 +857,24 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
     });
     await held?.review(turn());
     expect(held?.pending()).toEqual({ kind: "handed-off", reply: HANDOFF });
+  });
+
+  // The bug it catches: a review that could not run sending the Output hand-off line, written
+  // for a violation, when the operator set a line of its own for a hold.
+  test("a review that fails under hold sends the hold line when one is set", async () => {
+    const held = buildGroundingGate({
+      langfuseCfg: null,
+      clock: CLOCK,
+      cfg: cfg("revise", { onFailure: "hold", holdMessage: "LINHA-RETIDA" }),
+      reviewer: RUNS,
+      flow: flow(),
+      makeModel: reviewer(new Error("down")).make,
+    });
+    await held?.review(turn());
+    expect(held?.pending()).toEqual({
+      kind: "handed-off",
+      reply: "LINHA-RETIDA",
+    });
   });
 
   test("a review that fails with an empty message is a failure too, never a clean verdict", async () => {

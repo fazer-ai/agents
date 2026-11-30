@@ -1534,6 +1534,7 @@ function AgentEditor() {
     "guardrails.output.templateMessage": guardrails.output.templateMessage,
     "guardrails.input.handoffMessage": guardrails.input.handoffMessage,
     "guardrails.output.handoffMessage": guardrails.output.handoffMessage,
+    "guardrails.holdMessage": guardrails.holdMessage,
     "guardrails.output.generationPrompt": guardrails.output.generationPrompt,
     "guardrails.external.url": guardrails.external.url,
     // NOTE: Through the serializer for the handoff note, and mirroring saveTools for the rest: it trims
@@ -5681,6 +5682,10 @@ function AgentEditor() {
                   outputHandoffMessage: refusal.at(
                     "guardrails.output.handoffMessage",
                     currentRef.current["guardrails.output.handoffMessage"],
+                  ),
+                  holdMessage: refusal.at(
+                    "guardrails.holdMessage",
+                    currentRef.current["guardrails.holdMessage"],
                   ),
                   externalUrl: refusal.at(
                     "guardrails.external.url",

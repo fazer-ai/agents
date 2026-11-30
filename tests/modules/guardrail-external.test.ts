@@ -395,6 +395,30 @@ describe("what the check decides", () => {
     });
   });
 
+  // The bug it catches: an endpoint that could not answer sending the Output hand-off line,
+  // written for a block, when the operator set a line of its own for a hold; and the hold line
+  // leaking into a block the endpoint DID answer.
+  test("a failure under hold sends the hold line when one is set, a block never does", async () => {
+    const withLine = cfg({
+      onFailure: "hold",
+      holdMessage: "LINHA-RETIDA",
+      output: {
+        ...GUARDRAILS_DEFAULTS.output,
+        action: "handoff",
+        handoffMessage: "LINHA-SAIDA",
+      },
+    });
+    const failed = await run(withLine, null, undefined, {
+      secretMissing: true,
+    });
+    expect(failed.d).toEqual({ kind: "handed-off", reply: "LINHA-RETIDA" });
+    const blocked = await run(withLine, null, (b) => ({
+      decision: "block",
+      candidateId: b.candidateId,
+    }));
+    expect(blocked.d).toEqual({ kind: "handed-off", reply: "LINHA-SAIDA" });
+  });
+
   // The bug it catches: a signing secret whose value happens to be a sentinel read as unresolved.
   test("any resolved secret is used, whatever its value", async () => {
     const { d } = await run(cfg(), "missing", (b) => ({

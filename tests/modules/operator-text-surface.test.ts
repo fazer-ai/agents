@@ -59,6 +59,7 @@ const EVERY_BLOCK = {
   toolGuidance: Object.fromEntries(NATIVE_TOOL_NAMES.map((n) => [n, HUGE])),
   guardrails: {
     customPolicy: HUGE,
+    holdMessage: HUGE,
     input: { templateMessage: HUGE, handoffMessage: HUGE },
     output: {
       templateMessage: HUGE,

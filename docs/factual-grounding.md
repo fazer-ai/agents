@@ -63,7 +63,7 @@ The verdict is `{violated, claims: [{claim, type, evidence}], rationale}`, asked
 
 `template` and `handoff` cannot act from inside the graph, so the gate keeps the decision (`pending()`) and the runtime's output step applies it in place of the moderation screening. A transfer the turn completed wins over it, with its closing line or in silence: the conversation is a person's now. The text reviewed is the customer-facing one, so an answer that is only the silence token is not reviewed.
 
-A review that fails (no key, an unusable model, an error, an unreadable answer, results or reference past their ceiling) lets the reply through with a warn line, unless `guardrails.onFailure` is `hold` and the action is not `observe`, in which case the conversation is handed over.
+A review that fails (no key, an unusable model, an error, an unreadable answer, results or reference past their ceiling) lets the reply through with a warn line, unless `guardrails.onFailure` is `hold` and the action is not `observe`, in which case the conversation is handed over with `guardrails.holdMessage` (`output.handoffMessage` when it is empty, `docs/logs.md`).
 
 ## Logs
 

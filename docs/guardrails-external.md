@@ -62,7 +62,7 @@ A 2xx with a JSON body that echoes `candidateId`:
 
 ## Failure
 
-The budget is 15 s, DNS lookup and body included. A timeout, a non-2xx, a body that is not a decision, an answer without the request's `candidateId`, a URL the outbound guard refuses, and a signing secret that no longer resolves all follow `guardrails.onFailure` (`docs/logs.md`): `pass` (default) delivers the reply unchecked, `hold` stops it and hands the conversation to the team with `output.handoffMessage`.
+The budget is 15 s, DNS lookup and body included. A timeout, a non-2xx, a body that is not a decision, an answer without the request's `candidateId`, a URL the outbound guard refuses, and a signing secret that no longer resolves all follow `guardrails.onFailure` (`docs/logs.md`): `pass` (default) delivers the reply unchecked, `hold` stops it and hands the conversation to the team with `guardrails.holdMessage` (`output.handoffMessage` when it is empty).
 
 ## What the operator sees
 

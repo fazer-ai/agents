@@ -34,6 +34,20 @@ describe("guardrails form state", () => {
     );
   });
 
+  // The bug it catches: an over-cap hold line hydrated at the limit, so the box reads clean
+  // while every save is refused on `guardrails.holdMessage`.
+  test("an over-cap hold line hydrates whole, while the runtime reader still clips it", () => {
+    const settings = {
+      guardrails: { holdMessage: over(TEMPLATE_MESSAGE_MAX) },
+    };
+    expect(readGuardrailsFormState(settings).holdMessage.length).toBe(
+      TEMPLATE_MESSAGE_MAX + 500,
+    );
+    expect(readGuardrailsConfig(settings).holdMessage.length).toBe(
+      TEMPLATE_MESSAGE_MAX,
+    );
+  });
+
   test("both directions hydrate their over-cap template and generation text whole", () => {
     const settings = {
       guardrails: {

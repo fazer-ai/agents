@@ -68,7 +68,7 @@ import type {
   TurnReviewFallback,
   TurnReviewRule,
 } from "./settings";
-import { isTurnRuleExcusingTool } from "./settings";
+import { heldReply, isTurnRuleExcusingTool } from "./settings";
 import { firstTurnRuleMatch } from "./turn-rules";
 import {
   analysisFailed,
@@ -834,10 +834,7 @@ export function buildTurnReviewGate(
     if (holds) {
       stopped = true;
       held = true;
-      decision = {
-        kind: "handed-off",
-        reply: gr.output.handoffMessage || null,
-      };
+      decision = { kind: "handed-off", reply: heldReply(gr, "output") };
       await p.announce?.({
         ...base,
         ...stepDetail(step),

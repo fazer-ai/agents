@@ -87,6 +87,7 @@ const NO_REFUSALS: GuardrailsRefusals = {
   outputGenerationPrompt: null,
   inputHandoffMessage: null,
   outputHandoffMessage: null,
+  holdMessage: null,
   externalUrl: null,
   externalSecret: null,
   groundingCredential: null,
@@ -379,6 +380,32 @@ describe("GuardrailsTab thresholds beside their checks", () => {
       '[data-testid="gr-on-failure"]',
     )?.value;
     expect([before, after]).toEqual(["pass", "hold"]);
+  });
+
+  // The bug it catches: the hold's own line reachable by REST and MCP only, shown under pass
+  // where nothing sends it, or typed into a box that never reaches the saved block.
+  test("the hold line appears with hold, capped, and what is typed is what is saved", () => {
+    mount();
+    const box = () =>
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-testid="gr-hold-message"]',
+      );
+    const onPass = box() !== null;
+    fireEvent.change(
+      document.querySelector<HTMLSelectElement>(
+        '[data-testid="gr-on-failure"]',
+      ) as HTMLSelectElement,
+      { target: { value: "hold" } },
+    );
+    const cap = box()?.getAttribute("maxlength") ?? null;
+    fireEvent.change(box() as HTMLTextAreaElement, {
+      target: { value: "Não conseguimos conferir agora." },
+    });
+    expect([onPass, cap, saved?.holdMessage]).toEqual([
+      false,
+      String(TEMPLATE_MESSAGE_MAX),
+      "Não conseguimos conferir agora.",
+    ]);
   });
 
   // The bug it catches: an external check configurable only through REST and MCP.

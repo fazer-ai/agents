@@ -149,6 +149,17 @@ describe("reading onFailure", () => {
     expect(read(undefined)).toBe("pass");
     expect(readGuardrailsConfig({}).onFailure).toBe("pass");
   });
+
+  // The bug it catches: the hold line dropped by the reader, or an agent saved before it
+  // existed reading something other than "no line of its own".
+  test("the hold line reads trimmed, and absent or not a string reads empty", () => {
+    const read = (holdMessage: unknown) =>
+      readGuardrailsConfig({ guardrails: { holdMessage } }).holdMessage;
+    expect(read("  Já te respondemos.  ")).toBe("Já te respondemos.");
+    expect(read(undefined)).toBe("");
+    expect(read(42)).toBe("");
+    expect(readGuardrailsConfig({}).holdMessage).toBe("");
+  });
 });
 
 describe.skipIf(!dbUp)("a guardrail that could not judge, under hold", () => {
@@ -385,6 +396,66 @@ describe.skipIf(!dbUp)("a guardrail that could not judge, under hold", () => {
       makeModel: cleanChat,
     });
     expect(await clean("output", CUSTOMER)).toEqual({ kind: "clean" });
+  });
+
+  // The bug it catches: a held screening sending the direction's hand-off line, written for
+  // a violation (an emergency instruction, say), to every customer whose message arrived during an
+  // outage, when the operator wrote a line of its own for "could not check".
+  test("the hold line, when set, is what both directions send; empty falls back to the direction's", async () => {
+    for (const direction of ["input", "output"] as const) {
+      const gate = buildGuardrailGate({
+        langfuseCfg: null,
+        cfg: held({
+          holdMessage: "LINHA-RETIDA",
+          input: { ...cfg().input, handoffMessage: "LINHA-ENTRADA" },
+          output: { ...cfg().output, handoffMessage: "LINHA-SAIDA" },
+        }),
+        apiKey: "k",
+        flow: flow(),
+        makeModel: failingChat,
+      });
+      expect(await gate(direction, CUSTOMER)).toEqual({
+        kind: "handed-off",
+        reply: "LINHA-RETIDA",
+      });
+    }
+    const fallback = buildGuardrailGate({
+      langfuseCfg: null,
+      cfg: held({
+        holdMessage: "",
+        input: { ...cfg().input, handoffMessage: "LINHA-ENTRADA" },
+      }),
+      apiKey: "k",
+      flow: flow(),
+      makeModel: failingChat,
+    });
+    expect(await fallback("input", CUSTOMER)).toEqual({
+      kind: "handed-off",
+      reply: "LINHA-ENTRADA",
+    });
+  });
+
+  // The bug it catches: the hold line leaking into a verdict the check DID reach, so a real
+  // violation set to hand over tells the customer "we could not check" instead of the action's line.
+  test("a check that answered and tripped a hand-over sends the direction's line, not the hold line", async () => {
+    const gate = buildGuardrailGate({
+      langfuseCfg: null,
+      cfg: held({
+        holdMessage: "LINHA-RETIDA",
+        output: {
+          ...cfg().output,
+          action: "handoff",
+          handoffMessage: "LINHA-SAIDA",
+        },
+      }),
+      apiKey: "k",
+      flow: flow(),
+      makeModel: trippingChat,
+    });
+    expect(await gate("output", CUSTOMER)).toEqual({
+      kind: "handed-off",
+      reply: "LINHA-SAIDA",
+    });
   });
 });
 

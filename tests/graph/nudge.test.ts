@@ -1041,7 +1041,104 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       expect(left.some(([, t]) => t.includes('"status"'))).toBe(false);
       // NOTE: the transfer's call and its result stay.
       expect(left.some(([type]) => type === "tool")).toBe(true);
+      const rows = await flowLogRows(suDb, {
+        orderBy: { id: "asc" },
+        where: { tenantId, stage: "generate", level: "warn", threadId },
+        select: { detail: true },
+      });
+      expect(
+        rows.filter(
+          (r) =>
+            (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+        ),
+      ).toHaveLength(1);
     }
+  });
+
+  // A person who takes the conversation while the model writes gets the text as their note, JSON
+  // and all, as a person who held it from the start would.
+  test("a follow-up whose conversation a person took during the generation keeps its JSON in the note", async () => {
+    await seedConv(18349, null);
+    const s = stub();
+    const reply = 'Pago: {"valor": 100}';
+    const model = {
+      invoke: async () => {
+        await suDb.conversation.updateMany({
+          where: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: 18349,
+          },
+          data: { status: "open", assigneeType: "User", assigneeId: 5 },
+        });
+        return new AIMessage(reply);
+      },
+      bindTools(_t: unknown) {
+        return this;
+      },
+    };
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18349`,
+      nudge: { source: "ASAAS", status: "paid" },
+      base: appDb,
+      deps: {
+        makeModel: (() => model) as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("noted");
+    expect(s.messages).toEqual([]);
+    expect(s.notes.map(([, t]) => t)).toEqual([reply]);
+  });
+
+  // A silence the model chose keeps its own end when the round after it writes JSON: the person it
+  // named gets the conversation, and the closed window does not turn the JSON into a note instead.
+  test("a follow-up that chose silence for a person and then wrote JSON hands it over", async () => {
+    await seedConv(18348, null, new Date(Date.now() - 48 * 3_600_000));
+    const s = stub();
+    const model = {
+      invoke: async () => new AIMessage('{"done": true}'),
+      bindTools(_t: unknown) {
+        let n = 0;
+        return {
+          invoke: async () => {
+            n++;
+            return n === 1
+              ? new AIMessage({
+                  content: "",
+                  tool_calls: [
+                    {
+                      name: "skip_reply",
+                      args: { reason: "needs_human" },
+                      id: "s1",
+                    },
+                    { name: "set_labels", args: { add: ["x"] }, id: "l1" },
+                  ],
+                })
+              : new AIMessage('{"done": true}');
+          },
+        };
+      },
+    };
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18348`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      postActions: { resolve: true },
+      base: appDb,
+      deps: {
+        makeModel: (() => model) as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("silent");
+    expect(s.statuses).toEqual([[18348, "open"]]);
+    expect(s.notes).toEqual([[18348, skipHandoverNote("needs_human", null)]]);
   });
 
   // The line records where the turn came from and the message it sent, so the console neither

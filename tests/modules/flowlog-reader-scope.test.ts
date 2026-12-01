@@ -161,7 +161,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/utils/flowlog-order-type.test.ts": 4,
   "tests/graph/label-allowed-wiring.test.ts": 2,
   // NOTE: A turn a gate stopped writes no closing line, which only a read can show.
-  "tests/graph/nudge.test.ts": 13,
+  "tests/graph/nudge.test.ts": 14,
   "tests/graph/nudge-waits-for-turn.test.ts": 2,
   // NOTE: A withdrawn turn closes on no line.
   "tests/graph/proactive-breaker.test.ts": 1,

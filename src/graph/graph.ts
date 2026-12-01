@@ -233,9 +233,9 @@ export interface BuildAgentGraphParams {
   // A reply may carry JSON (`limits.allowJsonReply`). Off, one that does is never delivered: it is
   // asked again under the silence retry's budget, or emptied (`writesJson`).
   allowJsonReply?: boolean;
-  // Fired each time a final answer carrying JSON is held back, retried or emptied, so the caller can
-  // report it.
-  onJsonHeldBack?: () => void;
+  // Fired each time a final answer carrying JSON is held back, retried or emptied, with the text held,
+  // so the caller can report it or send it where JSON is allowed.
+  onJsonHeldBack?: (text: string) => void;
   // The factual-grounding review (modules/guardrails/grounding-gate.ts), asked with the turn as it
   // would end: the history plus the final answer. A note back means "revise": the model is asked once
   // more with it, and only that second answer returns to the thread. Asked at most once per invocation.
@@ -937,7 +937,7 @@ export function buildAgentGraph({
       reportedJson.add(m.id);
     }
     logger.warn("graph: a reply carrying JSON was held back, not delivered");
-    onJsonHeldBack?.();
+    onJsonHeldBack?.(contentToText(m.content));
   };
   // The draft written beside an earlier call that the recovery would deliver, when it carries JSON
   // the agent may not send: reported, and its copy without the text (`markedJsonHeld`) kept in

@@ -320,6 +320,26 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect(errorOf(rel)).toContain("several fields");
   });
 
+  test("a multi_field entry whose value does not decrypt refuses the tool write", async () => {
+    const broken = await createVaultEntry(
+      ctx(),
+      { name: "broken", value: FIELDS, kind: "multi_field" },
+      undefined,
+      undefined,
+      appDb,
+    );
+    await su?.$executeRawUnsafe(
+      `UPDATE vault_entries SET secret = 'unreadable' WHERE id = ${broken.id}`,
+    );
+    const r = await create({
+      credential_ref: broken.ref,
+      headers: { "X-A": "{{secret.api_token}}" },
+      dry_run: false,
+    });
+    expect(r.ok).toBe(false);
+    expect(errorOf(r)).toContain("cannot be read");
+  });
+
   test("the editor's test run refuses {{secret}} on a multi_field credential before sending", async () => {
     let calls = 0;
     const never = (async () => {

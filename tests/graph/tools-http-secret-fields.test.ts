@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildHttpTool, type HttpToolDef } from "@/graph/tools/http";
+import {
+  buildHttpTool,
+  type HttpToolDef,
+  scrubCredentialValues,
+} from "@/graph/tools/http";
 
 // `{{secret.<field>}}`: one field of a `multi_field` credential. 8.8.8.8 is a public IP
 // literal, so the SSRF guard needs no DNS and these tests never touch the network.
@@ -289,5 +293,47 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     expect(JSON.parse(captured.init?.body as string)).toEqual({
       t: FIELDS.api_token,
     });
+  });
+
+  test("the scrub reads JSON token by token: big numbers, duplicate keys, clipped bodies, deep nesting", () => {
+    const big = "12345678901234567890123";
+    const secrets = [big, FIELDS.api_token];
+    // A number past MAX_SAFE_INTEGER, and an unrelated one that must keep its exact digits.
+    expect(
+      scrubCredentialValues(
+        `{"pin":${big},"id":98765432109876543210}`,
+        secrets,
+      ),
+    ).toBe('{"pin":"‹redacted›","id":98765432109876543210}');
+    // The FIRST of two equal keys carries the echo; parsing would keep only the second.
+    expect(
+      scrubCredentialValues(
+        `{"t":"${FIELDS.api_token}","t":"public"}`,
+        secrets,
+      ),
+    ).toBe('{"t":"‹redacted›","t":"public"}');
+    // A body clipped inside a string that spells the value with unicode escapes.
+    const escaped = [...FIELDS.api_token]
+      .map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join("");
+    const clipped = scrubCredentialValues(
+      `{"echo":"x ${escaped} and more`,
+      secrets,
+    );
+    expect(clipped).not.toContain(escaped);
+    expect(clipped).toContain("‹redacted›");
+    // Still unterminated: the clip is the upstream's, the scrub adds no quote.
+    expect(clipped.endsWith(" and more")).toBe(true);
+    // Clipped inside an escape, after the value: the half-written `\u00` is dropped to decode.
+    const midEscape = scrubCredentialValues(
+      `{"echo":"${escaped} \\u00`,
+      secrets,
+    );
+    expect(midEscape).not.toContain(escaped);
+    // Thousands of nested arrays: no recursion to run out of.
+    const deep = `${"[".repeat(20000)}"${FIELDS.api_token}"${"]".repeat(20000)}`;
+    expect(scrubCredentialValues(deep, secrets)).not.toContain(
+      FIELDS.api_token,
+    );
   });
 });

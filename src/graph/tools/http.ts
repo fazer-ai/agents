@@ -388,11 +388,41 @@ const SCRUB_MIN_CHARS = 6;
 const SCRUBBED = "‹redacted›";
 
 // Removes each credential value from a response body before the model, the flow log or the trace
-// reads it: an upstream that echoes the request back would otherwise hand them the field values.
-// A JSON body is scrubbed in its DECODED keys and values and serialized again (JSON spells a string
-// many ways, and a value echoed as a number must become a string to stay valid). Other bodies are
-// scrubbed as text: as sent, JSON-escaped, percent-encoded and as `URLSearchParams` writes it.
-// Longest first, so a value containing another goes whole; nothing to remove returns the text as is.
+// reads it. A JSON spelling is judged token by token, never by parsing the document: each string
+// token is decoded (JSON spells one string many ways) and re-encoded only if it changed, a number
+// token that spells a value becomes a string, every duplicate key is seen, untouched tokens keep their
+// bytes, and a body clipped mid-string still has its last token decoded. What is left is scrubbed as
+// text: as sent, JSON-escaped, percent-encoded and as `URLSearchParams` writes it.
+const JSON_TOKEN =
+  /"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+// Whether a string token is closed: it ends in a quote that is not itself escaped.
+function isClosedString(token: string): boolean {
+  if (token.length < 2 || !token.endsWith('"')) return false;
+  let backslashes = 0;
+  for (let i = token.length - 2; i >= 1 && token[i] === "\\"; i--) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 0;
+}
+
+// A string token's value. An unterminated one (a body clipped mid-string) is decoded by closing it,
+// after dropping an escape the cut left half-written (a dangling backslash, a partial `\uXXXX`).
+function decodeStringToken(token: string): string | null {
+  const attempts = isClosedString(token)
+    ? [token]
+    : [`${token}"`, `${token.replace(/\\(?:u[0-9a-fA-F]{0,3})?$/, "")}"`];
+  for (const a of attempts) {
+    try {
+      const v = JSON.parse(a);
+      if (typeof v === "string") return v;
+    } catch {
+      // the next attempt
+    }
+  }
+  return null;
+}
+
 export function scrubCredentialValues(
   text: string,
   values: readonly string[],
@@ -409,46 +439,26 @@ export function scrubCredentialValues(
     spellings.add(new URLSearchParams({ v }).toString().slice(2));
   }
   const forms = [...spellings].sort((a, b) => b.length - a.length);
-  const scrubText = (t: string, using: readonly string[]): string => {
+  const scrubText = (t: string): string => {
     let out = t;
-    for (const f of using) if (f) out = out.split(f).join(SCRUBBED);
+    for (const f of forms) if (f) out = out.split(f).join(SCRUBBED);
     return out;
   };
-  let parsed: unknown;
-  let isJson = false;
-  try {
-    parsed = JSON.parse(text);
-    isJson = true;
-  } catch {
-    // not JSON: the text pass below
-  }
-  if (isJson) {
-    let changed = false;
-    const walk = (node: unknown): unknown => {
-      if (typeof node === "string") {
-        const out = scrubText(node, forms);
-        if (out !== node) changed = true;
-        return out;
-      }
-      if (typeof node === "number" && secrets.includes(String(node))) {
-        changed = true;
-        return SCRUBBED;
-      }
-      if (Array.isArray(node)) return node.map(walk);
-      if (node && typeof node === "object") {
-        const out: Record<string, unknown> = Object.create(null);
-        for (const [k, v] of Object.entries(node)) {
-          out[walk(k) as string] = walk(v);
-        }
-        return out;
-      }
-      return node;
-    };
-    const walked = walk(parsed);
-    return changed ? JSON.stringify(walked) : text;
-  }
-  return scrubText(text, forms);
+  const tokens = text.replace(JSON_TOKEN, (token) => {
+    if (token[0] !== '"') {
+      return secrets.includes(token) ? JSON.stringify(SCRUBBED) : token;
+    }
+    const decoded = decodeStringToken(token);
+    if (decoded === null) return token;
+    const scrubbed = scrubText(decoded);
+    if (scrubbed === decoded) return token;
+    const encoded = JSON.stringify(scrubbed);
+    // An unterminated token stays unterminated: the body was clipped there.
+    return isClosedString(token) ? encoded : encoded.replace(/"$/, "");
+  });
+  return scrubText(tokens);
 }
+
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.
 export const WAIT_MESSAGE_ARG = "__wait_message";
 // Marks an HTTP tool built with an acknowledgement, whose `__wait_message` is the holding message the

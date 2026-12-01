@@ -596,6 +596,21 @@ export async function assertSecretPlaceholdersFit(
   const facts = await readVaultRefFacts(db, credentialRef);
   if (!facts) return;
   assertSecretPlaceholdersFitKind(facts.kind, facts.baseUrl, shapes);
+  // A multi-field entry whose value does not decrypt has no fields to check against, and every call
+  // with it fails. Refused rather than passed as "no fields known": a blob that fails to decrypt is
+  // an error, never an absence.
+  if (
+    secretTypeHasOperatorFields(facts.kind) &&
+    facts.fieldNames === null &&
+    secretPlaceholderNames(shapes, dialableBaseUrl(facts.kind, facts.baseUrl))
+      .size > 0
+  ) {
+    throw new AppError(
+      "the attached multi-field credential cannot be read: its stored value does not decrypt. Fill it again in the vault",
+      400,
+      "errors.vaultFieldsUnreadable",
+    );
+  }
 }
 
 // The same rule, for a caller that already read the credential's kind and base URL (the editor's

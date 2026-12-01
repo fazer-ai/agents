@@ -447,6 +447,7 @@
     "vaultFieldCount": "A multi-field credential holds from 1 to {{max}} fields.",
     "vaultFieldName": "The field name \"{{field}}\" may use only letters, digits and _ (up to 64 characters), since a tool reads it by that name (secret.<field>).",
     "vaultFieldRequired": "The \"{{field}}\" field must not be empty",
+    "vaultFieldsUnreadable": "The attached multi-field credential cannot be read: its stored value does not decrypt. Fill it again in the vault.",
     "vaultFieldUnknown": "This credential type has no field called \"{{field}}\"",
     "vaultFieldWhitespace": "The \"{{field}}\" field must not begin or end with a space or line break. Remove it and save again.",
     "vaultNameInUse": "A secret with this name and type already exists",

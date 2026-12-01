@@ -33,6 +33,7 @@ import {
   staticRateLimitMiddleware,
   webhookAuthFailureLimitMiddleware,
 } from "@/api/middlewares/rateLimit";
+import { requestTargetGuard } from "@/api/middlewares/request-target";
 import config from "@/config";
 import { AppError } from "@/lib/errors";
 import {
@@ -135,6 +136,7 @@ export async function buildApp({
         crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
       }),
     )
+    .use(requestTargetGuard)
     .use(localeMiddleware)
     .onRequest(({ set }) => stampServedBuild(build, set.headers))
     // NOTE: the status a returned Response carries wins over `set.status`: a limiter's refusal is a

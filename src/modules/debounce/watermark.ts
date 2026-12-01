@@ -235,9 +235,9 @@ export async function claimReplyBurst(params: {
   // handled ceiling, since the silence was the gate reading the conversation as the team's.
   initiatedBy: "automatic" | "operator" | "transfer";
   // Messages this reply also answers without deciding the claim: an older message whose own turn
-  // stood down as superseded, whose words the newer turn read from the thread. Written CLAIMED in
-  // the same transaction once the claim is won, so a redelivery of one finds it answered. A message
-  // another row already closes keeps that row, and none is written at or below the floor.
+  // stood down as superseded, whose words the newer turn's model read. Written CLAIMED in the same
+  // transaction once the claim is won, so a redelivery of one finds it answered. A message a row or a
+  // dispensal range already decides keeps that decision, and none is written at or below the floor.
   alsoAnswers?: readonly number[];
   base?: PrismaClient;
 }): Promise<ReplyClaimOutcome> {
@@ -371,6 +371,11 @@ export async function claimReplyBurst(params: {
                  ("tenant_id", "conversation_id", "message_id", "reason")
           SELECT ${params.tenantId}, ${params.conversationDbId}, m, 'CLAIMED'::"ReplyClaimReason"
             FROM unnest(${extra}::int[]) AS m
+           WHERE NOT EXISTS (
+                   SELECT 1 FROM "reply_dispensals" d
+                    WHERE d."conversation_id" = ${params.conversationDbId}
+                      AND m <= d."to_message_id"
+                      AND (d."from_message_id" IS NULL OR m > d."from_message_id"))
            ORDER BY m
               ON CONFLICT ("conversation_id", "message_id") DO NOTHING`;
       }

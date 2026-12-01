@@ -12,7 +12,6 @@ import {
   ToolMessage,
 } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
-import type { RunnableConfig } from "@langchain/core/runnables";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -33,10 +32,12 @@ import {
 import { ingestMessageIntoThread } from "@/graph/ingest";
 import { armIngest } from "@/graph/ingest-job";
 import {
+  conversationStamp,
   HUMAN_HANDBACK_NOTE,
   humanAgentMessage,
   humanHandbackMessage,
   isConversationDivider,
+  messageIdsStamp,
   stampedConversationId,
   UNDELIVERED_REPLY_NOTE,
 } from "@/graph/markers";
@@ -8810,6 +8811,146 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       expect(await claimRows(19028)).toEqual([[5, "CLAIMED"]]);
     });
 
+    // A coalesced input names every member of its burst, and its key can be a fresh id (a retry
+    // after another input); the reply that reads it answers all of its members.
+    test("every member of an older coalesced input the reply read is claimed", async () => {
+      await seedConversation(19029, null);
+      const checkpointer = new MemorySaver();
+      await buildThreadStateGraph(checkpointer).updateState(
+        { configurable: { thread_id: `${tenantId}:${instanceId}:19029` } },
+        {
+          messages: [
+            new HumanMessage({
+              id: crypto.randomUUID(),
+              content: "mensagem 1\nmensagem 2",
+              additional_kwargs: {
+                ...conversationStamp(19029),
+                ...messageIdsStamp([1, 2]),
+              },
+            }),
+          ],
+        },
+      );
+      const { client, sent } = burstClient([1, 2, 3]);
+      expect(await turn(19029, 3, client, checkpointer)).toBe("posted");
+      expect(sent).toEqual([REPLY]);
+      expect(await claimRows(19029)).toEqual([
+        [1, "CLAIMED"],
+        [2, "CLAIMED"],
+        [3, "CLAIMED"],
+      ]);
+    });
+
+    // What the model did not read the reply does not answer: a superseded message the history
+    // ceiling dropped stays owed.
+    test("an older input the history ceiling dropped is not claimed", async () => {
+      const agent = await suDb.agent.findFirstOrThrow({
+        where: { tenantId },
+        select: { id: true },
+      });
+      await suDb.agent.update({
+        where: { id: agent.id },
+        data: {
+          settings: {
+            split: { enabled: false },
+            limits: { maxHistoryTokens: 2000 },
+          },
+        },
+      });
+      try {
+        await seedConversation(19030, null);
+        const checkpointer = new MemorySaver();
+        await buildThreadStateGraph(checkpointer).updateState(
+          { configurable: { thread_id: `${tenantId}:${instanceId}:19030` } },
+          {
+            messages: [
+              new HumanMessage({
+                id: "turn:1",
+                content: "palavra ".repeat(4000),
+                additional_kwargs: {
+                  ...conversationStamp(19030),
+                  ...messageIdsStamp([1]),
+                },
+              }),
+            ],
+          },
+        );
+        const { client } = burstClient([1, 2]);
+        expect(await turn(19030, 2, client, checkpointer)).toBe("posted");
+        expect(await claimRows(19030)).toEqual([[2, "CLAIMED"]]);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agent.id },
+          data: { settings: { split: { enabled: false } } },
+        });
+      }
+    });
+
+    // The closing line of a completed transfer is claimed past a silence the hand-over caused, and
+    // that claim covers the older messages too.
+    test("a transfer line claimed past a dispensal still covers the superseded message", async () => {
+      await seedConversation(19031, null);
+      const checkpointer = new MemorySaver();
+      const { client, sent } = burstClient([1, 2]);
+      expect(await turn(19031, 1, client, checkpointer)).toBe("superseded");
+      const { id } = await suDb.conversation.update({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: 19031,
+          },
+        },
+        data: { replyClaimFloorMessageId: 0 },
+        select: { id: true },
+      });
+      // NOTE: The gate's exit while the transfer lands: a range over message 2, which loses the
+      // ordinary claim as `dispensed`.
+      (
+        client as unknown as { toggleStatus: () => Promise<object> }
+      ).toggleStatus = async () => {
+        await advanceHandledWatermark({
+          tenantId,
+          conversationDbId: id,
+          toMessageId: 2,
+          dispensed: { kind: "range", afterMessageId: 1 },
+          base: appDb,
+        });
+        return {};
+      };
+      const CLOSING = "Vou te encaminhar para o time.";
+      const outcome = await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({
+          conversationId: 19031,
+          message: {
+            id: 2,
+            content: "mensagem 2",
+            messageType: "incoming",
+            private: false,
+          },
+        }),
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new HandoffThenReplyModel(
+              "Vou te encaminhar para o time!",
+              CLOSING,
+            ) as unknown as BaseChatModel,
+          makeClient: async () => client,
+          checkpointer,
+        },
+      });
+      expect(outcome).toBe("posted");
+      expect(sent).toEqual([CLOSING]);
+      expect(await claimRows(19031)).toEqual([
+        [1, "CLAIMED"],
+        [2, "CLAIMED"],
+      ]);
+    });
+
     // The thread decides what the reply answers: an older open message no turn ever folded in is not
     // in it, so the newer reply does not claim it, and its own turn still answers it.
     test("an older open message the thread never read stays owed", async () => {
@@ -8822,24 +8963,12 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       expect(sent).toEqual([REPLY, REPLY]);
     });
 
-    // The older message does not decide the claim: another turn taking it between the gate's read
-    // and the claim leaves this reply standing, where an all-or-nothing claim would drop it. The other
-    // claim lands on the first thread read after the gate's page, which is the one the claim asks.
-    test("an older message another turn claims after the gate read does not cost the newer reply", async () => {
+    // The older message does not decide the claim: another turn taking it after this one's model read
+    // it (here while the post gate reads the page) leaves this reply standing, where an all-or-nothing
+    // claim would drop it.
+    test("an older message another turn claims before this reply's claim does not cost the reply", async () => {
       await seedConversation(19024, null);
-      let armed = false;
-      let claimedByOther = false;
-      let claimOther = async () => {};
-      class ClaimingSaver extends MemorySaver {
-        override async getTuple(config: RunnableConfig) {
-          if (armed) {
-            armed = false;
-            await claimOther();
-          }
-          return super.getTuple(config);
-        }
-      }
-      const checkpointer = new ClaimingSaver();
+      const checkpointer = new MemorySaver();
       const first = burstClient([1, 2]);
       expect(await turn(19024, 1, first.client, checkpointer)).toBe(
         "superseded",
@@ -8848,7 +8977,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         where: { tenantId, chatwootConversationId: 19024 },
         select: { id: true },
       });
-      claimOther = async () => {
+      let claimedByOther = false;
+      const second = burstClient([1, 2], async () => {
+        if (claimedByOther) return;
         const other = await claimReplyBurst({
           tenantId,
           conversationDbId: id,
@@ -8859,9 +8990,6 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           base: appDb,
         });
         claimedByOther = other.won;
-      };
-      const second = burstClient([1, 2], async () => {
-        armed = true;
       });
       expect(await turn(19024, 2, second.client, checkpointer)).toBe("posted");
       expect(claimedByOther).toBe(true);

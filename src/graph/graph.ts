@@ -170,6 +170,9 @@ export interface BuildAgentGraphParams {
     dropped: number;
     tokens: number;
   }) => void;
+  // Fired on every model round with the history that round reads, after the ceiling: what the
+  // reply that round writes was generated from.
+  onHistoryRead?: (history: readonly BaseMessage[]) => void;
   // Fired on the round that took unanswered tool calls out of the history (see
   // `repairDanglingToolCalls`), with how many. Once per repair: the repaired message is written back
   // to the thread, so no later round or turn finds the same calls again.
@@ -890,6 +893,7 @@ export function buildAgentGraph({
   maxHistoryTokens,
   historyDates,
   onHistoryTrim,
+  onHistoryRead,
   onDanglingToolCalls,
   onUnansweredInputs,
   onContradictedHandoff,
@@ -1077,6 +1081,7 @@ export function buildAgentGraph({
       onHistoryTrim,
       historyDates,
     );
+    onHistoryRead?.(history);
 
     // Tool-call budget for this turn. Hard limit reached: invoke the RAW model (no tools bound),
     // so the response carries no tool_calls and toolsCondition routes to END. Approaching it (N-2):

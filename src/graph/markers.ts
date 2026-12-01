@@ -128,6 +128,24 @@ export function stampedSource(message: BaseMessage): string | null {
   return typeof raw === "string" && raw.length > 0 ? raw : null;
 }
 
+// Every Chatwoot message a reactive turn's input answers: the one message on the direct path, every
+// member of the burst on a flush. The source stamp names only the newest, and a reply that reads this
+// input later answers all of them.
+const MESSAGE_IDS_KWARG = "fazerMessageIds";
+
+export function messageIdsStamp(
+  ids: readonly number[],
+): Record<string, unknown> {
+  return ids.length > 0 ? { [MESSAGE_IDS_KWARG]: [...ids] } : {};
+}
+
+export function stampedMessageIds(message: BaseMessage): number[] {
+  const raw = message.additional_kwargs?.[MESSAGE_IDS_KWARG];
+  return Array.isArray(raw)
+    ? raw.filter((id): id is number => Number.isInteger(id))
+    : [];
+}
+
 // Which attendance the thread is on: the last stamped message's, not "any message stamped with X". A
 // conversation can be REOPENED after another ran on this thread (an operator picking an old one back
 // up, a human agent replying in it), so an earlier stamp says nothing about where the thread is now.

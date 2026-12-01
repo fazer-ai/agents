@@ -2142,6 +2142,19 @@ describe.skipIf(!dbUp)("debounce", () => {
     // NOTE: A lost claim writes none of its older messages.
     expect(await claim([16], [14])).toEqual({ won: false, reason: "claimed" });
     expect((await rows()).map(([m]) => m)).not.toContain(14);
+
+    // NOTE: A dispensal range keeps its silence: 17 stays out of the rows, 14 beside it is written.
+    await advanceHandledWatermark({
+      tenantId,
+      conversationDbId: id,
+      toMessageId: 17,
+      dispensed: { kind: "range", afterMessageId: 16 },
+      base: appDb,
+    });
+    expect(await claim([20], [14, 17])).toEqual({ won: true });
+    expect((await rows()).map(([m]) => m)).toEqual([
+      11, 12, 13, 14, 15, 16, 20,
+    ]);
   });
 
   // A DISPENSAL THAT DOES NOT MOVE THE MARK OPENS THE ERA THAT MAKES IT VISIBLE.

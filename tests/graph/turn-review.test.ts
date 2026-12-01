@@ -9,13 +9,23 @@ import {
 import { tool } from "@langchain/core/tools";
 import { MemorySaver } from "@langchain/langgraph";
 import { z } from "zod";
-import { buildAgentGraph, replyWrittenThisTurn } from "@/graph/graph";
+import {
+  buildAgentGraph,
+  replyWrittenThisTurn,
+  type UnwrittenReplacement,
+} from "@/graph/graph";
+import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import {
   isCalledOffToolResult,
   isUnranToolResult,
+  reportedNoEffect,
   turnWasCalledOff,
 } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
+import { writeUnwrittenReplacements } from "@/graph/refused-turn";
+import { buildThreadStateGraph } from "@/graph/thread-state";
+import { scopedNoEffect } from "@/graph/tools/call-scope";
+import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { markRead, markReadOnly } from "@/graph/tools/reads";
 import { customerTurn } from "@/modules/guardrails/turn-review";
 
@@ -25,6 +35,8 @@ import { customerTurn } from "@/modules/guardrails/turn-review";
 
 type Step = {
   text: string;
+  // The provider fails on this call.
+  throws?: boolean;
   // `noId`: a provider may send a call with no id.
   calls?: Array<{
     name: string;
@@ -43,6 +55,7 @@ class BoundRecordingModel {
     this.bound.push(names);
     const step = this.steps[this.seen.length - 1];
     if (!step) return new AIMessage("");
+    if (step.throws) throw new Error("provedor fora do ar");
     return new AIMessage({
       content: step.text,
       tool_calls: (step.calls ?? []).map((c, i) => ({
@@ -124,6 +137,8 @@ async function run(
     stillWanted?: () => Promise<boolean>;
     grounding?: (reply: string) => string | null;
     groundingReReview?: () => void;
+    groundingSources?: string[];
+    groundingMaxCalls?: number;
     retrySilence?: () => boolean;
     standingNotices?: string[];
     spokenNotice?: () => string | null;
@@ -141,6 +156,7 @@ async function run(
   const indexes: (number | undefined)[] = [];
   const replyInstructions: string[] = [];
   const replyTurns: BaseMessage[][] = [];
+  const callables: (readonly string[] | undefined)[] = [];
   let heldBack = 0;
   const graph = buildAgentGraph({
     primary: { provider: "openai", model: "test-model" },
@@ -160,8 +176,8 @@ async function run(
     maxHistoryTokens: opts.maxHistoryTokens,
     revisionPlan: opts.groundingReReview
       ? () => ({
-          sourceTools: [],
-          maxToolCalls: 0,
+          sourceTools: opts.groundingSources ?? [],
+          maxToolCalls: opts.groundingMaxCalls ?? 0,
           review: async () => opts.groundingReReview?.(),
         })
       : undefined,
@@ -184,6 +200,7 @@ async function run(
       replyTurns.push(turn);
       replies.push(reply);
       canRedo.push(o?.canRedo ?? true);
+      callables.push(o?.callable);
       replyInstructions.push(o?.instructions ?? "");
       const note = hooks.reply?.(reply) ?? null;
       return note ? { instruction: note, feedback: REVIEWER_FEEDBACK } : null;
@@ -209,6 +226,7 @@ async function run(
     replyInstructions,
     indexes,
     replyTurns,
+    callables,
     heldBack: () => heldBack,
   };
 }
@@ -442,6 +460,34 @@ describe("the turn review in the graph", () => {
     expect(
       messages.some((m) => text(m) === "Vou te passar para a equipe."),
     ).toBe(false);
+  });
+
+  test("on a stalled turn a recovered reply grounding refuses leaves the thread too", async () => {
+    const model = new BoundRecordingModel([
+      { text: "", calls: [{ name: "buscar_pedido" }] },
+    ]);
+    const { messages } = await run(
+      model,
+      {},
+      {
+        recoversReply: () => true,
+        grounding: () => "[Sistema] NOTA-FACTUAL",
+        history: [
+          new HumanMessage("Cadê meu pedido?"),
+          new AIMessage({
+            content: "Chega amanhã.",
+            tool_calls: [{ name: "buscar_pedido", args: {}, id: "call_1_0" }],
+          }),
+          new ToolMessage({
+            content: '{"pedido":"123"}',
+            tool_call_id: "call_1_0",
+            name: "buscar_pedido",
+          }),
+        ],
+      },
+    );
+    expect(model.seen).toHaveLength(1);
+    expect(messages.some((m) => text(m) === "Chega amanhã.")).toBe(false);
   });
 
   // A stall ends the turn without a model call, and JSON written beside the earlier call was never
@@ -688,6 +734,153 @@ describe("the turn review in the graph", () => {
     expect(text(messages.at(-1))).toBe("Abre às 18h. Prometo reembolso.");
   });
 
+  // The bug it catches: a redo that failed after the review refused a recovered draft threw away
+  // the draft's removal with the node's update, so the next turn read the refused text as said.
+  test("a redo that fails still hands the caller the refused draft's removal to write", async () => {
+    const model = new BoundRecordingModel([
+      { text: "Rascunho recusado.", calls: [{ name: "buscar_pedido" }] },
+      { text: "" },
+      { text: "", throws: true },
+    ]);
+    const checkpointer = new MemorySaver();
+    const unwritten: UnwrittenReplacement[][] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer,
+      tools: [buscarPedido, transferir],
+      recoversReply: () => true,
+      reviewTurnReply: async (_turn, reply) =>
+        reply === "Rascunho recusado."
+          ? { instruction: REPLY_NOTE, feedback: REVIEWER_FEEDBACK }
+          : null,
+      onUnwrittenReplacements: (r) => {
+        unwritten.push(r);
+      },
+    });
+    const config = { configurable: { thread_id: `tr-${Math.random()}` } };
+    await expect(
+      graph.invoke(
+        { messages: [new HumanMessage("Cadê meu pedido?")] },
+        config,
+      ),
+    ).rejects.toThrow("provider error");
+    expect(model.seen).toHaveLength(3);
+    const said = async () =>
+      (
+        ((await buildThreadStateGraph(checkpointer).getState(config)).values
+          .messages ?? []) as BaseMessage[]
+      ).some((m) => text(m) === "Rascunho recusado.");
+    expect(await said()).toBe(true);
+    expect(unwritten).toHaveLength(1);
+    const drafts = unwritten[0] ?? [];
+    expect(drafts.map((d) => [text(d.original), text(d.replacement)])).toEqual([
+      ["Rascunho recusado.", ""],
+    ]);
+    const threadId = config.configurable.thread_id;
+    // Another invoke reading the thread: nothing is written over it.
+    markTurnInFlight(threadId);
+    try {
+      expect(
+        await writeUnwrittenReplacements({
+          checkpointer,
+          graphThreadId: threadId,
+          drafts,
+        }),
+      ).toBe("busy");
+    } finally {
+      clearTurnInFlight(threadId);
+    }
+    expect(await said()).toBe(true);
+    // A message rewritten since the node read it is left as it is now: its text, or only its calls.
+    const [draft] = drafts;
+    for (const read of [
+      new AIMessage({ id: draft?.original.id, content: "outro" }),
+      new AIMessage({ id: draft?.original.id, content: "Rascunho recusado." }),
+    ])
+      expect(
+        await writeUnwrittenReplacements({
+          checkpointer,
+          graphThreadId: threadId,
+          drafts: draft
+            ? [{ original: read, replacement: draft.replacement }]
+            : [],
+        }),
+      ).toBe(0);
+    expect(await said()).toBe(true);
+    expect(
+      await writeUnwrittenReplacements({
+        checkpointer,
+        graphThreadId: threadId,
+        drafts,
+      }),
+    ).toBe(1);
+    expect(await said()).toBe(false);
+    // The call stays, answered, so the thread is still one a provider takes.
+    const kept = (
+      (await buildThreadStateGraph(checkpointer).getState(config)).values
+        .messages as BaseMessage[]
+    ).filter((m) => m.getType() === "tool");
+    expect(kept.map((m) => (m as ToolMessage).name)).toEqual(["buscar_pedido"]);
+  });
+
+  // A redo that fails with nothing taken out hands over nothing.
+  test("a failure before any removal hands the caller nothing", async () => {
+    const model = new BoundRecordingModel([{ text: "", throws: true }]);
+    const unwritten: UnwrittenReplacement[][] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      tools: [buscarPedido],
+      reviewTurnReply: async () => null,
+      onUnwrittenReplacements: (r) => {
+        unwritten.push(r);
+      },
+    });
+    await expect(
+      graph.invoke(
+        { messages: [new HumanMessage("Oi")] },
+        { configurable: { thread_id: `tr-${Math.random()}` } },
+      ),
+    ).rejects.toThrow("provider error");
+    expect(unwritten).toEqual([]);
+  });
+
+  // The bug it catches: the rewrite's review was not told which tools the rewrite could call, so a
+  // rewrite bound to no tool, or only to grounding's sources, read as one that skipped a write.
+  test("a grounding rewrite is reviewed with the tools the rewrite could call", async () => {
+    // The plan's sources bind only while its cap has room: with none left, the rewrite has no tool.
+    for (const [sources, max, callable] of [
+      [undefined, 0, []],
+      [["buscar_pedido"], 1, ["buscar_pedido"]],
+      [["buscar_pedido"], 0, []],
+    ] as const) {
+      const model = new BoundRecordingModel([
+        { text: "Abre às 16h." },
+        { text: "Abre às 18h." },
+      ]);
+      const { replies, callables } = await run(
+        model,
+        {},
+        {
+          grounding: (r) =>
+            r === "Abre às 16h." ? "[Sistema] NOTA-FACTUAL" : null,
+          groundingReReview: () => {},
+          groundingSources: sources ? [...sources] : undefined,
+          groundingMaxCalls: max,
+        },
+      );
+      expect(model.bound[1]).toEqual([...callable]);
+      expect([replies, callables]).toEqual([
+        ["Abre às 16h.", "Abre às 18h."],
+        [undefined, [...callable]],
+      ]);
+    }
+  });
+
   test("a blank redo gets the one silence retry, and what it writes is reviewed", async () => {
     const model = new BoundRecordingModel([
       { text: "Vou te passar para a equipe." },
@@ -852,6 +1045,36 @@ describe("the turn review in the graph", () => {
 
   // The bug it catches: a call `ToolNode` refused before any handler ran read as status="error",
   // a call that may have taken effect, so a reply saying it did not happen looked unproven.
+  // The bug it catches: an id-less call that reported it did nothing and then failed came back as a
+  // plain error, so the memory remembered a known no-op as an uncertain outcome.
+  test("an id-less call that did nothing and failed keeps the fact on its error", async () => {
+    const atualizar = failableTool(
+      async () => {
+        scopedNoEffect()("atualizar");
+        return toolFailure("Campo recusado.");
+      },
+      { name: "atualizar", description: "atualiza", schema: z.object({}) },
+    );
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: new BoundRecordingModel([
+        { text: "", calls: [{ name: "atualizar", noId: true }] },
+        { text: "Pronto." },
+      ]) as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      tools: [atualizar],
+    });
+    const out = await graph.invoke(
+      { messages: [new HumanMessage("Muda meu email")] },
+      { configurable: { thread_id: `tr-${Math.random()}` } },
+    );
+    const result = (out.messages as BaseMessage[]).find(
+      (m) => m.getType() === "tool",
+    ) as ToolMessage;
+    expect([result.status, reportedNoEffect(result)]).toEqual(["error", true]);
+  });
+
   test("a call to a missing tool, or with arguments the schema rejects, is marked as never run", async () => {
     const agendar = tool(
       async () => {

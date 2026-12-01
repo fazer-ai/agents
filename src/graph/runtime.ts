@@ -140,6 +140,7 @@ import {
   recursionLimitFor,
   replyWrittenThisTurn,
   type SilenceRetryOutcome,
+  type UnwrittenReplacement,
 } from "./graph";
 import { owesHandbackNote } from "./handback";
 import { clearTurnInFlight, markTurnInFlight } from "./inflight";
@@ -177,6 +178,7 @@ import {
   settlement,
   turnActedBeforeItsReply,
   undoRefusedTurn,
+  writeUnwrittenReplacements,
 } from "./refused-turn";
 import { burstReopenedResolved } from "./reopened-by-burst";
 import { stillInSameEpisode } from "./reset-episode";
@@ -1340,6 +1342,8 @@ async function runTurnBody(
     langfuseCfg: loaded.langfuseCfg,
     transferred: () => handoffState.completed,
   });
+  // What the agent node decided to take out of the thread before a failure threw its update away.
+  let unwrittenReplacements: UnwrittenReplacement[] = [];
   const graph = await buildModelAndGraph(loaded, tools, {
     // A write after a completed transfer is still reviewed: the graph goes on, and the ownership
     // fence admits a call once this very turn handed the conversation over. Only the reply, which
@@ -1364,6 +1368,9 @@ async function runTurnBody(
       : undefined,
     revisionPlan: grounding?.revisionPlan,
     onReplyRevised: grounding?.revised,
+    onUnwrittenReplacements: (r) => {
+      unwrittenReplacements = r;
+    },
     // The recovery's own condition below, minus the empty final answer the graph checks itself.
     recoversReply: () =>
       !handoffState.completed &&
@@ -3236,6 +3243,29 @@ async function runTurnBody(
       if (plan?.action === "remove")
         logger.info(
           "turn put what was sent in the screened draft's place: conv=%s",
+          String(conversationId),
+        );
+    }
+    // The drafts a failed agent node took out of the thread, in the same position and for the same
+    // reason: written once both claims are released. Best-effort: the failure that threw is the one
+    // the caller handles.
+    if (unwrittenReplacements.length > 0) {
+      const written = await writeUnwrittenReplacements({
+        checkpointer: params.deps?.checkpointer ?? (await getCheckpointer()),
+        graphThreadId,
+        drafts: unwrittenReplacements,
+        owner: graphOwner,
+        base,
+      }).catch((err) => {
+        logger.warn(
+          { err, conversationId: String(conversationId) },
+          "turn: could not take the refused drafts of a failed turn out of the thread",
+        );
+        return null;
+      });
+      if (written === "busy")
+        logger.warn(
+          "turn left the refused drafts of a failed turn in the thread: conv=%s reason=another-invoke-is-reading",
           String(conversationId),
         );
     }

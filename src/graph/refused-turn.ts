@@ -247,13 +247,61 @@ export function actedToolNames(
   return [...new Set(names)];
 }
 
-// Reads the channel and writes the removal under the same `ingest:<graphThreadId>` key the append
-// and compaction take. The queue alone is not enough: an invoke in flight holds no key but loads and
-// saves back the whole channel, so like compaction this stands down when `isTurnInFlight`, and the
-// refused turn then stays (a removal about to be undone is worse). Across replicas it also takes
-// `claimIngestWrite`, the append claim (the counted turn claim excludes no other turn). An invoke
-// already reading, or a thread with no contact inbox, still cannot be excluded: best-effort, never
-// worse than not running. Details in docs/graph.md, "The tool boundary, when the turn was called off".
+// Runs `write` under the same `ingest:<graphThreadId>` key the append and compaction take. The queue
+// alone is not enough: an invoke in flight holds no key but loads and saves back the whole channel,
+// so like compaction this stands down when `isTurnInFlight`, answering `busy` (a write about to be
+// undone is worse). Across replicas it also takes `claimIngestWrite`, the append claim (the counted
+// turn claim excludes no other turn). An invoke already reading, or a thread with no contact inbox,
+// still cannot be excluded: best-effort, never worse than not running. Details in docs/graph.md, "The
+// tool boundary, when the turn was called off".
+async function exclusiveChannelWrite<T>(
+  params: {
+    graphThreadId: string;
+    owner?: ThreadOwner | null;
+    base?: PrismaClient;
+  },
+  busy: T,
+  write: () => Promise<T>,
+): Promise<T> {
+  const { graphThreadId, owner, base } = params;
+  return withKeyedQueue(`ingest:${graphThreadId}`, async () => {
+    if (isTurnInFlight(graphThreadId)) return busy;
+    // Before the Map mark, forced: `claimIngestWrite` asks `isTurnInFlight` itself, so marking
+    // first would refuse on account of the caller. Same order as ingest.ts (queue, then claim), which
+    // is why the two cannot deadlock.
+    let claim: IngestWriteClaim | null = null;
+    if (owner && base) {
+      const held = await claimIngestWrite(owner, base);
+      // NOTE: A turn holds the thread on some replica. The same answer the Map gives, decided from the row
+      // — which is the half that can see another process.
+      if (held.state === "busy") return busy;
+      claim = held;
+    }
+    // NOTE: taken only once the answer above is no, and for the length of the read and the write: it
+    // is what keeps a compaction from rewriting the channel between them.
+    markTurnInFlight(graphThreadId);
+    try {
+      return await write();
+    } finally {
+      clearTurnInFlight(graphThreadId);
+      // NOTE: released on every exit (a stranded claim defers every append until its lease ends), and
+      // best-effort: a throw here would turn a successful write into an error, and the claim is
+      // stranded either way since release stops the renewal first. The lease is the recovery path.
+      if (claim && owner && base) {
+        try {
+          await releaseIngestWrite(owner, base, claim);
+        } catch (err) {
+          logger.warn(
+            { err, thread: graphThreadId },
+            "failed to release the durable ingest write claim after a channel write; its lease will expire",
+          );
+        }
+      }
+    }
+  });
+}
+
+// Reads the channel and writes the removal under `exclusiveChannelWrite`.
 export async function undoRefusedTurn(params: {
   checkpointer: BaseCheckpointSaver;
   graphThreadId: string;
@@ -284,32 +332,15 @@ export async function undoRefusedTurn(params: {
   owner?: ThreadOwner | null;
   base?: PrismaClient;
 }): Promise<RollbackPlan> {
-  const { checkpointer, graphThreadId, produced, kind, owner, base } = params;
+  const { checkpointer, graphThreadId, produced, kind } = params;
   const plan =
     kind === "reactive" ? planReactiveTurnRollback : planTurnRollback;
   const graph = buildThreadStateGraph(checkpointer);
   const threadCfg = { configurable: { thread_id: graphThreadId } };
-  return withKeyedQueue(`ingest:${graphThreadId}`, async () => {
-    if (isTurnInFlight(graphThreadId)) {
-      return { action: "keep", reason: "another-invoke-is-reading" };
-    }
-    // Before the Map mark, forced: `claimIngestWrite` asks `isTurnInFlight` itself, so marking
-    // first would refuse on account of the caller. Same order as ingest.ts (queue, then claim), which
-    // is why the two cannot deadlock.
-    let write: IngestWriteClaim | null = null;
-    if (owner && base) {
-      const held = await claimIngestWrite(owner, base);
-      // NOTE: A turn holds the thread on some replica. The same answer the Map gives, decided from the row
-      // — which is the half that can see another process.
-      if (held.state === "busy") {
-        return { action: "keep", reason: "another-invoke-is-reading" };
-      }
-      write = held;
-    }
-    // NOTE: taken only once the answer above is no, and for the length of the read and the write: it
-    // is what keeps a compaction from rewriting the channel between them.
-    markTurnInFlight(graphThreadId);
-    try {
+  return exclusiveChannelWrite(
+    params,
+    { action: "keep", reason: "another-invoke-is-reading" },
+    async () => {
       const current = ((
         (await graph.getState(threadCfg)).values as
           | { messages?: BaseMessage[] }
@@ -353,22 +384,60 @@ export async function undoRefusedTurn(params: {
         if (note) return { ...decided, noted: true };
       }
       return decided;
-    } finally {
-      clearTurnInFlight(graphThreadId);
-      // NOTE: released on every exit (a stranded claim defers every append until its lease ends), and
-      // best-effort: a throw here would turn a successful removal into an error, and the claim is
-      // stranded either way since release stops the renewal first. The lease is the recovery path.
-      if (write && owner && base) {
-        try {
-          await releaseIngestWrite(owner, base, write);
-        } catch (err) {
-          logger.warn(
-            { err, thread: graphThreadId },
-            "failed to release the durable ingest write claim after a rollback; its lease will expire",
-          );
-        }
-      }
-    }
+    },
+  );
+}
+
+// Whether the stored message is still, field by field, the one read earlier: a replacement takes
+// the whole message's place, so a rewrite that kept the text and changed the calls (the dangling-call
+// repair) or the metadata must not be undone by it.
+function isUnchangedSince(current: BaseMessage, read: BaseMessage): boolean {
+  const fields = (m: BaseMessage) =>
+    JSON.stringify([
+      m.getType(),
+      m.content,
+      (m as AIMessage).tool_calls ?? [],
+      (m as AIMessage).invalid_tool_calls ?? [],
+      m.additional_kwargs ?? {},
+      m.response_metadata ?? {},
+    ]);
+  return fields(current) === fields(read);
+}
+
+// The replacements a failed agent node decided (`onUnwrittenReplacements`): a node that throws writes
+// nothing, so the caller writes them once its own claim is released, under `exclusiveChannelWrite`
+// like every rewrite of the channel. Each one replaces its message only while that message is still
+// the one the node read (`isUnchangedSince`): another invoke may have rewritten it since.
+// Returns how many were written, or `busy` when another invoke holds the thread.
+export async function writeUnwrittenReplacements(params: {
+  checkpointer: BaseCheckpointSaver;
+  graphThreadId: string;
+  drafts: readonly { original: BaseMessage; replacement: BaseMessage }[];
+  owner?: ThreadOwner | null;
+  base?: PrismaClient;
+}): Promise<number | "busy"> {
+  const graph = buildThreadStateGraph(params.checkpointer);
+  const threadCfg = { configurable: { thread_id: params.graphThreadId } };
+  return exclusiveChannelWrite<number | "busy">(params, "busy", async () => {
+    const current = ((
+      (await graph.getState(threadCfg)).values as
+        | { messages?: BaseMessage[] }
+        | undefined
+    )?.messages ?? []) as BaseMessage[];
+    const still = params.drafts
+      .filter(({ original }) =>
+        current.some(
+          (m) => m.id === original.id && isUnchangedSince(m, original),
+        ),
+      )
+      .map((d) => d.replacement);
+    if (still.length > 0)
+      await graph.updateState(
+        threadCfg,
+        { messages: still },
+        THREAD_STATE_NODE,
+      );
+    return still.length;
   });
 }
 

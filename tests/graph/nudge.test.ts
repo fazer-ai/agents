@@ -928,6 +928,122 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(s.resolved).toEqual([]);
   });
 
+  // The rule is asked where the send is decided, not when the turn starts: a window that closes
+  // while the model writes turns the text into the operator's note, JSON and all.
+  test("a window that closes during the generation keeps the follow-up's JSON as the operator's note", async () => {
+    const reply = 'Pagamento confirmado: {"valor": 100}';
+    const t0 = new Date();
+    await seedConv(18344, null, new Date(t0.getTime() - 23 * 3_600_000));
+    const s = stub();
+    let wrote = false;
+    const model = {
+      invoke: async () => {
+        wrote = true;
+        return new AIMessage(reply);
+      },
+      bindTools(_t: unknown) {
+        return this;
+      },
+    };
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18344`,
+      nudge: { source: "ASAAS", status: "paid" },
+      postActions: { resolve: true },
+      base: appDb,
+      deps: {
+        now: () => (wrote ? new Date(t0.getTime() + 2 * 3_600_000) : t0),
+        makeModel: (() => model) as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(wrote).toBe(true);
+    expect(outcome).toBe("noted-window");
+    expect(s.notes.map(([, t]) => t)).toEqual([
+      `${OUTSIDE_WINDOW_NOTE_PREFIX}${reply}`,
+    ]);
+    expect(s.resolved).toEqual([]);
+  });
+
+  // Free text to the customer is where JSON is held: nothing is sent, the trail says why, and the
+  // draft leaves the thread so the next turn does not read it as said.
+  test("an in-window follow-up's JSON is held back and leaves the thread", async () => {
+    await seedConv(18345, null);
+    const s = stub();
+    const saver = new MemorySaver();
+    const threadId = `${tenantId}:${instanceId}:18345`;
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId,
+      nudge: { source: "ASAAS", status: "paid" },
+      postActions: { resolve: true },
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new FakeListChatModel({ responses: ['Pago: {"valor": 100}'] }),
+        makeClient: s.makeClient,
+        checkpointer: saver,
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("silent");
+    expect(s.messages).toEqual([]);
+    expect(s.notes).toEqual([]);
+    expect(s.resolved).toEqual([18345]);
+    expect(
+      (await turnLeftIn(saver, threadId)).some(([, t]) =>
+        t.includes('{"valor"'),
+      ),
+    ).toBe(false);
+    const rows = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: { tenantId, stage: "generate", level: "warn", threadId },
+      select: { detail: true },
+    });
+    expect(
+      rows.filter(
+        (r) =>
+          (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+      ),
+    ).toHaveLength(1);
+  });
+
+  // A completed transfer's line is what the turn said, so a JSON draft the model wrote after it was
+  // never sent, in or out of the window, and does not stay in the thread.
+  test("a follow-up handoff leaves no JSON draft in the thread", async () => {
+    for (const [conv, lastInbound] of [
+      [18346, new Date()],
+      [18347, new Date(Date.now() - 48 * 3_600_000)],
+    ] as const) {
+      await seedConv(conv, null, lastInbound);
+      const s = stub();
+      const saver = new MemorySaver();
+      const threadId = `${tenantId}:${instanceId}:${conv}`;
+      await runAgentNudge({
+        tenantId,
+        threadId,
+        nudge: { source: "followup", kind: "inactivity", step: 1 },
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new HandoffThenReplyModel(
+              '{"status": "transferido"}',
+              "Um humano vai te atender.",
+            ) as never,
+          makeClient: s.makeClient,
+          checkpointer: saver,
+          persistUsage: async () => {},
+        },
+      });
+      const left = await turnLeftIn(saver, threadId);
+      expect(left.some(([, t]) => t.includes('"status"'))).toBe(false);
+      // NOTE: the transfer's call and its result stay.
+      expect(left.some(([type]) => type === "tool")).toBe(true);
+    }
+  });
+
   // The line records where the turn came from and the message it sent, so the console neither
   // infers "Follow-up" from the source nor guesses the bubble by time.
   async function originLine(convId: number) {
@@ -7134,6 +7250,33 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
   });
 
+  // An agent meant to send JSON sends it from a follow-up too.
+  test("a follow-up on an agent that allows JSON sends it", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(47121, null);
+        const s = stub();
+        const reply = 'Pago: {"valor": 100}';
+        const outcome = await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:47121`,
+          nudge: { source: "ASAAS", status: "paid" },
+          base: appDb,
+          deps: {
+            makeModel: () => new FakeListChatModel({ responses: [reply] }),
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(outcome).toBe("messaged");
+        expect(s.messages.map(([, t]) => t)).toEqual([reply]);
+      },
+      { limits: { allowJsonReply: true } },
+    );
+  });
+
   // Outside the window each proactive kind sends its own template, a reminder fills it with
   // its appointment, and a kind with no template of its own (and no default) stays a note.
   describe("a template per proactive kind", () => {
@@ -8470,6 +8613,48 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
       expect(
         (await turnLeftIn(saver, `${tenantId}:${instanceId}:47105`)).slice(1),
       ).toEqual([["ai", WRITTEN]]);
+    });
+
+    // A JSON draft is held where free text would reach the customer, and the document still goes,
+    // with its own caption in the draft's place.
+    test("a document whose draft carries JSON goes out with its own caption", async () => {
+      await seedConv(47120, null);
+      const s = stub();
+      const captions: string[] = [];
+      (s.client as unknown as Record<string, unknown>).sendFileAttachment =
+        async (
+          _c: number,
+          _b: ArrayBuffer,
+          _name: string,
+          _mime: string,
+          opts: { caption: string },
+        ) => {
+          captions.push(opts.caption);
+          return { id: 1 };
+        };
+      const saver = new MemorySaver();
+      const threadId = `${tenantId}:${instanceId}:47120`;
+      const outcome = await runAgentNudge({
+        tenantId,
+        threadId,
+        nudge: { source: "document_approval", kind: "approved" },
+        approvedDocument: approvedDoc(),
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new FakeListChatModel({ responses: ['Segue: {"total": 10}'] }),
+          makeClient: s.makeClient,
+          checkpointer: saver,
+          persistUsage: async () => {},
+        },
+      });
+      expect(outcome).toBe("messaged");
+      expect(captions).toEqual(["Segue o PDF."]);
+      expect(
+        (await threadIn(saver, threadId)).some(([, t]) =>
+          t.includes('"total"'),
+        ),
+      ).toBe(false);
     });
 
     test("a judge's transfer that did not land is silent, and the refused line leaves the thread", async () => {

@@ -793,7 +793,7 @@ describe("a reply carrying JSON (issue #1833)", () => {
 
   // `@langchain/openai` replays the raw `tool_calls` from `additional_kwargs` when the message's own
   // list is empty, so that copy of the unanswered call goes too.
-  test("JSON beside a call on an agent with no tools loses the OpenAI raw copy of the call", async () => {
+  test("JSON beside a call on an agent with no tools loses the OpenAI copies of the call", async () => {
     const raw = {
       id: "c1",
       type: "function" as const,
@@ -803,6 +803,16 @@ describe("a reply carrying JSON (issue #1833)", () => {
       new AIMessage({
         content: ARGS,
         additional_kwargs: { tool_calls: [raw], refusal: null },
+        response_metadata: {
+          output: [
+            {
+              type: "function_call",
+              call_id: "c1",
+              name: "set_labels",
+              arguments: "{}",
+            },
+          ],
+        },
         tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
       });
     const model = {
@@ -816,7 +826,44 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(heldBack()).toBe(1);
     const last = messages.at(-1) as AIMessage;
     expect(last.tool_calls ?? []).toEqual([]);
-    expect(last.additional_kwargs).toEqual({ refusal: null });
+    expect(last.additional_kwargs.tool_calls).toBeUndefined();
+    expect(last.additional_kwargs.refusal).toBeNull();
+    expect(last.response_metadata.output).toEqual([]);
+  });
+
+  // LangChain's standard content (`LC_OUTPUT_VERSION=v1`) carries the call as a `tool_call` block,
+  // from which the message's `tool_calls` is rebuilt, so the block goes too.
+  test("JSON beside a call on an agent with no tools loses the standard call block", async () => {
+    const step = () =>
+      new AIMessage({
+        content: [
+          { type: "text", text: ARGS },
+          { type: "tool_call", id: "c1", name: "set_labels", args: {} },
+        ] as never,
+        tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    const rebuilt = new AIMessage({
+      content: last.content,
+      additional_kwargs: last.additional_kwargs,
+    });
+    expect(last.tool_calls ?? []).toEqual([]);
+    expect(rebuilt.tool_calls ?? []).toEqual([]);
+    expect(
+      Array.isArray(last.content) &&
+        last.content.some(
+          (b) => (b as { type?: unknown }).type === "tool_call",
+        ),
+    ).toBe(false);
   });
 
   test("a cut object split across text blocks, with a block that carries no text between, is held", async () => {

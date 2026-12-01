@@ -148,6 +148,7 @@ import {
   proactiveReply,
   withFollowupSilenceChannel,
   withoutLoneSilenceTool,
+  writesJson,
 } from "./silence";
 import {
   applySkipHandover,
@@ -1945,20 +1946,11 @@ async function runAgentNudgeBody(
   );
   // What this turn survives, for the turn-errors message the closing block posts.
   const turnErrors = new TurnErrors();
-  // The JSON rule holds back what would reach the customer as free text. A nudge that may only note
-  // (a person owns the conversation) or that the closed service window sends as a template or a note
-  // reaches the operator instead, so it does not apply there.
-  const freeTextToCustomer =
-    canMessagePre &&
-    proactiveSendMode(
-      cfg.serviceWindowConfig,
-      loaded.lastInboundAt,
-      params.deps?.now?.() ?? new Date(),
-      { channelType: loaded.channelType, provider: loaded.provider },
-      templateOccasion,
-    ) === "freeform";
+  // The graph never holds a nudge's JSON back. Whether the text reaches the customer as free
+  // text is known only at delivery (a person may own the conversation, the window may close during
+  // the turn), so the rule is asked there (`draftJson`).
   const graph = await buildModelAndGraph(
-    freeTextToCustomer ? cfg : { ...cfg, allowJsonReply: true },
+    { ...cfg, allowJsonReply: true },
     tools,
     {
       standingNotices,
@@ -1975,8 +1967,6 @@ async function runAgentNudgeBody(
       // signal that the instance, not the model, is what the customer is waiting on.
       onModelPermitWait: (wait) =>
         emitCapacityWait(flow, "model_semaphore", wait),
-      // NOTE: a follow-up has no retry, so JSON it writes ends the step empty; the line says why.
-      onJsonHeldBack: () => emitJsonHeldBack(flow),
       // NOTE: to the graph's model call and tool boundary, never to `graph.invoke` (see
       // BuildAgentGraphParams.signal).
       signal: params.signal,
@@ -2862,7 +2852,10 @@ async function runAgentNudgeBody(
     // An approved document is owed to the customer whatever the agent wrote: a silence there would
     // keep the PDF the team just released.
     const silent = drafted.silent && !approved;
-    const reply = drafted.text || (approved ? approved.caption : "");
+    let reply = drafted.text || (approved ? approved.caption : "");
+    // JSON the agent may not send: held back where it would reach the customer as free text (the
+    // free-form send below), kept where it becomes a template or a note for the operator.
+    const draftJson = !cfg.allowJsonReply && writesJson(drafted.text);
 
     // 5. Re-check ownership at post time (a human may have taken over during the model call), for
     // BOTH the customer message and the post-actions. The live-gated path re-probes Chatwoot (the
@@ -2953,6 +2946,9 @@ async function runAgentNudgeBody(
     // transfer itself stands: the tool ran inside the graph and this fence cannot reverse it.
     if (promised === "stale") return refused(standDown());
     if (promised) {
+      // NOTE: the transfer's line is what this turn said, so a JSON draft beside it was never sent and
+      // leaves the thread, the transfer's call and result staying.
+      if (draftJson) await takeBackUndeliveredSilence(true);
       if (promised !== "silent") markFollowUp(promised);
       const applied = await applyPostActions({ canMessage: canMessagePost });
       // NOTE: nothing reached the customer on a silent end, so a refusal of its post-actions is a
@@ -3036,6 +3032,23 @@ async function runAgentNudgeBody(
     // one the provider refuses. A completed transfer left through `deliverPromisedLine` and never
     // reaches this branch.
     if (canMessagePre && canMessagePost && sendModeNow() === "freeform") {
+      // NOTE: before the screening, so the judge never reads it. An approved document still goes, with
+      // its own caption in the draft's place.
+      if (draftJson) {
+        logger.warn(
+          "agentNudge reply carrying JSON was held back, not delivered",
+        );
+        emitJsonHeldBack(flow);
+        await takeBackUndeliveredSilence(true);
+        if (!approved) {
+          const applied = await applyPostActions({
+            canMessage: canMessagePost,
+          });
+          if (applied === "stale") return refused(standDown());
+          return settled("silent");
+        }
+        reply = approved.caption;
+      }
       // The one branch whose text the CUSTOMER reads, so the one branch that is screened. A failed
       // send still throws here: nothing has been done to the conversation that a retry cannot repeat,
       // so the job should run again rather than swallow the miss.

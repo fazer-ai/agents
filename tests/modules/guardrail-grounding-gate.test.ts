@@ -915,7 +915,23 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
       makeModel: r.make,
     })?.review(turn("catalogo", "<".repeat(GROUNDING_SOURCES_MAX / 4 + 1)));
     expect(r.calls).toHaveLength(0);
-    expect((await lines(f.turnId))[0]?.outcome).toBe("sources_too_large");
+    const [line] = await lines(f.turnId);
+    expect(line?.outcome).toBe("sources_too_large");
+    expect(line?.resultChars).toBe((GROUNDING_SOURCES_MAX / 4 + 1) * 4);
+  });
+
+  test("the size on the line is the escaped size the ceiling compares", async () => {
+    const f = flow();
+    await buildGroundingGate({
+      langfuseCfg: null,
+      clock: CLOCK,
+      cfg: cfg("observe"),
+      reviewer: RUNS,
+      flow: f,
+      makeModel: reviewer(CLEAN).make,
+    })?.review(turn("catalogo", "Portões: <18h> & Pista"));
+    const [line] = await lines(f.turnId);
+    expect(line?.resultChars).toBe("Portões: &lt;18h&gt; &amp; Pista".length);
   });
 
   test("a reviewer the resolver refused is reported with its reason, never as clean", async () => {

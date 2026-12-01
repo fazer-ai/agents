@@ -1,6 +1,6 @@
 import { parseDbId } from "@/lib/db-id";
 import type { ScopedDb } from "@/lib/tenancy";
-import { asData } from "./data-escape";
+import { escapedLength } from "./data-escape";
 import { GROUNDING_REFERENCE_MAX } from "./grounding";
 
 // The reference bases of the factual-grounding check (docs/factual-grounding.md): the READY documents
@@ -17,7 +17,8 @@ export interface GroundingReference {
   // Empty when the documents are past the ceiling: then they are counted and measured, never read.
   docs: GroundingReferenceDoc[];
   count: number;
-  // Characters of document content, the unit the ceiling and the flow line use.
+  // Characters of document content once escaped, the unit the ceiling and the flow line use; for a
+  // base past the ceiling before escaping, its raw count, a lower bound that already refuses it.
   chars: number;
 }
 
@@ -37,13 +38,31 @@ export async function loadGroundingReference(
   if (knowledgeBaseIds.length === 0) return NO_GROUNDING_REFERENCE;
   const ids = knowledgeBaseIds.flatMap((id) => parseDbId(id) ?? []);
   // Measured in the database first: a base past the ceiling is not reviewed, so its bodies, which can
-  // run to millions of characters, are never loaded on the turn.
-  const [size] = await db.$queryRaw<Array<{ n: number; chars: bigint }>>`
-    SELECT count(*)::int AS n, coalesce(sum(char_length(content)), 0)::bigint AS chars
-    FROM knowledge_documents
-    WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'`;
+  // run to millions of characters, are never loaded on the turn. The raw count is a lower bound of the
+  // escaped one and skips the replacements the escaped sum runs over every body, so a base past the
+  // ceiling already raw is refused with it, and the escaped sum, in the unit `escapedLength` counts
+  // (UTF-16 units, `&` five, `<` and `>` four, a character past U+FFFF two), runs only for a base under
+  // it: on a large base it costs twenty times the raw count. One statement, so both read the same rows.
+  const [size] = await db.$queryRaw<
+    Array<{ n: number; raw: bigint; escaped: bigint | null }>
+  >`
+    SELECT r.n, r.raw, CASE WHEN r.raw > ${GROUNDING_REFERENCE_MAX} THEN NULL ELSE (
+      SELECT coalesce(sum(
+        char_length(content)
+        + 4 * (char_length(content) - char_length(replace(content, '&', '')))
+        + 3 * (char_length(content) - char_length(translate(content, '<>', '')))
+        + char_length(content) - char_length(regexp_replace(content, '[\\U00010000-\\U0010FFFF]', '', 'g'))
+      ), 0)::bigint
+      FROM knowledge_documents
+      WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'
+    ) END AS escaped
+    FROM (
+      SELECT count(*)::int AS n, coalesce(sum(char_length(content)), 0)::bigint AS raw
+      FROM knowledge_documents
+      WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'
+    ) r`;
   const count = size?.n ?? 0;
-  const chars = Number(size?.chars ?? 0);
+  const chars = Number(size?.escaped ?? size?.raw ?? 0);
   if (count === 0 || chars > GROUNDING_REFERENCE_MAX)
     return { docs: [], count, chars };
   const rows = await db.knowledgeDocument.findMany({
@@ -58,8 +77,7 @@ export async function loadGroundingReference(
   }));
   // Measured again on what was read: a document indexed between the two statements is in `docs` and
   // not in the count above, and the ceiling is about what would be sent.
-  // Counted escaped, as the reviewer is sent it.
-  const read = docs.reduce((n, d) => n + asData(d.content).length, 0);
+  const read = docs.reduce((n, d) => n + escapedLength(d.content), 0);
   return read > GROUNDING_REFERENCE_MAX
     ? { docs: [], count: docs.length, chars: read }
     : { docs, count: docs.length, chars: read };

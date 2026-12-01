@@ -17,14 +17,13 @@ import { contentToText } from "@/graph/message-text";
 import { runModelCall } from "@/graph/model-limit";
 import { partsInTimezone } from "@/graph/time";
 import { msgType } from "@/graph/trace";
-import { clipText, clipTextEnd } from "@/lib/text";
 import { invokeStructured } from "./analyze";
 import {
   contextWindowStart,
   type DatedContextMessage,
   unclippedContext,
 } from "./context";
-import { asData } from "./data-escape";
+import { asData, clipData, clipDataEnd } from "./data-escape";
 import type { GroundingReferenceDoc } from "./grounding-reference";
 import type { TurnReviewFeedback } from "./turn-review";
 import { topLevelObjects, type VerdictMode } from "./verdict";
@@ -97,6 +96,7 @@ export interface GroundingReviewInput {
   reference?: readonly GroundingReferenceDoc[];
 }
 
+// Every size below counts the escaped text (`asData`), the one the reviewer is sent.
 // Per message of the conversation window. A customer's message carries what vision read from an image
 // they sent, which is how a reply that repeats what a customer's print shows counts as grounded, so the
 // bound is wide; the tool results are never cut.
@@ -267,7 +267,7 @@ export function groundingConversation(
     handbacks: opts?.handbacks,
   }).map((c) => ({
     ...c,
-    text: clipText(c.text, GROUNDING_MESSAGE_MAX),
+    text: clipData(c.text, GROUNDING_MESSAGE_MAX),
   }));
 }
 
@@ -278,7 +278,7 @@ export function groundingMemory(
   const head = messages.find((m) => isMemoryHead(m));
   if (!head) return null;
   const text = contentToText(head.content).trim();
-  return text ? clipTextEnd(text, GROUNDING_MEMORY_MAX) : null;
+  return text ? clipDataEnd(text, GROUNDING_MEMORY_MAX) : null;
 }
 
 // The instant as the reviewer reads it: the local date, weekday and time, and the zone they are in.

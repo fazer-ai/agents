@@ -15,6 +15,7 @@ import {
 import { BEHAVIOR_PATCH_SHAPE } from "@/modules/agents/settings-schema";
 import { exportAgent, importAgent } from "@/modules/agents/transfer";
 import type { FlowContext } from "@/modules/flowlog/service";
+import { asData } from "@/modules/guardrails/data-escape";
 import {
   GROUNDING_NO_SOURCE_PROMPT,
   GROUNDING_REFERENCE_MAX,
@@ -177,7 +178,7 @@ test("a document indexed between the size and the read still counts against the 
   // The size statement sees one small document; the read that follows sees a large one too.
   const big = "x".repeat(GROUNDING_REFERENCE_MAX);
   const db = {
-    $queryRaw: async () => [{ n: 1, chars: 10n }],
+    $queryRaw: async () => [{ n: 1, raw: 10n, escaped: 10n }],
     knowledgeDocument: {
       findMany: async () => [
         { title: "a", content: "0123456789", kb: { name: "b" } },
@@ -196,7 +197,9 @@ test("a document indexed between the size and the read still counts against the 
 test("a reference under the ceiling that passes it once escaped is not sent", async () => {
   const marked = "<".repeat(GROUNDING_REFERENCE_MAX / 4 + 1);
   const db = {
-    $queryRaw: async () => [{ n: 1, chars: BigInt(marked.length) }],
+    $queryRaw: async () => [
+      { n: 1, raw: BigInt(marked.length), escaped: BigInt(marked.length) },
+    ],
     knowledgeDocument: {
       findMany: async () => [
         { title: "a", content: marked, kb: { name: "b" } },
@@ -358,6 +361,81 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
       0,
       3,
       GROUNDING_REFERENCE_MAX + 1 + RULE.length + "Regra A3.".length,
+    ]);
+  });
+
+  test("the database measures the escaped size, so a base past the ceiling once escaped is not read", async () => {
+    const mixed = "Regra <A> & 😀 &lt;";
+    const small = await suDb.knowledgeBase.create({
+      data: { tenantId, name: "Marcada" },
+    });
+    const marked = await suDb.knowledgeBase.create({
+      data: { tenantId, name: "Marcada grande" },
+    });
+    const doc = (kbId: bigint, content: string) =>
+      suDb.knowledgeDocument.create({
+        data: {
+          tenantId,
+          knowledgeBaseId: kbId,
+          title: "M",
+          sourceType: "text",
+          content,
+          status: "READY",
+        },
+      });
+    await doc(small.id, mixed);
+    const over = mixed.repeat(
+      Math.floor(GROUNDING_REFERENCE_MAX / mixed.length),
+    );
+    await doc(marked.id, over);
+    let reads = 0;
+    let queries = 0;
+    const counted = (db: never) =>
+      ({
+        $queryRaw: (...a: unknown[]) => {
+          queries++;
+          return (db as { $queryRaw: (...b: unknown[]) => unknown }).$queryRaw(
+            ...a,
+          );
+        },
+        knowledgeDocument: {
+          findMany: (a: unknown) => {
+            reads++;
+            return (
+              db as { knowledgeDocument: { findMany: (b: unknown) => unknown } }
+            ).knowledgeDocument.findMany(a);
+          },
+        },
+      }) as never;
+    const read = await runScopedOn(appDb, { tenantId } as never, (db) =>
+      loadGroundingReference(counted(db as never), [String(small.id)]),
+    );
+    expect(read.chars).toBe(asData(mixed).length);
+    expect(reads).toBe(1);
+    reads = 0;
+    const refused = await runScopedOn(appDb, { tenantId } as never, (db) =>
+      loadGroundingReference(counted(db as never), [String(marked.id)]),
+    );
+    expect([refused.docs.length, refused.count, refused.chars]).toEqual([
+      0,
+      1,
+      asData(over).length,
+    ]);
+    expect(over.length).toBeLessThanOrEqual(GROUNDING_REFERENCE_MAX);
+    expect(reads).toBe(0);
+    const huge = await suDb.knowledgeBase.create({
+      data: { tenantId, name: "Marcada enorme" },
+    });
+    await doc(huge.id, "<".repeat(GROUNDING_REFERENCE_MAX + 1));
+    queries = 0;
+    const rawOver = await runScopedOn(appDb, { tenantId } as never, (db) =>
+      loadGroundingReference(counted(db as never), [String(huge.id)]),
+    );
+    expect([rawOver.docs.length, rawOver.chars, queries, reads]).toEqual([
+      0,
+      GROUNDING_REFERENCE_MAX + 1,
+      1,
+      0,
     ]);
   });
 

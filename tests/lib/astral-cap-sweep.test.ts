@@ -300,6 +300,23 @@ const CAPS: {
       return embeddingInput(s, "chunk");
     },
   },
+  {
+    // A message of the conversation the factual-grounding reviewer reads, cut to its escaped budget.
+    name: "grounding: groundingConversation message",
+    cap: 8_000,
+    run: async (s) => {
+      const { groundingConversation } = await import(
+        "@/modules/guardrails/grounding"
+      );
+      const { AIMessage, HumanMessage } = await import(
+        "@langchain/core/messages"
+      );
+      return (
+        groundingConversation([new HumanMessage(s), new AIMessage("ok")], 4)[0]
+          ?.text ?? ""
+      );
+    },
+  },
 ];
 
 describe("no text cap ever cuts an astral character in half", () => {
@@ -341,6 +358,17 @@ describe("no tail cap ever starts on half a character", () => {
       const body = `${"x".repeat(400)}${"😀y".repeat(60)}`;
       const out = renderTranscript([new HumanMessage(body)], tokens);
       if (loneSurrogates(out) > 0) offenders.push(`tokens@${tokens}`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  test("grounding: the memory head the reviewer reads, its newest part", async () => {
+    const { groundingMemory } = await import("@/modules/guardrails/grounding");
+    const { memoryHeadMessage } = await import("@/graph/markers");
+    const offenders: number[] = [];
+    for (let pad = 3_997; pad <= 4_003; pad++) {
+      const out = groundingMemory([memoryHeadMessage(`a😀${"x".repeat(pad)}`)]);
+      if (loneSurrogates(out ?? "") > 0) offenders.push(pad);
     }
     expect(offenders).toEqual([]);
   });
@@ -444,6 +472,8 @@ const BARE_SLICES: Record<
   "src/lib/session-zone.ts": [2, "index"],
   "src/lib/ssrf.ts": [1, "index"],
   "src/lib/text.ts": [3, "the-cut"],
+  // `clipData` and `clipDataEnd`, the cuts to an escaped budget, which keep a surrogate pair whole.
+  "src/modules/guardrails/data-escape.ts": [2, "the-cut"],
   "src/modules/agents/credential-paths.ts": [2, "array"],
   "src/modules/agents/text-caps.ts": [3, "array"],
   // Four, none bounding prose. `countNotStoredAsWritten` cuts the bundled entries a schedule cap lets

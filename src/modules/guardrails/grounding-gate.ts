@@ -18,7 +18,7 @@ import {
 } from "@/graph/usage";
 import { scrubbedClip } from "@/lib/redact";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
-import { asData } from "./data-escape";
+import { escapedLength } from "./data-escape";
 import type {
   GuardrailAnnounce,
   GuardrailDecision,
@@ -262,7 +262,7 @@ export function buildGroundingGate(
       candidate?.trim() || (last ? contentToText(last.content).trim() : "");
     if (!reply) return null;
     const sourceNames = [...new Set(sources.map((c) => c.name))];
-    const resultChars = calls.reduce((n, c) => n + c.result.length, 0);
+    const resultChars = calls.reduce((n, c) => n + escapedLength(c.result), 0);
     const sized = {
       sourced: groundingSourced(calls, reference.docs),
       sources: sourceNames,
@@ -274,12 +274,7 @@ export function buildGroundingGate(
     };
     if (reference.chars > GROUNDING_REFERENCE_MAX)
       return couldNotReview("reference_too_large", sized);
-    // NOTE: raw first, as the early exit; then the escaped text the reviewer is sent, up to 5x longer.
-    if (
-      resultChars > GROUNDING_SOURCES_MAX ||
-      calls.reduce((n, c) => n + asData(c.result).length, 0) >
-        GROUNDING_SOURCES_MAX
-    )
+    if (resultChars > GROUNDING_SOURCES_MAX)
       return couldNotReview("sources_too_large", sized);
     const m = resolveModel();
     if (!m)

@@ -426,6 +426,12 @@ describe("text from the turn never closes the review request's blocks", () => {
     expect(text.match(new RegExp(`</${tag}>`, "g"))).toHaveLength(1);
   });
 
+  test("a literal escape sequence stays distinguishable from the character it stands for", () => {
+    const of = (reply: string) =>
+      groundingUserMessage({ conversation: [], calls: [], reply });
+    expect(of("A<B")).not.toBe(of("A&lt;B"));
+  });
+
   test("a reference document cannot close the sources block", () => {
     const block = groundingReferenceBlock([
       {

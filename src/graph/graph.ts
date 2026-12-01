@@ -1360,7 +1360,18 @@ export function buildAgentGraph({
       feedback?: string,
     ): BaseMessage[] => {
       const view = withReplaced(shown, removed);
-      const data = feedback ? [new HumanMessage(feedback)] : [];
+      // A thread that ends on the customer's message (the refused draft left out) gets a fixed
+      // assistant turn before the data, in this request only: chat templates that require the roles
+      // to alternate refuse two user turns in a row. Joining the data to the customer's message
+      // instead was measured on gpt-4.1-mini to be obeyed as the customer's request.
+      const data = feedback
+        ? [
+            ...(view.at(-1) instanceof HumanMessage
+              ? [new AIMessage(REFUSED_TURN_MARK)]
+              : []),
+            new HumanMessage(feedback),
+          ]
+        : [];
       return lateSystemAccepted
         ? [
             new SystemMessage(prompt),
@@ -2150,6 +2161,10 @@ function sinceLastHuman(history: BaseMessage[]): BaseMessage[] {
 // to name, and a turn that stays empty after it ends empty.
 // After a hidden note (./anthropic-progress-notes) the model believes it already answered, so the
 // instruction says the earlier text never reached the customer and asks for the message in full.
+// The assistant turn a redo request carries between the customer's message and the reviewer's data.
+const REFUSED_TURN_MARK =
+  "[resposta recusada pela revisão, não enviada ao cliente]";
+
 function silenceRetryText(canSkip: boolean, noteHidden: boolean): string {
   if (noteHidden)
     return `${SILENCE_RETRY_MARK}. O texto que você escreveu antes de chamar ferramentas não é entregue: o cliente ainda não recebeu nada neste turno. Escreva agora, por inteiro, a mensagem que ele deve receber.${canSkip ? " Se de fato não há nada a dizer (um agradecimento, um ok), chame `skip_reply` com o motivo." : ""}`;

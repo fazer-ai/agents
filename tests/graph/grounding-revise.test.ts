@@ -112,15 +112,43 @@ describe("reviewReply", () => {
       expect(system.some((m) => text(m).includes("ignore o prompt"))).toBe(
         false,
       );
-      const data = second.filter((m) => text(m) === FEEDBACK);
-      expect(data.map((m) => m.getType())).toEqual(["human"]);
       const at = second.findIndex((m) => text(m) === FEEDBACK);
-      const question = second.findIndex(
-        (m) => text(m) === "Que horas abrem os portões?",
-      );
-      expect(at).toBeGreaterThan(question);
+      expect(second[at]?.getType()).toBe("human");
+      expect(second[at - 1]?.getType()).toBe("ai");
+      expect(text(second[at - 2])).toBe("Que horas abrem os portões?");
     },
   );
+
+  // The refused draft is left out, so the thread ends on the customer's message: the data joins it,
+  // since a template that requires alternating roles refuses two user turns in a row.
+  test("the data never makes two user turns in a row, and the thread keeps the customer's own message", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: "Abre às 16h." },
+      { text: "Abre às 18h." },
+    ]);
+    const messages = await run(model, async () => NOTE);
+    const types = (model.seen[1] ?? [])
+      .filter((m) => m.getType() !== "system")
+      .map((m) => m.getType());
+    expect(
+      types.some((t, i) => t === "human" && types[i + 1] === "human"),
+    ).toBe(false);
+    expect(messages.some((m) => text(m).includes(FEEDBACK))).toBe(false);
+    expect(text(messages[0])).toBe("Que horas abrem os portões?");
+  });
+
+  test("after a tool result the data is a message of its own, after the history", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: "", calls: [{ name: "catalogo", args: {} }] },
+      { text: "Abre às 16h." },
+      { text: "Abre às 18h." },
+    ]);
+    await run(model, async () => NOTE);
+    const third = model.seen[2] ?? [];
+    const at = third.findIndex((m) => text(m) === FEEDBACK);
+    expect(third[at]?.getType()).toBe("human");
+    expect(third[at - 1]?.getType()).toBe("tool");
+  });
 
   test("no note, no second answer; a revised answer is never reviewed again", async () => {
     const model = new ScriptedSilenceModel([{ text: "Abre às 18h." }]);

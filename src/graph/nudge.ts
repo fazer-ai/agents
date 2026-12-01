@@ -1950,6 +1950,7 @@ async function runAgentNudgeBody(
   // JSON is held by the graph and kept here (`heldJsonDraft`): only the send knows whether the text
   // reaches the customer as free text, or as a template or a note when the window closed meanwhile.
   let heldJsonDraft: string | null = null;
+  let heldJsonSent = false;
   const graph = await buildModelAndGraph(
     canMessagePre ? cfg : { ...cfg, allowJsonReply: true },
     tools,
@@ -2929,21 +2930,19 @@ async function runAgentNudgeBody(
 
     // THE JSON RULE, asked once every model call is behind: a held draft that will not reach the
     // customer as free text (the window closed or a person took over during the turn) goes where the
-    // send now goes, a template or a note. Otherwise it stays held, and the line says why. Not over a
-    // silence the model chose, which has its own end (a hand-over to a person, below).
+    // send now goes, a template or a note. Otherwise it stays held, and the closing line of this
+    // function says why. Not after a completed transfer, which spoke for the turn, nor over a silence
+    // the model chose, which has its own end (a hand-over to a person, below).
     const heldDraft: string | null = heldJsonDraft;
-    if (heldDraft !== null) {
-      const toCustomer =
-        handedOff ||
-        (canMessagePre && canMessagePost && sendModeNow() === "freeform");
-      const keep =
-        !toCustomer && chosenSilence(result.messages as BaseMessage[]) === null;
-      if (keep) {
-        reply = proactiveReply(heldDraft).text;
-        silent = false;
-      } else {
-        emitJsonHeldBack(flow);
-      }
+    if (
+      heldDraft !== null &&
+      !handoffState.completed &&
+      !(canMessagePre && canMessagePost && sendModeNow() === "freeform") &&
+      chosenSilence(result.messages as BaseMessage[]) === null
+    ) {
+      reply = proactiveReply(heldDraft).text;
+      silent = false;
+      heldJsonSent = true;
     }
 
     // Deterministic post-actions applied by the SYSTEM whenever the step fires and the bot still owns
@@ -3331,6 +3330,10 @@ async function runAgentNudgeBody(
     await applyPostActions({ canMessage: canMessagePost });
     return settled("noted");
   };
-  const ended = await afterGeneration();
+  // On every end of the stretch, refusals included: a held draft that did not go out as a template
+  // or a note was held back, and the line says so once.
+  const ended = await afterGeneration().finally(() => {
+    if (heldJsonDraft !== null && !heldJsonSent) emitJsonHeldBack(flow);
+  });
   return ended.undo ? rollBack(ended.outcome) : ended.outcome;
 }

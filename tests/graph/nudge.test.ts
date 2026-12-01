@@ -961,6 +961,8 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     });
     expect(wrote).toBe(true);
     expect(outcome).toBe("noted-window");
+    // NOTE: the text reached the operator, so nothing was held back.
+    expect(await jsonHeldLines(18344)).toBe(0);
     expect(s.notes.map(([, t]) => t)).toEqual([
       `${OUTSIDE_WINDOW_NOTE_PREFIX}${reply}`,
     ]);
@@ -1092,6 +1094,84 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(outcome).toBe("noted");
     expect(s.messages).toEqual([]);
     expect(s.notes.map(([, t]) => t)).toEqual([reply]);
+  });
+
+  // How many `jsonHeldBack` lines a conversation's turn left.
+  async function jsonHeldLines(convId: number): Promise<number> {
+    const rows = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: {
+        tenantId,
+        stage: "generate",
+        level: "warn",
+        threadId: `${tenantId}:${instanceId}:${convId}`,
+      },
+      select: { detail: true },
+    });
+    return rows.filter(
+      (r) =>
+        (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+    ).length;
+  }
+
+  // A transfer that declared silence spoke for the turn as much as one with a line: the JSON after
+  // it is held, outside the window too, and the trail says so.
+  test("a follow-up whose transfer declared silence holds the JSON after it, outside the window too", async () => {
+    await seedConv(18350, null, new Date(Date.now() - 48 * 3_600_000));
+    const s = stub();
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18350`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      base: appDb,
+      deps: {
+        makeModel: () => new HandoffDeclaredSilenceModel('{"x": 1}') as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("silent");
+    expect(s.notes.some(([, t]) => t.includes('{"x"'))).toBe(false);
+    expect(await jsonHeldLines(18350)).toBe(1);
+  });
+
+  // A step that ends on a refusal after the generation still held its JSON back, and says so.
+  test("a live-gated follow-up whose probe fails after a JSON draft still leaves the line", async () => {
+    await seedConv(18351, null);
+    const s = stub();
+    let wrote = false;
+    const client = {
+      ...(await s.makeClient()),
+      getConversation: async (c: number) => {
+        if (wrote) throw new Error("chatwoot 503");
+        return { id: c, status: "pending", meta: {} };
+      },
+    } as unknown as ChatwootClient;
+    const model = {
+      invoke: async () => {
+        wrote = true;
+        return new AIMessage('Pago: {"valor": 100}');
+      },
+      bindTools(_t: unknown) {
+        return this;
+      },
+    };
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18351`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      requireLiveBotOwnership: true,
+      base: appDb,
+      deps: {
+        makeModel: (() => model) as never,
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("live-unavailable");
+    expect(await jsonHeldLines(18351)).toBe(1);
   });
 
   // A silence the model chose keeps its own end when the round after it writes JSON: the person it

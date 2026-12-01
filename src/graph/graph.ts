@@ -935,7 +935,7 @@ export function buildAgentGraph({
     held: Map<string, BaseMessage>,
   ): BaseMessage | null => {
     if (allowJsonReply || !recoversReply?.()) return null;
-    const m = recoveredReplyMessage(view);
+    const m = recoveredReplyMessage(view, true);
     if (!m || !writesJson(contentToText(m.content))) return null;
     reportJsonHeld(m);
     if (typeof m.id !== "string") return null;
@@ -1147,11 +1147,13 @@ export function buildAgentGraph({
       // A JSON draft is held back before the review is asked, so a review that flags the silence
       // or throws still leaves its line.
       holdJsonDraft(history, heldDrafts);
+      // Every reader of this exit reads the thread without the held draft.
+      const seen = withReplaced(history, withHeld([]));
       // The turn review of that same recovered reply, first: with no model call left to redo it, a
       // flagged one meets the fallback, and its draft leaves the thread.
       const turnFlagged = !!(await reviewHeadedOut(
-        history,
-        recoversReply?.() ? customerFacingReply(recoverable(history)).text : "",
+        seen,
+        recoversReply?.() ? customerFacingReply(recoverable(seen)).text : "",
         false,
         false,
         true,
@@ -1165,10 +1167,10 @@ export function buildAgentGraph({
         !noReplyChannel &&
         !silentTurn &&
         recoversReply?.()
-          ? customerFacingReply(recoverable(history)).text
+          ? customerFacingReply(recoverable(seen)).text
           : "";
       if (reviewReply && recovered) {
-        const note = await reviewReply(history, recovered);
+        const note = await reviewReply(seen, recovered);
         if (note) {
           replyRevised = true;
           onReplyRevised?.("");
@@ -1178,7 +1180,7 @@ export function buildAgentGraph({
       if (revision) {
         const r = revision;
         revision = null;
-        await r.plan?.review(history, "", r.info);
+        await r.plan?.review(seen, "", r.info);
         onReplyRevised?.("");
       }
       return {
@@ -1186,7 +1188,7 @@ export function buildAgentGraph({
           ...narration,
           ...withHeld(
             (replyRevised && recovered) || turnFlagged
-              ? recoveredDraftRemoved(history)
+              ? recoveredDraftRemoved(seen)
               : [],
           ),
           ...(stalled ? dropRepeatedBatch(history) : []),
@@ -2139,7 +2141,7 @@ export function replyWrittenThisTurn(
   // Blocked unless the caller says the agent allows JSON, the side that never delivers it.
   { blockJson = true }: { blockJson?: boolean } = {},
 ): string {
-  const m = recoveredReplyMessage(messages);
+  const m = recoveredReplyMessage(messages, blockJson);
   const text = m ? contentToText(m.content).trim() : "";
   // NOTE: JSON the agent may not send is no reply to recover, whichever message wrote it.
   return blockJson && writesJson(text) ? "" : text;
@@ -2147,7 +2149,12 @@ export function replyWrittenThisTurn(
 
 // The message whose text `replyWrittenThisTurn` recovers, the one place that choice is made, so the
 // draft a revise takes out is the same message the recovery would have delivered.
-function recoveredReplyMessage(messages: BaseMessage[]): AIMessage | null {
+// `jsonIsText`: a cut object (`{"`) reads as written, not as filler, so it is the draft found and
+// stops the scan the way a whole object does.
+function recoveredReplyMessage(
+  messages: BaseMessage[],
+  jsonIsText = false,
+): AIMessage | null {
   // A `skip_reply` the turn review vetoed declared no silence (see `calledSkipThisTurn`).
   const refused = callsRefusedByReview(sinceLastHuman(messages));
   let found: AIMessage | null = null;
@@ -2170,7 +2177,10 @@ function recoveredReplyMessage(messages: BaseMessage[]): AIMessage | null {
     if (found) continue;
     // A draft held back for carrying JSON was the latest thing written: nothing older stands in.
     if (isJsonHeld(ai)) return null;
-    const last = lastWritten(ai);
+    const last =
+      jsonIsText && writesJson(contentToText(ai.content))
+        ? "text"
+        : lastWritten(ai);
     if (last === "text") found = ai;
     // NOTE: a note the provider hid (./anthropic-progress-notes) is the latest thing the model meant
     // to say, and nothing can deliver it, so a preamble before it ("vou buscar") is no reply.

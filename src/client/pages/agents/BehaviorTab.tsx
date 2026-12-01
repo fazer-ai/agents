@@ -4431,13 +4431,13 @@ export function BehaviorTab({
                   )}
                   help={t(
                     "editor.limitsAllowJsonReplyHelp",
-                    "A reply with JSON in it is almost always a mistake: the model wrote out a tool call instead of making it, and the customer would read the raw data.\n\nOff, such a reply is not sent. The agent is asked once more, and it can make the call or write the message in plain text. If it writes JSON again, nothing is sent and the Logs say why.\n\nTurn it on only if this agent is meant to send JSON to the customer.",
+                    "A reply with JSON in it is almost always a mistake: the model wrote out a tool call instead of making it, and the customer would read the raw data.\n\nOff, such a reply is never sent. On a customer's turn the agent usually gets one more try to make the call or write in plain text. Where it gets none (follow-ups, the playground, a turn that already used it or hit the tool limit), nothing is sent. The Logs say why.\n\nTurn it on only if this agent is meant to send JSON to the customer.",
                   )}
                 />
                 <p className="text-text-muted text-xs">
                   {t(
                     "editor.limitsAllowJsonReplyHint",
-                    "Off by default. Off, a reply containing JSON is held back and the agent is asked again.",
+                    "Off by default. Off, a reply containing JSON is never sent, and on a customer's turn the agent may be asked once more.",
                   )}
                 </p>
               </div>

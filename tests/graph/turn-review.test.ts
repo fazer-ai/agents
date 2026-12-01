@@ -448,7 +448,7 @@ describe("the turn review in the graph", () => {
     const model = new BoundRecordingModel([
       { text: "", calls: [{ name: "buscar_pedido" }] },
     ]);
-    const { messages, replies } = await run(
+    const { messages, replies, replyTurns } = await run(
       model,
       { reply: () => null },
       {
@@ -467,8 +467,11 @@ describe("the turn review in the graph", () => {
         ],
       },
     );
-    // The review is asked about the silence, never about the JSON.
+    // The review is asked about the silence, never about the JSON, and its turn does not hold it.
     expect(replies).toEqual([""]);
+    expect(
+      replyTurns.some((turn) => turn.some((m) => text(m) === written)),
+    ).toBe(false);
     expect(model.seen).toHaveLength(1);
     expect(messages.some((m) => text(m) === written)).toBe(false);
     expect(

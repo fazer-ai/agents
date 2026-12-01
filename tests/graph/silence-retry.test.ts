@@ -698,6 +698,17 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(replyWrittenThisTurn(messages)).toBe("");
   });
 
+  test("a cut object beside a call is held, not skipped as filler for an older draft", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: "Vou verificar.", calls: [{ name: "set_labels", args: {} }] },
+      { text: '{"', calls: [{ name: "set_labels", args: {} }] },
+      { text: "" },
+    ]);
+    const { heldBack, messages } = await run(model, { tools });
+    expect(heldBack()).toBe(1);
+    expect(replyWrittenThisTurn(messages)).toBe("");
+  });
+
   test("the silence retry is not shown the JSON draft it holds back", async () => {
     const model = new ScriptedSilenceModel([
       { text: ARGS, calls: [{ name: "set_labels", args: {} }] },

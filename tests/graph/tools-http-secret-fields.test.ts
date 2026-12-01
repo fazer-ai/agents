@@ -373,6 +373,22 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     expect(scrubCredentialValues("[false,123456]", ["false,"])).toBe(
       "[false,123456]",
     );
+    // A clipped document keeps its complete numbers whole, while text values are still scrubbed.
+    expect(
+      scrubCredentialValues(`{"id":91234567,"t":"x ${FIELDS.api_token}`, [
+        "123456",
+        FIELDS.api_token,
+      ]),
+    ).toBe('{"id":91234567,"t":"x ‹redacted›');
+    // An exponent padded with zeros is the same value.
+    expect(
+      scrubCredentialValues("[123456e0000000000000000,1]", ["123456.0"]),
+    ).toBe('["‹redacted›",1]');
+    // A long number with an inner run of zeros is normalized in linear time.
+    const long = `1${"0".repeat(50000)}1`;
+    const started = performance.now();
+    expect(scrubCredentialValues(`[${long}]`, ["123456.0"])).toBe(`[${long}]`);
+    expect(performance.now() - started).toBeLessThan(1000);
     // Thousands of nested arrays: no recursion to run out of.
     const deep = `${"[".repeat(20000)}"${FIELDS.api_token}"${"]".repeat(20000)}`;
     expect(scrubCredentialValues(deep, secrets)).not.toContain(

@@ -393,8 +393,14 @@ const SCRUBBED = "‹redacted›";
 // token that spells a value becomes a string, every duplicate key is seen, untouched tokens keep their
 // bytes, and a body clipped mid-string still has its last token decoded. What is left is scrubbed as
 // text: as sent, JSON-escaped, percent-encoded and as `URLSearchParams` writes it.
-const JSON_TOKEN =
-  /"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$|(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])/g;
+// A number where JSON puts one: after `[`, `,`, `:`, whitespace or the start, and before `,`, `]`, `}`,
+// whitespace or the end. Digits inside a word (`acct-123-456`) are text, not a number.
+const JSON_NUMBER = String.raw`(?<=^|[\s,:[])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?=$|[\s,\]}])`;
+const JSON_TOKEN = new RegExp(
+  String.raw`"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$|${JSON_NUMBER}`,
+  "g",
+);
+const NUMBER_TOKEN = new RegExp(`(${JSON_NUMBER})`, "g");
 
 // Whether a string token is closed: it ends in a quote that is not itself escaped.
 function isClosedString(token: string): boolean {
@@ -454,7 +460,7 @@ export function scrubCredentialValues(
   const echoesNumber = (t: string): boolean =>
     exact.has(t) ||
     exact.has(String(Number(t))) ||
-    canonical.has(canonicalDecimal(t) ?? "");
+    (canonical.size > 0 && canonical.has(canonicalDecimal(t) ?? ""));
   const token = (t: string): string => {
     if (t[0] !== '"') return echoesNumber(t) ? JSON.stringify(SCRUBBED) : t;
     const decoded = decodeStringToken(t);
@@ -468,10 +474,14 @@ export function scrubCredentialValues(
   };
   const tokens = text.replace(JSON_TOKEN, token);
   // A body that is valid JSON is judged token by token only: what sits between tokens is structure,
-  // and a text pass there could cut a value out of it and leave the body unparseable. Any other body
-  // (plain text, a clipped document) also gets the text pass over the whole of it, since a value
-  // there can span what the scanner reads as several tokens (`acct-123-456`).
-  return parsesAsJson(text) ? tokens : scrubText(tokens);
+  // and a text pass there could cut into it. Any other body (plain text, a clipped document) also
+  // gets the text pass, since a value there can span what the scanner reads as separate tokens. That
+  // pass skips the numbers, each already judged whole, so a value is never cut out of a longer one.
+  if (parsesAsJson(text)) return tokens;
+  return tokens
+    .split(NUMBER_TOKEN)
+    .map((part, i) => (i % 2 === 1 ? part : scrubText(part)))
+    .join("");
 }
 
 function parsesAsJson(text: string): boolean {
@@ -485,17 +495,21 @@ function parsesAsJson(text: string): boolean {
 
 // A decimal number in one canonical spelling (`<digits>e<exponent>`, no leading or trailing zeros),
 // computed on the digits so two distinct values never meet through float rounding. Null for a string
-// that is not a JSON-style number, or whose exponent no real body writes (over 15 digits).
+// that is not a JSON-style number, or whose exponent, past its leading zeros, has over 15 digits.
 function canonicalDecimal(s: string): string | null {
-  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,15}))?$/.exec(s);
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?)0*(\d{1,15}))?$/.exec(s);
   if (!m) return null;
   const fraction = m[3] ?? "";
   const digits = `${m[2]}${fraction}`.replace(/^0+/, "");
   if (digits === "") return "0";
-  const trimmed = digits.replace(/0+$/, "");
+  // Trailing zeros by a scan from the end: a regex here backtracks over long inner runs of zeros.
+  let end = digits.length;
+  while (digits[end - 1] === "0") end -= 1;
   const exponent =
-    Number(m[4] ?? "0") - fraction.length + (digits.length - trimmed.length);
-  return `${m[1]}${trimmed}e${exponent}`;
+    Number(`${m[4] ?? ""}${m[5] ?? "0"}`) -
+    fraction.length +
+    (digits.length - end);
+  return `${m[1]}${digits.slice(0, end)}e${exponent}`;
 }
 
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.

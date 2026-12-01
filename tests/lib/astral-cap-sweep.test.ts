@@ -409,6 +409,8 @@ const BARE_SLICES: Record<
   // sent. The offset comes from the JSON grammar, which reports token boundaries, so it cannot land
   // inside a code point.
   "src/client/lib/sampleJson.ts": [1, "parse-only"],
+  // The digits of a number in a tool response, cut before its trailing zeros: every unit is 0-9.
+  "src/graph/tools/http.ts": [1, "ascii"],
   // Four cuts into a DATE KEY: `YYYY-MM-DD` and the ten leading characters of an ISO instant. Every
   // character on either side of every one of them is a digit or a hyphen, and `DATE_KEY_RE` refuses
   // anything else before the value is used, so no cut here can land inside a surrogate pair.

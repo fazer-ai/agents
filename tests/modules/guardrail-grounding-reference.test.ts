@@ -387,10 +387,15 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
     );
     await doc(marked.id, over);
     let reads = 0;
+    let queries = 0;
     const counted = (db: never) =>
       ({
-        $queryRaw: (...a: unknown[]) =>
-          (db as { $queryRaw: (...b: unknown[]) => unknown }).$queryRaw(...a),
+        $queryRaw: (...a: unknown[]) => {
+          queries++;
+          return (db as { $queryRaw: (...b: unknown[]) => unknown }).$queryRaw(
+            ...a,
+          );
+        },
         knowledgeDocument: {
           findMany: (a: unknown) => {
             reads++;
@@ -416,6 +421,20 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
     ]);
     expect(over.length).toBeLessThanOrEqual(GROUNDING_REFERENCE_MAX);
     expect(reads).toBe(0);
+    const huge = await suDb.knowledgeBase.create({
+      data: { tenantId, name: "Marcada enorme" },
+    });
+    await doc(huge.id, "<".repeat(GROUNDING_REFERENCE_MAX + 1));
+    queries = 0;
+    const rawOver = await runScopedOn(appDb, { tenantId } as never, (db) =>
+      loadGroundingReference(counted(db as never), [String(huge.id)]),
+    );
+    expect([rawOver.docs.length, rawOver.chars, queries, reads]).toEqual([
+      0,
+      GROUNDING_REFERENCE_MAX + 1,
+      1,
+      0,
+    ]);
   });
 
   test("a reply that consulted nothing is reviewed against the reference, and the line counts it", async () => {

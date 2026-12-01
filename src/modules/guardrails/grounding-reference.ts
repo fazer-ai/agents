@@ -17,7 +17,8 @@ export interface GroundingReference {
   // Empty when the documents are past the ceiling: then they are counted and measured, never read.
   docs: GroundingReferenceDoc[];
   count: number;
-  // Characters of document content, the unit the ceiling and the flow line use.
+  // Characters of document content once escaped, the unit the ceiling and the flow line use; for a
+  // base past the ceiling before escaping, its raw count, a lower bound that already refuses it.
   chars: number;
 }
 
@@ -36,11 +37,22 @@ export async function loadGroundingReference(
 ): Promise<GroundingReference> {
   if (knowledgeBaseIds.length === 0) return NO_GROUNDING_REFERENCE;
   const ids = knowledgeBaseIds.flatMap((id) => parseDbId(id) ?? []);
-  // Measured in the database first, in the unit `escapedLength` counts: UTF-16 units of the escaped
-  // text (a character past U+FFFF is two, `&` is five, `<` and `>` four). A base past the ceiling is not
-  // reviewed, so its bodies, which can run to millions of characters, are never loaded on the turn.
+  // Measured in the database first: a base past the ceiling is not reviewed, so its bodies, which can
+  // run to millions of characters, are never loaded on the turn. The raw count is a lower bound of the
+  // escaped one and costs no scan of the text, so a base past the ceiling already raw is refused with
+  // it; escaping every body of such a base on every turn costs twenty times the raw count.
   const [size] = await db.$queryRaw<Array<{ n: number; chars: bigint }>>`
-    SELECT count(*)::int AS n, coalesce(sum(
+    SELECT count(*)::int AS n, coalesce(sum(char_length(content)), 0)::bigint AS chars
+    FROM knowledge_documents
+    WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'`;
+  const count = size?.n ?? 0;
+  const raw = Number(size?.chars ?? 0);
+  if (count === 0 || raw > GROUNDING_REFERENCE_MAX)
+    return { docs: [], count, chars: raw };
+  // Under the ceiling raw, so at most 200,000 characters to scan: measured escaped, in the unit
+  // `escapedLength` counts (UTF-16 units, `&` five, `<` and `>` four, a character past U+FFFF two).
+  const [escaped] = await db.$queryRaw<Array<{ chars: bigint }>>`
+    SELECT coalesce(sum(
       char_length(content)
       + 4 * (char_length(content) - char_length(replace(content, '&', '')))
       + 3 * (char_length(content) - char_length(translate(content, '<>', '')))
@@ -48,10 +60,8 @@ export async function loadGroundingReference(
     ), 0)::bigint AS chars
     FROM knowledge_documents
     WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'`;
-  const count = size?.n ?? 0;
-  const chars = Number(size?.chars ?? 0);
-  if (count === 0 || chars > GROUNDING_REFERENCE_MAX)
-    return { docs: [], count, chars };
+  const chars = Number(escaped?.chars ?? 0);
+  if (chars > GROUNDING_REFERENCE_MAX) return { docs: [], count, chars };
   const rows = await db.knowledgeDocument.findMany({
     where: { knowledgeBaseId: { in: ids }, status: "READY" },
     select: { title: true, content: true, kb: { select: { name: true } } },

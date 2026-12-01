@@ -82,9 +82,8 @@ import {
   SKIP_REPLY_TOOL,
   saysNothing,
   skipReplyRan,
-  toolArgumentsWritten,
+  writesJson,
 } from "./silence";
-import { declaredKeysByTool } from "./tool-flowlog";
 import { inCallScope } from "./tools/call-scope";
 import {
   type CallReport,
@@ -229,9 +228,12 @@ export interface BuildAgentGraphParams {
   retrySilence?: () => boolean;
   // Fired once when that retry ran, with what the second answer did, for the turn's trail.
   onSilenceRetry?: (info: SilenceRetryInfo) => void;
-  // Fired each time a final answer that is a tool's arguments written as text is held back, retried
-  // or emptied, with the tool they fit (null when several do), so the caller can report it.
-  onToolArgumentsHeldBack?: (info: { tool: string | null }) => void;
+  // A reply may carry JSON (`limits.allowJsonReply`). Off, one that does is never delivered: it is
+  // asked again under the silence retry's budget, or emptied (`writesJson`).
+  allowJsonReply?: boolean;
+  // Fired each time a final answer carrying JSON is held back, retried or emptied, so the caller can
+  // report it.
+  onJsonHeldBack?: () => void;
   // The factual-grounding review (modules/guardrails/grounding-gate.ts), asked with the turn as it
   // would end: the history plus the final answer. A note back means "revise": the model is asked once
   // more with it, and only that second answer returns to the thread. Asked at most once per invocation.
@@ -317,9 +319,9 @@ export interface SilenceRetryInfo {
 export const SILENCE_RETRY_MARK =
   "[Sistema] Este turno terminou sem mensagem para o cliente";
 
-// The opening of the instruction after a tool's arguments written as text, for the same reason.
-export const TOOL_ARGUMENTS_RETRY_MARK =
-  "[Sistema] A sua resposta final foram os argumentos";
+// The opening of the instruction after a reply carrying JSON, for the same reason.
+export const JSON_REPLY_RETRY_MARK =
+  "[Sistema] Não é possível enviar JSON ao cliente";
 
 export const DEFAULT_MAX_TOOL_CALLS = 10;
 
@@ -888,7 +890,8 @@ export function buildAgentGraph({
   signal: jobSignal,
   retrySilence,
   onSilenceRetry,
-  onToolArgumentsHeldBack,
+  allowJsonReply = false,
+  onJsonHeldBack,
   reviewReply,
   revisionPlan,
   onReplyRevised,
@@ -900,23 +903,22 @@ export function buildAgentGraph({
   clientToolNames,
 }: BuildAgentGraphParams) {
   const hasTools = !!tools && tools.length > 0;
-  // The granted tools' parameter names, which tell a call written out as text from a reply.
-  const declaredParams = declaredKeysByTool(tools ?? []);
-  const toolArgumentsOf = (m: BaseMessage): string[] =>
-    ((m as AIMessage).tool_calls?.length ?? 0) > 0
-      ? []
-      : toolArgumentsWritten(contentToText(m.content), declaredParams);
-  // The final answer as it may go out: filler (`—`) and a tool's arguments written as text are
-  // the empty answer for every reader, retried like one, recovered over like one, never delivered.
+  // A final answer carrying JSON the agent may not send. Not one that also calls: its text is not the
+  // reply, the round after the calls writes that.
+  const heldJson = (m: BaseMessage): boolean =>
+    !allowJsonReply &&
+    ((m as AIMessage).tool_calls?.length ?? 0) === 0 &&
+    writesJson(contentToText(m.content));
+  // The reply written beside an earlier call, as delivery would recover it.
+  const recoverable = (messages: BaseMessage[]): string =>
+    replyWrittenThisTurn(messages, { blockJson: !allowJsonReply });
+  // The final answer as it may go out: filler (`—`) and JSON the agent may not send are the empty
+  // answer for every reader, retried like one, recovered over like one, never delivered.
   const deliverable = (m: BaseMessage): BaseMessage => {
     if (fillerOnly(m)) return withoutText(m);
-    const written = toolArgumentsOf(m);
-    if (written.length === 0) return m;
-    logger.warn(
-      "graph: the final answer was the arguments of %s written as text, not delivered",
-      written.join(", "),
-    );
-    onToolArgumentsHeldBack?.({ tool: soleTool(written) });
+    if (!heldJson(m)) return m;
+    logger.warn("graph: the final answer carried JSON, not delivered");
+    onJsonHeldBack?.();
     return withoutText(m);
   };
   // What the turn review judges against: the instructions this graph gave the model for the step
@@ -1105,9 +1107,7 @@ export function buildAgentGraph({
       // flagged one meets the fallback, and its draft leaves the thread.
       const turnFlagged = !!(await reviewHeadedOut(
         history,
-        recoversReply?.()
-          ? customerFacingReply(replyWrittenThisTurn(history)).text
-          : "",
+        recoversReply?.() ? customerFacingReply(recoverable(history)).text : "",
         false,
         false,
         true,
@@ -1121,7 +1121,7 @@ export function buildAgentGraph({
         !noReplyChannel &&
         !silentTurn &&
         recoversReply?.()
-          ? customerFacingReply(replyWrittenThisTurn(history)).text
+          ? customerFacingReply(recoverable(history)).text
           : "";
       if (reviewReply && recovered) {
         const note = await reviewReply(history, recovered);
@@ -1462,11 +1462,10 @@ export function buildAgentGraph({
     if (revision) return { messages: [await askRevision(revision)] };
 
     // The unexplained silence, asked once more per turn, a blank turn-review redo included. Only an
-    // answer that says nothing (`saysNothing`) or is a tool's arguments written as text, with no calls,
+    // answer that says nothing (`saysNothing`) or carries JSON the agent may not send, with no calls,
     // in a turn that declared no silence (`calledSkipThisTurn`), not at the hard limit, where the tools
     // the instruction names are gone, and, for a silence only, with no reply written beside a tool call
-    // on `view` (the thread as delivery reads it): written arguments are the final text, so nothing
-    // recovers over them. The caller's predicate is asked last: it knows what this node cannot (a
+    // on `view` (the thread as delivery reads it): JSON is the final text, so nothing recovers over it. The caller's predicate is asked last: it knows what this node cannot (a
     // completed transfer). `asked`, `removed` and `feedback` are the request the blank answer came
     // from: a redo's note, the drafts it took out and the reviewer's data travel into the retry too.
     const retryIfSilent = async (
@@ -1476,25 +1475,23 @@ export function buildAgentGraph({
       removed: readonly BaseMessage[] = [],
       feedback?: string,
     ): Promise<BaseMessage> => {
-      const written = toolArgumentsOf(answer);
-      const wroteArguments = written.length > 0;
+      const wroteJson = heldJson(answer);
       if (
         !retrySilence ||
         silenceRetried ||
         noReplyChannel ||
         hardLimit ||
-        !(wroteArguments || saidNothing(answer)) ||
+        !(wroteJson || saidNothing(answer)) ||
         calledSkipThisTurn(history) ||
-        (!wroteArguments && replyWrittenThisTurn(view) !== "") ||
+        (!wroteJson && recoverable(view) !== "") ||
         !retrySilence()
       )
         return answer;
       silenceRetried = true;
       const canSkip = (tools ?? []).some((t) => t.name === SKIP_REPLY_TOOL);
-      const tool = soleTool(written);
-      if (wroteArguments) onToolArgumentsHeldBack?.({ tool });
-      const text = wroteArguments
-        ? toolArgumentsRetryText(tool)
+      if (wroteJson) onJsonHeldBack?.();
+      const text = wroteJson
+        ? JSON_REPLY_RETRY_TEXT
         : silenceRetryText(canSkip, hiddenNotesThisTurn(history).length > 0);
       // It travels where the tool budget's wrap-up does, for the same reasons: after the history
       // as a system message where every destination keeps one there, inside the one system prompt
@@ -1503,18 +1500,15 @@ export function buildAgentGraph({
       // only the second answer returns to the thread.
       const again = await ask(requestWith([...asked, text], removed, feedback));
       onSilenceRetry?.({
-        // NOTE: arguments written out again are not delivered either, so they are the empty answer.
-        outcome:
-          toolArgumentsOf(again).length > 0
-            ? "empty"
-            : silenceRetryOutcome(again),
+        // NOTE: JSON written again is not delivered either, so it is the empty answer.
+        outcome: heldJson(again) ? "empty" : silenceRetryOutcome(again),
       });
       return again;
     };
     const first = await ask(messages);
     let response = await retryIfSilent(first, [...history, first]);
-    // NOTE: from here on a `—` or a written-out call is the empty answer: the review below must not
-    // take it as a candidate.
+    // NOTE: from here on a `—` or JSON the agent may not send is the empty answer: the review below
+    // must not take it as a candidate.
     response = deliverable(response);
     // The turn review of the final answer, before the factual-grounding one. A note asks the model
     // again with the whole toolset, so a reply that promised a transfer can now make it. A redone
@@ -1533,8 +1527,7 @@ export function buildAgentGraph({
       if (((response as AIMessage).tool_calls?.length ?? 0) > 0) break;
       const own = contentToText(response.content).trim();
       const view = deliveredView();
-      const recovered =
-        !own && recoversReply?.() ? replyWrittenThisTurn(view) : "";
+      const recovered = !own && recoversReply?.() ? recoverable(view) : "";
       const draft = customerFacingReply(own || recovered).text;
       const note = await reviewHeadedOut(view, draft, true, !!own, true);
       if (!note) break;
@@ -1586,7 +1579,7 @@ export function buildAgentGraph({
       ((response as AIMessage).tool_calls?.length ?? 0) === 0
         ? customerFacingReply(
             contentToText(response.content).trim() ||
-              (recoversReply?.() ? replyWrittenThisTurn(groundingView) : ""),
+              (recoversReply?.() ? recoverable(groundingView) : ""),
           ).text
         : "";
     if (reviewReply && candidate) {
@@ -2065,9 +2058,15 @@ export function lastAssistantText(messages: BaseMessage[]): string {
 // answer was delivered then) has text, or when the turn called `skip_reply`: a declared silence is
 // never overridden, and it is read from the CALL, since a refused `skip_reply` still meant silence.
 // The LAST earlier text wins: it is the latest thing the model meant to say.
-export function replyWrittenThisTurn(messages: BaseMessage[]): string {
+export function replyWrittenThisTurn(
+  messages: BaseMessage[],
+  // Blocked unless the caller says the agent allows JSON, the side that never delivers it.
+  { blockJson = true }: { blockJson?: boolean } = {},
+): string {
   const m = recoveredReplyMessage(messages);
-  return m ? contentToText(m.content).trim() : "";
+  const text = m ? contentToText(m.content).trim() : "";
+  // NOTE: JSON the agent may not send is no reply to recover, whichever message wrote it.
+  return blockJson && writesJson(text) ? "" : text;
 }
 
 // The message whose text `replyWrittenThisTurn` recovers, the one place that choice is made, so the
@@ -2192,17 +2191,8 @@ function silenceRetryText(canSkip: boolean, noteHidden: boolean): string {
     : `${SILENCE_RETRY_MARK}. Decida agora: se a última mensagem do cliente pede ou espera algo de você, responda; se não há nada a dizer, encerre sem escrever nada.`;
 }
 
-// The one tool a written-out call fits, or null when several do.
-function soleTool(written: readonly string[]): string | null {
-  return written.length === 1 ? (written[0] ?? null) : null;
-}
-
-// The model meant a call and wrote it out. Only it knows whether the call or a message was meant, so
-// both are named, and it is told the text never reached the customer.
-function toolArgumentsRetryText(tool: string | null): string {
-  const of = tool ? ` da ferramenta \`${tool}\`` : " de uma ferramenta";
-  return `${TOOL_ARGUMENTS_RETRY_MARK}${of} escritos como texto, e eles não são entregues: o cliente ainda não recebeu nada neste turno. Se você queria usar a ferramenta, chame-a agora; se não, escreva a mensagem que o cliente deve receber.`;
-}
+// The model may have written a call out instead of making it, and only it knows which was meant.
+const JSON_REPLY_RETRY_TEXT = `${JSON_REPLY_RETRY_MARK}, e a sua resposta não foi entregue. Se a intenção era executar uma ferramenta, tente novamente chamando a ferramenta.`;
 
 // A batch that CONTAINS `skip_reply` is a declared silence, alone or beside other calls (a model
 // declares it next to `resolve_conversation`). Read here from the call, because the tool has not run

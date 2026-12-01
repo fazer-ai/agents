@@ -366,6 +366,7 @@ export interface LimitsState {
   maxTurnsPerHour: string;
   // Same reading as maxTurnsPerHour.
   maxProactivePerDay: string;
+  allowJsonReply: boolean;
 }
 
 // The summarizer's block. The four model fields are an OVERRIDE of the agent's model: all blank is
@@ -4416,6 +4417,31 @@ export function BehaviorTab({
                 </FormField>
               )}
             </div>
+            {/* Last on the tab's operational settings: almost no agent should turn it on. */}
+            {!watcher && (
+              <div className="mt-4 flex flex-col gap-1.5">
+                <SwitchField
+                  checked={limits.allowJsonReply}
+                  onCheckedChange={(v) =>
+                    setLimits({ ...limits, allowJsonReply: v })
+                  }
+                  label={t(
+                    "editor.limitsAllowJsonReply",
+                    "Allow replies with JSON",
+                  )}
+                  help={t(
+                    "editor.limitsAllowJsonReplyHelp",
+                    "A reply with JSON in it is almost always a mistake: the model wrote out a tool call instead of making it, and the customer would read the raw data.\n\nOff, such a reply is not sent. The agent is asked once more, and it can make the call or write the message in plain text. If it writes JSON again, nothing is sent and the Logs say why.\n\nTurn it on only if this agent is meant to send JSON to the customer.",
+                  )}
+                />
+                <p className="text-text-muted text-xs">
+                  {t(
+                    "editor.limitsAllowJsonReplyHint",
+                    "Off by default. Off, a reply containing JSON is held back and the agent is asked again.",
+                  )}
+                </p>
+              </div>
+            )}
           </Section>
 
           <Section

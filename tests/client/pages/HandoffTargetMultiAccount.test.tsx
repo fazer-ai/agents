@@ -206,6 +206,7 @@ function renderContactAuth(
         retrySilence: true,
         maxTurnsPerHour: "60",
         maxProactivePerDay: "10",
+        allowJsonReply: false,
       },
       setLimits: noop,
       memory: {

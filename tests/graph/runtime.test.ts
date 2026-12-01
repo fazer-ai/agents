@@ -5254,15 +5254,32 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
   });
 
   // The issue's own shape: the final answer is `handoff_to_human`'s arguments as text. The customer
-  // never receives the object, the retry's answer is what goes out, and the line says what was held
+  // never receives the object, the retry's answer is what goes out, and the line says JSON was held
   // back at `warn`, so it can page whoever watches the alerts.
-  test("a tool's arguments written as the reply are held back, and the retry's answer goes out (issue #1833)", async () => {
+  async function jsonHeldBackLogged(convId: number): Promise<boolean> {
+    const warned = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: {
+        tenantId,
+        stage: "generate",
+        level: "warn",
+        threadId: `${tenantId}:${instanceId}:${convId}`,
+      },
+      select: { detail: true },
+    });
+    return warned.some(
+      (r) =>
+        (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+    );
+  }
+
+  test("a reply carrying JSON is held back, and the retry's answer goes out (issue #1833)", async () => {
     await seedConversation(18331, null);
     const calls: Array<[string, number, string]> = [];
-    const written = JSON.stringify({
+    const written = `Vou te transferir: ${JSON.stringify({
       customerMessage: "Vou te passar para a recepção.",
       reason: "pedido de remarcação",
-    });
+    })}`;
     const model = new ScriptedSilenceModel([
       { text: written },
       { text: "Claro! Para remarcar, me diga o melhor dia." },
@@ -5284,23 +5301,101 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       ["sendMessage", 18331, "Claro! Para remarcar, me diga o melhor dia."],
     ]);
     expect(await silenceRetryLine(18331)).toEqual({ silenceRetry: "answered" });
-    const warned = await flowLogRows(suDb, {
-      orderBy: { id: "asc" },
-      where: {
+    expect(await jsonHeldBackLogged(18331)).toBe(true);
+  });
+
+  test("JSON written beside resolve_conversation is not recovered as the reply, unless the agent allows it", async () => {
+    const written = '{"customerMessage": "Até logo!", "reason": "encerrado"}';
+    const turn = async (convId: number) => {
+      await seedConversation(convId, null);
+      const calls: Array<[string, number, string]> = [];
+      await runAgentTurn({
         tenantId,
-        stage: "generate",
-        level: "warn",
-        threadId: `${tenantId}:${instanceId}:18331`,
-      },
-      select: { detail: true },
+        instanceId,
+        agentBotId: 9,
+        event: incoming({ conversationId: convId }),
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new TextBesideToolThenEmptyModel([
+              {
+                text: written,
+                calls: [{ name: "resolve_conversation", args: {} }],
+              },
+            ]) as unknown as BaseChatModel,
+          makeClient: makeResolveClient(calls),
+          checkpointer: new MemorySaver(),
+        },
+      });
+      return calls.filter(([op]) => op === "sendMessage");
+    };
+    expect(await turn(18333)).toEqual([]);
+    expect(await jsonHeldBackLogged(18333)).toBe(true);
+    const agent = await suDb.agent.findFirstOrThrow({
+      where: { tenantId },
+      select: { id: true },
     });
-    expect(
-      warned.some(
-        (r) =>
-          (r.detail as Record<string, unknown> | null)
-            ?.toolArgumentsHeldBack === "handoff_to_human",
-      ),
-    ).toBe(true);
+    await suDb.agent.update({
+      where: { id: agent.id },
+      data: {
+        settings: {
+          split: { enabled: false },
+          limits: { allowJsonReply: true },
+        },
+      },
+    });
+    try {
+      expect(await turn(18334)).toEqual([["sendMessage", 18334, written]]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agent.id },
+        data: { settings: { split: { enabled: false } } },
+      });
+    }
+  });
+
+  test("an agent that allows JSON replies delivers them as written", async () => {
+    await seedConversation(18332, null);
+    const agent = await suDb.agent.findFirstOrThrow({
+      where: { tenantId },
+      select: { id: true },
+    });
+    await suDb.agent.update({
+      where: { id: agent.id },
+      data: {
+        settings: {
+          split: { enabled: false },
+          limits: { allowJsonReply: true },
+        },
+      },
+    });
+    try {
+      const calls: Array<[string, number, string]> = [];
+      const reply = 'Seu pedido: {"pedido": 123}';
+      const model = new ScriptedSilenceModel([{ text: reply }]);
+      await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({ conversationId: 18332 }),
+        base: appDb,
+        deps: {
+          makeModel: () => model as unknown as BaseChatModel,
+          makeClient: makeResolveClient(calls),
+          checkpointer: new MemorySaver(),
+        },
+      });
+      expect(model.seen).toHaveLength(1);
+      expect(calls.filter(([op]) => op === "sendMessage")).toEqual([
+        ["sendMessage", 18332, reply],
+      ]);
+      expect(await jsonHeldBackLogged(18332)).toBe(false);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agent.id },
+        data: { settings: { split: { enabled: false } } },
+      });
+    }
   });
 
   test("a reply whose replayed thinking blocks the provider dropped is logged with the count", async () => {

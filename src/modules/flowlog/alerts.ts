@@ -73,6 +73,8 @@ const FLAG_KEYS = [
   "silenceUnexplained",
   // A proactive turn that ran beside another invoke holding its thread past the lease (nudge.ts).
   "threadWaitExpired",
+  // A reply carrying JSON the agent may not send was held back (docs/graph.md, "Saying nothing").
+  "jsonHeldBack",
 ] as const;
 // BOOLEANS whose `false` says as much as their `true`, so both are printed, labeled. A `false`
 // `resolveDiscarded` is a conversation left pending with no owner; `silenceRetried` is `true` for a

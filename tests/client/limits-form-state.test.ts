@@ -18,6 +18,7 @@ describe("limits form ↔ stored round trip", () => {
         retrySilence: false,
         maxTurnsPerHour: 7,
         maxProactivePerDay: 4,
+        allowJsonReply: true,
       },
     };
     expect(limitsToStored(limitsToForm(stored))).toEqual({
@@ -26,6 +27,7 @@ describe("limits form ↔ stored round trip", () => {
       retrySilence: false,
       maxTurnsPerHour: 7,
       maxProactivePerDay: 4,
+      allowJsonReply: true,
     });
   });
 
@@ -42,6 +44,7 @@ describe("limits form ↔ stored round trip", () => {
       retrySilence: true,
       maxTurnsPerHour: 60,
       maxProactivePerDay: 10,
+      allowJsonReply: false,
     });
   });
 

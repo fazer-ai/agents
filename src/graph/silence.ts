@@ -29,32 +29,12 @@ export function saysNothing(text: string): boolean {
   );
 }
 
-// The granted tools a final answer is the argument object of: the text, trimmed and out of a code
-// fence, is a JSON object with at least one key, and every key is a parameter the tool declares. The
-// model meant a call and wrote it out, and a customer cannot use `{"customerMessage": …}`, so such an
-// answer is never delivered. Empty for every other text, a JSON object with a key no tool declares
-// included.
-export function toolArgumentsWritten(
-  text: string,
-  declared: ReadonlyMap<string, ReadonlySet<string>>,
-): string[] {
-  const body = text
-    .trim()
-    .replace(/^```[\w-]*\s*([\s\S]*?)\s*```$/, "$1")
-    .trim();
-  if (!body.startsWith("{")) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return [];
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-  const keys = Object.keys(parsed);
-  if (keys.length === 0) return [];
-  return [...declared]
-    .filter(([, params]) => keys.every((k) => params.has(k)))
-    .map(([name]) => name);
+// A reply that carries a JSON object: `{` then `"`, anywhere in the text, closed or cut, in a code
+// fence or not. It is a call the model wrote out instead of making, or data no customer should read,
+// and it is never delivered unless the agent allows it (`limits.allowJsonReply`). Template
+// placeholders (`{{nome}}`) and a bare `{}` are not it.
+export function writesJson(text: string): boolean {
+  return /\{\s*"/.test(text);
 }
 
 export interface CustomerFacingReply {

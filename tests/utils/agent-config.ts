@@ -117,6 +117,7 @@ export function makeConfig(
     maxToolCalls: 10,
     maxHistoryTokens: null,
     retrySilence: true,
+    allowJsonReply: false,
     maxTurnsPerHour: 0,
     maxProactivePerDay: 0,
     memoryCompaction: true,

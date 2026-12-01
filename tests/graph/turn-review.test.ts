@@ -557,6 +557,43 @@ describe("the turn review in the graph", () => {
     ).toBe(true);
   });
 
+  // A reply carrying JSON is taken out before the review reads it: the reviewer never judges the
+  // JSON, it judges what the one retry wrote instead.
+  test("a JSON answer is retried before the review, and the review reads only the retry's text", async () => {
+    const model = new BoundRecordingModel([
+      { text: '{"customerMessage": "Vou te passar.", "reason": "x"}' },
+      { text: "Qual é o número do seu pedido?" },
+    ]);
+    const { replies, messages } = await run(
+      model,
+      { reply: () => null },
+      { retrySilence: () => true },
+    );
+    expect(replies).toEqual(["Qual é o número do seu pedido?"]);
+    expect(text(messages.at(-1))).toBe("Qual é o número do seu pedido?");
+  });
+
+  test("a redo that writes JSON takes the one retry, and what the retry writes is reviewed", async () => {
+    const model = new BoundRecordingModel([
+      { text: "Vou te passar para a equipe." },
+      { text: 'Certo: {"customerMessage": "Já te passo."}' },
+      { text: "Qual é o número do seu pedido?" },
+    ]);
+    const { replies, messages } = await run(
+      model,
+      {
+        reply: (r) =>
+          r === "Vou te passar para a equipe." ? REPLY_NOTE : null,
+      },
+      { retrySilence: () => true },
+    );
+    expect(replies).toEqual([
+      "Vou te passar para a equipe.",
+      "Qual é o número do seu pedido?",
+    ]);
+    expect(text(messages.at(-1))).toBe("Qual é o número do seu pedido?");
+  });
+
   test("a skip_reply the review vetoed is no declared silence, so a blank answer gets the silence retry", async () => {
     const model = new BoundRecordingModel([
       { text: "", calls: [{ name: "skip_reply" }] },

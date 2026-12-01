@@ -909,6 +909,10 @@ describe("a reply carrying JSON (issue #1833)", () => {
             index: 1,
           },
           { type: "input_json_delta", input: "{}", index: 1 },
+          {
+            type: "non_standard",
+            value: { type: "input_json_delta", input: "{}", index: 1 },
+          },
           { type: "input_json_delta", input: "{}", index: 2 },
         ] as never,
         tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],

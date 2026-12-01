@@ -539,34 +539,38 @@ function withoutCalls(
     type?: unknown;
     id?: unknown;
     index?: unknown;
-    value?: { type?: unknown; id?: unknown };
+    value?: Block;
   };
-  // Anthropic's standard content wraps an id-less `tool_use` in a `non_standard` block, and its
-  // adapter sends a `tool_call_chunk` as a `tool_use` too.
-  const droppedCall = (block: Block): boolean => {
-    const wrapped =
-      block.type === "non_standard" && block.value?.type === "tool_use";
+  // Anthropic's standard content wraps what it has no standard type for (an id-less `tool_use`, an
+  // argument delta) in a `non_standard` block that its adapter unwraps when replaying.
+  const inner = (b: Block): Block =>
+    b.type === "non_standard" && b.value ? b.value : b;
+  const droppedCall = (b: Block): boolean => {
+    const block = inner(b);
     const isCall =
-      wrapped ||
       block.type === "tool_use" ||
       block.type === "tool_call" ||
       block.type === "tool_call_chunk" ||
       block.type === "function_call";
-    return isCall && isDropped(wrapped ? block.value?.id : block.id);
+    return isCall && isDropped(block.id);
   };
   const blocks = Array.isArray(message.content)
     ? (message.content as Block[])
     : null;
   // A streamed call's arguments arrive as `input_json_delta` blocks at the call's index, and go with it.
   const droppedIndexes = new Set(
-    (blocks ?? []).filter(droppedCall).map((b) => b.index),
+    (blocks ?? []).filter(droppedCall).map((b) => inner(b).index),
   );
   const content = blocks
-    ? (blocks.filter(
-        (b) =>
+    ? (blocks.filter((b) => {
+        const block = inner(b);
+        return (
           !droppedCall(b) &&
-          !(b.type === "input_json_delta" && droppedIndexes.has(b.index)),
-      ) as MessageContent)
+          !(
+            block.type === "input_json_delta" && droppedIndexes.has(block.index)
+          )
+        );
+      }) as MessageContent)
     : message.content;
   const kwargs: Record<string, unknown> = { ...message.additional_kwargs };
   if (Array.isArray(kwargs.tool_calls)) {

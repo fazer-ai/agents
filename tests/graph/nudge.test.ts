@@ -1094,6 +1094,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(outcome).toBe("noted");
     expect(s.messages).toEqual([]);
     expect(s.notes.map(([, t]) => t)).toEqual([reply]);
+    expect(await jsonHeldLines(18349)).toBe(0);
   });
 
   // How many `jsonHeldBack` lines a conversation's turn left.
@@ -1172,6 +1173,143 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     });
     expect(outcome).toBe("live-unavailable");
     expect(await jsonHeldLines(18351)).toBe(1);
+  });
+
+  // Waiving the JSON rule for a template or a note does not waive the one that punctuation alone is
+  // silence: a cut `{"` sends no template.
+  test("a follow-up cut at an opening brace outside the window sends no template", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(18352, null, new Date(Date.now() - 48 * 3_600_000));
+        const s = stub();
+        const outcome = await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:18352`,
+          nudge: { source: "followup", kind: "inactivity", step: 1 },
+          base: appDb,
+          deps: {
+            makeModel: () => new FakeListChatModel({ responses: ['{"'] }),
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(outcome).toBe("silent");
+        expect(s.templates).toEqual([]);
+        expect(await jsonHeldLines(18352)).toBe(1);
+      },
+      { serviceWindow: { templateName: "reengage" } },
+    );
+  });
+
+  // Beside an approved document the operator gets the document's own note, not the draft, so the
+  // draft was held back and the line says so.
+  test("an approved document whose window closed during a JSON draft is noted, and the draft reported", async () => {
+    const t0 = new Date();
+    await seedConv(18353, null, new Date(t0.getTime() - 23 * 3_600_000));
+    const s = stub();
+    let wrote = false;
+    const model = {
+      invoke: async () => {
+        wrote = true;
+        return new AIMessage('(sem dados: {"total": 10})');
+      },
+      bindTools(_t: unknown) {
+        return this;
+      },
+    };
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18353`,
+      nudge: { source: "document_approval", kind: "approved" },
+      approvedDocument: {
+        bytes: new ArrayBuffer(4),
+        fileName: "orcamento.pdf",
+        heldNote: "NOTA-PESSOA",
+        windowNote: "NOTA-JANELA",
+        caption: "Segue o PDF.",
+        stillValid: async () => true,
+        revokedNote: "NOTA-REVOGADO",
+        blockedNote: "NOTA-BLOQUEADO",
+      },
+      base: appDb,
+      deps: {
+        now: () => (wrote ? new Date(t0.getTime() + 2 * 3_600_000) : t0),
+        makeModel: (() => model) as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("noted-window");
+    expect(s.notes.map(([, t]) => t)).toEqual(["NOTA-JANELA"]);
+    expect(await jsonHeldLines(18353)).toBe(1);
+  });
+
+  // A note that failed to post carried nothing to the operator, so the draft was held back.
+  test("a held draft whose note fails to post is still reported", async () => {
+    await seedConv(18354, null, new Date(Date.now() - 48 * 3_600_000));
+    const s = stub();
+    const client = {
+      ...(await s.makeClient()),
+      sendPrivateNote: async () => {
+        throw new Error("chatwoot 500");
+      },
+    } as unknown as ChatwootClient;
+    await expect(
+      runAgentNudge({
+        tenantId,
+        threadId: `${tenantId}:${instanceId}:18354`,
+        nudge: { source: "ASAAS", status: "paid" },
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new FakeListChatModel({ responses: ['Pago: {"valor": 100}'] }),
+          makeClient: async () => client,
+          checkpointer: new MemorySaver(),
+          persistUsage: async () => {},
+        },
+      }),
+    ).rejects.toThrow();
+    expect(await jsonHeldLines(18354)).toBe(1);
+  });
+
+  // The graph held the draft and then failed to save the step: the line is still written.
+  test("a held draft is reported when the graph fails after holding it", async () => {
+    await seedConv(18355, null);
+    let wrote = false;
+    class FailingSaver extends MemorySaver {
+      override async put(...args: Parameters<MemorySaver["put"]>) {
+        if (wrote) throw new Error("checkpoint store down");
+        return super.put(...args);
+      }
+    }
+    const model = {
+      invoke: async () => {
+        wrote = true;
+        return new AIMessage('Pago: {"valor": 100}');
+      },
+      bindTools(_t: unknown) {
+        return this;
+      },
+    };
+    const s = stub();
+    await expect(
+      runAgentNudge({
+        tenantId,
+        threadId: `${tenantId}:${instanceId}:18355`,
+        nudge: { source: "ASAAS", status: "paid" },
+        base: appDb,
+        deps: {
+          makeModel: (() => model) as never,
+          makeClient: s.makeClient,
+          checkpointer: new FailingSaver(),
+          persistUsage: async () => {},
+        },
+      }),
+    ).rejects.toThrow();
+    expect(await jsonHeldLines(18355)).toBe(1);
   });
 
   // A silence the model chose keeps its own end when the round after it writes JSON: the person it
@@ -7420,6 +7558,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         });
         expect(outcome).toBe("templated");
         expect(s.templates).toEqual([[18343, "reengage"]]);
+        expect(await jsonHeldLines(18343)).toBe(0);
         expect(s.messages).toEqual([]);
         expect(s.resolved).toEqual([18343]);
       },

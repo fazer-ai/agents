@@ -831,6 +831,35 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(last.response_metadata.output).toEqual([]);
   });
 
+  // A call may come without an id, and it never ran either, so it goes as well.
+  test("JSON beside a call without an id on an agent with no tools loses the call", async () => {
+    const step = () =>
+      new AIMessage({
+        content: ARGS,
+        additional_kwargs: {
+          tool_calls: [
+            {
+              type: "function" as const,
+              function: { name: "set_labels", arguments: "{}" },
+            } as never,
+          ],
+        },
+        tool_calls: [{ name: "set_labels", args: {} }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.tool_calls ?? []).toEqual([]);
+    expect(last.additional_kwargs.tool_calls).toBeUndefined();
+  });
+
   // LangChain's standard content (`LC_OUTPUT_VERSION=v1`) carries the call as a `tool_call` block,
   // from which the message's `tool_calls` is rebuilt, so the block goes too.
   test("JSON beside a call on an agent with no tools loses the standard call block", async () => {

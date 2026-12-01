@@ -146,6 +146,7 @@ import {
   inertToolsFor,
   isNudgeSilent,
   proactiveReply,
+  saysNothing,
   withFollowupSilenceChannel,
   withoutLoneSilenceTool,
 } from "./silence";
@@ -1950,7 +1951,12 @@ async function runAgentNudgeBody(
   // JSON is held by the graph and kept here (`heldJsonDraft`): only the send knows whether the text
   // reaches the customer as free text, or as a template or a note when the window closed meanwhile.
   let heldJsonDraft: string | null = null;
+  // Set where a template or a note carrying the held text is posted.
   let heldJsonSent = false;
+  // The held draft's line, on whatever end the step takes: the graph's own failure included.
+  const reportHeldJson = () => {
+    if (heldJsonDraft !== null && !heldJsonSent) emitJsonHeldBack(flow);
+  };
   const graph = await buildModelAndGraph(
     canMessagePre ? cfg : { ...cfg, allowJsonReply: true },
     tools,
@@ -2687,6 +2693,7 @@ async function runAgentNudgeBody(
         // the window it posts an operator note, which a /reset that retired this job during the
         // failed invoke should not be followed by.
         if (await stillWanted()) await deliverPromisedLine();
+        reportHeldJson();
         throw e;
       });
   } finally {
@@ -2930,19 +2937,20 @@ async function runAgentNudgeBody(
 
     // THE JSON RULE, asked once every model call is behind: a held draft that will not reach the
     // customer as free text (the window closed or a person took over during the turn) goes where the
-    // send now goes, a template or a note. Otherwise it stays held, and the closing line of this
-    // function says why. Not after a completed transfer, which spoke for the turn, nor over a silence
-    // the model chose, which has its own end (a hand-over to a person, below).
+    // send now goes, a template or a note, and the branch that posts it says so (`heldJsonSent`).
+    // Every other end leaves it held, and the closing line of this function says why. Not over a
+    // silence the model chose, which has its own end (a hand-over to a person, below). A draft that
+    // says nothing once the JSON rule is waived (`{"` alone) is silence.
     const heldDraft: string | null = heldJsonDraft;
-    if (
+    const restored =
       heldDraft !== null &&
-      !handoffState.completed &&
       !(canMessagePre && canMessagePost && sendModeNow() === "freeform") &&
       chosenSilence(result.messages as BaseMessage[]) === null
-    ) {
-      reply = proactiveReply(heldDraft).text;
+        ? proactiveReply(heldDraft).text
+        : "";
+    if (restored && !saysNothing(restored)) {
+      reply = restored;
       silent = false;
-      heldJsonSent = true;
     }
 
     // Deterministic post-actions applied by the SYSTEM whenever the step fires and the bot still owns
@@ -3279,6 +3287,7 @@ async function runAgentNudgeBody(
         if (payload) {
           delivered = true;
           keepSentId(await client.sendTemplate(conversationId, payload));
+          heldJsonSent = true;
           await recordProactiveSpeech();
           await rememberTemplateSent(payload.content);
           logger.info(
@@ -3300,6 +3309,7 @@ async function runAgentNudgeBody(
         conversationId,
         `${OUTSIDE_WINDOW_NOTE_PREFIX}${literalForChatwoot(reply)}`,
       );
+      heldJsonSent = true;
       await rememberDraftNoted("window", reply);
       logger.info(
         "agentNudge noted (outside 24h window, no template): conv=%s source=%s",
@@ -3320,6 +3330,7 @@ async function runAgentNudgeBody(
     }
     delivered = true;
     await client.sendPrivateNote(conversationId, literalForChatwoot(reply));
+    heldJsonSent = true;
     await rememberDraftNoted("held", reply);
     logger.info(
       "agentNudge noted: conv=%s source=%s",
@@ -3330,10 +3341,6 @@ async function runAgentNudgeBody(
     await applyPostActions({ canMessage: canMessagePost });
     return settled("noted");
   };
-  // On every end of the stretch, refusals included: a held draft that did not go out as a template
-  // or a note was held back, and the line says so once.
-  const ended = await afterGeneration().finally(() => {
-    if (heldJsonDraft !== null && !heldJsonSent) emitJsonHeldBack(flow);
-  });
+  const ended = await afterGeneration().finally(reportHeldJson);
   return ended.undo ? rollBack(ended.outcome) : ended.outcome;
 }

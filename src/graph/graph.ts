@@ -528,8 +528,12 @@ function withoutDroppedItems(
 // `@langchain/openai`, with the reasoning that led only to them. The message is stamped with how many
 // went (see `onlySkipped`). Text beside the call and calls that did run stay; a message left with
 // neither is what `isEmptyAssistantTurn` keeps out of the prompt, reasoning and all.
-function withoutCalls(message: AIMessage, dropped: Set<string>): AIMessage {
-  const isDropped = (id: unknown) => typeof id === "string" && dropped.has(id);
+function withoutCalls(
+  message: AIMessage,
+  dropped: Set<string> | "all",
+): AIMessage {
+  const isDropped = (id: unknown) =>
+    dropped === "all" || (typeof id === "string" && dropped.has(id));
   const toolCalls = (message.tool_calls ?? []).filter((c) => !isDropped(c.id));
   const content = Array.isArray(message.content)
     ? (message.content.filter((b) => {
@@ -556,7 +560,9 @@ function withoutCalls(message: AIMessage, dropped: Set<string>): AIMessage {
       isDropped,
     );
   }
-  Object.assign(kwargs, droppedCallsStamp(message, dropped.size));
+  const count =
+    dropped === "all" ? (message.tool_calls?.length ?? 0) : dropped.size;
+  if (count > 0) Object.assign(kwargs, droppedCallsStamp(message, count));
   return new AIMessage({
     ...(typeof message.id === "string" ? { id: message.id } : {}),
     content,
@@ -684,11 +690,7 @@ function textlessResponseMetadata(
 // so a call on it (one a provider returned to an agent with no tools) never ran, and every copy of it
 // goes through `withoutCalls`, since a call left without its result is refused on the next turn.
 function withoutText(message: BaseMessage): BaseMessage {
-  const asked = message as AIMessage;
-  const ids = (asked.tool_calls ?? []).flatMap((c) =>
-    typeof c.id === "string" ? [c.id] : [],
-  );
-  const ai = ids.length > 0 ? withoutCalls(asked, new Set(ids)) : asked;
+  const ai = withoutCalls(message as AIMessage, "all");
   return new AIMessage({
     ...(typeof ai.id === "string" ? { id: ai.id } : {}),
     content: textlessContent(ai.content),

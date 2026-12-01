@@ -490,6 +490,8 @@ async function seed(convId: number, spoken: boolean, reopened = false) {
       status: "pending",
       threadId: `${tenantId}:${instanceId}:${convId}`,
       lastEventAt: new Date(),
+      // NOTE: Below the message a turn answers (2 by default): a mark on that message would be its
+      // own claim, and the turn would stand down as a redelivery before its model.
       ...(spoken && !reopened ? { lastRepliedMessageId: 1 } : {}),
       // A reopened conversation was answered in an EARLIER episode, below this turn's message, so
       // our side has spoken without the reply mark already covering the message this turn answers.
@@ -505,7 +507,7 @@ async function turn(
   model: unknown,
   failOn?: string,
   page: unknown[] = [],
-  messageId = 1,
+  messageId = 2,
 ) {
   const calls: Call[] = [];
   const outcome = await runAgentTurn({

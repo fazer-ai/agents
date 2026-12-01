@@ -112,7 +112,7 @@ import { lastAssistantText, recursionLimitFor } from "./graph";
 import { owesHandbackNote } from "./handback";
 import { clearTurnInFlight, markTurnInFlight } from "./inflight";
 import { drainPendingIngest } from "./ingest-drain";
-import { emitJsonHeldBack } from "./json-held-back";
+import { closingLineHeldForJson, emitJsonHeldBack } from "./json-held-back";
 import {
   conversationDividerMessage,
   DATA_FENCE,
@@ -2214,6 +2214,14 @@ async function runAgentNudgeBody(
       // probe (`handedOff` short-circuits it), so nothing between the check above this function and
       // here can change the answer. The screening below is a model call, a stretch worth re-reading.
       if (sendModeNow() !== "freeform") return await noteOutsideWindow();
+      if (
+        closingLineHeldForJson(line, {
+          byOperator: handoffState.lineByOperator === true,
+          allowJsonReply: cfg.allowJsonReply,
+          flow,
+        })
+      )
+        return "silent";
       const lineDecision = await screenOutput(line);
       const line2 = screenedText(lineDecision, line);
       const line2ByOperator = guardrailTripped(lineDecision)

@@ -634,8 +634,14 @@ function onlySkipped(caller: BaseMessage | undefined): boolean {
 // which is what carries Anthropic's signed `thinking` / `redacted_thinking` through unchanged.
 function textlessContent(content: MessageContent): MessageContent {
   if (!Array.isArray(content)) return [];
+  // NOTE: every block `contentToText` reads is text, whatever its type (`output_text` from an
+  // OpenAI-compatible adapter): the delivery reads them all, so all of them go. A signed thinking
+  // block carries no `text` and stays.
   return content.filter(
-    (b) => typeof b !== "string" && (b as { type?: unknown }).type !== "text",
+    (b) =>
+      typeof b !== "string" &&
+      (b as { type?: unknown }).type !== "text" &&
+      !(b && typeof b === "object" && "text" in b),
   ) as MessageContent;
 }
 
@@ -2177,10 +2183,7 @@ function recoveredReplyMessage(
     if (found) continue;
     // A draft held back for carrying JSON was the latest thing written: nothing older stands in.
     if (isJsonHeld(ai)) return null;
-    const last =
-      jsonIsText && writesJson(contentToText(ai.content))
-        ? "text"
-        : lastWritten(ai);
+    const last = lastWritten(ai, jsonIsText);
     if (last === "text") found = ai;
     // NOTE: a note the provider hid (./anthropic-progress-notes) is the latest thing the model meant
     // to say, and nothing can deliver it, so a preamble before it ("vou buscar") is no reply.
@@ -2191,9 +2194,14 @@ function recoveredReplyMessage(
 
 // What an assistant message wrote last, in block order: text a person can read (a `—` is not), a
 // note the provider hid, or neither.
-function lastWritten(ai: AIMessage): "text" | "note" | null {
+function lastWritten(
+  ai: AIMessage,
+  jsonIsText = false,
+): "text" | "note" | null {
+  const written = (t: string) =>
+    !saysNothing(t) || (jsonIsText && writesJson(t));
   if (!Array.isArray(ai.content))
-    return saysNothing(contentToText(ai.content)) ? null : "text";
+    return written(contentToText(ai.content)) ? "text" : null;
   const hides = hiddenNotesOf(ai).length > 0;
   for (let i = ai.content.length - 1; i >= 0; i--) {
     const b = ai.content[i] as { type?: unknown; thinking?: unknown };
@@ -2204,7 +2212,7 @@ function lastWritten(ai: AIMessage): "text" | "note" | null {
       b.thinking.trim()
     )
       return "note";
-    if (!saysNothing(contentToText([ai.content[i]] as MessageContent)))
+    if (written(contentToText([ai.content[i]] as MessageContent)))
       return "text";
   }
   return null;

@@ -142,7 +142,7 @@ import {
 import { owesHandbackNote } from "./handback";
 import { clearTurnInFlight, markTurnInFlight } from "./inflight";
 import { drainPendingIngest } from "./ingest-drain";
-import { emitJsonHeldBack } from "./json-held-back";
+import { closingLineHeldForJson, emitJsonHeldBack } from "./json-held-back";
 import {
   burstStartStamp,
   conversationDividerMessage,
@@ -1791,6 +1791,14 @@ async function runTurnBody(
   ): Promise<void> => {
     if (!handoffAnsweredTheTurn(handoffState)) return;
     const line = handoffState.customerMessage;
+    if (
+      closingLineHeldForJson(line, {
+        byOperator: handoffState.lineByOperator === true,
+        allowJsonReply: loaded.allowJsonReply,
+        flow,
+      })
+    )
+      return;
     try {
       let guarded = await runGuardrail("output", line);
       // NOTE: A trip here drops the queued images too, as the main gate below does: a verdict on

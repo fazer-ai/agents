@@ -4495,6 +4495,70 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     ]);
   });
 
+  // The transfer ran, and the closing line the model wrote with it carries JSON: the line is held
+  // back like any reply, the transfer stays done, and the trail says why.
+  test("a handoff's closing line carrying JSON is not sent, and the transfer still happens", async () => {
+    await seedConversation(18336, null);
+    const calls: Array<[string, number, string]> = [];
+    const client = {
+      sendMessage: async (c: number, t: string) => {
+        calls.push(["sendMessage", c, t]);
+        return {};
+      },
+      toggleStatus: async (c: number, status: string) => {
+        calls.push(["toggleStatus", c, status]);
+        return {};
+      },
+      sendPrivateNote: async (c: number, t: string) => {
+        calls.push(["sendPrivateNote", c, t]);
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    class JsonLineModel {
+      async invoke() {
+        return new AIMessage("");
+      }
+      bindTools(_t: unknown) {
+        let n = 0;
+        return {
+          async invoke() {
+            n++;
+            if (n === 1)
+              return new AIMessage({
+                content: "",
+                tool_calls: [
+                  {
+                    name: "handoff_to_human",
+                    args: {
+                      customerMessage: '{"customerMessage": "Já te passo."}',
+                      reason: "cliente pediu atendente",
+                    },
+                    id: "h1",
+                  },
+                ],
+              });
+            return new AIMessage("");
+          },
+        };
+      }
+    }
+    await runAgentTurn({
+      tenantId,
+      instanceId,
+      agentBotId: 9,
+      event: incoming({ conversationId: 18336 }),
+      base: appDb,
+      deps: {
+        makeModel: () => new JsonLineModel() as unknown as BaseChatModel,
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+      },
+    });
+    expect(calls.filter(([op]) => op === "sendMessage")).toEqual([]);
+    expect(calls).toContainEqual(["toggleStatus", 18336, "open"]);
+    expect(await jsonHeldBackLines(18336)).toBe(1);
+  });
+
   test("a repeated handoff-and-close batch still stops as a stall instead of spending the tool budget", async () => {
     await seedConversation(9985, null);
     const client = {

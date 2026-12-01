@@ -709,6 +709,54 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(replyWrittenThisTurn(messages)).toBe("");
   });
 
+  // A text block of another type is still text to the delivery, so it goes with the rest.
+  test("JSON in a text block of another type is held back and never delivered", async () => {
+    const model = {
+      async invoke() {
+        return new AIMessage({
+          content: [{ type: "output_text", text: ARGS }] as never,
+        });
+      },
+      bindTools(_t: unknown) {
+        return { invoke: async () => this.invoke() };
+      },
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools },
+    );
+    expect(heldBack()).toBe(1);
+    expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
+      false,
+    );
+  });
+
+  // A note the provider hid after the text was the latest thing written, so the text before it
+  // was never a reply to recover, and holding it back would report what was never on its way.
+  test("JSON before a hidden note beside a call is no hold-back", async () => {
+    let n = 0;
+    const step = () =>
+      ++n === 1
+        ? new AIMessage({
+            content: [
+              { type: "text", text: ARGS },
+              { type: "thinking", thinking: "vou marcar", signature: "sig" },
+            ] as never,
+            response_metadata: { model_provider: "anthropic" },
+            tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+          })
+        : new AIMessage("");
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack } = await run(model as unknown as ScriptedSilenceModel, {
+      tools,
+    });
+    expect(n).toBe(2);
+    expect(heldBack()).toBe(0);
+  });
+
   test("the silence retry is not shown the JSON draft it holds back", async () => {
     const model = new ScriptedSilenceModel([
       { text: ARGS, calls: [{ name: "set_labels", args: {} }] },

@@ -2363,6 +2363,45 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(s.order).toEqual(["resolve", "message", "label"]);
   });
 
+  test("a follow-up handoff whose closing line carries JSON sends no line, and the trail says why", async () => {
+    await seedConv(18338, null);
+    const s = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18338`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new HandoffThenReplyModel(
+            "",
+            '{"customerMessage": "Já te passo."}',
+          ) as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(s.messages).toEqual([]);
+    expect(s.resolved).toEqual([18338]);
+    const rows = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: {
+        tenantId,
+        stage: "generate",
+        level: "warn",
+        threadId: `${tenantId}:${instanceId}:18338`,
+      },
+      select: { detail: true },
+    });
+    expect(
+      rows.filter(
+        (r) =>
+          (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+      ),
+    ).toHaveLength(1);
+  });
+
   // NOTE: On the proactive path an unsolicited message is the worst thing a follow-up can do, so
   // nothing is sent, while the operator's remaining step still runs. Both halves are asserted,
   // because "sent nothing" on its own is satisfied by a turn that died after the decision.

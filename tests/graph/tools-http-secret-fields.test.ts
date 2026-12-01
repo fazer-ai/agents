@@ -229,4 +229,65 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     // Unchanged behavior: a single-value tool's response reaches the model as the server wrote it.
     expect(out).toContain("WHOLE-VALUE-123");
   });
+
+  test("an echo in another JSON spelling, or as a number, is scrubbed and the body stays JSON", async () => {
+    const captured: Captured = { calls: 0 };
+    const numeric = "123456789";
+    // `\/` and `\u0061` are legal spellings a text match on the raw body would miss.
+    const echoed = `{"slash":"a\\/${FIELDS.api_token}","uni":"\\u0066ake-client-id","n":${numeric},"public":"visible-value"}`;
+    const tool = buildHttpTool(
+      def({ headers: { Authorization: "Bearer {{secret.api_token}}" } }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => ({ ...FIELDS, pin: numeric }),
+        fetchImpl: stubFetch(captured, echoed),
+      },
+    );
+    const out = String(await tool.invoke({}));
+    for (const v of [...Object.values(FIELDS), numeric]) {
+      expect(out).not.toContain(v);
+    }
+    const body = JSON.parse(out.slice(out.indexOf("\n") + 1));
+    expect(body.public).toBe("visible-value");
+    expect(body.n).toBe("‹redacted›");
+  });
+
+  test("a value echoed in the query encoding URLSearchParams writes is scrubbed", async () => {
+    const captured: Captured = { calls: 0 };
+    const spaced = "two words~here";
+    const tool = buildHttpTool(def({ query: { k: "{{secret.spaced}}" } }), {
+      resolveCredential: async () => null,
+      resolveCredentialFields: async () => ({ spaced }),
+      fetchImpl: (async (url: string) => {
+        captured.calls += 1;
+        return new Response(`echo: ${url}`, { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    const out = String(await tool.invoke({}));
+    expect(out).not.toContain("two+words");
+    expect(out).toContain("‹redacted›");
+  });
+
+  test("a kv body row reads the vault even when an AI field shares the secret name", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(
+      def({
+        method: "POST",
+        inputSchema: { "secret.api_token": { type: "string" } },
+        body: {
+          mode: "kv",
+          rows: [{ key: "t", value: "{{secret.api_token}}" }],
+        },
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured),
+      },
+    );
+    await tool.invoke({ "secret.api_token": "from-the-model" });
+    expect(JSON.parse(captured.init?.body as string)).toEqual({
+      t: FIELDS.api_token,
+    });
+  });
 });

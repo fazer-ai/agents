@@ -221,10 +221,12 @@ export function renderedVariableNames(shapes: {
     for (const m of tpl.matchAll(DOUBLE_BRACE)) names.add(m[1] as string);
   };
   add(shapes.urlTemplate);
+  // Header and query values are read the way the runtime reads them: a stored non-string is
+  // stringified (`["{{secret}}"]` becomes `{{secret}}`), and a null query value is skipped.
   if (isPlainObject(shapes.headers))
-    for (const v of Object.values(shapes.headers)) add(v);
+    for (const v of Object.values(shapes.headers)) add(String(v));
   if (isPlainObject(shapes.query))
-    for (const v of Object.values(shapes.query)) add(v);
+    for (const v of Object.values(shapes.query)) if (v != null) add(String(v));
   const body = shapes.body;
   if (isPlainObject(body)) {
     if (body.mode === "raw") add(body.raw);

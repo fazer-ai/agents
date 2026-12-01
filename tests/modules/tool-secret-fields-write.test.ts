@@ -5,6 +5,7 @@ import { exportAgent } from "@/modules/agents/transfer";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { toolCreate, toolUpdate } from "@/modules/mcp/write-agents";
 import { createToolDefinition } from "@/modules/tool-definitions/service";
+import { runToolTest } from "@/modules/tool-definitions/test-run";
 import { resolveCredentialFields } from "@/modules/vault/injectable";
 import {
   createVaultEntry,
@@ -289,6 +290,61 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect(after?.headers).toEqual({ "X-Present": "{{secret.api_token}}" });
   });
 
+  test("a stored non-string header and a relative URL's base are read as the runtime reads them", async () => {
+    const r = await create({
+      credential_ref: multiRef,
+      headers: { "X-Whole": ["{{secret}}"] },
+      dry_run: false,
+    });
+    expect(r.ok).toBe(false);
+    expect(errorOf(r)).toContain("several fields");
+    const based = await createVaultEntry(
+      ctx(),
+      {
+        name: "partner-based",
+        value: FIELDS,
+        kind: "multi_field",
+        baseUrl: `https://${PUBLIC}/{{secret}}`,
+      },
+      undefined,
+      undefined,
+      appDb,
+    );
+    const rel = await create({
+      credential_ref: based.ref,
+      url_template: "/orders",
+      allowed_hosts: [],
+      dry_run: false,
+    });
+    expect(rel.ok).toBe(false);
+    expect(errorOf(rel)).toContain("several fields");
+  });
+
+  test("the editor's test run refuses {{secret}} on a multi_field credential before sending", async () => {
+    let calls = 0;
+    const never = (async () => {
+      calls += 1;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    await expect(
+      runToolTest(
+        ctx(),
+        {
+          definition: {
+            method: "POST",
+            urlTemplate: `https://${PUBLIC}/v1/thing`,
+            allowedHosts: [PUBLIC],
+            headers: { "X-Whole": "{{secret}}" },
+            credentialRef: multiRef,
+          },
+        },
+        appDb,
+        { fetchImpl: never },
+      ),
+    ).rejects.toThrow(/several fields/);
+    expect(calls).toBe(0);
+  });
+
   test("switching a {{secret.<field>}} tool to a single-value credential is refused", async () => {
     const saved = await createToolDefinition(
       ctx(),
@@ -372,6 +428,40 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
       headers: { "X-A": "{{secret.a_field}}" },
     });
     expect(warningsOf(r).join("\n")).toContain('"a_field"');
+  });
+
+  test("the editor's test run sends the fields and hands back neither view with a value in it", async () => {
+    let sent: Record<string, string> = {};
+    const echo = (async (_url: string, init: RequestInit) => {
+      sent = init.headers as Record<string, string>;
+      return new Response(JSON.stringify({ echoed: sent, public: "visible" }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const r = await runToolTest(
+      ctx(),
+      {
+        definition: {
+          method: "GET",
+          urlTemplate: `https://${PUBLIC}/v1/thing`,
+          allowedHosts: [PUBLIC],
+          headers: {
+            "CF-Access-Client-Id": "{{secret.cf_client_id}}",
+            Authorization: "Bearer {{secret.api_token}}",
+          },
+          credentialRef: multiRef,
+        },
+      },
+      appDb,
+      { fetchImpl: echo },
+    );
+    expect(sent["CF-Access-Client-Id"]).toBe(FIELDS.cf_client_id);
+    expect(sent.Authorization).toBe(`Bearer ${FIELDS.api_token}`);
+    for (const v of Object.values(FIELDS)) {
+      expect(r.raw).not.toContain(v);
+      expect(r.modelText).not.toContain(v);
+    }
+    expect(r.raw).toContain("visible");
   });
 
   test("the agent export carries the reference and the templates, never a field value", async () => {

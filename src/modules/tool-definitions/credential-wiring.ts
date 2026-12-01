@@ -770,11 +770,22 @@ export function unusedCredentialWarning(
 export function missingSecretFieldsWarning(
   fieldNames: string[] | null,
   raw: ToolShapePatch,
+  // The credential's dialable base URL: a relative template renders its placeholders too.
+  dialableBase: string | null = null,
 ): string | null {
   if (fieldNames === null || fieldNames.length === 0) return null;
   const have = new Set(fieldNames);
   const { shapes } = normalizeToolShapes(raw);
-  const missing = [...renderedVariableNames(shapes)]
+  const relative =
+    typeof shapes.urlTemplate === "string" &&
+    shapes.urlTemplate.startsWith("/");
+  const rendered = renderedVariableNames(shapes);
+  if (relative && dialableBase) {
+    for (const n of renderedVariableNames({ urlTemplate: dialableBase })) {
+      rendered.add(n);
+    }
+  }
+  const missing = [...rendered]
     .map(secretFieldOf)
     .filter((f): f is string => f !== null && !have.has(f))
     .sort();

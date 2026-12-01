@@ -360,7 +360,8 @@ export function CredentialForm({
     !isPostCreateConnectMode &&
       (renaming ||
         hasNewValue ||
-        (isOperator && opNamesChanged && opNames.some(Boolean)) ||
+        (isOperator &&
+          (opAnyFilled || (opNamesChanged && opNames.some(Boolean)))) ||
         kind !== (initialKind ?? "generic") ||
         baseUrl !== (initialBaseUrl ?? "") ||
         paramName !== (initialParamName ?? "")),

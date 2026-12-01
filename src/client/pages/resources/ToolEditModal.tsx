@@ -1522,9 +1522,16 @@ export function ToolEditModal({
     form.credentialRef,
     selectedCredential,
   );
+  // `fieldNames: null` on a multi-field entry is a value the server could not decrypt, which is not
+  // the same as a pending entry with no fields yet (`[]`): every call with it fails.
   const secretFieldList =
     secretNames.map((n) => `{{${n}}}`).join(", ") ||
-    t("tools.credentialNoFieldsYet", "none yet");
+    (selectedCredential?.fieldNames === null
+      ? t(
+          "tools.credentialFieldsUnreadable",
+          "unreadable: the stored value cannot be decrypted, so every call fails until it is filled again",
+        )
+      : t("tools.credentialNoFieldsYet", "none yet"));
   const baselineRef = useRef<string | null>(null);
   // The `updatedAt` of the row this dialog opened, so a save that sends nothing can still say
   // which definition its sample describes. Null on a create, and while the edit fetch is in flight.

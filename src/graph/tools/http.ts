@@ -387,24 +387,67 @@ const LONE_PLACEHOLDER = new RegExp(
 const SCRUB_MIN_CHARS = 6;
 const SCRUBBED = "‹redacted›";
 
-// Removes each credential value from a response body before anything reads it (the model, the flow
-// log, the trace): an upstream that echoes the request back would otherwise hand the model the very
-// field values the tool exists to keep out of it. The value is matched as sent and in the two forms
-// a body most often re-encodes it in (a JSON string, a percent-encoded URL). Longest first, so a
-// value that contains another is removed whole.
-function scrubValues(text: string, values: readonly string[]): string {
-  const forms = new Set<string>();
-  for (const v of values) {
-    if (v.length < SCRUB_MIN_CHARS) continue;
-    forms.add(v);
-    forms.add(JSON.stringify(v).slice(1, -1));
-    forms.add(encodeURIComponent(v));
+// Removes each credential value from a response body before the model, the flow log or the trace
+// reads it: an upstream that echoes the request back would otherwise hand them the field values.
+// A JSON body is scrubbed in its DECODED keys and values and serialized again (JSON spells a string
+// many ways, and a value echoed as a number must become a string to stay valid). Other bodies are
+// scrubbed as text: as sent, JSON-escaped, percent-encoded and as `URLSearchParams` writes it.
+// Longest first, so a value containing another goes whole; nothing to remove returns the text as is.
+export function scrubCredentialValues(
+  text: string,
+  values: readonly string[],
+): string {
+  const secrets = [
+    ...new Set(values.filter((v) => v.length >= SCRUB_MIN_CHARS)),
+  ].sort((a, b) => b.length - a.length);
+  if (secrets.length === 0) return text;
+  const spellings = new Set<string>();
+  for (const v of secrets) {
+    spellings.add(v);
+    spellings.add(JSON.stringify(v).slice(1, -1));
+    spellings.add(encodeURIComponent(v));
+    spellings.add(new URLSearchParams({ v }).toString().slice(2));
   }
-  let out = text;
-  for (const f of [...forms].sort((a, b) => b.length - a.length)) {
-    if (f) out = out.split(f).join(SCRUBBED);
+  const forms = [...spellings].sort((a, b) => b.length - a.length);
+  const scrubText = (t: string, using: readonly string[]): string => {
+    let out = t;
+    for (const f of using) if (f) out = out.split(f).join(SCRUBBED);
+    return out;
+  };
+  let parsed: unknown;
+  let isJson = false;
+  try {
+    parsed = JSON.parse(text);
+    isJson = true;
+  } catch {
+    // not JSON: the text pass below
   }
-  return out;
+  if (isJson) {
+    let changed = false;
+    const walk = (node: unknown): unknown => {
+      if (typeof node === "string") {
+        const out = scrubText(node, forms);
+        if (out !== node) changed = true;
+        return out;
+      }
+      if (typeof node === "number" && secrets.includes(String(node))) {
+        changed = true;
+        return SCRUBBED;
+      }
+      if (Array.isArray(node)) return node.map(walk);
+      if (node && typeof node === "object") {
+        const out: Record<string, unknown> = Object.create(null);
+        for (const [k, v] of Object.entries(node)) {
+          out[walk(k) as string] = walk(v);
+        }
+        return out;
+      }
+      return node;
+    };
+    const walked = walk(parsed);
+    return changed ? JSON.stringify(walked) : text;
+  }
+  return scrubText(text, forms);
 }
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.
 export const WAIT_MESSAGE_ARG = "__wait_message";
@@ -954,7 +997,10 @@ export function buildHttpTool(
         for (const { key, value } of bodyCfg.rows) {
           const k = key.trim();
           if (!k) continue;
-          const ph = value.match(LONE_PLACEHOLDER)?.[1];
+          // A field placeholder is resolved off the credential, never off model input: an AI field
+          // called `secret.token` does not shadow the vault, as it does not elsewhere.
+          const lone = value.match(LONE_PLACEHOLDER)?.[1];
+          const ph = lone && secretFieldOf(lone) === null ? lone : undefined;
           if (ph && ph in input) {
             if (input[ph] != null) payload[k] = input[ph];
           } else if (
@@ -1070,7 +1116,7 @@ export function buildHttpTool(
     // the body without the multi-field credential's values. Single-value credentials are left as
     // they were (an upstream that echoes `{{secret}}` keeps doing so), see docs/tools.md.
     const text = secretFields
-      ? scrubValues(responseBody.text, Object.values(secretFields))
+      ? scrubCredentialValues(responseBody.text, Object.values(secretFields))
       : responseBody.text;
     // THE PROJECTION runs BEFORE the clip: the fields a template wants can sit past the
     // clip point, where rendering after the cut could never reach them. The clip still applies

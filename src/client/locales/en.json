@@ -5234,6 +5234,7 @@
     "conversationRefIntegrationPick": "Choose an integration",
     "conversationRefNoTest": "This tool sends the conversation reference, which only exists inside a conversation, so it cannot be tested here. Try it from a test conversation.",
     "credential": "Credential",
+    "credentialFieldsUnreadable": "unreadable: the stored value cannot be decrypted, so every call fails until it is filled again",
     "credentialHint": "The selected credential is added to requests automatically.",
     "credentialHintFields": "Sent only where a template names a field. Fields: {{fields}}. Insert one from Insert variable next to the headers, URL, query or body.",
     "credentialHintHeader": "Will be injected automatically into the {{name}} header.",

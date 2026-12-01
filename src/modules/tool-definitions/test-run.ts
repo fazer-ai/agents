@@ -12,6 +12,7 @@ import {
   CONVERSATION_REF_VAR,
   DEFAULT_HTTP_TOOL_TIMEOUT_MS,
   type HttpToolDef,
+  scrubCredentialValues,
 } from "@/graph/tools/http";
 import {
   isExpectedResult,
@@ -42,6 +43,7 @@ import {
 import { readResponseTemplateResult } from "./response-template";
 import {
   assertMaxResponseChars,
+  assertSecretPlaceholdersFitKind,
   DEFAULT_HTTP_METHOD,
   readHttpMethod,
 } from "./service";
@@ -184,6 +186,23 @@ export async function runToolTest(
     }
   }
 
+  // The save's rule for `{{secret}}` / `{{secret.<field>}}` against the credential's kind, asked
+  // before anything goes out: a placeholder the save refuses renders empty, and a test run would
+  // send that request to the real endpoint.
+  if (meta) {
+    assertSecretPlaceholdersFitKind(
+      meta.kind,
+      meta.baseUrl,
+      normalizeToolShapes({
+        urlTemplate: d.urlTemplate,
+        headers: d.headers,
+        query: d.query,
+        body: d.body,
+        inputSchema: d.inputSchema,
+      }).shapes,
+    );
+  }
+
   const def: HttpToolDef = {
     name: d.name || "tool_test",
     method,
@@ -209,6 +228,10 @@ export async function runToolTest(
   }
 
   const notes: ToolTestNote[] = [];
+  // The values of a multi-field credential this run sent. The raw body below is scrubbed of them
+  // like the model's view is: an upstream that echoes the request back must not turn the editor's
+  // test into a way to read a write-only secret.
+  let fieldValues: string[] = [];
   let seen: { status: number; body: Promise<OutboundBody> } | null = null;
   const doFetch = deps.fetchImpl ?? fetch;
   const tool = buildHttpTool(def, {
@@ -228,9 +251,11 @@ export async function runToolTest(
     },
     resolveCredentialFields: async (ref) => {
       try {
-        return await (deps.resolveCredentialFieldsImpl
+        const fields = await (deps.resolveCredentialFieldsImpl
           ? deps.resolveCredentialFieldsImpl(ref)
           : resolveCredentialFields(base, tenantId, ref));
+        if (fields) fieldValues = Object.values(fields);
+        return fields;
       } catch (err) {
         throw new AppError(
           `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
@@ -317,7 +342,7 @@ export async function runToolTest(
   return {
     status: captured.status,
     durationMs,
-    raw: rawBody.text,
+    raw: scrubCredentialValues(rawBody.text, fieldValues),
     rawChars: rawBody.chars,
     rawClipped: rawBody.chars > MAX_RAW_CHARS,
     modelText,

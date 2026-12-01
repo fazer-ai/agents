@@ -5455,6 +5455,7 @@
     "conversationRefIntegrationPick": "Escolha uma integração",
     "conversationRefNoTest": "Esta ferramenta envia a referência da conversa, que só existe dentro de uma conversa, então não dá para testá-la aqui. Teste por uma conversa de teste.",
     "credential": "Credencial",
+    "credentialFieldsUnreadable": "ilegíveis: o valor guardado não pode ser decifrado, então toda chamada falha até ele ser preenchido de novo",
     "credentialHint": "A credencial selecionada é adicionada às requisições automaticamente.",
     "credentialHintFields": "Enviada só onde um template indica um campo. Campos: {{fields}}. Insira um pelo Inserir variável ao lado dos cabeçalhos, da URL, da query ou do corpo.",
     "credentialHintHeader": "Será injetada automaticamente no header {{name}}.",

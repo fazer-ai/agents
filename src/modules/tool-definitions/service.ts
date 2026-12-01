@@ -593,11 +593,23 @@ export async function assertSecretPlaceholdersFit(
   credentialRef: string | null | undefined,
 ): Promise<void> {
   if (!credentialRef) return;
-  const names = [...renderedVariableNames(shapes)].filter(isSecretName);
-  if (names.length === 0) return;
   const facts = await readVaultRefFacts(db, credentialRef);
   if (!facts) return;
-  const multi = secretTypeHasOperatorFields(facts.kind);
+  assertSecretPlaceholdersFitKind(facts.kind, facts.baseUrl, shapes);
+}
+
+// The same rule, for a caller that already read the credential's kind and base URL (the editor's
+// test run). Pure: no database.
+export function assertSecretPlaceholdersFitKind(
+  kind: string | null,
+  baseUrl: string | null,
+  shapes: Parameters<typeof renderedVariableNames>[0],
+): void {
+  const names = [
+    ...secretPlaceholderNames(shapes, dialableBaseUrl(kind, baseUrl)),
+  ];
+  if (names.length === 0) return;
+  const multi = secretTypeHasOperatorFields(kind);
   if (multi && names.includes(SECRET_VAR)) {
     throw new AppError(
       "the attached credential has several fields, so {{secret}} has no single value to send; name the field: {{secret.<field>}}",
@@ -607,12 +619,33 @@ export async function assertSecretPlaceholdersFit(
   }
   if (!multi && names.some((n) => n !== SECRET_VAR)) {
     throw new AppError(
-      `{{secret.<field>}} reads one field of a multi-field credential, and the attached credential is of the "${facts.kind}" type, which has no fields`,
+      `{{secret.<field>}} reads one field of a multi-field credential, and the attached credential is of the "${kind ?? "generic"}" type, which has no fields`,
       400,
       "errors.toolSecretFieldNeedsMultiField",
-      { kind: facts.kind },
+      { kind: kind ?? "generic" },
     );
   }
+}
+
+// The `{{secret}}` family a tool renders, the credential's base URL included when the template is
+// relative: `buildHttpTool` prepends that base before it interpolates anything, so a placeholder
+// stored there is rendered on every call like one the tool wrote itself.
+export function secretPlaceholderNames(
+  shapes: Parameters<typeof renderedVariableNames>[0],
+  dialableBase: string | null,
+): Set<string> {
+  const relative =
+    typeof shapes.urlTemplate === "string" &&
+    shapes.urlTemplate.startsWith("/");
+  const names = new Set(
+    [...renderedVariableNames(shapes)].filter(isSecretName),
+  );
+  if (relative && dialableBase) {
+    for (const n of renderedVariableNames({ urlTemplate: dialableBase })) {
+      if (isSecretName(n)) names.add(n);
+    }
+  }
+  return names;
 }
 
 // The preview's half of the rule above, ADVISORY like `assertToolRelativeTemplateResolvable`.

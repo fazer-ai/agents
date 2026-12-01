@@ -700,7 +700,11 @@ async function credentialWiringWarning(
   );
   // A `{{secret.<field>}}` naming a field the multi-field credential does not have: refused nowhere
   // (fields are edited on the credential), so this is where the author hears about it.
-  const fields = missingSecretFieldsWarning(facts.fieldNames, shapes);
+  const fields = missingSecretFieldsWarning(
+    facts.fieldNames,
+    shapes,
+    dialableBaseUrl(facts.kind, facts.baseUrl),
+  );
   return [warning, fields].filter((w): w is string => w !== null);
 }
 

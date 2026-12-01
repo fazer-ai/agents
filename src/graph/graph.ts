@@ -677,18 +677,37 @@ function textlessResponseMetadata(
   return { ...meta, output: rewritten };
 }
 
+// A provider's own copies of the calls a message requested: Anthropic's `tool_use` blocks, and the
+// raw `tool_calls` / `function_call` that `@langchain/openai` replays from `additional_kwargs` when
+// the message's `tool_calls` is empty.
+function withoutCallBlocks(content: MessageContent): MessageContent {
+  if (!Array.isArray(content)) return content;
+  return content.filter(
+    (b) => (b as { type?: unknown })?.type !== "tool_use",
+  ) as MessageContent;
+}
+
+function withoutRawCalls(
+  kwargs: AIMessage["additional_kwargs"],
+): AIMessage["additional_kwargs"] {
+  if (!kwargs || (!("tool_calls" in kwargs) && !("function_call" in kwargs)))
+    return kwargs;
+  const { tool_calls: _calls, function_call: _call, ...rest } = kwargs;
+  return rest;
+}
+
 // The last word of a silent turn, taken out here instead of being the model's to withhold: the turn
 // does not end ON the decision, so the posted message is whatever the model wrote in the round after.
-// Removes the TEXT and nothing else, as `silenceNarration` does: `thinking` blocks are signed protocol
-// data, and usage is what the turn is billed by.
+// Removes the TEXT, as `silenceNarration` does: `thinking` blocks are signed protocol data, and usage
+// is what the turn is billed by. It carries no calls either: the message it is handed ends the turn,
+// so a call on it (one a provider returned to an agent with no tools) never ran, and every copy of it
+// goes, since a call left without its result is refused by the provider on the next turn.
 function withoutText(message: BaseMessage): BaseMessage {
   const ai = message as AIMessage;
-  // NOTE: no tool calls carried, unlike `silenceNarration`: this is only handed the message that ENDS
-  // the turn, which requests none, so the difference is unreachable and not written.
   return new AIMessage({
     ...(typeof ai.id === "string" ? { id: ai.id } : {}),
-    content: textlessContent(ai.content),
-    additional_kwargs: ai.additional_kwargs,
+    content: withoutCallBlocks(textlessContent(ai.content)),
+    additional_kwargs: withoutRawCalls(ai.additional_kwargs),
     response_metadata: textlessResponseMetadata(ai.response_metadata),
     ...(ai.usage_metadata ? { usage_metadata: ai.usage_metadata } : {}),
     ...(ai.name ? { name: ai.name } : {}),

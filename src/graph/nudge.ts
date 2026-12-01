@@ -1945,10 +1945,20 @@ async function runAgentNudgeBody(
   );
   // What this turn survives, for the turn-errors message the closing block posts.
   const turnErrors = new TurnErrors();
-  // A nudge that may only note writes to the human handling the conversation, not to the customer,
-  // so the rule that holds back JSON from a customer reply does not apply to it.
+  // The JSON rule holds back what would reach the customer as free text. A nudge that may only note
+  // (a person owns the conversation) or that the closed service window sends as a template or a note
+  // reaches the operator instead, so it does not apply there.
+  const freeTextToCustomer =
+    canMessagePre &&
+    proactiveSendMode(
+      cfg.serviceWindowConfig,
+      loaded.lastInboundAt,
+      params.deps?.now?.() ?? new Date(),
+      { channelType: loaded.channelType, provider: loaded.provider },
+      templateOccasion,
+    ) === "freeform";
   const graph = await buildModelAndGraph(
-    canMessagePre ? cfg : { ...cfg, allowJsonReply: true },
+    freeTextToCustomer ? cfg : { ...cfg, allowJsonReply: true },
     tools,
     {
       standingNotices,

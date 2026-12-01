@@ -901,6 +901,33 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(bot.messages).toEqual([]);
   });
 
+  // Outside the service window the text becomes a note for the operator, not a message, so JSON in
+  // it is kept and the window's own outcome stands.
+  test("an out-of-window nudge keeps its JSON in the operator's note", async () => {
+    const reply = 'Pagamento confirmado: {"valor": 100}';
+    await seedConv(18342, null, new Date(Date.now() - 48 * 3_600_000));
+    const s = stub();
+    const outcome = await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18342`,
+      nudge: { source: "ASAAS", status: "paid" },
+      postActions: { resolve: true },
+      base: appDb,
+      deps: {
+        makeModel: () => new FakeListChatModel({ responses: [reply] }),
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(outcome).toBe("noted-window");
+    expect(s.messages).toEqual([]);
+    expect(s.notes.map(([, t]) => t)).toEqual([
+      `${OUTSIDE_WINDOW_NOTE_PREFIX}${reply}`,
+    ]);
+    expect(s.resolved).toEqual([]);
+  });
+
   // The line records where the turn came from and the message it sent, so the console neither
   // infers "Follow-up" from the source nor guesses the bubble by time.
   async function originLine(convId: number) {
@@ -7069,6 +7096,39 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         // A template DID reach the customer, so unlike the note branch this one resolves.
         expect(s.labelSets).toEqual([["follow-up"]]);
         expect(s.resolved).toEqual([9975]);
+      },
+      { serviceWindow: { templateName: "reengage" } },
+    );
+  });
+
+  // The approved template is what reaches the customer outside the window, never the model's
+  // text, so JSON in that text does not hold the template back.
+  test("an out-of-window nudge whose text carries JSON still sends the approved template", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(18343, null, new Date(Date.now() - 48 * 3_600_000));
+        const s = stub();
+        const outcome = await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:18343`,
+          nudge: { source: "followup", kind: "inactivity", step: 1 },
+          postActions: { resolve: true },
+          base: appDb,
+          deps: {
+            makeModel: (() =>
+              new FakeListChatModel({
+                responses: ['Ainda por aí? {"step": 1}'],
+              })) as never,
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(outcome).toBe("templated");
+        expect(s.templates).toEqual([[18343, "reengage"]]);
+        expect(s.messages).toEqual([]);
+        expect(s.resolved).toEqual([18343]);
       },
       { serviceWindow: { templateName: "reengage" } },
     );

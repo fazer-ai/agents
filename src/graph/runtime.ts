@@ -2597,10 +2597,11 @@ async function runTurnBody(
       const handedOff = handoffAnsweredTheTurn(handoffState);
       // NOTE: The model's final text after a handoff duplicates the closing line, and the mirror may
       // still read bot-owned. Blanked, not returned, so queued images still pass every gate below.
-      if (handedOff || lineHeld) reply = "";
+      if (handedOff) reply = "";
       // NOTE: The transfer declared that this case gets no reply, so the model's next line is dropped
-      // too. The proactive path needs nothing: its ownership probe already reads `open`.
-      else if (handoffDeclaredSilence(handoffState)) {
+      // too. The proactive path needs nothing: its ownership probe already reads `open`. A closing
+      // line held back for JSON leaves the same silence, and takes the same cleanup.
+      else if (lineHeld || handoffDeclaredSilence(handoffState)) {
         // NOTE: The queue goes too: "no reply" includes attachments, and a caption tripping the output
         // guardrail would put a replacement back on the wire. The words leave the thread through the
         // deferred rollback the token uses; the reactive plan takes only the trailing assistant text,

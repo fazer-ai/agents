@@ -32,7 +32,15 @@ import {
   type ProjectedResponse,
   projectToolResponse,
 } from "@/modules/tool-definitions/response-template";
-import { resolveSecretInjection } from "@/modules/vault/secret-types";
+import {
+  isSecretName,
+  PLACEHOLDER_NAME_SOURCE,
+  secretFieldOf,
+} from "@/modules/tool-definitions/secret-placeholder";
+import {
+  resolveSecretInjection,
+  secretTypeHasOperatorFields,
+} from "@/modules/vault/secret-types";
 import type { NoEffectReporter } from "./effect-free";
 import { normalizeToolName } from "./toolName";
 
@@ -109,6 +117,12 @@ export interface HttpToolDeps {
   // Resolves a vault secret by reference (a short scoped DB read; no network). Returns null when
   // the credential is missing.
   resolveCredential: (ref: string) => Promise<string | null>;
+  // Resolves a `multi_field` credential into its fields, for `{{secret.<field>}}`. Asked INSTEAD of
+  // `resolveCredential` when the definition's kind has operator-defined fields, since such an entry
+  // has no single string to hand out. Absent ⇒ no field resolves (each one is reported missing).
+  resolveCredentialFields?: (
+    ref: string,
+  ) => Promise<Record<string, string> | null>;
   allowHttp?: boolean;
   // The instance's declared internal targets, default `config.ssrf.internalTargets`.
   // Offered to the SSRF guard only for a host this tool's own allowedHosts names: the instance says
@@ -358,10 +372,40 @@ function parseQuery(raw: unknown): Record<string, string> {
   return out;
 }
 
-const PLACEHOLDER = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+// `{{name}}`, plus `{{secret.<field>}}` (secret-placeholder.ts): the dot is accepted only there.
+const PLACEHOLDER = new RegExp(
+  `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`,
+  "g",
+);
 // A value that is EXACTLY one placeholder (no surrounding text). Used by the kv body to keep an
 // AI-supplied value's original type instead of coercing it to a string.
-const LONE_PLACEHOLDER = /^\{\{\s*([a-zA-Z0-9_]+)\s*\}\}$/;
+const LONE_PLACEHOLDER = new RegExp(
+  `^\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}$`,
+);
+// A credential value shorter than this is not scrubbed out of a response: replacing every "on" or
+// "12" in a body would destroy the answer, and a value that short is not a secret worth the name.
+const SCRUB_MIN_CHARS = 6;
+const SCRUBBED = "‹redacted›";
+
+// Removes each credential value from a response body before anything reads it (the model, the flow
+// log, the trace): an upstream that echoes the request back would otherwise hand the model the very
+// field values the tool exists to keep out of it. The value is matched as sent and in the two forms
+// a body most often re-encodes it in (a JSON string, a percent-encoded URL). Longest first, so a
+// value that contains another is removed whole.
+function scrubValues(text: string, values: readonly string[]): string {
+  const forms = new Set<string>();
+  for (const v of values) {
+    if (v.length < SCRUB_MIN_CHARS) continue;
+    forms.add(v);
+    forms.add(JSON.stringify(v).slice(1, -1));
+    forms.add(encodeURIComponent(v));
+  }
+  let out = text;
+  for (const f of [...forms].sort((a, b) => b.length - a.length)) {
+    if (f) out = out.split(f).join(SCRUBBED);
+  }
+  return out;
+}
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.
 export const WAIT_MESSAGE_ARG = "__wait_message";
 // Marks an HTTP tool built with an acknowledgement, whose `__wait_message` is the holding message the
@@ -713,9 +757,31 @@ export function buildHttpTool(
     // below — never into the model-visible schema/return or a trace. The origin pin keeps {{secret}}
     // out of the host, so it can only land in the path/query.
     let secret: string | null = null;
+    // A `multi_field` credential has no single value: its fields are read by `{{secret.<field>}}`
+    // alone, and `{{secret}}` resolves to nothing (the write refuses that pairing).
+    let secretFields: Record<string, string> | null = null;
     if (def.credentialRef) {
-      secret = await deps.resolveCredential(def.credentialRef);
+      if (secretTypeHasOperatorFields(def.credentialKind)) {
+        secretFields =
+          (await deps.resolveCredentialFields?.(def.credentialRef)) ?? null;
+      } else {
+        secret = await deps.resolveCredential(def.credentialRef);
+      }
     }
+    // Field names a template asked for and the credential does not have. Reported by NAME once the
+    // request is built; the value of a field never enters a report.
+    const missingSecretFields = new Set<string>();
+    // `{{secret}}` or `{{secret.<field>}}`. A field resolves only off the credential's OWN keys, so a
+    // `{{secret.toString}}` is a missing field and never a prototype member's source text.
+    const secretValue = (n: string): string | null => {
+      const field = secretFieldOf(n);
+      if (field === null) return secret;
+      if (secretFields && Object.hasOwn(secretFields, field)) {
+        return secretFields[field] as string;
+      }
+      missingSecretFields.add(field);
+      return null;
+    };
 
     // Precompute fixed-field values (interpolated with CONTEXT + {{secret}} — never model input).
     // NOTE: unresolved dependencies interpolate to "" (headers/body semantics) but are tracked
@@ -727,7 +793,7 @@ export function buildHttpTool(
       if (f.source === "fixed" && f.name !== CONVERSATION_REF_VAR) {
         const missing = new Set<string>();
         fixedValues[f.name] = interpolate(f.value, (n) => {
-          const v = n === "secret" ? secret : ctxLookup(n);
+          const v = isSecretName(n) ? secretValue(n) : ctxLookup(n);
           if (v == null) missing.add(n);
           return v ?? undefined;
         });
@@ -762,7 +828,7 @@ export function buildHttpTool(
     // which value is missing so it can retry with the field (or explain what it needs).
     const missingUrlNames = new Set<string>();
     const interpolated = interpolate(effectiveTemplate, (n) => {
-      const v = n === "secret" ? secret : valueLookup(n);
+      const v = isSecretName(n) ? secretValue(n) : valueLookup(n);
       if (v == null) {
         missingUrlNames.add(n);
         return undefined;
@@ -780,12 +846,17 @@ export function buildHttpTool(
       return encodeURIComponent(v);
     });
     if (missingUrlNames.size > 0) {
-      // NOTE: an unresolved {{secret}} is an operator/config problem (missing or unresolvable
-      // credential): the model can never supply it, so a retry hint would just loop. Throw like
-      // the other config errors in this file.
-      if (missingUrlNames.has("secret")) {
+      const secretNames = [...missingUrlNames].filter(isSecretName);
+      // NOTE: an unresolved {{secret}} or {{secret.<field>}} is an operator/config problem (missing
+      // or unresolvable credential, a field it does not have): the model can never supply it, so a
+      // retry hint would just loop. Throw like the other config errors in this file.
+      if (secretNames.length > 0) {
         throw new AppError(
-          `tool ${def.name}: the URL requires {{secret}} (directly or via a fixed field) but no credential resolved`,
+          `tool ${def.name}: the URL requires ${secretNames
+            .map((n) => `{{${n}}}`)
+            .join(
+              ", ",
+            )} (directly or via a fixed field) but the credential resolved no value for it`,
           400,
         );
       }
@@ -847,14 +918,14 @@ export function buildHttpTool(
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(headerTemplates)) {
       headers[k] = interpolate(String(v), (n) =>
-        n === "secret" ? (secret ?? "") : valueLookup(n),
+        isSecretName(n) ? (secretValue(n) ?? "") : valueLookup(n),
       );
     }
 
     // 3. Query params (any method), then the body (write methods). Context + {{secret}} resolve in
     // query values, fixed values and the raw body; {{aiField}} resolves from model input.
     const lookupWithSecret = (n: string): string | undefined =>
-      n === "secret" ? (secret ?? "") : valueLookup(n);
+      isSecretName(n) ? (secretValue(n) ?? "") : valueLookup(n);
 
     // Query: explicit Record<string,string> templates, applied for ANY method. Interpolated but NOT
     // pre-encoded (searchParams.set encodes once — pre-encoding would double-encode). A param already
@@ -920,6 +991,24 @@ export function buildHttpTool(
       }
     }
 
+    // A template named a field the credential does not have: the value went out empty, which the
+    // upstream will answer as an auth failure. Said where the operator reads, by field NAME.
+    if (missingSecretFields.size > 0) {
+      const fields = [...missingSecretFields].sort();
+      deps.onSideEffectError?.({
+        tool: def.name,
+        phase: "secret_field_missing",
+        detail: { fields },
+        err: new Error(
+          `the credential has no field ${fields
+            .map((f) => `"${f}"`)
+            .join(
+              ", ",
+            )}, so {{secret.<field>}} rendered empty; add the field to the credential or fix the template`,
+        ),
+      });
+    }
+
     // NOTE: 3b. Auto-inject the credential per its predefined secret type, so a typed
     // credential needs no hand-written header. Skips if the operator already set the target header/
     // param manually (their explicit value wins, including a {{secret}} they wrote themselves).
@@ -977,7 +1066,12 @@ export function buildHttpTool(
       { timeoutMs, fetchImpl: doFetch },
     );
 
-    const text = responseBody.text;
+    // Scrubbed BEFORE the projection, the appointment reader and the clip: every reader below gets
+    // the body without the multi-field credential's values. Single-value credentials are left as
+    // they were (an upstream that echoes `{{secret}}` keeps doing so), see docs/tools.md.
+    const text = secretFields
+      ? scrubValues(responseBody.text, Object.values(secretFields))
+      : responseBody.text;
     // THE PROJECTION runs BEFORE the clip: the fields a template wants can sit past the
     // clip point, where rendering after the cut could never reach them. The clip still applies
     // to the rendered text as a backstop (many tokens, or one long value, can overrun).

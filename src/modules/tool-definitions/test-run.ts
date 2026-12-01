@@ -24,7 +24,10 @@ import {
   readCappedBody,
 } from "@/lib/outbound";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { resolveInjectableCredential } from "@/modules/vault/injectable";
+import {
+  resolveCredentialFields,
+  resolveInjectableCredential,
+} from "@/modules/vault/injectable";
 import {
   dialableBaseUrl,
   formatVaultRef,
@@ -112,6 +115,9 @@ export interface ToolTestDeps {
   // not only the wait for it.
   signal?: AbortSignal;
   resolveCredentialImpl?: (ref: string) => Promise<string | null>;
+  resolveCredentialFieldsImpl?: (
+    ref: string,
+  ) => Promise<Record<string, string> | null>;
 }
 
 export async function runToolTest(
@@ -213,6 +219,18 @@ export async function runToolTest(
         return await (deps.resolveCredentialImpl
           ? deps.resolveCredentialImpl(ref)
           : resolveInjectableCredential(base, tenantId, ref));
+      } catch (err) {
+        throw new AppError(
+          `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
+          500,
+        );
+      }
+    },
+    resolveCredentialFields: async (ref) => {
+      try {
+        return await (deps.resolveCredentialFieldsImpl
+          ? deps.resolveCredentialFieldsImpl(ref)
+          : resolveCredentialFields(base, tenantId, ref));
       } catch (err) {
         throw new AppError(
           `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,

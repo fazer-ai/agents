@@ -1,0 +1,417 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { exportAgent } from "@/modules/agents/transfer";
+import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
+import { toolCreate, toolUpdate } from "@/modules/mcp/write-agents";
+import { createToolDefinition } from "@/modules/tool-definitions/service";
+import { resolveCredentialFields } from "@/modules/vault/injectable";
+import {
+  createVaultEntry,
+  listVaultEntryInfos,
+  updateVaultEntry,
+} from "@/modules/vault/service";
+import { dbProbeFailed } from "@/tests/db-gate";
+
+// The write side of `{{secret.<field>}}`: the `multi_field` credential kind, the tool
+// write that refuses a placeholder the credential cannot answer, and the dry-run warning for a field
+// the credential does not have.
+
+const PUBLIC = "8.8.8.8";
+const FIELDS = {
+  cf_client_id: "fake-client-id",
+  cf_client_secret: "fake-client-secret",
+  api_token: "fake-api-token",
+};
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+
+afterAll(async () => {
+  await su?.$disconnect();
+  await app?.$disconnect();
+});
+
+describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
+  const appDb = app as PrismaClient;
+  let tenantId = 0n;
+  let multiRef = "";
+  let genericRef = "";
+  let n = 0;
+  const ctx = () => ({
+    tenantId,
+    userId: null,
+    role: "TENANT_ADMIN" as const,
+  });
+  const principal = (): VerifiedToken =>
+    ({
+      userId: null,
+      tenantId,
+      role: "TENANT_ADMIN",
+      scopes: ["mcp:read", "mcp:write"],
+      clientId: "c",
+      jti: "j",
+    }) as unknown as VerifiedToken;
+
+  beforeAll(async () => {
+    if (!su) return;
+    const t = await su.tenant.create({
+      data: { name: "SecretFields", slug: `secretfields-${process.pid}` },
+    });
+    tenantId = t.id;
+    multiRef = (
+      await createVaultEntry(
+        ctx(),
+        { name: "partner", value: FIELDS, kind: "multi_field" },
+        undefined,
+        undefined,
+        appDb,
+      )
+    ).ref;
+    genericRef = (
+      await createVaultEntry(
+        ctx(),
+        { name: "single", value: "abc123TOKEN", kind: "generic" },
+        undefined,
+        undefined,
+        appDb,
+      )
+    ).ref;
+  });
+
+  afterAll(async () => {
+    if (su && tenantId) {
+      await su.$executeRawUnsafe(
+        `DELETE FROM tool_definitions WHERE tenant_id = ${tenantId}`,
+      );
+      await su.$executeRawUnsafe(
+        `DELETE FROM vault_entries WHERE tenant_id = ${tenantId}`,
+      );
+      await su.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tenantId}`);
+    }
+  });
+
+  const create = (over: Record<string, unknown> = {}) => {
+    n += 1;
+    return toolCreate(
+      principal(),
+      {
+        name: `partner_${n}`,
+        url_template: `https://${PUBLIC}/v1/thing`,
+        allowed_hosts: [PUBLIC],
+        method: "GET",
+        ...over,
+      } as Parameters<typeof toolCreate>[1],
+      { base: appDb },
+    );
+  };
+  const warningsOf = (r: Awaited<ReturnType<typeof toolCreate>>): string[] =>
+    r.ok ? ((r.data as { warnings?: string[] }).warnings ?? []) : [];
+  const errorOf = (r: Awaited<ReturnType<typeof toolCreate>>): string =>
+    r.ok ? "" : JSON.stringify(r);
+
+  test("the vault lists a multi_field entry's field NAMES and never a value", async () => {
+    const infos = await listVaultEntryInfos(ctx(), appDb);
+    const partner = infos.find((i) => i.name === "partner");
+    expect(partner?.fieldNames).toEqual(Object.keys(FIELDS));
+    expect(infos.find((i) => i.name === "single")?.fieldNames).toBeNull();
+    const wire = JSON.stringify(infos);
+    for (const v of Object.values(FIELDS)) expect(wire).not.toContain(v);
+  });
+
+  test("the vault refuses a multi_field value it could not address field by field", async () => {
+    const bad: unknown[] = [
+      {},
+      "a-plain-string",
+      { "has-dash": "x" },
+      { "has.dot": "x" },
+      { ok: "" },
+      { ok: " padded " },
+      Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`f${i}`, "v"])),
+    ];
+    for (const value of bad) {
+      await expect(
+        createVaultEntry(
+          ctx(),
+          {
+            name: `bad-${n++}`,
+            value: value as Record<string, string>,
+            kind: "multi_field",
+          },
+          undefined,
+          undefined,
+          appDb,
+        ),
+      ).rejects.toThrow();
+    }
+  });
+
+  test("the runtime resolver hands out the fields of a multi_field entry only", async () => {
+    expect(await resolveCredentialFields(appDb, tenantId, multiRef)).toEqual(
+      FIELDS,
+    );
+    expect(
+      await resolveCredentialFields(appDb, tenantId, genericRef),
+    ).toBeNull();
+    // Another object-valued kind is not a field source: an OAuth app's client secret must not
+    // become readable through a template.
+    const oauth = await createVaultEntry(
+      ctx(),
+      {
+        name: "oauth-app",
+        value: { clientId: "client-id-1", clientSecret: "client-secret-1" },
+        kind: "google_oauth",
+      },
+      undefined,
+      undefined,
+      appDb,
+    );
+    expect(
+      await resolveCredentialFields(appDb, tenantId, oauth.ref),
+    ).toBeNull();
+  });
+
+  test("three {{secret.<field>}} headers on one credential write cleanly, preview and apply", async () => {
+    for (const dry_run of [undefined, false]) {
+      const r = await create({
+        credential_ref: multiRef,
+        headers: {
+          "CF-Access-Client-Id": "{{secret.cf_client_id}}",
+          "CF-Access-Client-Secret": "{{secret.cf_client_secret}}",
+          Authorization: "Bearer {{secret.api_token}}",
+        },
+        dry_run,
+      });
+      expect(errorOf(r)).toBe("");
+      expect(warningsOf(r)).toEqual([]);
+    }
+  });
+
+  test("a field the credential lacks is flagged in the create AND update previews, and nothing is written", async () => {
+    const before = await su?.toolDefinition.count({ where: { tenantId } });
+    const r = await create({
+      credential_ref: multiRef,
+      headers: { "X-Holdout": "antes{{secret.campo_inexistente}}depois" },
+    });
+    expect(r.ok).toBe(true);
+    expect(warningsOf(r).join("\n")).toContain('"campo_inexistente"');
+    expect(await su?.toolDefinition.count({ where: { tenantId } })).toBe(
+      before,
+    );
+
+    const saved = await createToolDefinition(
+      ctx(),
+      {
+        name: `saved_${n++}`,
+        label: "saved",
+        method: "GET",
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        headers: { "X-Present": "{{secret.api_token}}" },
+        credentialRef: multiRef,
+      },
+      appDb,
+    );
+    const u = await toolUpdate(
+      principal(),
+      {
+        tool_id: String(saved.id),
+        headers: { "X-Holdout": "antes{{secret.campo_inexistente}}depois" },
+      } as Parameters<typeof toolUpdate>[1],
+      { base: appDb },
+    );
+    expect(u.ok).toBe(true);
+    expect(warningsOf(u).join("\n")).toContain('"campo_inexistente"');
+    const after = await su?.toolDefinition.findUnique({
+      where: { id: BigInt(saved.id) },
+    });
+    expect(after?.headers).toEqual({ "X-Present": "{{secret.api_token}}" });
+  });
+
+  test("{{secret}} on a multi_field credential is refused on create and on update", async () => {
+    for (const dry_run of [undefined, false]) {
+      const r = await create({
+        credential_ref: multiRef,
+        headers: { "X-Whole": "{{secret}}" },
+        dry_run,
+      });
+      expect(r.ok).toBe(false);
+      expect(errorOf(r)).toContain("several fields");
+    }
+    const saved = await createToolDefinition(
+      ctx(),
+      {
+        name: `whole_${n++}`,
+        label: "whole",
+        method: "GET",
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        headers: { "X-Present": "{{secret.api_token}}" },
+        credentialRef: multiRef,
+      },
+      appDb,
+    );
+    for (const dry_run of [undefined, false]) {
+      const u = await toolUpdate(
+        principal(),
+        {
+          tool_id: String(saved.id),
+          headers: { "X-Whole": "{{secret}}" },
+          dry_run,
+        } as Parameters<typeof toolUpdate>[1],
+        { base: appDb },
+      );
+      expect(u.ok).toBe(false);
+    }
+    const after = await su?.toolDefinition.findUnique({
+      where: { id: BigInt(saved.id) },
+    });
+    expect(after?.headers).toEqual({ "X-Present": "{{secret.api_token}}" });
+  });
+
+  test("switching a {{secret.<field>}} tool to a single-value credential is refused", async () => {
+    const saved = await createToolDefinition(
+      ctx(),
+      {
+        name: `switch_${n++}`,
+        label: "switch",
+        method: "GET",
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        headers: { "X-Present": "{{secret.api_token}}" },
+        credentialRef: multiRef,
+      },
+      appDb,
+    );
+    const u = await toolUpdate(
+      principal(),
+      {
+        tool_id: String(saved.id),
+        credential_ref: genericRef,
+        dry_run: false,
+      } as Parameters<typeof toolUpdate>[1],
+      { base: appDb },
+    );
+    expect(u.ok).toBe(false);
+    expect(errorOf(u)).toContain("generic");
+  });
+
+  test("a field in the host is refused at the write as an interpolated origin", async () => {
+    const r = await create({
+      credential_ref: multiRef,
+      url_template: "https://{{secret.cf_client_id}}.partner.example/v1",
+      allowed_hosts: [],
+      dry_run: false,
+    });
+    expect(r.ok).toBe(false);
+    expect(errorOf(r)).toContain("host");
+  });
+
+  test("a multi_field credential no template names is warned about, with the field syntax", async () => {
+    const r = await create({ credential_ref: multiRef });
+    expect(r.ok).toBe(true);
+    const w = warningsOf(r).join("\n");
+    expect(w).toContain("never sent");
+    expect(w).toContain("{{secret.<field>}}");
+  });
+
+  test("a single-value tool with {{secret}} writes exactly as before", async () => {
+    const r = await create({
+      credential_ref: genericRef,
+      headers: { Authorization: "Bearer {{secret}}" },
+      dry_run: false,
+    });
+    expect(errorOf(r)).toBe("");
+    expect(warningsOf(r)).toEqual([]);
+  });
+
+  test("renaming the fields re-lists them, and a field a tool still names is then warned about", async () => {
+    const { id } = await createVaultEntry(
+      ctx(),
+      {
+        name: "rotating",
+        value: { a_field: "value-aaaaaa" },
+        kind: "multi_field",
+      },
+      undefined,
+      undefined,
+      appDb,
+    );
+    await updateVaultEntry(
+      ctx(),
+      id,
+      { value: { b_field: "value-bbbbbb" } },
+      appDb,
+    );
+    const infos = await listVaultEntryInfos(ctx(), appDb);
+    expect(infos.find((i) => i.name === "rotating")?.fieldNames).toEqual([
+      "b_field",
+    ]);
+    const r = await create({
+      credential_ref: `vault:${id}`,
+      headers: { "X-A": "{{secret.a_field}}" },
+    });
+    expect(warningsOf(r).join("\n")).toContain('"a_field"');
+  });
+
+  test("the agent export carries the reference and the templates, never a field value", async () => {
+    const tool = await createToolDefinition(
+      ctx(),
+      {
+        name: `exported_${n++}`,
+        label: "exported",
+        method: "GET",
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        headers: {
+          "CF-Access-Client-Id": "{{secret.cf_client_id}}",
+          "CF-Access-Client-Secret": "{{secret.cf_client_secret}}",
+          Authorization: "Bearer {{secret.api_token}}",
+        },
+        credentialRef: multiRef,
+      },
+      appDb,
+    );
+    const agent = await su?.agent.create({
+      data: { tenantId, name: `exp-${n++}`, systemPrompt: "x" },
+    });
+    await su?.agentToolSelection.create({
+      data: {
+        tenantId,
+        agentId: agent?.id as bigint,
+        source: "HTTP",
+        toolDefinitionId: BigInt(tool.id),
+        enabledTools: [],
+        knowledgeBaseIds: [],
+      },
+    });
+    const bundle = JSON.stringify(
+      await exportAgent(ctx(), agent?.id as bigint, appDb, {
+        includeComponents: true,
+      }),
+    );
+    expect(bundle).toContain("{{secret.cf_client_id}}");
+    expect(bundle).toContain("Bearer {{secret.api_token}}");
+    for (const v of Object.values(FIELDS)) expect(bundle).not.toContain(v);
+  });
+});

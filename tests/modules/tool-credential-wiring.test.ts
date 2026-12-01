@@ -1271,7 +1271,9 @@ describe("which kinds the warning is about", () => {
     // {{secret}} where the API expects it" would be advice to mail an stdio token to a third party.
     // That they can be attached to an HTTP tool at all is a separate defect, and a refusal rather
     // than a warning.
-    expect(warned).toEqual(["generic"]);
+    // `multi_field` is the same contract one field at a time: nothing goes out unless a template
+    // names a field, `{{secret.<field>}}`.
+    expect(warned).toEqual(["generic", "multi_field"]);
   });
 
   test("a header name nothing can set gets a sentence of its own", () => {

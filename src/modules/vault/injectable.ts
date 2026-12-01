@@ -4,6 +4,7 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { readVaultRefId } from "@/modules/vault/service";
 import { ensureFreshGoogleAccessToken } from "./google-oauth";
 import { ensureFreshMcpAccessToken } from "./mcp-oauth";
+import { secretTypeHasOperatorFields } from "./secret-types";
 import { tryResolveVaultEntry } from "./service";
 
 // Resolves a credential ref into what an outbound request injects. One resolver for every caller
@@ -66,4 +67,32 @@ export async function resolveInjectableCredential(
 ): Promise<string | null> {
   const entry = await resolveInjectableCredentialEntry(base, tenantId, ref);
   return entry?.value ?? null;
+}
+
+// The fields of a `multi_field` credential, for an HTTP tool's `{{secret.<field>}}`. Null when the
+// entry is missing, pending, of another kind, or holds anything but string fields: a field that
+// resolves nothing is reported by the tool, so a malformed value must not pass as an empty one.
+export async function resolveCredentialFields(
+  base: PrismaClient,
+  tenantId: bigint,
+  ref: string,
+): Promise<Record<string, string> | null> {
+  const entry = await retryWhileTransactionNeverStarted(
+    () =>
+      runScopedOn(base, sysCtx(tenantId), (db) =>
+        tryResolveVaultEntry(db, ref),
+      ),
+    { label: "vault credential read" },
+  );
+  if (!entry || !secretTypeHasOperatorFields(entry.kind)) return null;
+  const value = entry.secret;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const out: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== "string") return null;
+    out[k] = v;
+  }
+  return out;
 }

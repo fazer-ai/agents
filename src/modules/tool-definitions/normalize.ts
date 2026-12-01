@@ -5,6 +5,8 @@
 // converts them. Called at every write edge, at tool build time (so older rows self-heal) and by the
 // editor. Pure and dependency-free: safe to import from the client bundle.
 
+import { PLACEHOLDER_NAME_SOURCE } from "./secret-placeholder";
+
 export interface ToolShapePatch {
   urlTemplate?: string;
   query?: unknown;
@@ -201,7 +203,10 @@ function collectUnknownTokens(
 // values and legacy fixed fields. ONE reader for both askers: the write refuses a tool rendering
 // `{{conversation_ref}}` without naming its integration, and the runtime mints the ref only for a
 // tool that renders it. Two readers could disagree, leaving a tool accepted that refuses every call.
-const DOUBLE_BRACE = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+const DOUBLE_BRACE = new RegExp(
+  `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`,
+  "g",
+);
 
 export function renderedVariableNames(shapes: {
   urlTemplate?: unknown;

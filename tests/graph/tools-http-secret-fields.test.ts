@@ -1,0 +1,232 @@
+import { describe, expect, test } from "bun:test";
+import { buildHttpTool, type HttpToolDef } from "@/graph/tools/http";
+
+// `{{secret.<field>}}`: one field of a `multi_field` credential. 8.8.8.8 is a public IP
+// literal, so the SSRF guard needs no DNS and these tests never touch the network.
+const PUBLIC = "8.8.8.8";
+
+interface Captured {
+  url?: string;
+  init?: RequestInit;
+  calls: number;
+}
+
+function stubFetch(captured: Captured, bodyText = '{"ok":true}') {
+  return (async (url: string, init: RequestInit) => {
+    captured.calls += 1;
+    captured.url = url;
+    captured.init = init;
+    return new Response(bodyText, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+}
+
+function def(over: Partial<HttpToolDef> = {}): HttpToolDef {
+  return {
+    name: "partner",
+    method: "GET",
+    urlTemplate: `https://${PUBLIC}/v1/thing`,
+    allowedHosts: [PUBLIC],
+    headers: {},
+    inputSchema: {},
+    credentialRef: "vault:1",
+    credentialKind: "multi_field",
+    ...over,
+  };
+}
+
+const FIELDS = {
+  cf_client_id: "fake-client-id",
+  cf_client_secret: "fake-client-secret",
+  api_token: "fake-api-token",
+};
+
+describe("{{secret.<field>}} on a multi_field credential", () => {
+  test("three headers come from three fields of ONE credential", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(
+      def({
+        headers: {
+          "CF-Access-Client-Id": "{{secret.cf_client_id}}",
+          "CF-Access-Client-Secret": "{{ secret.cf_client_secret }}",
+          Authorization: "Bearer {{secret.api_token}}",
+        },
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured),
+      },
+    );
+    await tool.invoke({});
+    const headers = captured.init?.headers as Record<string, string>;
+    expect(headers["CF-Access-Client-Id"]).toBe(FIELDS.cf_client_id);
+    expect(headers["CF-Access-Client-Secret"]).toBe(FIELDS.cf_client_secret);
+    expect(headers.Authorization).toBe(`Bearer ${FIELDS.api_token}`);
+  });
+
+  test("a field resolves in the URL path and query, the raw body and a fixed value", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(
+      def({
+        method: "POST",
+        urlTemplate: `https://${PUBLIC}/v1/{{secret.cf_client_id}}?q={{secret.api_token}}`,
+        query: { extra: "{{acct}}" },
+        inputSchema: {
+          acct: { source: "fixed", value: "{{secret.cf_client_secret}}" },
+        },
+        body: { mode: "raw", raw: '{"t":"{{secret.api_token}}"}' },
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured),
+      },
+    );
+    await tool.invoke({});
+    const url = new URL(captured.url as string);
+    expect(url.pathname).toBe(`/v1/${FIELDS.cf_client_id}`);
+    expect(url.searchParams.get("q")).toBe(FIELDS.api_token);
+    expect(url.searchParams.get("extra")).toBe(FIELDS.cf_client_secret);
+    expect(captured.init?.body).toBe(`{"t":"${FIELDS.api_token}"}`);
+  });
+
+  test("a field the credential lacks renders empty and is reported by NAME, never by value", async () => {
+    const captured: Captured = { calls: 0 };
+    const notes: { phase: string; detail?: Record<string, unknown> }[] = [];
+    const tool = buildHttpTool(
+      def({
+        headers: {
+          "X-Holdout": "antes{{secret.nope}}depois",
+          "X-Present": "{{secret.api_token}}",
+        },
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => ({ api_token: FIELDS.api_token }),
+        fetchImpl: stubFetch(captured),
+        onSideEffectError: (e) => notes.push(e),
+      },
+    );
+    await tool.invoke({});
+    const headers = captured.init?.headers as Record<string, string>;
+    expect(headers["X-Holdout"]).toBe("antesdepois");
+    expect(headers["X-Present"]).toBe(FIELDS.api_token);
+    const missing = notes.find((n) => n.phase === "secret_field_missing");
+    expect(missing?.detail).toEqual({ fields: ["nope"] });
+    expect(JSON.stringify(notes)).not.toContain(FIELDS.api_token);
+  });
+
+  test("a field name that is an Object prototype member is missing, not a function's source", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(
+      def({ headers: { "X-Proto": "{{secret.toString}}" } }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured),
+      },
+    );
+    await tool.invoke({});
+    const headers = captured.init?.headers as Record<string, string>;
+    expect(headers["X-Proto"]).toBe("");
+  });
+
+  test("a field in the URL that the credential lacks refuses the call, like a missing {{secret}}", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(
+      def({ urlTemplate: `https://${PUBLIC}/v1/{{secret.nope}}` }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured),
+      },
+    );
+    await expect(tool.invoke({})).rejects.toThrow(
+      /secret\.nope.*credential resolved no value/,
+    );
+    expect(captured.calls).toBe(0);
+  });
+
+  test("a field cannot move the host: the call is refused before any request", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(
+      def({
+        urlTemplate: "https://{{secret.cf_client_id}}.partner.example/v1",
+        allowedHosts: [],
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured),
+      },
+    );
+    await expect(tool.invoke({})).rejects.toThrow(/origin/);
+    expect(captured.calls).toBe(0);
+  });
+
+  test("a response that echoes a field value reaches the model with the value scrubbed", async () => {
+    const captured: Captured = { calls: 0 };
+    const echoed = JSON.stringify({
+      a: FIELDS.cf_client_id,
+      b: FIELDS.cf_client_secret,
+      c: `Bearer ${FIELDS.api_token}`,
+      public: "visible-value",
+    });
+    const tool = buildHttpTool(
+      def({
+        headers: {
+          "CF-Access-Client-Id": "{{secret.cf_client_id}}",
+          "CF-Access-Client-Secret": "{{secret.cf_client_secret}}",
+          Authorization: "Bearer {{secret.api_token}}",
+        },
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured, echoed),
+      },
+    );
+    const out = String(await tool.invoke({}));
+    for (const v of Object.values(FIELDS)) expect(out).not.toContain(v);
+    expect(out).toContain("visible-value");
+  });
+
+  test("{{secret}} on a multi_field credential renders nothing: there is no single value", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(def({ headers: { "X-Whole": "{{secret}}" } }), {
+      resolveCredential: async () => "SHOULD-NOT-BE-ASKED",
+      resolveCredentialFields: async () => FIELDS,
+      fetchImpl: stubFetch(captured),
+    });
+    await tool.invoke({});
+    const headers = captured.init?.headers as Record<string, string>;
+    expect(headers["X-Whole"]).toBe("");
+  });
+
+  test("a single-value credential ignores {{secret.<field>}} and keeps {{secret}} as before", async () => {
+    const captured: Captured = { calls: 0 };
+    const tool = buildHttpTool(
+      def({
+        credentialKind: "generic",
+        headers: {
+          Authorization: "Bearer {{secret}}",
+          "X-Field": "{{secret.api_token}}",
+        },
+      }),
+      {
+        resolveCredential: async () => "WHOLE-VALUE-123",
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured, '{"echo":"WHOLE-VALUE-123"}'),
+      },
+    );
+    const out = String(await tool.invoke({}));
+    const headers = captured.init?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer WHOLE-VALUE-123");
+    expect(headers["X-Field"]).toBe("");
+    // Unchanged behavior: a single-value tool's response reaches the model as the server wrote it.
+    expect(out).toContain("WHOLE-VALUE-123");
+  });
+});

@@ -59,6 +59,11 @@ export interface SecretType {
   // The generic credential form renders each field as a separate input; masked=true → password input.
   // When absent, the value is expected to be a plain non-empty string.
   fields?: { key: string; masked?: boolean }[];
+  // When true, the VALUE is an object whose field NAMES the operator chooses (`multi_field`): one
+  // credential holding several secrets that a gateway-fronted API wants on the same request. Each
+  // field is read by an HTTP tool as `{{secret.<field>}}`; there is no single value, so the kind
+  // never auto-injects and never serves a field that reads a plain key. See validateVaultValue.
+  operatorFields?: boolean;
   // The VALUE must NEVER travel in an outbound HTTP request: it is consumed somewhere else entirely
   // (mcp_env by the stdio loader, langfuse by observability). `injection: "none"` alone does NOT
   // mean this — `generic` carries it too, and there it means the opposite: no rule, so a caller may
@@ -89,6 +94,16 @@ export interface SecretType {
 // service-specific types (which carry a logo + a connectivity test).
 export const SECRET_TYPES: SecretType[] = [
   { id: "generic", injection: "none", baseUrl: "optional" },
+  // Several named secrets in one entry, each read by an HTTP tool as `{{secret.<field>}}` (an API
+  // behind Cloudflare Access wants the edge's service token AND the API's own bearer on every call).
+  {
+    id: "multi_field",
+    injection: "none",
+    baseUrl: "optional",
+    operatorFields: true,
+    fillHint:
+      'In the fill form, add one row per secret: the field name is how a tool reads it (`{{secret.<field name>}}`, letters, digits and "_" only) and the value is the secret itself. Every field needs a value.',
+  },
   { id: "bearer_token", injection: "bearer", baseUrl: "optional" },
   // Generic header injection — the operator names the header in VaultEntry.paramName.
   {
@@ -468,8 +483,20 @@ export function secretValueFitsKind(
 // is a multi-field object) and a server-managed blob. Kept as one predicate so a third declaration
 // of the same idea has one place to be added.
 function yieldsPlainString(type: SecretType): boolean {
-  return !type.fields && !type.managedBlob;
+  return !type.fields && !type.managedBlob && !type.operatorFields;
 }
+
+// Whether the kind's VALUE is an object with operator-chosen field names (`multi_field`), read by an
+// HTTP tool one field at a time as `{{secret.<field>}}`.
+export function secretTypeHasOperatorFields(
+  id: string | null | undefined,
+): boolean {
+  return getSecretType(id)?.operatorFields === true;
+}
+
+// The most fields one `multi_field` credential holds. A bound, not a design: a gateway plus an API
+// needs three, and the form renders one row per field.
+export const MAX_OPERATOR_FIELDS = 20;
 
 export function getSecretTypeFields(
   id: string | null | undefined,

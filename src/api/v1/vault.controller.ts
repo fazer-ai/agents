@@ -36,6 +36,8 @@ import {
 // translate('errors.invalidVaultValue', 'The secret value must be an object for this credential type')
 // translate('errors.vaultFieldRequired', 'The "{{field}}" field must not be empty')
 // translate('errors.vaultFieldUnknown', 'This credential type has no field called "{{field}}"')
+// translate('errors.vaultFieldCount', 'A multi-field credential holds from 1 to {{max}} fields.')
+// translate('errors.vaultFieldName', 'The field name "{{field}}" may use only letters, digits and _ (up to 64 characters), since a tool reads it by that name (secret.<field>).')
 // translate('errors.vaultBaseUrlRequired', 'This credential type requires a base URL.')
 // translate('errors.vaultBaseUrlNotApplicable', 'The "{{kind}}" credential type does not use a base URL. The types that do are: {{kinds}}.')
 // translate('errors.vaultNameInUse', 'A secret with this name and type already exists')

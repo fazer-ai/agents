@@ -13,6 +13,24 @@ A catalog entry is data, one of four `kind`s:
 
 `IntegrationInstance.catalogType` is a plain `String` validated against this in-code registry (`isKnownCatalogType`), **not** a DB enum — a new integration needs no enum migration. Seeded entries: `GENERIC`, `ASAAS`, `GOOGLE_CALENDAR`, `GOOGLE_DRIVE`, `GOOGLE_SHEETS`, `RESEND`. An entry may exist before its mapper ships; until then inbound for it fails closed (durable `FAILED` record + log).
 
+### Several secrets on one request: `multi_field` and `{{secret.<field>}}` (issue #1913)
+
+An HTTP tool takes one credential, and `{{secret}}` renders all of it. Some APIs want two secrets on every call: an API behind Cloudflare Access checks a service token at the edge (`CF-Access-Client-Id`, `CF-Access-Client-Secret`) and its own bearer in the application. The `multi_field` credential kind holds several named secrets in one vault entry, and a template reads one of them with `{{secret.<field>}}`:
+
+```
+CF-Access-Client-Id:     {{secret.cf_client_id}}
+CF-Access-Client-Secret: {{secret.cf_client_secret}}
+Authorization:           Bearer {{secret.api_token}}
+```
+
+- **The operator names the fields** (`operatorFields` in `src/modules/vault/secret-types.ts`). The value is an object of 1 to 20 fields, each name made of letters, digits and `_` (up to 64, `SECRET_FIELD_NAME_RE`, so every field is addressable as a placeholder) and each value a non-empty string with no surrounding whitespace. The console's credential form renders one name and masked value row per field. On an edit, blank values with the same names keep the stored secret, and a renamed, added or removed field needs every value typed again, since the stored object changes shape. The kind never auto-injects and serves no field that reads one plain key (`secretTypeFits` answers false for both uses).
+- **The names are not secret, the values are.** `listVaultInfos` (the console and `vault_list`) and `readVaultRefFacts` carry `fieldNames`; no read returns a value. The tool editor lists the selected credential's fields under the credential picker and offers each one in every Insert variable menu next to the URL, query, headers and body.
+- **Where a field resolves is where `{{secret}}` resolves**: header values, the URL path and query, query values, a raw body, kv body values and fixed values, all server-side (`secretValue` in `src/graph/tools/http.ts`). Never the origin: a field in the host is refused at the write (`urlTemplateProblem`) and by the runtime's origin pin. The grammar is shared (`src/modules/tool-definitions/secret-placeholder.ts`), and the dot is accepted only after `secret`, so any other `{{a.b}}` stays literal text as before.
+- **The write refuses the pairings that can never render** (`assertSecretPlaceholdersFit` in `src/modules/tool-definitions/service.ts`, on create, on an update that names a template or the credential, and in the MCP dry run): `{{secret}}` with a `multi_field` credential (there is no single value) and `{{secret.<field>}}` with any other kind (there are no fields).
+- **A field the credential does not have is a warning, not a refusal**, because fields are edited on the credential after the tool exists: `tool_create`/`tool_update` return it in `warnings` (`missingSecretFieldsWarning` in `credential-wiring.ts`), the call renders it empty, and the runtime reports it by NAME on every call as a `secret_field_missing` side-effect line in the flow log. A missing field in the URL refuses the call, like an unresolved `{{secret}}` there. A field name that is an `Object` prototype member (`{{secret.toString}}`) is a missing field, never a function's source.
+- **Values stay out of what the model, the flow log and the trace read.** The request carries them; the response body is scrubbed of every field value (as sent, JSON-escaped and percent-encoded, values of 6 or more characters) before the projection, the appointment reader and the clip, so an upstream that echoes the request back does not hand the values to the model. A single-value credential's response is left exactly as before. The agent export carries the credential reference and the templates, never a value.
+- **The runtime resolver** is `resolveCredentialFields` in `src/modules/vault/injectable.ts`, asked instead of `resolveCredential` when the definition's credential kind has operator fields. A pending, missing or malformed entry resolves to no fields, and each named field is then reported missing.
+
 ## Generic inbound receptor (`src/modules/webhooks/inbound/`)
 
 The n8n-style webhook node, generalized — but the **mapping lands in a CLOSED set of our domain events** (`conversion`, `status_update`, `agent_nudge`), never arbitrary action. We are an app; `n8n-export` covers arbitrary automation.

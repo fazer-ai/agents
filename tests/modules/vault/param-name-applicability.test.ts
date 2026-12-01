@@ -9,6 +9,7 @@ import {
   getSecretTypeFields,
   PARAM_NAME_KIND_IDS,
   SECRET_TYPE_IDS,
+  secretTypeHasOperatorFields,
   secretTypeIsManagedBlob,
   secretTypeNeedsParamName,
   secretTypeRefusesParamName,
@@ -79,6 +80,8 @@ const refusal = async (run: () => Promise<unknown>): Promise<AppError> => {
 // wrong never reaches the rule, and the test would pass on the wrong refusal.
 const validValue = (kind: string): string | Record<string, string> => {
   if (secretTypeIsManagedBlob(kind)) return {};
+  // Operator-defined fields: any name a placeholder can carry.
+  if (secretTypeHasOperatorFields(kind)) return { api_token: "abc123" };
   const fields = getSecretTypeFields(kind);
   if (fields) return Object.fromEntries(fields.map((f) => [f.key, "abc123"]));
   return "abc123TOKEN";

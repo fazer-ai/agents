@@ -146,6 +146,7 @@ import {
   inertToolsFor,
   isNudgeSilent,
   proactiveReply,
+  saysNothing,
   withFollowupSilenceChannel,
   withoutLoneSilenceTool,
 } from "./silence";
@@ -1946,7 +1947,16 @@ async function runAgentNudgeBody(
   // What this turn survives, for the turn-errors message the closing block posts.
   const turnErrors = new TurnErrors();
   // A nudge that may only note writes to the human handling the conversation, not to the customer,
-  // so the rule that holds back JSON from a customer reply does not apply to it.
+  // so the rule that holds back JSON from a customer reply does not apply to it. Any other nudge's
+  // JSON is held by the graph and kept here (`heldJsonDraft`): only the send knows whether the text
+  // reaches the customer as free text, or as a template or a note when the window closed meanwhile.
+  let heldJsonDraft: string | null = null;
+  // Set where a template or a note carrying the held text is posted.
+  let heldJsonSent = false;
+  // The held draft's line, on whatever end the step takes: the graph's own failure included.
+  const reportHeldJson = () => {
+    if (heldJsonDraft !== null && !heldJsonSent) emitJsonHeldBack(flow);
+  };
   const graph = await buildModelAndGraph(
     canMessagePre ? cfg : { ...cfg, allowJsonReply: true },
     tools,
@@ -1965,8 +1975,9 @@ async function runAgentNudgeBody(
       // signal that the instance, not the model, is what the customer is waiting on.
       onModelPermitWait: (wait) =>
         emitCapacityWait(flow, "model_semaphore", wait),
-      // NOTE: a follow-up has no retry, so JSON it writes ends the step empty; the line says why.
-      onJsonHeldBack: () => emitJsonHeldBack(flow),
+      onJsonHeldBack: (text) => {
+        heldJsonDraft = text;
+      },
       // NOTE: to the graph's model call and tool boundary, never to `graph.invoke` (see
       // BuildAgentGraphParams.signal).
       signal: params.signal,
@@ -2681,7 +2692,8 @@ async function runAgentNudgeBody(
         // that happens BEFORE the post-generation retirement check below, so it asks first: outside
         // the window it posts an operator note, which a /reset that retired this job during the
         // failed invoke should not be followed by.
-        if (await stillWanted()) await deliverPromisedLine();
+        reportHeldJson();
+        if (await stillWanted().catch(() => false)) await deliverPromisedLine();
         throw e;
       });
   } finally {
@@ -2851,8 +2863,8 @@ async function runAgentNudgeBody(
       });
     // An approved document is owed to the customer whatever the agent wrote: a silence there would
     // keep the PDF the team just released.
-    const silent = drafted.silent && !approved;
-    const reply = drafted.text || (approved ? approved.caption : "");
+    let silent = drafted.silent && !approved;
+    let reply = drafted.text || (approved ? approved.caption : "");
 
     // 5. Re-check ownership at post time (a human may have taken over during the model call), for
     // BOTH the customer message and the post-actions. The live-gated path re-probes Chatwoot (the
@@ -2921,6 +2933,26 @@ async function runAgentNudgeBody(
         return refused(await noteOperatorEvent());
       }
       canMessagePost = owned === "ours";
+    }
+
+    // THE JSON RULE, asked once every model call is behind: a held draft that will not reach the
+    // customer as free text (the window closed or a person took over during the turn) goes where the
+    // send now goes, a template or a note, never the free-form send even if the clock moves back, and
+    // the branch that posts it says so (`heldJsonSent`).
+    // Every other end leaves it held, and the closing line of this function says why. Not over a
+    // silence the model chose, which has its own end (a hand-over to a person, below). A draft that
+    // says nothing once the JSON rule is waived (`{"` alone) is silence.
+    const heldDraft: string | null = heldJsonDraft;
+    const restored =
+      heldDraft !== null &&
+      !(canMessagePre && canMessagePost && sendModeNow() === "freeform") &&
+      chosenSilence(result.messages as BaseMessage[]) === null
+        ? proactiveReply(heldDraft).text
+        : "";
+    const jsonRestored = restored !== "" && !saysNothing(restored);
+    if (jsonRestored) {
+      reply = restored;
+      silent = false;
     }
 
     // Deterministic post-actions applied by the SYSTEM whenever the step fires and the bot still owns
@@ -3025,7 +3057,12 @@ async function runAgentNudgeBody(
     // conversation resolved by the post-actions, and a window that shut meanwhile turns the send into
     // one the provider refuses. A completed transfer left through `deliverPromisedLine` and never
     // reaches this branch.
-    if (canMessagePre && canMessagePost && sendModeNow() === "freeform") {
+    if (
+      !jsonRestored &&
+      canMessagePre &&
+      canMessagePost &&
+      sendModeNow() === "freeform"
+    ) {
       // The one branch whose text the CUSTOMER reads, so the one branch that is screened. A failed
       // send still throws here: nothing has been done to the conversation that a retry cannot repeat,
       // so the job should run again rather than swallow the miss.
@@ -3257,6 +3294,7 @@ async function runAgentNudgeBody(
         if (payload) {
           delivered = true;
           keepSentId(await client.sendTemplate(conversationId, payload));
+          heldJsonSent = true;
           await recordProactiveSpeech();
           await rememberTemplateSent(payload.content);
           logger.info(
@@ -3278,6 +3316,7 @@ async function runAgentNudgeBody(
         conversationId,
         `${OUTSIDE_WINDOW_NOTE_PREFIX}${literalForChatwoot(reply)}`,
       );
+      heldJsonSent = true;
       await rememberDraftNoted("window", reply);
       logger.info(
         "agentNudge noted (outside 24h window, no template): conv=%s source=%s",
@@ -3298,6 +3337,7 @@ async function runAgentNudgeBody(
     }
     delivered = true;
     await client.sendPrivateNote(conversationId, literalForChatwoot(reply));
+    heldJsonSent = true;
     await rememberDraftNoted("held", reply);
     logger.info(
       "agentNudge noted: conv=%s source=%s",
@@ -3308,6 +3348,6 @@ async function runAgentNudgeBody(
     await applyPostActions({ canMessage: canMessagePost });
     return settled("noted");
   };
-  const ended = await afterGeneration();
+  const ended = await afterGeneration().finally(reportHeldJson);
   return ended.undo ? rollBack(ended.outcome) : ended.outcome;
 }

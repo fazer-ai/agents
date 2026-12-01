@@ -2560,7 +2560,7 @@ export interface GraphBuildDeps {
   retrySilence?: () => boolean;
   onSilenceRetry?: (info: SilenceRetryInfo) => void;
   // See BuildAgentGraphParams.onJsonHeldBack.
-  onJsonHeldBack?: () => void;
+  onJsonHeldBack?: (text: string) => void;
   // See BuildAgentGraphParams.reviewReply. The reactive turn and the playground pass it.
   reviewReply?: (
     turn: BaseMessage[],

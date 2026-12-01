@@ -761,15 +761,211 @@ describe("a reply carrying JSON (issue #1833)", () => {
 
   // With no tools bound, a call a provider returns anyway ends the turn, so the text beside it is
   // the final answer and is held like one.
-  test("JSON beside a call on an agent with no tools is held back", async () => {
-    const model = new ScriptedSilenceModel([
-      { text: ARGS, calls: [{ name: "set_labels", args: {} }] },
-    ]);
-    const { heldBack, messages } = await run(model, { tools: [] });
+  test("JSON beside a call on an agent with no tools is held back, the call's block with it", async () => {
+    const step = () =>
+      new AIMessage({
+        content: [
+          { type: "text", text: ARGS },
+          { type: "tool_use", id: "c1", name: "set_labels", input: {} },
+        ] as never,
+        tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
     expect(heldBack()).toBe(1);
     expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
       false,
     );
+    // An unanswered call is refused by the provider on the next turn, so no copy of it stays.
+    const last = messages.at(-1) as AIMessage;
+    expect(last.tool_calls ?? []).toEqual([]);
+    expect(
+      Array.isArray(last.content) &&
+        last.content.some((b) => (b as { type?: unknown }).type === "tool_use"),
+    ).toBe(false);
+  });
+
+  // `@langchain/openai` replays the raw `tool_calls` from `additional_kwargs` when the message's own
+  // list is empty, so that copy of the unanswered call goes too.
+  test("JSON beside a call on an agent with no tools loses the OpenAI copies of the call", async () => {
+    const raw = {
+      id: "c1",
+      type: "function" as const,
+      function: { name: "set_labels", arguments: "{}" },
+    };
+    const step = () =>
+      new AIMessage({
+        content: ARGS,
+        additional_kwargs: { tool_calls: [raw], refusal: null },
+        response_metadata: {
+          output: [
+            {
+              type: "function_call",
+              call_id: "c1",
+              name: "set_labels",
+              arguments: "{}",
+            },
+          ],
+        },
+        tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.tool_calls ?? []).toEqual([]);
+    expect(last.additional_kwargs.tool_calls).toBeUndefined();
+    expect(last.additional_kwargs.refusal).toBeNull();
+    expect(last.response_metadata.output).toEqual([]);
+  });
+
+  // A call may come without an id, and it never ran either, so it goes as well.
+  test("JSON beside a call without an id on an agent with no tools loses the call", async () => {
+    const step = () =>
+      new AIMessage({
+        content: ARGS,
+        additional_kwargs: {
+          tool_calls: [
+            {
+              type: "function" as const,
+              function: { name: "set_labels", arguments: "{}" },
+            } as never,
+          ],
+        },
+        tool_calls: [{ name: "set_labels", args: {} }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.tool_calls ?? []).toEqual([]);
+    expect(last.additional_kwargs.tool_calls).toBeUndefined();
+  });
+
+  // Anthropic's standard content wraps an id-less call in a `non_standard` block, and a call chunk
+  // is sent as a `tool_use` too: neither stays on a reply whose calls never ran.
+  test("JSON beside a call on an agent with no tools loses the wrapped and chunked call blocks", async () => {
+    const step = () =>
+      new AIMessage({
+        content: [
+          { type: "text", text: ARGS },
+          {
+            type: "non_standard",
+            value: { type: "tool_use", name: "set_labels", input: {} },
+          },
+          { type: "tool_call_chunk", name: "set_labels", args: "{}" },
+          {
+            type: "non_standard",
+            value: { type: "redacted_thinking", data: "x" },
+          },
+        ] as never,
+        tool_calls: [{ name: "set_labels", args: {} }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.content).toEqual([
+      { type: "non_standard", value: { type: "redacted_thinking", data: "x" } },
+    ]);
+  });
+
+  // A streamed Anthropic call carries its arguments in `input_json_delta` blocks, raw or wrapped in
+  // `non_standard`, and the standard content can drop the call's index while the delta keeps it: with
+  // no call left, no delta stays.
+  test("JSON beside a streamed call on an agent with no tools loses the call's argument deltas", async () => {
+    const step = () =>
+      new AIMessage({
+        content: [
+          { type: "text", text: ARGS, index: 0 },
+          { type: "tool_call", id: "c1", name: "set_labels", args: {} },
+          { type: "input_json_delta", input: "{}", index: 1 },
+          {
+            type: "non_standard",
+            value: { type: "input_json_delta", input: "{}", index: 1 },
+          },
+          {
+            type: "non_standard",
+            value: { type: "redacted_thinking", data: "x" },
+          },
+        ] as never,
+        tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.content).toEqual([
+      { type: "non_standard", value: { type: "redacted_thinking", data: "x" } },
+    ]);
+  });
+
+  // LangChain's standard content (`LC_OUTPUT_VERSION=v1`) carries the call as a `tool_call` block,
+  // from which the message's `tool_calls` is rebuilt, so the block goes too.
+  test("JSON beside a call on an agent with no tools loses the standard call block", async () => {
+    const step = () =>
+      new AIMessage({
+        content: [
+          { type: "text", text: ARGS },
+          { type: "tool_call", id: "c1", name: "set_labels", args: {} },
+        ] as never,
+        response_metadata: { output_version: "v1" },
+        tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.response_metadata.output_version).toBe("v1");
+    const rebuilt = new AIMessage({
+      content: last.content,
+      additional_kwargs: last.additional_kwargs,
+      response_metadata: last.response_metadata,
+    });
+    expect(last.tool_calls ?? []).toEqual([]);
+    expect(rebuilt.tool_calls ?? []).toEqual([]);
+    expect(
+      Array.isArray(last.content) &&
+        last.content.some(
+          (b) => (b as { type?: unknown }).type === "tool_call",
+        ),
+    ).toBe(false);
   });
 
   test("a cut object split across text blocks, with a block that carries no text between, is held", async () => {

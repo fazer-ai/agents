@@ -4545,11 +4545,12 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
                   },
                 ],
               });
-            return new AIMessage("");
+            return new AIMessage("Já te transferi.");
           },
         };
       }
     }
+    const checkpointer = new MemorySaver();
     const outcome = await runAgentTurn({
       tenantId,
       instanceId,
@@ -4559,7 +4560,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       deps: {
         makeModel: () => new JsonLineModel() as unknown as BaseChatModel,
         makeClient: async () => client,
-        checkpointer: new MemorySaver(),
+        checkpointer,
       },
     });
     expect(calls.filter(([op]) => op === "sendMessage")).toEqual([]);
@@ -4567,6 +4568,15 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     expect(await jsonHeldBackLines(18336)).toBe(1);
     // Nothing was said, so the turn is not counted as posted under a claim it never took.
     expect(outcome).toBe("empty");
+    // The model's text after the transfer was not sent either, so it leaves the thread.
+    const saved = await checkpointer.getTuple({
+      configurable: { thread_id: `${tenantId}:${instanceId}:18336` },
+    });
+    const kept = (
+      (saved?.checkpoint.channel_values as { messages?: BaseMessage[] })
+        ?.messages ?? []
+    ).map((m) => contentToText(m.content));
+    expect(kept).not.toContain("Já te transferi.");
   });
 
   test("a repeated handoff-and-close batch still stops as a stall instead of spending the tool budget", async () => {

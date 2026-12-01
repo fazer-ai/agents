@@ -236,9 +236,9 @@ export interface BuildAgentGraphParams {
   // A reply may carry JSON (`limits.allowJsonReply`). Off, one that does is never delivered: it is
   // asked again under the silence retry's budget, or emptied (`writesJson`).
   allowJsonReply?: boolean;
-  // Fired each time a final answer carrying JSON is held back, retried or emptied, so the caller can
-  // report it.
-  onJsonHeldBack?: () => void;
+  // Fired each time a final answer carrying JSON is held back, retried or emptied, with the text held,
+  // so the caller can report it or send it where JSON is allowed.
+  onJsonHeldBack?: (text: string) => void;
   // The factual-grounding review (modules/guardrails/grounding-gate.ts), asked with the turn as it
   // would end: the history plus the final answer. A note back means "revise": the model is asked once
   // more with it, and only that second answer returns to the thread. Asked at most once per invocation.
@@ -531,17 +531,48 @@ function withoutDroppedItems(
 // `@langchain/openai`, with the reasoning that led only to them. The message is stamped with how many
 // went (see `onlySkipped`). Text beside the call and calls that did run stay; a message left with
 // neither is what `isEmptyAssistantTurn` keeps out of the prompt, reasoning and all.
-function withoutCalls(message: AIMessage, dropped: Set<string>): AIMessage {
-  const isDropped = (id: unknown) => typeof id === "string" && dropped.has(id);
+function withoutCalls(
+  message: AIMessage,
+  dropped: Set<string> | "all",
+): AIMessage {
+  const isDropped = (id: unknown) =>
+    dropped === "all" || (typeof id === "string" && dropped.has(id));
   const toolCalls = (message.tool_calls ?? []).filter((c) => !isDropped(c.id));
-  const content = Array.isArray(message.content)
-    ? (message.content.filter((b) => {
-        const block = b as { type?: unknown; id?: unknown };
-        const isCall =
-          block.type === "tool_use" ||
-          block.type === "tool_call" ||
-          block.type === "function_call";
-        return !(isCall && isDropped(block.id));
+  type Block = {
+    type?: unknown;
+    id?: unknown;
+    index?: unknown;
+    value?: Block;
+  };
+  // Anthropic's standard content wraps what it has no standard type for (an id-less `tool_use`, an
+  // argument delta) in a `non_standard` block that its adapter unwraps when replaying.
+  const inner = (b: Block): Block =>
+    b.type === "non_standard" && b.value ? b.value : b;
+  const droppedCall = (b: Block): boolean => {
+    const block = inner(b);
+    const isCall =
+      block.type === "tool_use" ||
+      block.type === "tool_call" ||
+      block.type === "tool_call_chunk" ||
+      block.type === "function_call";
+    return isCall && isDropped(block.id);
+  };
+  const blocks = Array.isArray(message.content)
+    ? (message.content as Block[])
+    : null;
+  // A streamed call's arguments arrive as `input_json_delta` blocks at the call's index, and go with
+  // it. With no call left they all go, since the standard content can carry a call without the index
+  // its delta keeps.
+  const droppedIndexes = new Set(
+    (blocks ?? []).filter(droppedCall).map((b) => inner(b).index),
+  );
+  const content = blocks
+    ? (blocks.filter((b) => {
+        const block = inner(b);
+        const deltaGone =
+          block.type === "input_json_delta" &&
+          (toolCalls.length === 0 || droppedIndexes.has(block.index));
+        return !droppedCall(b) && !deltaGone;
       }) as MessageContent)
     : message.content;
   const kwargs: Record<string, unknown> = { ...message.additional_kwargs };
@@ -559,7 +590,9 @@ function withoutCalls(message: AIMessage, dropped: Set<string>): AIMessage {
       isDropped,
     );
   }
-  Object.assign(kwargs, droppedCallsStamp(message, dropped.size));
+  const count =
+    dropped === "all" ? (message.tool_calls?.length ?? 0) : dropped.size;
+  if (count > 0) Object.assign(kwargs, droppedCallsStamp(message, count));
   return new AIMessage({
     ...(typeof message.id === "string" ? { id: message.id } : {}),
     content,
@@ -682,12 +715,12 @@ function textlessResponseMetadata(
 
 // The last word of a silent turn, taken out here instead of being the model's to withhold: the turn
 // does not end ON the decision, so the posted message is whatever the model wrote in the round after.
-// Removes the TEXT and nothing else, as `silenceNarration` does: `thinking` blocks are signed protocol
-// data, and usage is what the turn is billed by.
+// Removes the TEXT, as `silenceNarration` does: `thinking` blocks are signed protocol data, and usage
+// is what the turn is billed by. It carries no calls either: the message it is handed ends the turn,
+// so a call on it (one a provider returned to an agent with no tools) never ran, and every copy of it
+// goes through `withoutCalls`, since a call left without its result is refused on the next turn.
 function withoutText(message: BaseMessage): BaseMessage {
-  const ai = message as AIMessage;
-  // NOTE: no tool calls carried, unlike `silenceNarration`: this is only handed the message that ENDS
-  // the turn, which requests none, so the difference is unreachable and not written.
+  const ai = withoutCalls(message as AIMessage, "all");
   return new AIMessage({
     ...(typeof ai.id === "string" ? { id: ai.id } : {}),
     content: textlessContent(ai.content),
@@ -936,8 +969,8 @@ export function buildAgentGraph({
       if (reportedJson.has(m.id)) return;
       reportedJson.add(m.id);
     }
-    logger.warn("graph: a reply carrying JSON was held back, not delivered");
-    onJsonHeldBack?.();
+    logger.warn("graph: a reply carrying JSON was held back from the customer");
+    onJsonHeldBack?.(contentToText(m.content));
   };
   // The draft written beside an earlier call that the recovery would deliver, when it carries JSON
   // the agent may not send: reported, and its copy without the text (`markedJsonHeld`) kept in

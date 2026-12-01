@@ -1450,6 +1450,58 @@ describe("ChatwootClient", () => {
       },
     ]);
   });
+
+  test("Agent Bot writes send bot_config only when given, and a rename leaves it out", async () => {
+    const { fetchImpl, calls } = stub(200, {});
+    const client = await createChatwootClient(baseConfig, {
+      fetchImpl,
+      assertSafe: passthroughSafe,
+    });
+    await client.createAgentBot({
+      name: "Vendas",
+      outgoingUrl: "https://agents/hook",
+      botConfig: { console_url: "https://console.example.com" },
+    });
+    await client.createAgentBot({ name: "Vendas", outgoingUrl: "https://a/h" });
+    await client.updateAgentBot(9, {
+      botConfig: { a: 1, console_url: "https://console.example.com" },
+    });
+    await client.updateAgentBot(9, { name: "Suporte" });
+    expect(calls.map((c) => c.body)).toEqual([
+      {
+        name: "Vendas",
+        description: "fazer.ai agents",
+        outgoing_url: "https://agents/hook",
+        bot_config: { console_url: "https://console.example.com" },
+      },
+      {
+        name: "Vendas",
+        description: "fazer.ai agents",
+        outgoing_url: "https://a/h",
+      },
+      { bot_config: { a: 1, console_url: "https://console.example.com" } },
+      { name: "Suporte" },
+    ]);
+  });
+
+  test("listAgentBots states bot_config only when Chatwoot answered an object there", async () => {
+    const { fetchImpl } = stub(200, [
+      { id: 1, name: "A", outgoing_url: "https://a", bot_config: { x: 1 } },
+      { id: 2, name: "B", bot_config: null },
+      { id: 3, name: "C", bot_config: [] },
+      { id: 4, name: "D" },
+    ]);
+    const client = await createChatwootClient(baseConfig, {
+      fetchImpl,
+      assertSafe: passthroughSafe,
+    });
+    expect(await client.listAgentBots()).toEqual([
+      { id: 1, name: "A", outgoingUrl: "https://a", botConfig: { x: 1 } },
+      { id: 2, name: "B" },
+      { id: 3, name: "C" },
+      { id: 4, name: "D" },
+    ]);
+  });
 });
 
 describe("parseLiveConversation states the assignee only when the payload does", () => {

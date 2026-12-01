@@ -450,6 +450,10 @@ function normalizeIdName(res: unknown): Array<{ id: number; name: string }> {
   return out;
 }
 
+// An Agent Bot's `bot_config`: a free-form object Chatwoot stores and serves back as written. The
+// fork reads `console_url` from it to link a conversation to the console.
+export type AgentBotConfig = Record<string, unknown>;
+
 export interface ChatwootContact {
   id: number;
   name: string | null;
@@ -1774,19 +1778,28 @@ export class ChatwootClient {
     name: string;
     outgoingUrl: string;
     description?: string;
+    botConfig?: AgentBotConfig;
   }): Promise<unknown> {
     return this.request(this.config.adminToken, "POST", "/agent_bots", {
       name: params.name,
       description: params.description ?? "fazer.ai agents",
       outgoing_url: params.outgoingUrl,
+      ...(params.botConfig !== undefined && { bot_config: params.botConfig }),
     });
   }
 
   // Lists the account's Agent Bots — used to detect a bot deleted out-of-band on Chatwoot so
   // ensureAgentBot can re-provision instead of reusing a dead id/token, and to read the outgoing_url
-  // each one calls (absent on system bots, which Chatwoot serializes without it).
+  // each one calls (absent on system bots, which Chatwoot serializes without it) and the bot_config
+  // it holds (absent when the answer carries no object there, so "could not tell" never reads as
+  // "empty").
   async listAgentBots(): Promise<
-    Array<{ id: number; name: string; outgoingUrl?: string }>
+    Array<{
+      id: number;
+      name: string;
+      outgoingUrl?: string;
+      botConfig?: AgentBotConfig;
+    }>
   > {
     const raw = await this.request(
       this.config.adminToken,
@@ -1794,6 +1807,7 @@ export class ChatwootClient {
       "/agent_bots",
     );
     const urls = new Map<number, string>();
+    const configs = new Map<number, AgentBotConfig>();
     const arr = Array.isArray(raw)
       ? raw
       : raw &&
@@ -1803,25 +1817,37 @@ export class ChatwootClient {
         : [];
     for (const item of arr) {
       if (!item || typeof item !== "object") continue;
-      const url = (item as { outgoing_url?: unknown }).outgoing_url;
       const id = Number((item as { id?: unknown }).id);
-      if (typeof url === "string" && Number.isInteger(id)) urls.set(id, url);
+      if (!Number.isInteger(id)) continue;
+      const url = (item as { outgoing_url?: unknown }).outgoing_url;
+      if (typeof url === "string") urls.set(id, url);
+      const botConfig = (item as { bot_config?: unknown }).bot_config;
+      if (
+        botConfig &&
+        typeof botConfig === "object" &&
+        !Array.isArray(botConfig)
+      )
+        configs.set(id, botConfig as AgentBotConfig);
     }
-    return normalizeIdName(raw).map((b) =>
-      urls.has(b.id) ? { ...b, outgoingUrl: urls.get(b.id) } : b,
-    );
+    return normalizeIdName(raw).map((b) => ({
+      ...b,
+      ...(urls.has(b.id) && { outgoingUrl: urls.get(b.id) }),
+      ...(configs.has(b.id) && { botConfig: configs.get(b.id) }),
+    }));
   }
 
   // Rename an existing Agent Bot (keeps the Chatwoot-visible sender name in sync with the persona's
-  // name). Best-effort caller; PATCH to the account-scoped agent_bots resource.
+  // name). Best-effort caller; PATCH to the account-scoped agent_bots resource. Chatwoot replaces
+  // `bot_config` whole, so a caller changing one key sends the object it read with that key set.
   updateAgentBot(
     agentBotId: number,
-    params: { name?: string; outgoingUrl?: string },
+    params: { name?: string; outgoingUrl?: string; botConfig?: AgentBotConfig },
   ): Promise<unknown> {
-    const body: Record<string, string> = {};
+    const body: Record<string, unknown> = {};
     if (params.name !== undefined) body.name = params.name;
     if (params.outgoingUrl !== undefined)
       body.outgoing_url = params.outgoingUrl;
+    if (params.botConfig !== undefined) body.bot_config = params.botConfig;
     return this.request(
       this.config.adminToken,
       "PATCH",

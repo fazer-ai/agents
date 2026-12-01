@@ -35,6 +35,7 @@ import {
   startDeadClaimSweep,
   stopDeadClaimSweep,
 } from "@/modules/chatwoot/delivery-sweep";
+import { syncAllBotConsoleUrls } from "@/modules/chatwoot/provisioning";
 import {
   ensureAllReconcileSweeps,
   registerReconcileSweepHandler,
@@ -252,6 +253,11 @@ if (config.schedulerWorker.enabled) {
   // is found by reading Chatwoot, and a boot is when an outage has just ended.
   void runWithWorkLabel("boot", ensureAllReconcileSweeps).catch((error) =>
     logger.warn({ error }, "Failed to arm Chatwoot reconcile sweeps"),
+  );
+  // NOTE: Every Agent Bot gets the console's public address the Chatwoot contact panel links to.
+  // It is PUBLIC_URL, which only a restart changes.
+  void runWithWorkLabel("boot", syncAllBotConsoleUrls).catch((error) =>
+    logger.warn({ error }, "Failed to sync the console address to Agent Bots"),
   );
   // NOTE: Arm the per-tenant sweep for inbound deliveries stranded between the ack and the dispatch,
   // for every tenant with an inbound surface: a deploy strands them too.

@@ -27,9 +27,10 @@ export type FailedDelivery = {
   resent: boolean;
 };
 
-// Message id → its failed delivery, for every message Chatwoot marks `failed` or that has a
-// `channel_error` line. The line counts on its own because an older loaded message keeps the status
-// it had when it was fetched. Every other message renders as delivered.
+// Message id → its failed delivery. The live page decides first: `failed`, or the channel's reason
+// on a message with no status, is a refusal, and `delivered` or `read` is not, whatever the log says.
+// Only between those (`sent`, the status an older loaded page keeps) does a `channel_error` line mark
+// it. Every other message renders as delivered.
 export function failedDeliveries(
   messages: Message[],
   failures: ChannelFailure[],
@@ -40,7 +41,7 @@ export function failedDeliveries(
   );
   const out = new Map<number, FailedDelivery>();
   for (const m of messages) {
-    if (m.id == null || (m.status !== "failed" && !lines.has(m.id))) continue;
+    if (m.id == null || !refused(m, lines.has(m.id))) continue;
     out.set(m.id, {
       reason: m.externalError,
       failure: lines.get(m.id) ?? null,
@@ -48,6 +49,13 @@ export function failedDeliveries(
     });
   }
   return out;
+}
+
+function refused(m: Message, logged: boolean): boolean {
+  if (m.status === "failed") return true;
+  if (m.status === "delivered" || m.status === "read") return false;
+  if (m.status == null && m.externalError) return true;
+  return logged;
 }
 
 // What the agents did about a refused bubble, in the operator's words, or null when it did nothing
@@ -58,7 +66,9 @@ export function failedDeliveryActionText(
 ): string | null {
   switch (d.failure?.action) {
     case undefined:
-      return null;
+      // NOTE: with no line (a person's message, or one the log no longer holds) a replacement on the
+      // thread is still a resend that happened.
+      return d.resent ? t("conversation.delivery.resent", "Resent") : null;
     case "resend":
       if (d.resent) return t("conversation.delivery.resent", "Resent");
       return resendState(d.failure.resend, {

@@ -303,10 +303,10 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     expect(detail.trail).toEqual([]);
   });
 
-  test("a resend reads as pending until its job has run, and as nothing when the job is gone", async () => {
+  test("a resend reads as pending while its job is queued or claimed, as ended after, and as nothing when the job is gone", async () => {
     await clearFlowLog(suDb, { tenantId });
     await suDb.$executeRaw`DELETE FROM scheduler_jobs WHERE tenant_id = ${tenantId}`;
-    for (const messageId of [910, 911, 912, 913]) {
+    for (const messageId of [910, 911, 912, 913, 914]) {
       await channelErrorLine(convId, {
         messageId,
         code: "131000",
@@ -315,7 +315,10 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
         action: messageId === 913 ? "text_fallback" : "resend",
       });
     }
-    const job = (messageId: number, status: "PENDING" | "DONE" | "FAILED") =>
+    const job = (
+      messageId: number,
+      status: "PENDING" | "CLAIMED" | "DONE" | "FAILED",
+    ) =>
       suDb.schedulerJob.create({
         data: {
           tenantId,
@@ -329,12 +332,14 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     await job(910, "PENDING");
     await job(911, "DONE");
     await job(913, "FAILED");
+    await job(912, "CLAIMED");
     const detail = await getConversationDetail(ctx(), convId, appDb);
     expect(
       detail.channelFailures.map((f) => [f.messageId, f.action, f.resend]),
     ).toEqual([
-      [913, "text_fallback", "pending"],
-      [912, "resend", null],
+      [914, "resend", null],
+      [913, "text_fallback", "ended"],
+      [912, "resend", "pending"],
       [911, "resend", "ended"],
       [910, "resend", "pending"],
     ]);
@@ -385,6 +390,19 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
       class: "unknown",
       action: "retry_forever",
     });
+    // Ids no reader accepts: not an integer, and past the safe range. Newer, they would take slots.
+    for (const messageId of [
+      1e20,
+      ...Array.from({ length: CHANNEL_FAILURE_CAP }, (_, i) => 2000.5 + i),
+    ]) {
+      await channelErrorLine(convId, {
+        messageId,
+        code: "131000",
+        codeRead: true,
+        class: "unknown",
+        action: "resend",
+      });
+    }
     // The same id as text groups with 940 under `->>`, so it would hide 940 if it were picked.
     await channelErrorLine(convId, {
       messageId: "940",
@@ -393,7 +411,7 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
       class: "unknown",
       action: "resend",
     });
-    for (let i = 0; i < CHANNEL_FAILURE_CAP; i++) {
+    for (let i = 0; i < CHANNEL_FAILURE_CAP - 1; i++) {
       await channelErrorLine(convId, {
         messageId: 1000 + i,
         code: "1",

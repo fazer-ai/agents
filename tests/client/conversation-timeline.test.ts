@@ -347,6 +347,27 @@ describe("a refused bubble", () => {
     );
   });
 
+  test("the live page decides first: a status-less refusal with a reason is marked, a delivery is not", () => {
+    const statusless = {
+      ...sent(4),
+      status: null,
+      externalError: "(#131047) Re-engagement message",
+    } as Message;
+    const delivered = sent(5, { status: "delivered" });
+    const read = sent(6, { status: "read" });
+    const map = failedDeliveries(
+      [statusless, delivered, read],
+      [failure(5, "resend"), failure(6, "none")],
+    );
+    expect([...map.keys()]).toEqual([4]);
+  });
+
+  test("a replacement on the thread reads as resent even when its line is gone", () => {
+    const map = failedDeliveries([refused(2), sent(3, { resendOf: 2 })], []);
+    const original = map.get(2);
+    expect(original && failedDeliveryActionText(original, t)).toBe("Resent");
+  });
+
   test("a line marks a message whose loaded status is older than the refusal", () => {
     const map = failedDeliveries([sent(1), sent(2)], [failure(2, "none")]);
     expect([...map.keys()]).toEqual([2]);

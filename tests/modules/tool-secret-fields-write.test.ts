@@ -338,6 +338,14 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     });
     expect(r.ok).toBe(false);
     expect(errorOf(r)).toContain("cannot be read");
+    // No placeholder at all: the attachment alone is refused, since every call with it fails.
+    const bare = await create({
+      credential_ref: broken.ref,
+      headers: { "X-A": "fixed" },
+      dry_run: false,
+    });
+    expect(bare.ok).toBe(false);
+    expect(errorOf(bare)).toContain("cannot be read");
   });
 
   test("the editor's test run refuses {{secret}} on a multi_field credential before sending", async () => {

@@ -330,6 +330,25 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
       secrets,
     );
     expect(midEscape).not.toContain(escaped);
+    // The same number in another spelling is the same echo once the body is parsed.
+    for (const spelled of ["1.23456e5", "123456.0", "1234.56e2"]) {
+      expect(scrubCredentialValues(`{"pin":${spelled}}`, ["123456"])).toBe(
+        '{"pin":"‹redacted›"}',
+      );
+    }
+    // A value inside a longer, unrelated number is not cut out of it: the body stays valid JSON.
+    const around = scrubCredentialValues('{"id":91234567,"v":[1234567.5]}', [
+      "123456",
+    ]);
+    expect(around).toBe('{"id":91234567,"v":[1234567.5]}');
+    expect(() => JSON.parse(around)).not.toThrow();
+    // Plain text around tokens, and a quoted run JSON cannot decode (`\x`), are scrubbed as text.
+    expect(
+      scrubCredentialValues(`echo ${FIELDS.api_token} at 42`, secrets),
+    ).toBe("echo ‹redacted› at 42");
+    expect(
+      scrubCredentialValues(`"bad \\x ${FIELDS.api_token}"`, secrets),
+    ).toBe('"bad \\x ‹redacted›"');
     // Thousands of nested arrays: no recursion to run out of.
     const deep = `${"[".repeat(20000)}"${FIELDS.api_token}"${"]".repeat(20000)}`;
     expect(scrubCredentialValues(deep, secrets)).not.toContain(

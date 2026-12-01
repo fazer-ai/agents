@@ -394,7 +394,7 @@ const SCRUBBED = "‹redacted›";
 // bytes, and a body clipped mid-string still has its last token decoded. What is left is scrubbed as
 // text: as sent, JSON-escaped, percent-encoded and as `URLSearchParams` writes it.
 const JSON_TOKEN =
-  /"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  /"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$|(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])/g;
 
 // Whether a string token is closed: it ends in a quote that is not itself escaped.
 function isClosedString(token: string): boolean {
@@ -444,19 +444,33 @@ export function scrubCredentialValues(
     for (const f of forms) if (f) out = out.split(f).join(SCRUBBED);
     return out;
   };
-  const tokens = text.replace(JSON_TOKEN, (token) => {
-    if (token[0] !== '"') {
-      return secrets.includes(token) ? JSON.stringify(SCRUBBED) : token;
-    }
-    const decoded = decodeStringToken(token);
-    if (decoded === null) return token;
+  // A number is an echo when it is the value as written or the same number in another spelling
+  // (`1.23456e5` for `123456`), since a reader that parses the body renders them alike.
+  const numeric = secrets
+    .filter((v) => /^-?\d+(?:\.\d+)?$/.test(v))
+    .map(Number);
+  const echoesNumber = (token: string): boolean =>
+    secrets.includes(token) || numeric.includes(Number(token));
+  const token = (t: string): string => {
+    if (t[0] !== '"') return echoesNumber(t) ? JSON.stringify(SCRUBBED) : t;
+    const decoded = decodeStringToken(t);
+    if (decoded === null) return scrubText(t);
     const scrubbed = scrubText(decoded);
-    if (scrubbed === decoded) return token;
+    if (scrubbed === decoded) return t;
     const encoded = JSON.stringify(scrubbed);
     // An unterminated token stays unterminated: the body was clipped there.
-    return isClosedString(token) ? encoded : encoded.replace(/"$/, "");
-  });
-  return scrubText(tokens);
+    return isClosedString(t) ? encoded : encoded.replace(/"$/, "");
+  };
+  // Text between tokens is scrubbed as text; a token is judged whole, so a value can never be cut
+  // out of the middle of an unrelated number and leave the body invalid JSON.
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(JSON_TOKEN)) {
+    const at = m.index ?? 0;
+    out += scrubText(text.slice(last, at)) + token(m[0]);
+    last = at + m[0].length;
+  }
+  return out + scrubText(text.slice(last));
 }
 
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.

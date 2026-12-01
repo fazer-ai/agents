@@ -2203,16 +2203,10 @@ function recoveredReplyMessage(
   return found;
 }
 
-// A block the delivery reads as text.
-function hasText(block: unknown): boolean {
-  return (
-    typeof block === "string" ||
-    (!!block && typeof block === "object" && "text" in block)
-  );
-}
-
 // What an assistant message wrote last, in block order: text a person can read (a `—` is not), a
-// note the provider hid, or neither.
+// note the provider hid, or neither. What follows the last hidden note is read as one string, the
+// way the delivery joins it (`contentToText` skips the blocks that carry no text), so a cut object
+// split across blocks reads as written when `jsonIsText` says JSON counts.
 function lastWritten(
   ai: AIMessage,
   jsonIsText = false,
@@ -2221,32 +2215,22 @@ function lastWritten(
     !saysNothing(t) || (jsonIsText && writesJson(t));
   if (!Array.isArray(ai.content))
     return written(contentToText(ai.content)) ? "text" : null;
-  const hides = hiddenNotesOf(ai).length > 0;
-  for (let i = ai.content.length - 1; i >= 0; i--) {
-    const b = ai.content[i] as { type?: unknown; thinking?: unknown };
-    if (
-      hides &&
-      b?.type === "thinking" &&
-      typeof b.thinking === "string" &&
-      b.thinking.trim()
-    )
-      return "note";
-    if (written(contentToText([ai.content[i]] as MessageContent)))
-      return "text";
-    // NOTE: the delivery reads adjacent text blocks as one string, so a cut object split across
-    // them (`{` in one, `"` in the next) is read the same way, from the run that ends here.
-    if (jsonIsText) {
-      let start = i;
-      while (start > 0 && hasText(ai.content[start - 1])) start--;
+  let note = -1;
+  if (hiddenNotesOf(ai).length > 0)
+    for (let i = ai.content.length - 1; i >= 0; i--) {
+      const b = ai.content[i] as { type?: unknown; thinking?: unknown };
       if (
-        writesJson(
-          contentToText(ai.content.slice(start, i + 1) as MessageContent),
-        )
-      )
-        return "text";
+        b?.type === "thinking" &&
+        typeof b.thinking === "string" &&
+        b.thinking.trim()
+      ) {
+        note = i;
+        break;
+      }
     }
-  }
-  return null;
+  if (written(contentToText(ai.content.slice(note + 1) as MessageContent)))
+    return "text";
+  return note >= 0 ? "note" : null;
 }
 
 // The retry of an unexplained silence, the helpers the agent node asks.

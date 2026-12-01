@@ -770,7 +770,7 @@ describe("a reply carrying JSON (issue #1833)", () => {
     );
   });
 
-  test("a cut object split across two text blocks beside a call is held", async () => {
+  test("a cut object split across text blocks, with a block that carries no text between, is held", async () => {
     let n = 0;
     const step = () => {
       n++;
@@ -783,6 +783,7 @@ describe("a reply carrying JSON (issue #1833)", () => {
         return new AIMessage({
           content: [
             { type: "text", text: "{" },
+            { type: "tool_use", id: "c1", name: "set_labels", input: {} },
             { type: "text", text: '"' },
           ] as never,
           tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],

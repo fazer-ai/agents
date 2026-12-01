@@ -136,6 +136,53 @@ describe("an assistant message whose tool calls never got their output", () => {
     expect(repairs).toEqual([{ calls: 1 }]);
   });
 
+  test("a streamed batch with one output missing loses that call's argument delta, not the other's", async () => {
+    const model = new StrictProvider("lote recuperado");
+    const { graph } = build(model);
+    const ai = assistantCalling("ai1", ["call_delta_a", "call_delta_b"]);
+    const content = [
+      {
+        type: "tool_use",
+        id: "call_delta_a",
+        name: "consultar_evento",
+        input: {},
+        index: 1,
+      },
+      { type: "input_json_delta", input: "{}", index: 1 },
+      {
+        type: "tool_use",
+        id: "call_delta_b",
+        name: "consultar_evento",
+        input: {},
+        index: 2,
+      },
+      { type: "input_json_delta", input: "{}", index: 2 },
+    ];
+    await graph.invoke(
+      {
+        messages: [
+          new HumanMessage({ id: "h1", content: "dois eventos" }),
+          new AIMessage({
+            id: ai.id,
+            content: content as never,
+            tool_calls: ai.tool_calls,
+            additional_kwargs: ai.additional_kwargs,
+          }),
+          new ToolMessage({
+            id: "t1",
+            tool_call_id: "call_delta_a",
+            name: "consultar_evento",
+            content: "resultado real de a",
+          }),
+          new HumanMessage({ id: "h2", content: "e então?" }),
+        ],
+      },
+      { configurable: { thread_id: "dangling-delta" } },
+    );
+    const sent = (model.seen[0] ?? []).find((m) => m.id === "ai1");
+    expect(sent?.content).toEqual(content.slice(0, 2));
+  });
+
   test("text the model wrote beside the interrupted call stays in the history", async () => {
     const model = new StrictProvider("ok");
     const { graph } = build(model);

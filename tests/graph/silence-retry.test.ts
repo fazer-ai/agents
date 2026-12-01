@@ -939,6 +939,7 @@ describe("a reply carrying JSON (issue #1833)", () => {
           { type: "text", text: ARGS },
           { type: "tool_call", id: "c1", name: "set_labels", args: {} },
         ] as never,
+        response_metadata: { output_version: "v1" },
         tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
       });
     const model = {
@@ -951,9 +952,11 @@ describe("a reply carrying JSON (issue #1833)", () => {
     );
     expect(heldBack()).toBe(1);
     const last = messages.at(-1) as AIMessage;
+    expect(last.response_metadata.output_version).toBe("v1");
     const rebuilt = new AIMessage({
       content: last.content,
       additional_kwargs: last.additional_kwargs,
+      response_metadata: last.response_metadata,
     });
     expect(last.tool_calls ?? []).toEqual([]);
     expect(rebuilt.tool_calls ?? []).toEqual([]);

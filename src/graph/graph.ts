@@ -535,7 +535,12 @@ function withoutCalls(
   const isDropped = (id: unknown) =>
     dropped === "all" || (typeof id === "string" && dropped.has(id));
   const toolCalls = (message.tool_calls ?? []).filter((c) => !isDropped(c.id));
-  type Block = { type?: unknown; id?: unknown; value?: Block };
+  type Block = {
+    type?: unknown;
+    id?: unknown;
+    index?: unknown;
+    value?: Block;
+  };
   // Anthropic's standard content wraps what it has no standard type for (an id-less `tool_use`, an
   // argument delta) in a `non_standard` block that its adapter unwraps when replaying.
   const inner = (b: Block): Block =>
@@ -552,14 +557,20 @@ function withoutCalls(
   const blocks = Array.isArray(message.content)
     ? (message.content as Block[])
     : null;
-  // A streamed call's arguments arrive as `input_json_delta` blocks. With every call dropped they all
-  // go, matched by nothing: the standard content can carry a call without the index its delta keeps.
+  // A streamed call's arguments arrive as `input_json_delta` blocks at the call's index, and go with
+  // it. With every call dropped they all go, since the standard content can carry a call without the
+  // index its delta keeps.
+  const droppedIndexes = new Set(
+    (blocks ?? []).filter(droppedCall).map((b) => inner(b).index),
+  );
   const content = blocks
-    ? (blocks.filter(
-        (b) =>
-          !droppedCall(b) &&
-          !(dropped === "all" && inner(b).type === "input_json_delta"),
-      ) as MessageContent)
+    ? (blocks.filter((b) => {
+        const block = inner(b);
+        const deltaGone =
+          block.type === "input_json_delta" &&
+          (dropped === "all" || droppedIndexes.has(block.index));
+        return !droppedCall(b) && !deltaGone;
+      }) as MessageContent)
     : message.content;
   const kwargs: Record<string, unknown> = { ...message.additional_kwargs };
   if (Array.isArray(kwargs.tool_calls)) {

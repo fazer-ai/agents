@@ -2937,7 +2937,8 @@ async function runAgentNudgeBody(
 
     // THE JSON RULE, asked once every model call is behind: a held draft that will not reach the
     // customer as free text (the window closed or a person took over during the turn) goes where the
-    // send now goes, a template or a note, and the branch that posts it says so (`heldJsonSent`).
+    // send now goes, a template or a note, never the free-form send even if the clock moves back, and
+    // the branch that posts it says so (`heldJsonSent`).
     // Every other end leaves it held, and the closing line of this function says why. Not over a
     // silence the model chose, which has its own end (a hand-over to a person, below). A draft that
     // says nothing once the JSON rule is waived (`{"` alone) is silence.
@@ -2948,7 +2949,8 @@ async function runAgentNudgeBody(
       chosenSilence(result.messages as BaseMessage[]) === null
         ? proactiveReply(heldDraft).text
         : "";
-    if (restored && !saysNothing(restored)) {
+    const jsonRestored = restored !== "" && !saysNothing(restored);
+    if (jsonRestored) {
       reply = restored;
       silent = false;
     }
@@ -3055,7 +3057,12 @@ async function runAgentNudgeBody(
     // conversation resolved by the post-actions, and a window that shut meanwhile turns the send into
     // one the provider refuses. A completed transfer left through `deliverPromisedLine` and never
     // reaches this branch.
-    if (canMessagePre && canMessagePost && sendModeNow() === "freeform") {
+    if (
+      !jsonRestored &&
+      canMessagePre &&
+      canMessagePost &&
+      sendModeNow() === "freeform"
+    ) {
       // The one branch whose text the CUSTOMER reads, so the one branch that is screened. A failed
       // send still throws here: nothing has been done to the conversation that a retry cannot repeat,
       // so the job should run again rather than swallow the miss.

@@ -1312,6 +1312,41 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(await jsonHeldLines(18355)).toBe(1);
   });
 
+  // A restored draft is for a template or a note only: a clock that moves back and reopens the
+  // window before the send does not turn it into free text to the customer.
+  test("a restored JSON draft never goes out as free text when the clock moves back", async () => {
+    const t0 = new Date();
+    await seedConv(18356, null, new Date(t0.getTime() - 23 * 3_600_000));
+    const s = stub();
+    let wrote = false;
+    let after = 0;
+    const model = {
+      invoke: async () => {
+        wrote = true;
+        return new AIMessage('Pago: {"valor": 100}');
+      },
+      bindTools(_t: unknown) {
+        return this;
+      },
+    };
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18356`,
+      nudge: { source: "ASAAS", status: "paid" },
+      base: appDb,
+      deps: {
+        now: () =>
+          wrote && after++ === 0 ? new Date(t0.getTime() + 2 * 3_600_000) : t0,
+        makeModel: (() => model) as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(after).toBeGreaterThan(1);
+    expect(s.messages).toEqual([]);
+  });
+
   // A silence the model chose keeps its own end when the round after it writes JSON: the person it
   // named gets the conversation, and the closed window does not turn the JSON into a note instead.
   test("a follow-up that chose silence for a person and then wrote JSON hands it over", async () => {

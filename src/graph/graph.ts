@@ -535,25 +535,38 @@ function withoutCalls(
   const isDropped = (id: unknown) =>
     dropped === "all" || (typeof id === "string" && dropped.has(id));
   const toolCalls = (message.tool_calls ?? []).filter((c) => !isDropped(c.id));
-  const content = Array.isArray(message.content)
-    ? (message.content.filter((b) => {
-        const block = b as {
-          type?: unknown;
-          id?: unknown;
-          value?: { type?: unknown; id?: unknown };
-        };
-        // Anthropic's standard content wraps an id-less `tool_use` in a `non_standard` block, and
-        // its adapter sends a `tool_call_chunk` as a `tool_use` too.
-        const wrapped =
-          block.type === "non_standard" && block.value?.type === "tool_use";
-        const isCall =
-          wrapped ||
-          block.type === "tool_use" ||
-          block.type === "tool_call" ||
-          block.type === "tool_call_chunk" ||
-          block.type === "function_call";
-        return !(isCall && isDropped(wrapped ? block.value?.id : block.id));
-      }) as MessageContent)
+  type Block = {
+    type?: unknown;
+    id?: unknown;
+    index?: unknown;
+    value?: { type?: unknown; id?: unknown };
+  };
+  // Anthropic's standard content wraps an id-less `tool_use` in a `non_standard` block, and its
+  // adapter sends a `tool_call_chunk` as a `tool_use` too.
+  const droppedCall = (block: Block): boolean => {
+    const wrapped =
+      block.type === "non_standard" && block.value?.type === "tool_use";
+    const isCall =
+      wrapped ||
+      block.type === "tool_use" ||
+      block.type === "tool_call" ||
+      block.type === "tool_call_chunk" ||
+      block.type === "function_call";
+    return isCall && isDropped(wrapped ? block.value?.id : block.id);
+  };
+  const blocks = Array.isArray(message.content)
+    ? (message.content as Block[])
+    : null;
+  // A streamed call's arguments arrive as `input_json_delta` blocks at the call's index, and go with it.
+  const droppedIndexes = new Set(
+    (blocks ?? []).filter(droppedCall).map((b) => b.index),
+  );
+  const content = blocks
+    ? (blocks.filter(
+        (b) =>
+          !droppedCall(b) &&
+          !(b.type === "input_json_delta" && droppedIndexes.has(b.index)),
+      ) as MessageContent)
     : message.content;
   const kwargs: Record<string, unknown> = { ...message.additional_kwargs };
   if (Array.isArray(kwargs.tool_calls)) {

@@ -894,6 +894,40 @@ describe("a reply carrying JSON (issue #1833)", () => {
     ]);
   });
 
+  // A streamed Anthropic call carries its arguments in `input_json_delta` blocks at its index: they
+  // go with it, and a delta of another index stays.
+  test("JSON beside a streamed call on an agent with no tools loses the call's argument deltas", async () => {
+    const step = () =>
+      new AIMessage({
+        content: [
+          { type: "text", text: ARGS, index: 0 },
+          {
+            type: "tool_use",
+            id: "c1",
+            name: "set_labels",
+            input: {},
+            index: 1,
+          },
+          { type: "input_json_delta", input: "{}", index: 1 },
+          { type: "input_json_delta", input: "{}", index: 2 },
+        ] as never,
+        tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.content).toEqual([
+      { type: "input_json_delta", input: "{}", index: 2 },
+    ]);
+  });
+
   // LangChain's standard content (`LC_OUTPUT_VERSION=v1`) carries the call as a `tool_call` block,
   // from which the message's `tool_calls` is rebuilt, so the block goes too.
   test("JSON beside a call on an agent with no tools loses the standard call block", async () => {

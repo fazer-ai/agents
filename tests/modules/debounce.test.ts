@@ -35,6 +35,7 @@ import {
   advanceHandledWatermark,
   claimReplyBurst,
   dispenseMessagesFromReply,
+  replyClaimAlreadyLost,
 } from "@/modules/debounce/watermark";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -1892,6 +1893,201 @@ describe.skipIf(!dbUp)("debounce", () => {
         where: { conversationId: id, messageId: 1 },
       }),
     ).not.toBeNull();
+  });
+
+  // The read-only peek a turn asks before its typing indicator answers "lost" exactly when the claim
+  // would lose, in every state the claim decides on, and writes nothing.
+  test("the claim peek agrees with the claim and writes nothing", async () => {
+    type Case = {
+      name: string;
+      convId: number;
+      setup: (id: bigint) => Promise<void>;
+      messageIds: number[];
+      maxHandledAllowed: number | null;
+      initiatedBy: "automatic" | "operator";
+      lost: boolean;
+    };
+    const claimOn = (id: bigint, messageIds: number[]) =>
+      claimReplyBurst({
+        tenantId,
+        conversationDbId: id,
+        toMessageId: Math.max(...messageIds),
+        maxHandledAllowed: null,
+        messageIds,
+        initiatedBy: "automatic",
+        base: appDb,
+      });
+    const cases: Case[] = [
+      {
+        name: "nothing claimed",
+        convId: 18901,
+        setup: async () => {},
+        messageIds: [1],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        lost: false,
+      },
+      {
+        name: "the same message already claimed",
+        convId: 18902,
+        setup: async (id) => {
+          expect((await claimOn(id, [1])).won).toBe(true);
+        },
+        messageIds: [1],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        lost: true,
+      },
+      {
+        name: "a burst overlapping a claimed one",
+        convId: 18903,
+        setup: async (id) => {
+          expect((await claimOn(id, [5])).won).toBe(true);
+        },
+        messageIds: [5, 6],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        lost: true,
+      },
+      {
+        name: "a burst disjoint from a claimed one",
+        convId: 18904,
+        setup: async (id) => {
+          expect((await claimOn(id, [5])).won).toBe(true);
+        },
+        messageIds: [6],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        lost: false,
+      },
+      {
+        name: "the handled mark past the caller's ceiling",
+        convId: 18905,
+        setup: async (id) => {
+          await suDb.conversation.update({
+            where: { id },
+            data: { lastHandledMessageId: 10 },
+          });
+        },
+        messageIds: [11],
+        maxHandledAllowed: 9,
+        initiatedBy: "automatic",
+        lost: true,
+      },
+      {
+        name: "a dispensed message, automatic",
+        convId: 18906,
+        setup: async (id) => {
+          await dispenseMessagesFromReply({
+            tenantId,
+            conversationDbId: id,
+            messageIds: [20],
+            base: appDb,
+          });
+        },
+        messageIds: [20],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        lost: true,
+      },
+      {
+        name: "a range dispensed above the floor",
+        convId: 18908,
+        setup: async (id) => {
+          await suDb.conversation.update({
+            where: { id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 31,
+            dispensed: { kind: "range", afterMessageId: 30 },
+            base: appDb,
+          });
+        },
+        messageIds: [31],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        lost: true,
+      },
+      {
+        name: "a dispensed message, the operator's re-engage",
+        convId: 18907,
+        setup: async (id) => {
+          await dispenseMessagesFromReply({
+            tenantId,
+            conversationDbId: id,
+            messageIds: [20],
+            base: appDb,
+          });
+        },
+        messageIds: [20],
+        maxHandledAllowed: 20,
+        initiatedBy: "operator",
+        lost: false,
+      },
+    ];
+    for (const c of cases) {
+      await seedConversation(c.convId);
+      const { id } = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: c.convId },
+        select: { id: true },
+      });
+      await c.setup(id);
+      const args = {
+        tenantId,
+        conversationDbId: id,
+        toMessageId: Math.max(...c.messageIds),
+        maxHandledAllowed: c.maxHandledAllowed,
+        messageIds: c.messageIds,
+        initiatedBy: c.initiatedBy,
+        base: appDb,
+      };
+      const before = await suDb.messageReplyClaim.count({
+        where: { conversationId: id },
+      });
+      const lost = await replyClaimAlreadyLost(args);
+      expect(
+        await suDb.messageReplyClaim.count({ where: { conversationId: id } }),
+      ).toBe(before);
+      const claim = await claimReplyBurst(args);
+      expect({ name: c.name, lost, claimLost: !claim.won }).toEqual({
+        name: c.name,
+        lost: c.lost,
+        claimLost: c.lost,
+      });
+    }
+    // A read that fails proves nothing either way, so the real claim is left to decide.
+    const unreachable = {
+      $extends: () => ({
+        $transaction: async () => {
+          throw new Error("connection refused");
+        },
+      }),
+    } as unknown as typeof appDb;
+    expect(
+      await replyClaimAlreadyLost({
+        tenantId,
+        conversationDbId: 1n,
+        toMessageId: 1,
+        maxHandledAllowed: null,
+        messageIds: [1],
+        initiatedBy: "automatic",
+        base: unreachable,
+      }),
+    ).toBe(false);
+    expect(
+      await replyClaimAlreadyLost({
+        tenantId,
+        conversationDbId: 987654321n,
+        toMessageId: 1,
+        maxHandledAllowed: null,
+        messageIds: [1],
+        initiatedBy: "automatic",
+        base: appDb,
+      }),
+    ).toBe(true);
   });
 
   // A DISPENSAL THAT DOES NOT MOVE THE MARK OPENS THE ERA THAT MAKES IT VISIBLE.

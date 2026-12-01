@@ -61,6 +61,7 @@ import {
   claimReplyBurst,
   foreignReplyBoundary,
   readSelectionState,
+  replyClaimAlreadyLost,
   selectOpenMessages,
 } from "@/modules/debounce/watermark";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
@@ -877,7 +878,25 @@ export async function runLoadedTurn(
     transferDecided = claim.won;
     return transferDecided;
   };
-  return runTurnBody({ ...params, claimBeforeSend, claimForTransfer });
+  // Read-only: whether the claim above would lose now. Once it was asked its answer stands.
+  const claimAlreadyLost = async (): Promise<boolean> => {
+    if (decided !== null) return !decided;
+    return replyClaimAlreadyLost({
+      tenantId: params.tenantId,
+      conversationDbId: target.conversationDbId,
+      toMessageId: target.toMessageId,
+      maxHandledAllowed: target.maxHandledAllowed,
+      messageIds: target.messageIds,
+      initiatedBy: target.initiatedBy,
+      base,
+    });
+  };
+  return runTurnBody({
+    ...params,
+    claimBeforeSend,
+    claimForTransfer,
+    claimAlreadyLost,
+  });
 }
 
 // `RunLoadedTurnParams` plus the claim gate the wrapper above built. Not on the public type because
@@ -885,6 +904,7 @@ export async function runLoadedTurn(
 type RunTurnBodyParams = RunLoadedTurnParams & {
   claimBeforeSend?: () => Promise<boolean>;
   claimForTransfer?: () => Promise<boolean>;
+  claimAlreadyLost?: () => Promise<boolean>;
 };
 
 // Whether a read receipt on this channel can reach anything. Unknown counts as WhatsApp: the
@@ -1090,10 +1110,13 @@ async function runTurnBody(
   // it never answered. Asked again after it: `shouldPost` is a Chatwoot round trip, and a /reset on
   // the entry conversation retires the widget's flush with nothing new on the widget's page. A burst
   // retired in that window is consumed unanswered, accepted over posting into a reset conversation.
-  const postBlocked = async (): Promise<
+  const postBlocked = async (
+    // True when the caller asked `writeCalledOff` itself, with no I/O since.
+    fenceJustAsked = false,
+  ): Promise<
     "stale" | "agent-unavailable" | "superseded" | "answered-elsewhere" | null
   > => {
-    if (await writeCalledOff()) return standDown();
+    if (!fenceJustAsked && (await writeCalledOff())) return standDown();
     if (params.shouldPost) {
       // The gate reports what it saw; this is the one place that maps it to an outcome.
       const verdict = await params.shouldPost();
@@ -1582,6 +1605,8 @@ async function runTurnBody(
     // NOTE: False when the text is the operator's (a guardrail's template or hand-over message).
     modelText = true,
     claim: () => Promise<boolean> = claimBeforeSend,
+    // The gate split balloons take after the first one's typing pause, in place of `claim`.
+    claimAfterPause: () => Promise<boolean> = claim,
   ): Promise<ReplyDelivery | "stale" | "superseded"> => {
     const asked = shouldReplyWithAudio(
       loaded.ttsConfig.mode,
@@ -1716,9 +1741,19 @@ async function runTurnBody(
           frequency: loaded.signatureConfig.frequency,
         }
       : null;
-    // NOTE: Asked again for the text path, reached directly or after a failed TTS attempt.
+    // A gate of its own is asked inside, after the first balloon's typing pause. The plain claim
+    // stays here, before the indicator, so a turn that lost it shows the customer nothing.
+    const gatedAfterPause =
+      loaded.splitConfig.enabled && claimAfterPause !== claim;
+    // A burst another turn already holds is stood down here, before the indicator, through the claim
+    // itself, which loses without writing and reports the loss as it always has.
+    const claimLostBeforePause =
+      gatedAfterPause && ((await params.claimAlreadyLost?.()) ?? false);
+    // NOTE: Asked again for the text path (reached directly or after a failed TTS attempt), after the
+    // peek's read, so the ask is the last thing before the indicator.
     if (await writeCalledOff()) return "stale";
-    if (!(await claim())) return "superseded";
+    if ((!gatedAfterPause || claimLostBeforePause) && !(await claim()))
+      return "superseded";
     const balloons = await deliverReply(
       client,
       conversationId,
@@ -1734,7 +1769,10 @@ async function runTurnBody(
       // not. See docs/signature.md.
       signed,
       modelText,
+      crypto.randomUUID(),
+      gatedAfterPause ? claimAfterPause : null,
     );
+    if (balloons.heldBack) return "superseded";
     logger.info(
       "chatwoot agent replied: conv=%s thread=%s len=%d balloons=%d partial=%s",
       String(conversationId),
@@ -2936,12 +2974,31 @@ async function runTurnBody(
       if (attachments.calledOff)
         return attachments.sent ? settled("posted") : refused(standDown());
 
+      // The post gate is asked again after the first balloon's typing pause, before its claim: the
+      // pause is seconds the customer can still write in, and the reply to the older message sent
+      // after the newer one reads as the agent ignoring it. Not for a transfer's line, which is owed,
+      // and not once this turn holds the claim (a file it sent or tried, a voice note that fell back
+      // to text): the claim is never given back, so standing down then would leave no reply at all.
+      let heldBackBy: Awaited<ReturnType<typeof postBlocked>> = null;
+      const claimAfterPause =
+        replyClaim === claimBeforeSend
+          ? async (): Promise<boolean> => {
+              if (!sendClaimed) {
+                // NOTE: `deliverReply` asks the same fence right before this gate.
+                heldBackBy = await postBlocked(true);
+                if (heldBackBy) return false;
+              }
+              return replyClaim();
+            }
+          : replyClaim;
       const delivered = await deliverText(
         reply,
         recheck.voiceReply,
         !replyByOperator,
         replyClaim,
+        claimAfterPause,
       );
+      if (heldBackBy) return refused(heldBackBy);
       // NOTE: Another turn holds the claim; the memoized gate means no attachment went out either.
       if (delivered === "superseded") return refused("superseded");
       // NOTE: Nothing landed and a send failed: the one partial shape that throws, since nothing can be

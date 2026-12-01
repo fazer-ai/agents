@@ -43,12 +43,11 @@ import {
   usageAttribution,
 } from "@/graph/usage";
 import { scrubbedClip } from "@/lib/redact";
-import { clipText } from "@/lib/text";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { selectClosedPrefix } from "@/modules/memory/cut";
 import { invokeStructured } from "./analyze";
 import { type DatedContextMessage, isNudge } from "./context";
-import { asData } from "./data-escape";
+import { asData, clipData, escapedLength } from "./data-escape";
 import type {
   GuardrailAnnounce,
   GuardrailDecision,
@@ -219,7 +218,7 @@ function toolInstructionsBlock(
       `<${tag}>`,
       ...entries.map(
         ([name, text]) =>
-          `<tool_instruction name="${quotedName(name)}"${text.trim().length > TOOL_INSTRUCTION_MAX ? ` truncated="true" chars="${text.trim().length}"` : ""}>\n${asData(clipText(text.trim(), TOOL_INSTRUCTION_MAX))}\n</tool_instruction>`,
+          `<tool_instruction name="${quotedName(name)}"${cutAttr(text.trim(), TOOL_INSTRUCTION_MAX)}>\n${clipAsData(text.trim(), TOOL_INSTRUCTION_MAX)}\n</tool_instruction>`,
       ),
       `</${tag}>`,
     ].join("\n"),
@@ -260,7 +259,7 @@ function earlierBlock(
   if (kept.length === 0) return [];
   const lines = kept.map(
     (c) =>
-      `<tool_call name="${quotedName(c.name)}"${ranAttr(c)}${c.turnsBack !== undefined ? ` turns_back="${c.turnsBack}"` : ""}${cutAttr(c, EARLIER_RESULT_MAX)}>\narguments: ${asData(JSON.stringify(c.args ?? {}))}\nresult:\n${asData(clipText(c.result, EARLIER_RESULT_MAX))}\n</tool_call>`,
+      `<tool_call name="${quotedName(c.name)}"${ranAttr(c)}${c.turnsBack !== undefined ? ` turns_back="${c.turnsBack}"` : ""}${cutAttr(c.result, EARLIER_RESULT_MAX)}>\narguments: ${asData(JSON.stringify(c.args ?? {}))}\nresult:\n${clipAsData(c.result, EARLIER_RESULT_MAX)}\n</tool_call>`,
   );
   return [`<${EARLIER_TAG}>\n${lines.join("\n")}\n</${EARLIER_TAG}>`];
 }
@@ -270,9 +269,15 @@ const ranAttr = (c: GroundingToolCall) =>
 
 const quotedName = (name: string) => asData(name).replace(/"/g, "");
 
-// A result cut to `max` says so, with its whole length: an absence in the part shown proves nothing.
-const cutAttr = (c: GroundingToolCall, max: number) =>
-  c.result.length > max ? ` truncated="true" chars="${c.result.length}"` : "";
+// A text cut to `max` says so, with its whole length: an absence in the part shown proves nothing.
+// Both count the escaped text, the form the reviewer is sent, which escaping makes up to five times
+// longer than the raw one.
+const cutAttr = (text: string, max: number) => {
+  const chars = escapedLength(text);
+  return chars > max ? ` truncated="true" chars="${chars}"` : "";
+};
+
+const clipAsData = (text: string, max: number) => asData(clipData(text, max));
 
 // Each message as an element whose role is an attribute, so the role is structure and never text:
 // a customer's line break cannot open a line that reads as another speaker or as the platform.
@@ -336,7 +341,7 @@ export function turnReviewMessages(input: TurnReviewInput): BaseMessage[] {
   const calls = input.calls
     .map(
       (c) =>
-        `<tool_call name="${quotedName(c.name)}"${ranAttr(c)}${cutAttr(c, TURN_REVIEW_RESULT_MAX)}>\narguments: ${asData(JSON.stringify(c.args ?? {}))}\nresult:\n${asData(clipText(c.result, TURN_REVIEW_RESULT_MAX))}\n</tool_call>`,
+        `<tool_call name="${quotedName(c.name)}"${ranAttr(c)}${cutAttr(c.result, TURN_REVIEW_RESULT_MAX)}>\narguments: ${asData(JSON.stringify(c.args ?? {}))}\nresult:\n${clipAsData(c.result, TURN_REVIEW_RESULT_MAX)}\n</tool_call>`,
     )
     .join("\n");
   const user = [
@@ -651,7 +656,7 @@ export function customerTurn(turn: readonly BaseMessage[]): CustomerMessages {
     // The marker only: a customer can type the divider's sentence, not forge the stamp.
     if (isConversationDivider(m)) break;
   }
-  const chars = all.reduce((n, t) => n + t.text.length, 0);
+  const chars = all.reduce((n, t) => n + escapedLength(t.text), 0);
   return { messages: all.reverse(), tooLong: chars > CUSTOMER_TURN_MAX };
 }
 

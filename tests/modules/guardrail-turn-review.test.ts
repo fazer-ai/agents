@@ -887,6 +887,18 @@ describe("the gate", () => {
     });
   });
 
+  // The bug it catches: the ceiling counted the raw text, and the messages reach the reviewer
+  // escaped, so a turn of `<` under it raw went out up to four times past it.
+  test("the customer messages' ceiling counts the escaped text", () => {
+    const quarter = CUSTOMER_TURN_MAX / 4;
+    expect(
+      customerTurn([new HumanMessage("<".repeat(quarter + 1))]).tooLong,
+    ).toBe(true);
+    expect(customerTurn([new HumanMessage("<".repeat(quarter))]).tooLong).toBe(
+      false,
+    );
+  });
+
   test.skipIf(!dbUp)(
     "customer messages that together pass the ceiling make the review unavailable, not clean",
     async () => {
@@ -1330,6 +1342,87 @@ describe("the gate", () => {
       sys.indexOf("<read_tool_instructions>"),
     );
     expect(sys.length).toBeLessThan(PROMPT.length + 12_000);
+  });
+
+  // The bug it catches: the results and the tools' descriptions were cut on the raw text and escaped
+  // after, so a block of `<` or `&` reached the reviewer up to five times past its budget, and
+  // `truncated` and `chars` described text the reviewer never saw.
+  test("the budgets of results and tool descriptions bound the escaped text, and chars counts it", () => {
+    // Under every budget raw, past each once escaped: `<` weighs 4, `&` weighs 5.
+    const result = `${"<".repeat(3000)} fim`;
+    const earlier = "&".repeat(200);
+    // The description is trimmed before it is measured, as before it is shown.
+    const described = `\n${">".repeat(2000)} regra  `;
+    const [system, user] = turnReviewMessages({
+      instructions: PROMPT,
+      toolInstructions: { agendar: described },
+      readToolInstructions: { consultar: described },
+      customPolicy: "",
+      conversation: [],
+      calls: [{ name: "ler", args: {}, result, source: false }],
+      earlierCalls: [
+        {
+          name: "antiga",
+          args: {},
+          result: earlier,
+          source: false,
+          turnsBack: 1,
+        },
+      ],
+      step: { kind: "reply", text: "Pronto." },
+    });
+    const usr = String(user?.content);
+    const sys = String(system?.content);
+    const body = (text: string, open: string, close: string) => {
+      const from = text.indexOf(open) + open.length;
+      return text.slice(from, text.indexOf(close, from));
+    };
+    expect(usr).toContain(
+      `<tool_call name="ler" truncated="true" chars="${3000 * 4 + 4}">`,
+    );
+    const shown = body(usr, 'name="ler"', "\n</tool_call>").split(
+      "result:\n",
+    )[1];
+    expect(shown?.length).toBeLessThanOrEqual(8000);
+    expect(shown).toBe("&lt;".repeat(2000));
+    expect(usr).toContain(
+      `turns_back="1" truncated="true" chars="${200 * 5}">`,
+    );
+    const shownEarlier = body(usr, 'name="antiga"', "\n</tool_call>").split(
+      "result:\n",
+    )[1];
+    expect(shownEarlier).toBe("&amp;".repeat(120));
+    for (const name of ["agendar", "consultar"]) {
+      const open = `<tool_instruction name="${name}" truncated="true" chars="${2000 * 4 + 6}">\n`;
+      expect(sys).toContain(open);
+      expect(body(sys, open, "\n</tool_instruction>")).toBe(
+        "&gt;".repeat(1000),
+      );
+    }
+  });
+
+  // The other side of the cut: a block whose escaped form fits its budget goes whole and unmarked,
+  // and a pair of surrogates at the cut is dropped whole, never split.
+  test("an escaped block within its budget goes whole, and the cut keeps a surrogate pair whole", () => {
+    const fits = "<".repeat(2000);
+    const astral = `${"a".repeat(7999)}😀`;
+    const [, user] = turnReviewMessages({
+      instructions: PROMPT,
+      customPolicy: "",
+      conversation: [],
+      calls: [
+        { name: "cabe", args: {}, result: fits, source: false },
+        { name: "par", args: {}, result: astral, source: false },
+      ],
+      step: { kind: "reply", text: "Pronto." },
+    });
+    const usr = String(user?.content);
+    expect(usr).toContain(
+      `<tool_call name="cabe">\narguments: {}\nresult:\n${"&lt;".repeat(2000)}\n</tool_call>`,
+    );
+    expect(usr).toContain(
+      `<tool_call name="par" truncated="true" chars="8001">\narguments: {}\nresult:\n${"a".repeat(7999)}\n</tool_call>`,
+    );
   });
 
   // The bug it catches: under the decisions classifier the policy is a yes/no question whose "yes" is

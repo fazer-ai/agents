@@ -5257,6 +5257,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
   // never receives the object, the retry's answer is what goes out, and the line says JSON was held
   // back at `warn`, so it can page whoever watches the alerts.
   async function jsonHeldBackLogged(convId: number): Promise<boolean> {
+    return (await jsonHeldBackLines(convId)) > 0;
+  }
+  async function jsonHeldBackLines(convId: number): Promise<number> {
     const warned = await flowLogRows(suDb, {
       orderBy: { id: "asc" },
       where: {
@@ -5267,10 +5270,10 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       },
       select: { detail: true },
     });
-    return warned.some(
+    return warned.filter(
       (r) =>
         (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
-    );
+    ).length;
   }
 
   test("a reply carrying JSON is held back, and the retry's answer goes out (issue #1833)", async () => {
@@ -5302,6 +5305,30 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     ]);
     expect(await silenceRetryLine(18331)).toEqual({ silenceRetry: "answered" });
     expect(await jsonHeldBackLogged(18331)).toBe(true);
+  });
+
+  // Each reply held back is its own line, so a retry that writes JSON again reads as two.
+  test("JSON written again after the retry ends silent with one line per reply held back", async () => {
+    await seedConversation(18335, null);
+    const calls: Array<[string, number, string]> = [];
+    const model = new ScriptedSilenceModel([
+      { text: '{"customerMessage": "Já te passo."}' },
+      { text: '{"customerMessage": "Já te passo, um instante."}' },
+    ]);
+    await runAgentTurn({
+      tenantId,
+      instanceId,
+      agentBotId: 9,
+      event: incoming({ conversationId: 18335 }),
+      base: appDb,
+      deps: {
+        makeModel: () => model as unknown as BaseChatModel,
+        makeClient: makeResolveClient(calls),
+        checkpointer: new MemorySaver(),
+      },
+    });
+    expect(calls.filter(([op]) => op === "sendMessage")).toEqual([]);
+    expect(await jsonHeldBackLines(18335)).toBe(2);
   });
 
   test("JSON written beside resolve_conversation is not recovered as the reply, unless the agent allows it", async () => {

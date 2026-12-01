@@ -635,21 +635,72 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(lastText(messages)).toBe(reply);
   });
 
-  test("JSON written beside an earlier call is not recovered as the reply", async () => {
+  test("JSON written beside an earlier call is not recovered, is reported once and leaves the thread", async () => {
     const model = new ScriptedSilenceModel([
       { text: ARGS, calls: [{ name: "set_labels", args: {} }] },
       { text: "" },
       { text: "" },
     ]);
-    const { retries, messages } = await run(model, {
+    const { retries, heldBack, messages } = await run(model, {
       retrySilence: () => true,
       tools,
     });
     // Nothing stands in for the empty answer, so it is the unexplained silence, asked once more.
     expect(model.seen).toHaveLength(3);
     expect(retries).toEqual([{ outcome: "empty" }]);
-    expect(replyWrittenThisTurn(messages, { blockJson: true })).toBe("");
-    expect(replyWrittenThisTurn(messages, { blockJson: false })).toBe(ARGS);
+    expect(heldBack()).toBe(1);
+    // It was never sent, so the next turn must not read it as said: the call stays, the text goes.
+    expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
+      false,
+    );
+    expect(
+      messages.some((m) =>
+        ((m as AIMessage).tool_calls ?? []).some(
+          (c) => c.name === "set_labels",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("JSON beside an earlier call is reported even when the silence retry then answers", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: ARGS, calls: [{ name: "set_labels", args: {} }] },
+      { text: "" },
+      { text: "Pronto, já anotei." },
+    ]);
+    const { retries, heldBack, messages } = await run(model, {
+      retrySilence: () => true,
+      tools,
+    });
+    expect(retries).toEqual([{ outcome: "answered" }]);
+    expect(heldBack()).toBe(1);
+    expect(lastText(messages)).toBe("Pronto, já anotei.");
+    expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
+      false,
+    );
+  });
+
+  test("the recovery reads JSON beside a call as no reply, unless JSON is allowed", () => {
+    const thread = [
+      new HumanMessage("Oi"),
+      new AIMessage({
+        content: ARGS,
+        tool_calls: [{ id: "c1", name: "set_labels", args: {} }],
+      }),
+      new ToolMessage({ content: "ok", tool_call_id: "c1" }),
+      new AIMessage(""),
+    ];
+    expect(replyWrittenThisTurn(thread, { blockJson: true })).toBe("");
+    expect(replyWrittenThisTurn(thread)).toBe("");
+    expect(replyWrittenThisTurn(thread, { blockJson: false })).toBe(ARGS);
+  });
+
+  test("a cut object with no retry to ask is reported, not passed off as filler", async () => {
+    const model = new ScriptedSilenceModel([{ text: '{"' }]);
+    const { retries, heldBack, messages } = await run(model, { tools });
+    expect(retries).toEqual([]);
+    expect(heldBack()).toBe(1);
+    expect(lastText(messages)).toBe("");
   });
 
   test("what counts as JSON in a reply", () => {

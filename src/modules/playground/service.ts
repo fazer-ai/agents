@@ -21,6 +21,7 @@ import {
   type RevisionPlan,
   recursionLimitFor,
 } from "@/graph/graph";
+import { emitJsonHeldBack } from "@/graph/json-held-back";
 import { playgroundNudgeMarker, sentAtStamp } from "@/graph/markers";
 import type { FallbackFailedInfo, ModelRetryInfo } from "@/graph/model-limit";
 import type { ResolvedModelConfig } from "@/graph/models";
@@ -436,6 +437,8 @@ async function buildPlaygroundGraph(params: {
   // Same warn line the reactive turn leaves when a model call had to be retried. The caller passes
   // it because the FlowContext is the caller's.
   onModelRetry?: (info: ModelRetryInfo) => void;
+  // The same line the reactive turn leaves when a reply carrying JSON is held back.
+  onJsonHeldBack?: () => void;
   // The same two lines the two production entrypoints leave. The playground is where an operator
   // finds out what their agent does, so a fallback that silently answers here is a fallback they
   // conclude the wrong things from.
@@ -565,6 +568,7 @@ async function buildPlaygroundGraph(params: {
     checkpointer: params.deps?.checkpointer,
     spokenNotice: params.spokenNotice,
     onModelRetry: params.onModelRetry,
+    onJsonHeldBack: params.onJsonHeldBack,
     onModelFallback: params.onModelFallback,
     onModelFallbackFailed: params.onModelFallbackFailed,
     onModelFallbackUnavailable: params.onModelFallbackUnavailable,
@@ -1088,6 +1092,7 @@ async function runPlaygroundTurnOnce(
           model,
           detail: { retriedEmptyResponse: attempt },
         }),
+      onJsonHeldBack: () => emitJsonHeldBack(flow),
       onModelFallback: (info) => {
         fallbackAnswered = true;
         answeredBy = { provider: info.provider, model: info.model };
@@ -1643,6 +1648,7 @@ async function runPlaygroundFollowupOnce(
           model,
           detail: { retriedEmptyResponse: attempt },
         }),
+      onJsonHeldBack: () => emitJsonHeldBack(flow),
       onModelFallback: (info) =>
         emitFallbackAnswered(flow, "generate", loadedConfig.mc.provider, info),
       // ATTRIBUTION, NOT A SECOND ALARM, which is why this one line is `info` while the failure it

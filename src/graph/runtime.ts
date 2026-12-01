@@ -142,6 +142,7 @@ import {
 import { owesHandbackNote } from "./handback";
 import { clearTurnInFlight, markTurnInFlight } from "./inflight";
 import { drainPendingIngest } from "./ingest-drain";
+import { emitJsonHeldBack } from "./json-held-back";
 import {
   burstStartStamp,
   conversationDividerMessage,
@@ -184,7 +185,6 @@ import {
   customerFacingReply,
   inertToolsFor,
   silenceWasChosen,
-  writesJson,
 } from "./silence";
 import { applySkipHandover, skipHandoverKind } from "./skip-handover";
 import { AgentStatusReporter } from "./status";
@@ -1218,8 +1218,6 @@ async function runTurnBody(
   // the second answer said nothing too.
   let silenceRetried = false;
   let silenceRetryOutcome: SilenceRetryOutcome | null = null;
-  // How many replies this turn were held back for carrying JSON the agent may not send.
-  let jsonHeldBack = 0;
   const standingNotices = await approvalNoticesForTurn(
     tenantId,
     { conversationId: loaded.conversationDbId, threadId },
@@ -1314,9 +1312,7 @@ async function runTurnBody(
       silenceRetried = true;
       silenceRetryOutcome = outcome;
     },
-    onJsonHeldBack: () => {
-      jsonHeldBack++;
-    },
+    onJsonHeldBack: () => emitJsonHeldBack(flow),
     makeModel: params.deps?.makeModel,
     checkpointer: params.deps?.checkpointer,
     spokenNotice: () =>
@@ -2442,15 +2438,6 @@ async function runTurnBody(
         detail: { silenceRetry: outcome },
       });
     }
-    // NOTE: a warn, so it reaches the alert channels: the customer was spared a reply carrying JSON,
-    // whether the retry then recovered the turn or it ended empty.
-    if (jsonHeldBack > 0)
-      emitFlowEvent(flow, {
-        stage: "generate",
-        level: "warn",
-        status: "ok",
-        detail: { jsonHeldBack: true },
-      });
     const thinkingDropped = thinkingDroppedThisTurn(
       result.messages as BaseMessage[],
     );
@@ -2581,19 +2568,12 @@ async function runTurnBody(
         !turnDeliveredToCustomer(turnState, handoffState)
       ) {
         // The same filter as any reply: a line that reduces to the silence token is silence, and one
-        // carrying JSON the agent may not send is no reply, reported like any other held back.
-        const written = replyWrittenThisTurn(result.messages as BaseMessage[], {
-          blockJson: false,
-        });
-        const heldJson = !loaded.allowJsonReply && writesJson(written);
-        if (heldJson && jsonHeldBack === 0)
-          emitFlowEvent(flow, {
-            stage: "generate",
-            level: "warn",
-            status: "ok",
-            detail: { jsonHeldBack: true },
-          });
-        const recovered = customerFacingReply(heldJson ? "" : written);
+        // carrying JSON the agent may not send is no reply (the graph already reported it).
+        const recovered = customerFacingReply(
+          replyWrittenThisTurn(result.messages as BaseMessage[], {
+            blockJson: !loaded.allowJsonReply,
+          }),
+        );
         if (recovered.text) {
           reply = recovered.text;
           replyRecovered = true;

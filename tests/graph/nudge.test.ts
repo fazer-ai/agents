@@ -8064,6 +8064,44 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
     expect(logged).toBe(true);
   });
+  // A follow-up has no retry, so a step that writes JSON ends with nothing sent, and its trail says
+  // why at `warn`, so the alert channels see it like the reactive turn's.
+  test("a follow-up step that writes JSON sends nothing and leaves the JSON line", async () => {
+    await seedConv(18339, null, new Date());
+    const s = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18339`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new ScriptedSilenceModel([
+            { text: 'Vou te transferir: {"customerMessage": "Já te passo."}' },
+          ]) as unknown as BaseChatModel,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(s.messages).toEqual([]);
+    const rows = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: {
+        tenantId,
+        stage: "generate",
+        level: "warn",
+        threadId: `${tenantId}:${instanceId}:18339`,
+      },
+      select: { detail: true },
+    });
+    expect(
+      rows.filter(
+        (r) =>
+          (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+      ),
+    ).toHaveLength(1);
+  });
   // The ends of the post-generation stretch whose word is a refusal only on that end (`silent`,
   // `noted`, `noted-window`), so the type cannot tell `refused` from `settled` there and the channel
   // has to. Each asserts what the thread kept, and flipping that end to `settled` turns it red.

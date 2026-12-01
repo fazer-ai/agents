@@ -156,6 +156,7 @@ describe.skipIf(!dbUp)("GET /v1/agents/:id effective limits", () => {
       retrySilence: true,
       maxTurnsPerHour: 60,
       maxProactivePerDay: 10,
+      allowJsonReply: false,
     });
   });
 
@@ -171,6 +172,7 @@ describe.skipIf(!dbUp)("GET /v1/agents/:id effective limits", () => {
       retrySilence: true,
       maxTurnsPerHour: 0,
       maxProactivePerDay: 10,
+      allowJsonReply: false,
     });
   });
 });

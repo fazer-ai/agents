@@ -112,6 +112,7 @@ import { lastAssistantText, recursionLimitFor } from "./graph";
 import { owesHandbackNote } from "./handback";
 import { clearTurnInFlight, markTurnInFlight } from "./inflight";
 import { drainPendingIngest } from "./ingest-drain";
+import { emitJsonHeldBack } from "./json-held-back";
 import {
   conversationDividerMessage,
   DATA_FENCE,
@@ -1959,6 +1960,8 @@ async function runAgentNudgeBody(
     // signal that the instance, not the model, is what the customer is waiting on.
     onModelPermitWait: (wait) =>
       emitCapacityWait(flow, "model_semaphore", wait),
+    // NOTE: a follow-up has no retry, so JSON it writes ends the step empty; the line says why.
+    onJsonHeldBack: () => emitJsonHeldBack(flow),
     // NOTE: to the graph's model call and tool boundary, never to `graph.invoke` (see
     // BuildAgentGraphParams.signal).
     signal: params.signal,

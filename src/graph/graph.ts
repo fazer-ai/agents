@@ -912,14 +912,40 @@ export function buildAgentGraph({
   // The reply written beside an earlier call, as delivery would recover it.
   const recoverable = (messages: BaseMessage[]): string =>
     replyWrittenThisTurn(messages, { blockJson: !allowJsonReply });
-  // The final answer as it may go out: filler (`—`) and JSON the agent may not send are the empty
-  // answer for every reader, retried like one, recovered over like one, never delivered.
-  const deliverable = (m: BaseMessage): BaseMessage => {
-    if (fillerOnly(m)) return withoutText(m);
-    if (!heldJson(m)) return m;
-    logger.warn("graph: the final answer carried JSON, not delivered");
+  // Each draft held back is reported once, by message id, however many readers ask about it.
+  const reportedJson = new Set<string>();
+  const reportJsonHeld = (m: BaseMessage) => {
+    if (m.id) {
+      if (reportedJson.has(m.id)) return;
+      reportedJson.add(m.id);
+    }
+    logger.warn("graph: a reply carrying JSON was held back, not delivered");
     onJsonHeldBack?.();
-    return withoutText(m);
+  };
+  // The draft written beside an earlier call that the recovery would deliver, when it carries JSON
+  // the agent may not send.
+  const jsonDraftOf = (view: BaseMessage[]): AIMessage | null => {
+    if (allowJsonReply) return null;
+    const m = recoveredReplyMessage(view);
+    return m && writesJson(contentToText(m.content)) ? m : null;
+  };
+  // That draft, reported, and the copy without its text that takes its place in the thread: it was
+  // never sent, so the next turn must not read it as said.
+  const jsonDraftRemoved = (view: BaseMessage[]): BaseMessage[] => {
+    const m = jsonDraftOf(view);
+    if (!m) return [];
+    reportJsonHeld(m);
+    return typeof m.id === "string" ? [textlessCopy(m, m.id)] : [];
+  };
+  // The final answer as it may go out: JSON the agent may not send and filler (`—`) are the empty
+  // answer for every reader, retried like one, recovered over like one, never delivered. JSON first,
+  // since a cut object (`{"`) is filler too and would go unreported.
+  const deliverable = (m: BaseMessage): BaseMessage => {
+    if (heldJson(m)) {
+      reportJsonHeld(m);
+      return withoutText(m);
+    }
+    return fillerOnly(m) ? withoutText(m) : m;
   };
   // What the turn review judges against: the instructions this graph gave the model for the step
   // (its system prompt, MCP server instructions included, the spoken-reply notice of that round and
@@ -1142,7 +1168,7 @@ export function buildAgentGraph({
           ...narration,
           ...((replyRevised && recovered) || turnFlagged
             ? recoveredDraftRemoved(history)
-            : []),
+            : jsonDraftRemoved(history)),
           ...(stalled ? dropRepeatedBatch(history) : []),
           new AIMessage(""),
         ],
@@ -1476,6 +1502,10 @@ export function buildAgentGraph({
       feedback?: string,
     ): Promise<BaseMessage> => {
       const wroteJson = heldJson(answer);
+      // A draft beside an earlier call that carries JSON is no reply to recover, and it is
+      // reported now, so a retry that fails still leaves the line.
+      const jsonDraft = wroteJson ? null : jsonDraftOf(view);
+      if (jsonDraft && saidNothing(answer)) reportJsonHeld(jsonDraft);
       if (
         !retrySilence ||
         silenceRetried ||
@@ -1489,7 +1519,7 @@ export function buildAgentGraph({
         return answer;
       silenceRetried = true;
       const canSkip = (tools ?? []).some((t) => t.name === SKIP_REPLY_TOOL);
-      if (wroteJson) onJsonHeldBack?.();
+      if (wroteJson) reportJsonHeld(answer);
       const text = wroteJson
         ? JSON_REPLY_RETRY_TEXT
         : silenceRetryText(canSkip, hiddenNotesThisTurn(history).length > 0);
@@ -1622,7 +1652,17 @@ export function buildAgentGraph({
         response = await askRevision(revision, draftRemoved);
       }
     }
-    return { messages: [...narration, ...draftRemoved, silenced(response)] };
+    const removedIds = new Set(draftRemoved.map((m) => m.id));
+    return {
+      messages: [
+        ...narration,
+        ...draftRemoved,
+        ...jsonDraftRemoved(deliveredView()).filter(
+          (m) => !removedIds.has(m.id),
+        ),
+        silenced(response),
+      ],
+    };
   };
 
   // The node as the graph runs it. A model call ended by the job's deadline fails with whatever

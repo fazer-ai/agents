@@ -178,7 +178,7 @@ test("a document indexed between the size and the read still counts against the 
   // The size statement sees one small document; the read that follows sees a large one too.
   const big = "x".repeat(GROUNDING_REFERENCE_MAX);
   const db = {
-    $queryRaw: async () => [{ n: 1, chars: 10n }],
+    $queryRaw: async () => [{ n: 1, raw: 10n, escaped: 10n }],
     knowledgeDocument: {
       findMany: async () => [
         { title: "a", content: "0123456789", kb: { name: "b" } },
@@ -197,7 +197,9 @@ test("a document indexed between the size and the read still counts against the 
 test("a reference under the ceiling that passes it once escaped is not sent", async () => {
   const marked = "<".repeat(GROUNDING_REFERENCE_MAX / 4 + 1);
   const db = {
-    $queryRaw: async () => [{ n: 1, chars: BigInt(marked.length) }],
+    $queryRaw: async () => [
+      { n: 1, raw: BigInt(marked.length), escaped: BigInt(marked.length) },
+    ],
     knowledgeDocument: {
       findMany: async () => [
         { title: "a", content: marked, kb: { name: "b" } },

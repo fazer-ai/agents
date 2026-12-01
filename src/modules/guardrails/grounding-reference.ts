@@ -40,28 +40,31 @@ export async function loadGroundingReference(
   // Measured in the database first: a base past the ceiling is not reviewed, so its bodies, which can
   // run to millions of characters, are never loaded on the turn. The raw count is a lower bound of the
   // escaped one and costs no scan of the text, so a base past the ceiling already raw is refused with
-  // it; escaping every body of such a base on every turn costs twenty times the raw count.
-  const [size] = await db.$queryRaw<Array<{ n: number; chars: bigint }>>`
-    SELECT count(*)::int AS n, coalesce(sum(char_length(content)), 0)::bigint AS chars
-    FROM knowledge_documents
-    WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'`;
+  // it, and the escaped sum, in the unit `escapedLength` counts (UTF-16 units, `&` five, `<` and `>`
+  // four, a character past U+FFFF two), runs only for a base under it: escaping every body of a large
+  // base on every turn costs twenty times the raw count. One statement, so both read the same rows.
+  const [size] = await db.$queryRaw<
+    Array<{ n: number; raw: bigint; escaped: bigint | null }>
+  >`
+    SELECT r.n, r.raw, CASE WHEN r.raw > ${GROUNDING_REFERENCE_MAX} THEN NULL ELSE (
+      SELECT coalesce(sum(
+        char_length(content)
+        + 4 * (char_length(content) - char_length(replace(content, '&', '')))
+        + 3 * (char_length(content) - char_length(translate(content, '<>', '')))
+        + char_length(content) - char_length(regexp_replace(content, '[\\U00010000-\\U0010FFFF]', '', 'g'))
+      ), 0)::bigint
+      FROM knowledge_documents
+      WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'
+    ) END AS escaped
+    FROM (
+      SELECT count(*)::int AS n, coalesce(sum(char_length(content)), 0)::bigint AS raw
+      FROM knowledge_documents
+      WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'
+    ) r`;
   const count = size?.n ?? 0;
-  const raw = Number(size?.chars ?? 0);
-  if (count === 0 || raw > GROUNDING_REFERENCE_MAX)
-    return { docs: [], count, chars: raw };
-  // Under the ceiling raw, so at most 200,000 characters to scan: measured escaped, in the unit
-  // `escapedLength` counts (UTF-16 units, `&` five, `<` and `>` four, a character past U+FFFF two).
-  const [escaped] = await db.$queryRaw<Array<{ chars: bigint }>>`
-    SELECT coalesce(sum(
-      char_length(content)
-      + 4 * (char_length(content) - char_length(replace(content, '&', '')))
-      + 3 * (char_length(content) - char_length(translate(content, '<>', '')))
-      + char_length(content) - char_length(regexp_replace(content, '[\\U00010000-\\U0010FFFF]', '', 'g'))
-    ), 0)::bigint AS chars
-    FROM knowledge_documents
-    WHERE knowledge_base_id = ANY(${ids}) AND status = 'READY'`;
-  const chars = Number(escaped?.chars ?? 0);
-  if (chars > GROUNDING_REFERENCE_MAX) return { docs: [], count, chars };
+  const chars = Number(size?.escaped ?? size?.raw ?? 0);
+  if (count === 0 || chars > GROUNDING_REFERENCE_MAX)
+    return { docs: [], count, chars };
   const rows = await db.knowledgeDocument.findMany({
     where: { knowledgeBaseId: { in: ids }, status: "READY" },
     select: { title: true, content: true, kb: { select: { name: true } } },

@@ -1574,14 +1574,25 @@ export function buildAgentGraph({
     // (`deliveredView`, the flagged drafts taken out), so whatever the runtime recovers in the end is
     // a reply some review saw, and an older draft a removal uncovers is reviewed next.
     let draftRemoved: BaseMessage[] = [];
+    // The drafts held back for JSON count as removed for every view and request of the round.
     const deliveredView = () =>
-      withReplaced([...history, response], draftRemoved);
+      withReplaced([...history, response], withHeld(draftRemoved));
+    // A turn about to end with nothing written: a JSON draft the recovery would deliver is held back
+    // before any review reads the turn, so its line survives a review that redoes or throws.
+    const holdIfSilent = () => {
+      if (
+        ((response as AIMessage).tool_calls?.length ?? 0) === 0 &&
+        saidNothing(response)
+      )
+        holdJsonDraft(deliveredView(), heldDrafts);
+    };
     // A rule refused a reply of this round and nothing has gone out since: it stays so through a
     // redo the model reviewer asks for, since the debt is settled only when both checks pass.
     let ruleRefused = false;
     while (reviewTurnReply && !noReplyChannel && !silentTurn) {
       if (((response as AIMessage).tool_calls?.length ?? 0) > 0) break;
       const own = contentToText(response.content).trim();
+      holdIfSilent();
       const view = deliveredView();
       const recovered = !own && recoversReply?.() ? recoverable(view) : "";
       const draft = customerFacingReply(own || recovered).text;
@@ -1606,13 +1617,13 @@ export function buildAgentGraph({
         };
       }
       const redo = await ask(
-        requestWith([note.instruction], draftRemoved, note.feedback),
+        requestWith([note.instruction], withHeld(draftRemoved), note.feedback),
       );
       response = await retryIfSilent(
         redo,
-        withReplaced([...history, redo], draftRemoved),
+        withReplaced([...history, redo], withHeld(draftRemoved)),
         [note.instruction],
-        draftRemoved,
+        withHeld(draftRemoved),
         note.feedback,
       );
       response = deliverable(response);
@@ -1630,6 +1641,7 @@ export function buildAgentGraph({
     // silence: the final text, or, when that is empty, the reply written beside an earlier call that
     // the runtime recovers and delivers (`replyWrittenThisTurn`). A revise note travels like the
     // silence retry's instruction, with the draft quoted inside it rather than sent as an assistant turn.
+    holdIfSilent();
     const groundingView = deliveredView();
     const candidate =
       reviewReply &&
@@ -1679,15 +1691,11 @@ export function buildAgentGraph({
             outputTokens: 0,
           },
         };
-        response = await askRevision(revision, draftRemoved);
+        response = await askRevision(revision, withHeld(draftRemoved));
       }
     }
-    // The turn ends with nothing written: a JSON draft the recovery would deliver is held back.
-    if (
-      ((response as AIMessage).tool_calls?.length ?? 0) === 0 &&
-      saidNothing(response)
-    )
-      holdJsonDraft(deliveredView(), heldDrafts);
+    // A rewrite that ended with nothing written, the last place the recovery would be asked.
+    holdIfSilent();
     return {
       messages: [...narration, ...withHeld(draftRemoved), silenced(response)],
     };

@@ -141,6 +141,7 @@ async function run(
   const indexes: (number | undefined)[] = [];
   const replyInstructions: string[] = [];
   const replyTurns: BaseMessage[][] = [];
+  let heldBack = 0;
   const graph = buildAgentGraph({
     primary: { provider: "openai", model: "test-model" },
     model: model as unknown as BaseChatModel,
@@ -151,6 +152,9 @@ async function run(
     turnReviewHalted: opts.halted,
     stillWanted: opts.stillWanted,
     retrySilence: opts.retrySilence,
+    onJsonHeldBack: () => {
+      heldBack++;
+    },
     standingNotices: opts.standingNotices,
     spokenNotice: opts.spokenNotice,
     maxHistoryTokens: opts.maxHistoryTokens,
@@ -202,6 +206,7 @@ async function run(
     replyInstructions,
     indexes,
     replyTurns,
+    heldBack: () => heldBack,
   };
 }
 
@@ -510,6 +515,53 @@ describe("the turn review in the graph", () => {
     expect(messages.some((m) => text(m) === written)).toBe(false);
     // The older draft stays in the thread, and no review saw it, so the recovery does not reach it.
     expect(replyWrittenThisTurn(messages)).toBe("");
+  });
+
+  // What the silence retry was not shown, a redo is not shown either, nor the reviewer: the held
+  // JSON draft counts as removed for the whole round.
+  test("a redo after the silence retry is not shown the JSON draft the retry held back", async () => {
+    const written = '{"customerMessage": "Já te passo."}';
+    const model = new BoundRecordingModel([
+      { text: written, calls: [{ name: "buscar_pedido" }] },
+      { text: "" },
+      { text: "Primeira resposta." },
+      { text: "Segunda resposta." },
+    ]);
+    const { messages, replyTurns, heldBack } = await run(
+      model,
+      { reply: (r) => (r === "Primeira resposta." ? REPLY_NOTE : null) },
+      { recoversReply: () => true, retrySilence: () => true },
+    );
+    const showsJson = (ms: readonly BaseMessage[] | undefined) =>
+      (ms ?? []).some((m) => text(m).includes(written));
+    expect(model.seen).toHaveLength(4);
+    expect(showsJson(model.seen[2])).toBe(false);
+    expect(showsJson(model.seen[3])).toBe(false);
+    expect(replyTurns.some(showsJson)).toBe(false);
+    expect(heldBack()).toBe(1);
+    expect(text(messages.at(-1))).toBe("Segunda resposta.");
+    expect(messages.some((m) => text(m) === written)).toBe(false);
+  });
+
+  // A final answer in JSON spends the retry on itself, so the draft beside the call is held when
+  // the review is asked about the silence, and a redo that answers does not leave it unreported.
+  test("a JSON draft is held before the review of a silence whose redo then answers", async () => {
+    const written = '{"customerMessage": "Já te passo."}';
+    const model = new BoundRecordingModel([
+      { text: written, calls: [{ name: "buscar_pedido" }] },
+      { text: '{"reason": "remarcação"}' },
+      { text: "" },
+      { text: "Seu pedido está em trânsito." },
+    ]);
+    const { messages, replies, heldBack } = await run(
+      model,
+      { reply: (r) => (r === "" ? REPLY_NOTE : null) },
+      { recoversReply: () => true, retrySilence: () => true },
+    );
+    expect(replies).toEqual(["", "Seu pedido está em trânsito."]);
+    expect(heldBack()).toBe(2);
+    expect(text(messages.at(-1))).toBe("Seu pedido está em trânsito.");
+    expect(messages.some((m) => text(m) === written)).toBe(false);
   });
 
   // The bug it catches: a stalled turn with nothing to recover ended unseen, so a rule's redo could

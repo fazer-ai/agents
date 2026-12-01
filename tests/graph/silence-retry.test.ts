@@ -757,6 +757,19 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(heldBack()).toBe(0);
   });
 
+  // With no tools bound, a call a provider returns anyway ends the turn, so the text beside it is
+  // the final answer and is held like one.
+  test("JSON beside a call on an agent with no tools is held back", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: ARGS, calls: [{ name: "set_labels", args: {} }] },
+    ]);
+    const { heldBack, messages } = await run(model, { tools: [] });
+    expect(heldBack()).toBe(1);
+    expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
+      false,
+    );
+  });
+
   test("the silence retry is not shown the JSON draft it holds back", async () => {
     const model = new ScriptedSilenceModel([
       { text: ARGS, calls: [{ name: "set_labels", args: {} }] },

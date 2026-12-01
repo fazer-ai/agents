@@ -912,10 +912,11 @@ export function buildAgentGraph({
 }: BuildAgentGraphParams) {
   const hasTools = !!tools && tools.length > 0;
   // A final answer carrying JSON the agent may not send. Not one that also calls: its text is not the
-  // reply, the round after the calls writes that.
+  // reply, the round after the calls writes that. With no tools bound there is no such round, and a
+  // call a provider returns anyway ends the turn, so its text is the final answer.
   const heldJson = (m: BaseMessage): boolean =>
     !allowJsonReply &&
-    ((m as AIMessage).tool_calls?.length ?? 0) === 0 &&
+    (((m as AIMessage).tool_calls?.length ?? 0) === 0 || !hasTools) &&
     writesJson(contentToText(m.content));
   // The reply written beside an earlier call, as delivery would recover it.
   const recoverable = (messages: BaseMessage[]): string =>
@@ -1513,7 +1514,17 @@ export function buildAgentGraph({
       onReplyRevised?.(reply);
       return res;
     };
-    if (revision) return { messages: [await askRevision(revision)] };
+    if (revision) {
+      const res = await askRevision(revision);
+      // NOTE: a rewrite that ends with nothing written after a source call: a JSON draft beside that
+      // call is held here, the way a single-round rewrite's is below.
+      if (
+        ((res as AIMessage).tool_calls?.length ?? 0) === 0 &&
+        saidNothing(res)
+      )
+        holdJsonDraft([...history, res], heldDrafts);
+      return { messages: [...heldDrafts.values(), res] };
+    }
 
     // The unexplained silence, asked once more per turn, a blank turn-review redo included. Only an
     // answer that says nothing (`saysNothing`) or carries JSON the agent may not send, with no calls,

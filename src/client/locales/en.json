@@ -696,6 +696,18 @@
       "search": "Search agents",
       "title": "Test an agent on this conversation"
     },
+    "delivery": {
+      "failed": "Not delivered: the channel refused it",
+      "notResentNoText": "Not resent: there is no text to send in its place",
+      "notResentPermanent": "Not resent: the channel reported an error that a resend would not fix",
+      "notResentRepeat": "Not resent: it was already a resend",
+      "resendScheduled": "Resend scheduled",
+      "resendWasScheduled": "A resend was scheduled",
+      "resent": "Resent",
+      "resentAsText": "Resent as text",
+      "textResendScheduled": "Resend as text scheduled",
+      "textResendWasScheduled": "A resend as text was scheduled"
+    },
     "error": "Could not load the conversation.",
     "followUp": {
       "badge": "Follow-up",

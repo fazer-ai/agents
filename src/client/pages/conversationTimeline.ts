@@ -15,6 +15,112 @@ export type Message = NonNullable<MessagesResp["data"]>["messages"][number];
 export type TrailEntry = NonNullable<ConversationDetail>["trail"][number];
 export type TurnUsageEntry =
   NonNullable<ConversationDetail>["usage"]["turns"][number];
+export type ChannelFailure =
+  NonNullable<ConversationDetail>["channelFailures"][number];
+
+// A bubble the channel refused: the channel's own reason, what the agents did about it (the
+// `channel_error` line of that message; null on a person's message, which the agents does not act
+// on), and whether the resend that stands in for it is on the thread.
+export type FailedDelivery = {
+  reason: string | null;
+  failure: ChannelFailure | null;
+  resent: boolean;
+};
+
+// Message id → its failed delivery. The live page decides first: `failed`, or the channel's reason
+// on a message with no status, is a refusal, and `delivered` or `read` is not, whatever the log says.
+// Only between those (`sent`, the status an older loaded page keeps) does a `channel_error` line mark
+// it. Every other message renders as delivered.
+export function failedDeliveries(
+  messages: Message[],
+  failures: ChannelFailure[],
+): Map<number, FailedDelivery> {
+  const lines = new Map(failures.map((f) => [f.messageId, f]));
+  const resent = new Set(
+    messages.flatMap((m) => (m.resendOf != null ? [m.resendOf] : [])),
+  );
+  const out = new Map<number, FailedDelivery>();
+  for (const m of messages) {
+    if (m.id == null || !refused(m, lines.has(m.id))) continue;
+    out.set(m.id, {
+      reason: m.externalError,
+      failure: lines.get(m.id) ?? null,
+      resent: resent.has(m.id),
+    });
+  }
+  return out;
+}
+
+function refused(m: Message, logged: boolean): boolean {
+  if (m.status === "failed") return true;
+  if (m.status === "delivered" || m.status === "read") return false;
+  if (m.status == null) return m.externalError != null;
+  // NOTE: what is left is `sent`, the status an older loaded page keeps.
+  return logged;
+}
+
+// What the agents did about a refused bubble, in the operator's words, or null when it did nothing
+// it recorded.
+export function failedDeliveryActionText(
+  d: FailedDelivery,
+  t: TFunction,
+): string | null {
+  // NOTE: a replacement on the thread is what happened, whatever the newest line says: a later
+  // refusal of the same message can record that nothing more was sent.
+  if (d.resent)
+    return d.failure?.action === "text_fallback"
+      ? t("conversation.delivery.resentAsText", "Resent as text")
+      : t("conversation.delivery.resent", "Resent");
+  switch (d.failure?.action) {
+    case undefined:
+      return null;
+    case "resend":
+      return resendState(d.failure.resend, {
+        pending: t("conversation.delivery.resendScheduled", "Resend scheduled"),
+        unknown: t(
+          "conversation.delivery.resendWasScheduled",
+          "A resend was scheduled",
+        ),
+      });
+    case "text_fallback":
+      return resendState(d.failure.resend, {
+        pending: t(
+          "conversation.delivery.textResendScheduled",
+          "Resend as text scheduled",
+        ),
+        unknown: t(
+          "conversation.delivery.textResendWasScheduled",
+          "A resend as text was scheduled",
+        ),
+      });
+    case "not_resent":
+      return t(
+        "conversation.delivery.notResentRepeat",
+        "Not resent: it was already a resend",
+      );
+    case "no_text":
+      return t(
+        "conversation.delivery.notResentNoText",
+        "Not resent: there is no text to send in its place",
+      );
+    case "none":
+      // NOTE: the class decides the retry, not the cause, which the channel's own reason states.
+      return t(
+        "conversation.delivery.notResentPermanent",
+        "Not resent: the channel reported an error that a resend would not fix",
+      );
+  }
+}
+
+// A resend that is not on the thread: "scheduled" only while its job waits to run. Once the job ran
+// it may have sent or stood down, and the thread may not have the replacement yet, so past that the
+// line says only that a resend was scheduled.
+function resendState(
+  state: ChannelFailure["resend"],
+  words: { pending: string; unknown: string },
+): string {
+  return state === "pending" ? words.pending : words.unknown;
+}
 
 // What a proactive bubble says about where it came from: an inactivity follow-up (with its step), a
 // channel-redirect follow-up, or an inbound integration's event, named when the integration still

@@ -714,6 +714,18 @@
       "search": "Buscar agentes",
       "title": "Testar um agente nesta conversa"
     },
+    "delivery": {
+      "failed": "Não entregue: o canal recusou a mensagem",
+      "notResentNoText": "Não reenviada: não há texto para enviar no lugar",
+      "notResentPermanent": "Não reenviada: o canal informou um erro que um reenvio não resolveria",
+      "notResentRepeat": "Não reenviada: ela já era um reenvio",
+      "resendScheduled": "Reenvio agendado",
+      "resendWasScheduled": "Um reenvio foi agendado",
+      "resent": "Reenviada",
+      "resentAsText": "Reenviada como texto",
+      "textResendScheduled": "Reenvio como texto agendado",
+      "textResendWasScheduled": "Um reenvio como texto foi agendado"
+    },
     "error": "Não foi possível carregar a conversa.",
     "followUp": {
       "badge": "Follow-up",

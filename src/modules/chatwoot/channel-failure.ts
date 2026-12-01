@@ -115,6 +115,26 @@ function isReplacement(sendId: string): boolean {
   );
 }
 
+const REPLACED_MESSAGE_ID = new RegExp(
+  `(?:^|:)(?:${MEDIA_FALLBACK_SEND_ID}|${RESEND_SEND_ID})(\\d+)$`,
+);
+
+// The refused message a resend of ours replaces, read off the send id `replacementSendId` gave it.
+// Null for every other send, so the console can link a resend to the reply it stands in for.
+export function replacedMessageId(sendId: string | null): number | null {
+  if (!sendId) return null;
+  const id = Number(REPLACED_MESSAGE_ID.exec(sendId)?.[1]);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+// What `handleChannelFailure` did about a refusal, as its `channel_error` line records it.
+export type ChannelFailureAction =
+  | "text_fallback"
+  | "resend"
+  | "not_resent"
+  | "no_text"
+  | "none";
+
 export interface ChannelFailure {
   messageId: number;
   conversationId: number;
@@ -305,8 +325,7 @@ export async function handleChannelFailure(params: {
                 ? RATE_LIMITED_RESEND_DELAY_MS
                 : RESEND_DELAY_MS,
           };
-  let action: "text_fallback" | "resend" | "not_resent" | "no_text" | "none" =
-    "none";
+  let action: ChannelFailureAction = "none";
   if (wants !== null) {
     if (f.wasResend) {
       // NOTE: the second refusal of the same reply: the channel has had two chances at it, and a

@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import type { TFunction } from "i18next";
 import {
   buildTimeline,
+  type ChannelFailure,
+  failedDeliveries,
+  failedDeliveryActionText,
   followUpBadgeText,
   type Message,
   type TrailEntry,
@@ -237,5 +240,157 @@ describe("what the badge says", () => {
   test("an inactivity follow-up keeps N/M", () => {
     expect(b({ step: 2 })).toBe("Follow-up 2/3");
     expect(b({})).toBe("Follow-up");
+  });
+});
+
+// A bubble the channel refused says so, with the channel's reason and what the agents did; a resend
+// on the thread turns "scheduled" into "resent". A delivered bubble is not in the map at all.
+describe("a refused bubble", () => {
+  const t = ((_key: string, def: string) => def) as unknown as TFunction;
+  const sent = (
+    id: number,
+    over: Partial<Pick<Message, "status" | "externalError" | "resendOf">> = {},
+  ) =>
+    ({
+      ...msg(id, T0),
+      status: "sent",
+      externalError: null,
+      resendOf: null,
+      ...over,
+    }) as Message;
+  const failure = (
+    messageId: number,
+    action: ChannelFailure["action"],
+    cls: ChannelFailure["class"] = "unknown",
+    resend: ChannelFailure["resend"] = null,
+  ): ChannelFailure => ({
+    messageId,
+    code: "131000",
+    class: cls,
+    action,
+    resend,
+    at: new Date(T0).toISOString(),
+  });
+  const refused = (id: number) =>
+    sent(id, {
+      status: "failed",
+      externalError: "(#131000) Something went wrong",
+    });
+
+  test("only a failed message is marked, with the channel's reason", () => {
+    const map = failedDeliveries([sent(1), refused(2)], []);
+    expect([...map.keys()]).toEqual([2]);
+    expect(map.get(2)).toEqual({
+      reason: "(#131000) Something went wrong",
+      failure: null,
+      resent: false,
+    });
+  });
+
+  test("a resend is scheduled until it is on the thread, then it reads as resent", () => {
+    const line = [failure(2, "resend", "unknown", "pending")];
+    const before = failedDeliveries([refused(2)], line).get(2);
+    const after = failedDeliveries(
+      [refused(2), sent(3, { resendOf: 2 })],
+      line,
+    ).get(2);
+    expect(before && failedDeliveryActionText(before, t)).toBe(
+      "Resend scheduled",
+    );
+    expect(after && failedDeliveryActionText(after, t)).toBe("Resent");
+  });
+
+  test("a resend refused in turn is marked too, and says it is not resent again", () => {
+    const map = failedDeliveries(
+      [refused(2), { ...refused(3), resendOf: 2 }],
+      [failure(2, "resend"), failure(3, "not_resent")],
+    );
+    const original = map.get(2);
+    const resend = map.get(3);
+    expect(original && failedDeliveryActionText(original, t)).toBe("Resent");
+    expect(resend && failedDeliveryActionText(resend, t)).toBe(
+      "Not resent: it was already a resend",
+    );
+  });
+
+  test("each action has its own words, and a person's message has none", () => {
+    const text = (f: ChannelFailure | null) =>
+      failedDeliveryActionText({ reason: null, failure: f, resent: false }, t);
+    expect(text(null)).toBeNull();
+    expect(text(failure(2, "text_fallback", "media", "pending"))).toBe(
+      "Resend as text scheduled",
+    );
+    expect(text(failure(2, "no_text"))).toBe(
+      "Not resent: there is no text to send in its place",
+    );
+    // The class decides the retry, not the cause: the channel's own reason names that.
+    for (const cls of ["delivery", "account"] as const) {
+      expect(text(failure(2, "none", cls))).toBe(
+        "Not resent: the channel reported an error that a resend would not fix",
+      );
+    }
+  });
+
+  test("a resend reads as scheduled only while its job waits, and as once scheduled after", () => {
+    const text = (f: ChannelFailure) =>
+      failedDeliveryActionText({ reason: null, failure: f, resent: false }, t);
+    // A job that ran may have sent or stood down, and the thread may not carry the replacement yet.
+    expect(text(failure(2, "resend", "unknown", "ended"))).toBe(
+      "A resend was scheduled",
+    );
+    expect(text(failure(2, "resend"))).toBe("A resend was scheduled");
+    expect(text(failure(2, "text_fallback", "media", "ended"))).toBe(
+      "A resend as text was scheduled",
+    );
+    expect(text(failure(2, "text_fallback", "media"))).toBe(
+      "A resend as text was scheduled",
+    );
+  });
+
+  test("the live page decides first: a status-less refusal with a reason is marked, a delivery is not", () => {
+    const statusless = {
+      ...sent(4),
+      status: null,
+      externalError: "(#131047) Re-engagement message",
+    } as Message;
+    const delivered = sent(5, { status: "delivered" });
+    const read = sent(6, { status: "read" });
+    const map = failedDeliveries(
+      [statusless, delivered, read],
+      [failure(5, "resend"), failure(6, "none")],
+    );
+    expect([...map.keys()]).toEqual([4]);
+  });
+
+  test("a replacement on the thread reads as resent even when its line is gone", () => {
+    const map = failedDeliveries([refused(2), sent(3, { resendOf: 2 })], []);
+    const original = map.get(2);
+    expect(original && failedDeliveryActionText(original, t)).toBe("Resent");
+  });
+
+  test("a status-less message with no reason is not marked by an old line", () => {
+    const bare = { ...sent(7), status: null } as Message;
+    expect(failedDeliveries([bare], [failure(7, "none")]).size).toBe(0);
+  });
+
+  test("a replacement on the thread wins over a newer line that says nothing more was sent", () => {
+    const original = failedDeliveries(
+      [refused(2), sent(3, { resendOf: 2 })],
+      [failure(2, "no_text")],
+    ).get(2);
+    expect(original && failedDeliveryActionText(original, t)).toBe("Resent");
+    const asText = failedDeliveries(
+      [refused(2), sent(3, { resendOf: 2 })],
+      [failure(2, "text_fallback", "media", "ended")],
+    ).get(2);
+    expect(asText && failedDeliveryActionText(asText, t)).toBe(
+      "Resent as text",
+    );
+  });
+
+  test("a line marks a message whose loaded status is older than the refusal", () => {
+    const map = failedDeliveries([sent(1), sent(2)], [failure(2, "none")]);
+    expect([...map.keys()]).toEqual([2]);
+    expect(map.get(2)?.reason).toBeNull();
   });
 });

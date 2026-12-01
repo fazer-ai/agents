@@ -558,8 +558,8 @@ function withoutCalls(
     ? (message.content as Block[])
     : null;
   // A streamed call's arguments arrive as `input_json_delta` blocks at the call's index, and go with
-  // it. With every call dropped they all go, since the standard content can carry a call without the
-  // index its delta keeps.
+  // it. With no call left they all go, since the standard content can carry a call without the index
+  // its delta keeps.
   const droppedIndexes = new Set(
     (blocks ?? []).filter(droppedCall).map((b) => inner(b).index),
   );
@@ -568,7 +568,7 @@ function withoutCalls(
         const block = inner(b);
         const deltaGone =
           block.type === "input_json_delta" &&
-          (dropped === "all" || droppedIndexes.has(block.index));
+          (toolCalls.length === 0 || droppedIndexes.has(block.index));
         return !droppedCall(b) && !deltaGone;
       }) as MessageContent)
     : message.content;

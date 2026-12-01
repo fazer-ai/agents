@@ -183,6 +183,41 @@ describe("an assistant message whose tool calls never got their output", () => {
     expect(sent?.content).toEqual(content.slice(0, 2));
   });
 
+  test("an unanswered call with no index takes its wrapped delta with it", async () => {
+    const model = new StrictProvider("ok");
+    const { graph } = build(model);
+    const ai = assistantCalling("ai1", ["call_sem_indice"]);
+    const out = await graph.invoke(
+      {
+        messages: [
+          new HumanMessage({ id: "h1", content: "oi" }),
+          new AIMessage({
+            id: ai.id,
+            content: [
+              {
+                type: "tool_call",
+                id: "call_sem_indice",
+                name: "consultar_evento",
+                args: {},
+              },
+              {
+                type: "non_standard",
+                value: { type: "input_json_delta", input: "{}", index: 1 },
+              },
+            ] as never,
+            tool_calls: ai.tool_calls,
+            additional_kwargs: ai.additional_kwargs,
+          }),
+          new HumanMessage({ id: "h2", content: "e aí?" }),
+        ],
+      },
+      { configurable: { thread_id: "dangling-delta-wrapped" } },
+    );
+    // Read from the repaired thread, which an Anthropic turn would replay.
+    const repaired = out.messages.find((m: BaseMessage) => m.id === "ai1");
+    expect(repaired?.content).toEqual([]);
+  });
+
   test("text the model wrote beside the interrupted call stays in the history", async () => {
     const model = new StrictProvider("ok");
     const { graph } = build(model);

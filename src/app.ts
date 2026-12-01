@@ -136,9 +136,9 @@ export async function buildApp({
         crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
       }),
     )
+    .onRequest(({ set }) => stampServedBuild(build, set.headers))
     .use(requestTargetGuard)
     .use(localeMiddleware)
-    .onRequest(({ set }) => stampServedBuild(build, set.headers))
     // NOTE: the status a returned Response carries wins over `set.status`: a limiter's refusal is a
     // cloned Response that leaves `set.status` at its default.
     .onAfterResponse(({ request, route, set, responseValue }) => {

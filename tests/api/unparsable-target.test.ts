@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -23,6 +24,7 @@ const nativeGlobals = globalThis as unknown as {
 };
 const happyResponse = globalThis.Response;
 const happyHeaders = globalThis.Headers;
+const BUILD = { version: "9.9.3", buildId: "9.9.3+t" };
 let port = 0;
 let stopServer: (() => void) | undefined;
 beforeAll(async () => {
@@ -30,7 +32,7 @@ beforeAll(async () => {
     nativeGlobals.BunResponse;
   (globalThis as { Headers: typeof Headers }).Headers =
     nativeGlobals.BunHeaders;
-  const app = await buildApp();
+  const app = await buildApp({ build: BUILD });
   app.get("/__target/ok", () => "ok");
   const listening = app.listen({
     port: 0,
@@ -47,7 +49,9 @@ afterAll(() => {
   (globalThis as { Headers: typeof Headers }).Headers = happyHeaders;
 });
 
-function raw(head: string): Promise<{ status: number; body: string }> {
+function raw(
+  head: string,
+): Promise<{ status: number; head: string; body: string }> {
   return new Promise((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     let data = "";
@@ -56,7 +60,12 @@ function raw(head: string): Promise<{ status: number; body: string }> {
     });
     socket.on("end", () => {
       const status = Number(data.match(/^HTTP\/1\.1 (\d{3})/)?.[1] ?? 0);
-      resolve({ status, body: data.slice(data.indexOf("\r\n\r\n") + 4) });
+      const split = data.indexOf("\r\n\r\n");
+      resolve({
+        status,
+        head: data.slice(0, split).toLowerCase(),
+        body: data.slice(split + 4),
+      });
     });
     socket.on("error", reject);
     socket.write(`${head}\r\nConnection: close\r\n\r\n`);
@@ -68,10 +77,12 @@ const emptyHost = (path: string) => raw(`GET ${path} HTTP/1.1\r\nHost:`);
 let warn: ReturnType<typeof spyOn>;
 let error: ReturnType<typeof spyOn>;
 let info: ReturnType<typeof spyOn>;
+afterEach(() => {
+  warn.mockRestore();
+  error.mockRestore();
+  info.mockRestore();
+});
 beforeEach(() => {
-  warn?.mockRestore();
-  error?.mockRestore();
-  info?.mockRestore();
   warn = spyOn(logger, "warn");
   error = spyOn(logger, "error");
   info = spyOn(logger, "info");
@@ -89,6 +100,9 @@ describe("a request target that does not parse", () => {
     expect(JSON.parse(res.body)).toEqual({
       error: EN_CATALOG.errors.invalidRequest,
     });
+    // The refusal names the served build and carries helmet's headers, as every response does.
+    expect(res.head).toContain(`x-app-build: ${BUILD.buildId}`);
+    expect(res.head).toContain("x-content-type-options: nosniff");
   });
 
   test("writes one warn line that does not echo the target, and no ERROR", async () => {

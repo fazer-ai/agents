@@ -1887,14 +1887,17 @@ export function buildAgentGraph({
           ),
         );
         // A failure with no call id to answer comes back as bare text (failure.ts), which
-        // `ToolNode` would wrap as an ordinary result: wrapped here as the error it is.
-        if (failed && typeof value === "string")
-          return new ToolMessage({
+        // `ToolNode` would wrap as an ordinary result: wrapped here as the error it is, with the
+        // fact that it did nothing when it said so.
+        if (failed && typeof value === "string") {
+          const failure = new ToolMessage({
             status: "error",
             content: value,
             name: t.name,
             tool_call_id: "",
           });
+          return didNothing ? markedNoEffect(failure) : failure;
+        }
         if (!didNothing) return value;
         if (ToolMessage.isInstance(value)) return markedNoEffect(value);
         // A call with no id comes back as bare text, which `ToolNode` would wrap after this point:

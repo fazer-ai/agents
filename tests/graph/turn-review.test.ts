@@ -18,11 +18,14 @@ import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import {
   isCalledOffToolResult,
   isUnranToolResult,
+  reportedNoEffect,
   turnWasCalledOff,
 } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import { writeUnwrittenReplacements } from "@/graph/refused-turn";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import { scopedNoEffect } from "@/graph/tools/call-scope";
+import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { markRead, markReadOnly } from "@/graph/tools/reads";
 import { customerTurn } from "@/modules/guardrails/turn-review";
 
@@ -790,25 +793,21 @@ describe("the turn review in the graph", () => {
       clearTurnInFlight(threadId);
     }
     expect(await said()).toBe(true);
-    // A message rewritten since the node read it is left as it is now.
+    // A message rewritten since the node read it is left as it is now: its text, or only its calls.
     const [draft] = drafts;
-    expect(
-      await writeUnwrittenReplacements({
-        checkpointer,
-        graphThreadId: threadId,
-        drafts: draft
-          ? [
-              {
-                original: new AIMessage({
-                  id: draft.original.id,
-                  content: "outro",
-                }),
-                replacement: draft.replacement,
-              },
-            ]
-          : [],
-      }),
-    ).toBe(0);
+    for (const read of [
+      new AIMessage({ id: draft?.original.id, content: "outro" }),
+      new AIMessage({ id: draft?.original.id, content: "Rascunho recusado." }),
+    ])
+      expect(
+        await writeUnwrittenReplacements({
+          checkpointer,
+          graphThreadId: threadId,
+          drafts: draft
+            ? [{ original: read, replacement: draft.replacement }]
+            : [],
+        }),
+      ).toBe(0);
     expect(await said()).toBe(true);
     expect(
       await writeUnwrittenReplacements({
@@ -1046,6 +1045,36 @@ describe("the turn review in the graph", () => {
 
   // The bug it catches: a call `ToolNode` refused before any handler ran read as status="error",
   // a call that may have taken effect, so a reply saying it did not happen looked unproven.
+  // The bug it catches: an id-less call that reported it did nothing and then failed came back as a
+  // plain error, so the memory remembered a known no-op as an uncertain outcome.
+  test("an id-less call that did nothing and failed keeps the fact on its error", async () => {
+    const atualizar = failableTool(
+      async () => {
+        scopedNoEffect()("atualizar");
+        return toolFailure("Campo recusado.");
+      },
+      { name: "atualizar", description: "atualiza", schema: z.object({}) },
+    );
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: new BoundRecordingModel([
+        { text: "", calls: [{ name: "atualizar", noId: true }] },
+        { text: "Pronto." },
+      ]) as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      tools: [atualizar],
+    });
+    const out = await graph.invoke(
+      { messages: [new HumanMessage("Muda meu email")] },
+      { configurable: { thread_id: `tr-${Math.random()}` } },
+    );
+    const result = (out.messages as BaseMessage[]).find(
+      (m) => m.getType() === "tool",
+    ) as ToolMessage;
+    expect([result.status, reportedNoEffect(result)]).toEqual(["error", true]);
+  });
+
   test("a call to a missing tool, or with arguments the schema rejects, is marked as never run", async () => {
     const agendar = tool(
       async () => {

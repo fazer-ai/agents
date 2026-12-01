@@ -388,10 +388,26 @@ export async function undoRefusedTurn(params: {
   );
 }
 
+// Whether the stored message is still, field by field, the one read earlier: a replacement takes
+// the whole message's place, so a rewrite that kept the text and changed the calls (the dangling-call
+// repair) or the metadata must not be undone by it.
+function isUnchangedSince(current: BaseMessage, read: BaseMessage): boolean {
+  const fields = (m: BaseMessage) =>
+    JSON.stringify([
+      m.getType(),
+      m.content,
+      (m as AIMessage).tool_calls ?? [],
+      (m as AIMessage).invalid_tool_calls ?? [],
+      m.additional_kwargs ?? {},
+      m.response_metadata ?? {},
+    ]);
+  return fields(current) === fields(read);
+}
+
 // The replacements a failed agent node decided (`onUnwrittenReplacements`): a node that throws writes
 // nothing, so the caller writes them once its own claim is released, under `exclusiveChannelWrite`
 // like every rewrite of the channel. Each one replaces its message only while that message is still
-// the one the node read (`isStillTheSameMessage`): another invoke may have rewritten it since.
+// the one the node read (`isUnchangedSince`): another invoke may have rewritten it since.
 // Returns how many were written, or `busy` when another invoke holds the thread.
 export async function writeUnwrittenReplacements(params: {
   checkpointer: BaseCheckpointSaver;
@@ -411,7 +427,7 @@ export async function writeUnwrittenReplacements(params: {
     const still = params.drafts
       .filter(({ original }) =>
         current.some(
-          (m) => m.id === original.id && isStillTheSameMessage(m, original),
+          (m) => m.id === original.id && isUnchangedSince(m, original),
         ),
       )
       .map((d) => d.replacement);

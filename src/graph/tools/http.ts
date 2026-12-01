@@ -387,20 +387,24 @@ const LONE_PLACEHOLDER = new RegExp(
 const SCRUB_MIN_CHARS = 6;
 const SCRUBBED = "‹redacted›";
 
-// Removes each credential value from a response body before the model, the flow log or the trace
-// reads it. A JSON spelling is judged token by token, never by parsing the document: each string
-// token is decoded (JSON spells one string many ways) and re-encoded only if it changed, a number
-// token that spells a value becomes a string, every duplicate key is seen, untouched tokens keep their
-// bytes, and a body clipped mid-string still has its last token decoded. What is left is scrubbed as
-// text: as sent, JSON-escaped, percent-encoded and as `URLSearchParams` writes it.
-// A number where JSON puts one: after `[`, `,`, `:`, whitespace or the start, and before `,`, `]`, `}`,
-// whitespace or the end. Digits inside a word (`acct-123-456`) are text, not a number.
-const JSON_NUMBER = String.raw`(?<=^|[\s,:[])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?=$|[\s,\]}])`;
+// The string and number tokens of a body, with a number's boundaries as the reading needs them. As
+// JSON, a number sits after `[`, `,`, `:`, whitespace or the start and before `,`, `]`, `}`,
+// whitespace or the end. As text, a number is any run of digits not inside a word or a longer
+// number (`pin=1.23456e5.` holds one, `acct-123-456` and `v1.5` hold none).
+const STRING_TOKEN = String.raw`"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$`;
+const NUMBER_BODY = String.raw`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`;
 const JSON_TOKEN = new RegExp(
-  String.raw`"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$|${JSON_NUMBER}`,
+  String.raw`${STRING_TOKEN}|(?<=^|[\s,:[])${NUMBER_BODY}(?=$|[\s,\]}])`,
   "g",
 );
-const NUMBER_TOKEN = new RegExp(`(${JSON_NUMBER})`, "g");
+const TEXT_TOKEN = new RegExp(
+  String.raw`${STRING_TOKEN}|(?<![\w.-])${NUMBER_BODY}(?!\w|\.\d)`,
+  "g",
+);
+// What JSON puts between tokens: punctuation, whitespace and the literals, the last one possibly cut
+// short where a capped read ended the body.
+const JSON_GAP =
+  /^(?:[\s,:[\]{}]|true|false|null)*(?:t(?:r(?:ue?)?)?|f(?:a(?:l(?:se?)?)?)?|n(?:u(?:ll?)?)?)?$/;
 
 // Whether a string token is closed: it ends in a quote that is not itself escaped.
 function isClosedString(token: string): boolean {
@@ -429,6 +433,13 @@ function decodeStringToken(token: string): string | null {
   return null;
 }
 
+// Removes each credential value from a response body before the model, the flow log or the trace
+// reads it. A body that reads as JSON is judged token by token, never by parsing the document: each
+// string token is decoded (JSON spells one string many ways) and re-encoded only if it changed, a
+// number token equal to a value becomes a string, every duplicate key is seen, untouched tokens keep
+// their bytes, and a body clipped mid-string still has its last token decoded. A body that does not
+// is text, and every spelling is also scrubbed across it: as sent, JSON-escaped, percent-encoded and
+// as `URLSearchParams` writes it.
 export function scrubCredentialValues(
   text: string,
   values: readonly string[],
@@ -464,33 +475,31 @@ export function scrubCredentialValues(
   const token = (t: string): string => {
     if (t[0] !== '"') return echoesNumber(t) ? JSON.stringify(SCRUBBED) : t;
     const decoded = decodeStringToken(t);
-    // Undecodable only in a body that is not valid JSON, which the text pass below covers.
-    if (decoded === null) return t;
+    // A quoted run JSON cannot decode (a bad escape) is scrubbed as it is written.
+    if (decoded === null) return scrubText(t);
     const scrubbed = scrubText(decoded);
     if (scrubbed === decoded) return t;
     const encoded = JSON.stringify(scrubbed);
     // An unterminated token stays unterminated: the body was clipped there.
     return isClosedString(t) ? encoded : encoded.replace(/"$/, "");
   };
-  const tokens = text.replace(JSON_TOKEN, token);
-  // A body that is valid JSON is judged token by token only: what sits between tokens is structure,
-  // and a text pass there could cut into it. Any other body (plain text, a clipped document) also
-  // gets the text pass, since a value there can span what the scanner reads as separate tokens. That
-  // pass skips the numbers, each already judged whole, so a value is never cut out of a longer one.
-  if (parsesAsJson(text)) return tokens;
-  return tokens
-    .split(NUMBER_TOKEN)
-    .map((part, i) => (i % 2 === 1 ? part : scrubText(part)))
-    .join("");
-}
-
-function parsesAsJson(text: string): boolean {
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
+  // A body that reads as JSON, whole or cut short by the read cap (nothing between its tokens but
+  // structure), is judged token by token only: a text pass over the structure could cut a value out
+  // of a longer number. Any other body is text, scrubbed whole after its tokens, since a value there
+  // can span what the scanner reads as several tokens (`tenant:123456`).
+  let judged = "";
+  let last = 0;
+  for (const m of text.matchAll(JSON_TOKEN)) {
+    const at = m.index ?? 0;
+    const gap = text.slice(last, at);
+    if (!JSON_GAP.test(gap)) return scrubText(text.replace(TEXT_TOKEN, token));
+    judged += gap + token(m[0]);
+    last = at + m[0].length;
   }
+  if (!JSON_GAP.test(text.slice(last))) {
+    return scrubText(text.replace(TEXT_TOKEN, token));
+  }
+  return judged + text.slice(last);
 }
 
 // A decimal number in one canonical spelling (`<digits>e<exponent>`, no leading or trailing zeros),

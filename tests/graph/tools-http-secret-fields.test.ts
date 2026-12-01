@@ -389,6 +389,26 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     const started = performance.now();
     expect(scrubCredentialValues(`[${long}]`, ["123456.0"])).toBe(`[${long}]`);
     expect(performance.now() - started).toBeLessThan(1000);
+    // Plain text: a value with a number in it, and a numeric value spelled otherwise next to text.
+    expect(
+      scrubCredentialValues("denied for tenant:123456 today", [
+        "tenant:123456",
+      ]),
+    ).toBe("denied for ‹redacted› today");
+    expect(scrubCredentialValues("bad pin=1.23456e5.", ["123456"])).toBe(
+      'bad pin="‹redacted›".',
+    );
+    expect(scrubCredentialValues("code 7 for pin=1.23456e5.", ["123456"])).toBe(
+      'code 7 for pin="‹redacted›".',
+    );
+    // Text that opens like JSON but is not (a bracketed log prefix) is still text.
+    expect(
+      scrubCredentialValues("[error] tenant:123456 refused", ["tenant:123456"]),
+    ).toBe("[error] ‹redacted› refused");
+    // Cut short mid-literal by the read cap: still JSON, the number stays whole.
+    expect(scrubCredentialValues("[91234567,tr", ["123456"])).toBe(
+      "[91234567,tr",
+    );
     // Thousands of nested arrays: no recursion to run out of.
     const deep = `${"[".repeat(20000)}"${FIELDS.api_token}"${"]".repeat(20000)}`;
     expect(scrubCredentialValues(deep, secrets)).not.toContain(

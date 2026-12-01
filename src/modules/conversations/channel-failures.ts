@@ -56,7 +56,11 @@ export function channelFailuresFromRows(
   for (const r of rows) {
     const d = (r.detail ?? null) as Record<string, unknown> | null;
     const messageId = d?.messageId;
-    if (typeof messageId !== "number" || !Number.isSafeInteger(messageId))
+    if (
+      typeof messageId !== "number" ||
+      !Number.isSafeInteger(messageId) ||
+      messageId < 1
+    )
       continue;
     if (seen.has(messageId)) continue;
     if (typeof d?.class !== "string" || !CLASSES.has(d.class)) continue;
@@ -95,7 +99,8 @@ export async function getConversationChannelFailures(
         WHERE "tenant_id" = ${tenantId} AND "conversation_id" = ${conversationId}
           AND "source" = 'inbox' AND "stage" = 'channel_error'
           AND jsonb_typeof("detail"->'messageId') = 'number'
-          AND ("detail"->>'messageId') ~ '^[0-9]{1,15}$'
+          AND ("detail"->>'messageId') ~ '^[1-9][0-9]{0,15}$'
+          AND ("detail"->>'messageId')::numeric <= 9007199254740991
           AND "detail"->>'class' = ANY(${[...CLASSES]})
           AND "detail"->>'action' = ANY(${[...ACTIONS]})
         ORDER BY "detail"->>'messageId', "id" DESC

@@ -81,6 +81,7 @@ describe("the channel_error lines a conversation shows", () => {
       ),
       line({ messageId: 903, code: "1", class: "weather", action: "none" }, 1),
       line({ messageId: "904", class: "unknown", action: "resend" }, 1),
+      line({ messageId: 0, class: "unknown", action: "resend" }, 1),
       line({}, 1),
     ]);
     expect(failures).toEqual([
@@ -392,8 +393,14 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     });
     // Ids no reader accepts: not an integer, and past the safe range. Newer, they would take slots.
     for (const messageId of [
+      0,
+      9007199254740992,
       1e20,
-      ...Array.from({ length: CHANNEL_FAILURE_CAP }, (_, i) => 2000.5 + i),
+      2000.5,
+      ...Array.from(
+        { length: CHANNEL_FAILURE_CAP },
+        (_, i) => 9007199254740992 + i * 2,
+      ),
     ]) {
       await channelErrorLine(convId, {
         messageId,
@@ -424,6 +431,21 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     expect(detail.channelFailures.map((f) => [f.messageId, f.action])).toEqual([
       [941, "none"],
       [940, "not_resent"],
+    ]);
+  });
+
+  test("a sixteen-digit id inside the safe range is read like any other", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    await channelErrorLine(convId, {
+      messageId: 1000000000000000,
+      code: "131026",
+      codeRead: true,
+      class: "delivery",
+      action: "none",
+    });
+    const detail = await getConversationDetail(ctx(), convId, appDb);
+    expect(detail.channelFailures.map((f) => f.messageId)).toEqual([
+      1000000000000000,
     ]);
   });
 });

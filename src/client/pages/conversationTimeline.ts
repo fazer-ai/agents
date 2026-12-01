@@ -54,7 +54,8 @@ export function failedDeliveries(
 function refused(m: Message, logged: boolean): boolean {
   if (m.status === "failed") return true;
   if (m.status === "delivered" || m.status === "read") return false;
-  if (m.status == null && m.externalError) return true;
+  if (m.status == null) return m.externalError != null;
+  // NOTE: what is left is `sent`, the status an older loaded page keeps.
   return logged;
 }
 
@@ -64,13 +65,16 @@ export function failedDeliveryActionText(
   d: FailedDelivery,
   t: TFunction,
 ): string | null {
+  // NOTE: a replacement on the thread is what happened, whatever the newest line says: a later
+  // refusal of the same message can record that nothing more was sent.
+  if (d.resent)
+    return d.failure?.action === "text_fallback"
+      ? t("conversation.delivery.resentAsText", "Resent as text")
+      : t("conversation.delivery.resent", "Resent");
   switch (d.failure?.action) {
     case undefined:
-      // NOTE: with no line (a person's message, or one the log no longer holds) a replacement on the
-      // thread is still a resend that happened.
-      return d.resent ? t("conversation.delivery.resent", "Resent") : null;
+      return null;
     case "resend":
-      if (d.resent) return t("conversation.delivery.resent", "Resent");
       return resendState(d.failure.resend, {
         pending: t("conversation.delivery.resendScheduled", "Resend scheduled"),
         unknown: t(
@@ -79,8 +83,6 @@ export function failedDeliveryActionText(
         ),
       });
     case "text_fallback":
-      if (d.resent)
-        return t("conversation.delivery.resentAsText", "Resent as text");
       return resendState(d.failure.resend, {
         pending: t(
           "conversation.delivery.textResendScheduled",

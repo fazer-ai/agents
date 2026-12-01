@@ -368,6 +368,26 @@ describe("a refused bubble", () => {
     expect(original && failedDeliveryActionText(original, t)).toBe("Resent");
   });
 
+  test("a status-less message with no reason is not marked by an old line", () => {
+    const bare = { ...sent(7), status: null } as Message;
+    expect(failedDeliveries([bare], [failure(7, "none")]).size).toBe(0);
+  });
+
+  test("a replacement on the thread wins over a newer line that says nothing more was sent", () => {
+    const original = failedDeliveries(
+      [refused(2), sent(3, { resendOf: 2 })],
+      [failure(2, "no_text")],
+    ).get(2);
+    expect(original && failedDeliveryActionText(original, t)).toBe("Resent");
+    const asText = failedDeliveries(
+      [refused(2), sent(3, { resendOf: 2 })],
+      [failure(2, "text_fallback", "media", "ended")],
+    ).get(2);
+    expect(asText && failedDeliveryActionText(asText, t)).toBe(
+      "Resent as text",
+    );
+  });
+
   test("a line marks a message whose loaded status is older than the refusal", () => {
     const map = failedDeliveries([sent(1), sent(2)], [failure(2, "none")]);
     expect([...map.keys()]).toEqual([2]);

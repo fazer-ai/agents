@@ -280,6 +280,59 @@ describe.skipIf(!dbUp)("the console's address on the Agent Bot", () => {
       }),
     ).resolves.toBeUndefined();
   });
+
+  test("the sweep leaves the bots of a disconnected account alone", async () => {
+    // A soft disconnect keeps the bot rows, so the account is still in the table the sweep reads.
+    const gone = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 2,
+      baseUrl: "https://chat.example.com",
+      adminToken: encryptJson("ADMIN"),
+    });
+    const goneAgent = await suDb.agent.create({
+      data: { tenantId, name: "Antigo", systemPrompt: "x" },
+    });
+    const seedClient = {
+      createAgentBot: async () => ({
+        id: 70,
+        access_token: "ACCESS_70",
+        secret: "secret-70",
+      }),
+    } as unknown as ChatwootClient;
+    await ensureAgentBot(
+      tenantId,
+      gone.id,
+      goneAgent.id,
+      "Antigo",
+      seedClient,
+      {
+        base: appDb,
+        consoleUrl: null,
+      },
+    );
+    await suDb.chatwootInstance.update({
+      where: { id: gone.id },
+      data: { disconnectedAt: new Date() },
+    });
+
+    const accounts: number[] = [];
+    const { client, patches } = liveClient([
+      { id: 60, botConfig: {} },
+      { id: 70, botConfig: {} },
+    ]);
+    await syncBotConsoleUrls(tenantId, {
+      base: appDb,
+      makeClient: async (cfg) => {
+        accounts.push(cfg.accountId);
+        return client;
+      },
+      consoleUrl: CONSOLE_URL,
+    });
+    expect(accounts).toEqual([1]);
+    expect(patches).toEqual([
+      { id: 60, botConfig: { console_url: CONSOLE_URL } },
+    ]);
+  });
 });
 
 afterAll(async () => {

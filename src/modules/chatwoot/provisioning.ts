@@ -620,8 +620,10 @@ export async function syncBotConsoleUrls(
     deps.consoleUrl === undefined ? consoleAddress() : deps.consoleUrl;
   if (!consoleUrl) return;
   const base = deps.base ?? basePrisma;
+  // A soft disconnect keeps the bot rows; an account the operator disconnected is not written to.
   const bots = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.chatwootAgentBot.findMany({
+      where: { instance: { disconnectedAt: null } },
       select: { chatwootInstanceId: true, chatwootAgentBotId: true },
     }),
   );

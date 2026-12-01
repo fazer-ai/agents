@@ -473,6 +473,45 @@ describe("the turn review in the graph", () => {
     ).toBe(true);
   });
 
+  test("on a stalled turn a JSON draft is held back even when the review flags the silence", async () => {
+    const written = '{"customerMessage": "Já te passo."}';
+    const model = new BoundRecordingModel([
+      { text: "", calls: [{ name: "buscar_pedido" }] },
+    ]);
+    const { messages, replies } = await run(
+      model,
+      { reply: () => REPLY_NOTE },
+      {
+        recoversReply: () => true,
+        history: [
+          new HumanMessage("Cadê meu pedido?"),
+          new AIMessage({
+            content: "Vou verificar.",
+            tool_calls: [{ name: "buscar_pedido", args: {}, id: "call_0_0" }],
+          }),
+          new ToolMessage({
+            content: '{"pedido":"123"}',
+            tool_call_id: "call_0_0",
+            name: "buscar_pedido",
+          }),
+          new AIMessage({
+            content: written,
+            tool_calls: [{ name: "buscar_pedido", args: {}, id: "call_1_0" }],
+          }),
+          new ToolMessage({
+            content: '{"pedido":"123"}',
+            tool_call_id: "call_1_0",
+            name: "buscar_pedido",
+          }),
+        ],
+      },
+    );
+    expect(replies).toEqual([""]);
+    expect(messages.some((m) => text(m) === written)).toBe(false);
+    // The older draft stays in the thread, and no review saw it, so the recovery does not reach it.
+    expect(replyWrittenThisTurn(messages)).toBe("");
+  });
+
   // The bug it catches: a stalled turn with nothing to recover ended unseen, so a rule's redo could
   // end in silence by repeating an answered call.
   test("on a stalled turn with nothing to recover the review is asked about the silence, with no redo", async () => {

@@ -74,6 +74,8 @@ async function run(
       heldBack++;
     },
     allowJsonReply: opts.allowJsonReply,
+    // As a live turn: the runtime recovers a reply written beside an earlier call.
+    recoversReply: () => true,
     noReplyChannel: opts.noReplyChannel,
     maxToolCalls: opts.maxToolCalls,
   });
@@ -678,6 +680,56 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
       false,
     );
+  });
+
+  // A held draft was the latest thing written: taking its text out must not uncover an older draft
+  // for the runtime to deliver unseen by any review.
+  test("a held JSON draft keeps an older draft from being recovered in its place", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: "Vou verificar.", calls: [{ name: "set_labels", args: {} }] },
+      { text: ARGS, calls: [{ name: "set_labels", args: {} }] },
+      { text: "" },
+    ]);
+    const { heldBack, messages } = await run(model, { tools });
+    expect(heldBack()).toBe(1);
+    expect(messages.some((m) => contentToText(m.content).includes(ARGS))).toBe(
+      false,
+    );
+    expect(replyWrittenThisTurn(messages)).toBe("");
+  });
+
+  test("the silence retry is not shown the JSON draft it holds back", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: ARGS, calls: [{ name: "set_labels", args: {} }] },
+      { text: "" },
+      { text: "Pronto, já anotei." },
+    ]);
+    await run(model, { retrySilence: () => true, tools });
+    expect(model.seen).toHaveLength(3);
+    expect(
+      (model.seen[2] ?? []).some((m) =>
+        contentToText(m.content).includes(ARGS),
+      ),
+    ).toBe(false);
+    expect(
+      (model.seen[2] ?? []).some((m) =>
+        ((m as AIMessage).tool_calls ?? []).some(
+          (c) => c.name === "set_labels",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  // Text beside a call is only a reply when nothing comes after it: superseded by a final answer,
+  // it was never on its way out, so nothing is reported.
+  test("JSON beside a call followed by a final answer is no hold-back", async () => {
+    const model = new ScriptedSilenceModel([
+      { text: ARGS, calls: [{ name: "set_labels", args: {} }] },
+      { text: "Pronto, já anotei." },
+    ]);
+    const { heldBack, messages } = await run(model, { tools });
+    expect(heldBack()).toBe(0);
+    expect(lastText(messages)).toBe("Pronto, já anotei.");
   });
 
   test("the recovery reads JSON beside a call as no reply, unless JSON is allowed", () => {

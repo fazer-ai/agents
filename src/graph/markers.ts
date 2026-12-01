@@ -567,6 +567,20 @@ export function markedRuleRedo<M extends BaseMessage>(message: M): M {
   };
   return message;
 }
+// A draft written beside a call that was held back for carrying JSON stays in the
+// thread as its call alone, marked here: it was the latest thing the model wrote, so a recovery
+// stops at it instead of reaching an older draft no review saw.
+const JSON_HELD_KWARG = "fazerJsonHeld";
+export function markedJsonHeld<M extends BaseMessage>(message: M): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [JSON_HELD_KWARG]: true,
+  };
+  return message;
+}
+export function isJsonHeld(message: BaseMessage): boolean {
+  return message.additional_kwargs?.[JSON_HELD_KWARG] === true;
+}
 export function isTurnRuleVeto(message: BaseMessage): boolean {
   if (message.additional_kwargs?.[RULE_REDO_KWARG] === true) return true;
   return (

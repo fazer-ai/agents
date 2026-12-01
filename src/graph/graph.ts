@@ -60,7 +60,9 @@ import {
   callsRefusedByReview,
   droppedCallCount,
   droppedCallsStamp,
+  isJsonHeld,
   isTurnRuleVeto,
+  markedJsonHeld,
   markedNoEffect,
   markedRuleRedo,
   markedSetAside,
@@ -923,19 +925,23 @@ export function buildAgentGraph({
     onJsonHeldBack?.();
   };
   // The draft written beside an earlier call that the recovery would deliver, when it carries JSON
-  // the agent may not send.
-  const jsonDraftOf = (view: BaseMessage[]): AIMessage | null => {
-    if (allowJsonReply) return null;
+  // the agent may not send: reported, and its copy without the text (`markedJsonHeld`) kept in
+  // `held` to take its place in the thread. It was never sent, so the next turn must not read it as
+  // said, and the mark keeps an older draft from being recovered in its place. Asked only where a
+  // recovery is actually attempted: the turn ends with nothing written, or the silence retry is
+  // weighed, so a draft a later answer superseded is no hold-back.
+  const holdJsonDraft = (
+    view: BaseMessage[],
+    held: Map<string, BaseMessage>,
+  ): BaseMessage | null => {
+    if (allowJsonReply || !recoversReply?.()) return null;
     const m = recoveredReplyMessage(view);
-    return m && writesJson(contentToText(m.content)) ? m : null;
-  };
-  // That draft, reported, and the copy without its text that takes its place in the thread: it was
-  // never sent, so the next turn must not read it as said.
-  const jsonDraftRemoved = (view: BaseMessage[]): BaseMessage[] => {
-    const m = jsonDraftOf(view);
-    if (!m) return [];
+    if (!m || !writesJson(contentToText(m.content))) return null;
     reportJsonHeld(m);
-    return typeof m.id === "string" ? [textlessCopy(m, m.id)] : [];
+    if (typeof m.id !== "string") return null;
+    const copy = held.get(m.id) ?? markedJsonHeld(textlessCopy(m, m.id));
+    held.set(m.id, copy);
+    return copy;
   };
   // The final answer as it may go out: JSON the agent may not send and filler (`—`) are the empty
   // answer for every reader, retried like one, recovered over like one, never delivered. JSON first,
@@ -1079,6 +1085,15 @@ export function buildAgentGraph({
     // seen: on a PARALLEL batch the calling message is not the end of the turn, and a companion's
     // extra round would leave it standing. Undelivered either way: the runtime posts the LAST message.
     const narration = staySilent ? silenceNarration(history) : [];
+    // The drafts this round held back for carrying JSON (`holdJsonDraft`), by id, and an update's
+    // removals with them in place: the held copy wins over any other copy of the same draft.
+    const heldDrafts = new Map<string, BaseMessage>();
+    const withHeld = (removed: readonly BaseMessage[]): BaseMessage[] => [
+      ...removed.filter(
+        (m) => typeof m.id !== "string" || !heldDrafts.has(m.id),
+      ),
+      ...heldDrafts.values(),
+    ];
     // The reviewer reads the thread the call reviews read, not the window the model got: `view` starts
     // with `history`, a suffix of `full`, so the trimmed front goes back ahead of it, and the customer
     // messages of the turn (`customerTurn`) come from the same untrimmed thread for both reviews.
@@ -1129,6 +1144,9 @@ export function buildAgentGraph({
       (silentTurn && hardLimit)
     ) {
       if (hardLimit) reportToolLimit({ maxToolCalls: max, toolCalls });
+      // A JSON draft is held back before the review is asked, so a review that flags the silence
+      // or throws still leaves its line.
+      holdJsonDraft(history, heldDrafts);
       // The turn review of that same recovered reply, first: with no model call left to redo it, a
       // flagged one meets the fallback, and its draft leaves the thread.
       const turnFlagged = !!(await reviewHeadedOut(
@@ -1166,9 +1184,11 @@ export function buildAgentGraph({
       return {
         messages: [
           ...narration,
-          ...((replyRevised && recovered) || turnFlagged
-            ? recoveredDraftRemoved(history)
-            : jsonDraftRemoved(history)),
+          ...withHeld(
+            (replyRevised && recovered) || turnFlagged
+              ? recoveredDraftRemoved(history)
+              : [],
+          ),
           ...(stalled ? dropRepeatedBatch(history) : []),
           new AIMessage(""),
         ],
@@ -1491,8 +1511,8 @@ export function buildAgentGraph({
     // answer that says nothing (`saysNothing`) or carries JSON the agent may not send, with no calls,
     // in a turn that declared no silence (`calledSkipThisTurn`), not at the hard limit, where the tools
     // the instruction names are gone, and, for a silence only, with no reply written beside a tool call
-    // on `view` (the thread as delivery reads it): JSON is the final text, so nothing recovers over it. The caller's predicate is asked last: it knows what this node cannot (a
-    // completed transfer). `asked`, `removed` and `feedback` are the request the blank answer came
+    // on `view` (the thread as delivery reads it). JSON is the final text, so nothing recovers over
+    // it. The caller's predicate is asked last: it knows what this node cannot (a completed transfer). `asked`, `removed` and `feedback` are the request the blank answer came
     // from: a redo's note, the drafts it took out and the reviewer's data travel into the retry too.
     const retryIfSilent = async (
       answer: BaseMessage,
@@ -1502,10 +1522,14 @@ export function buildAgentGraph({
       feedback?: string,
     ): Promise<BaseMessage> => {
       const wroteJson = heldJson(answer);
-      // A draft beside an earlier call that carries JSON is no reply to recover, and it is
-      // reported now, so a retry that fails still leaves the line.
-      const jsonDraft = wroteJson ? null : jsonDraftOf(view);
-      if (jsonDraft && saidNothing(answer)) reportJsonHeld(jsonDraft);
+      // A draft beside an earlier call that carries JSON is no reply to recover: held back now, so
+      // a retry that fails still leaves the line, and out of the retry's request, so the model is
+      // not shown as said what never went out.
+      const jsonDraft =
+        !wroteJson && saidNothing(answer)
+          ? holdJsonDraft(view, heldDrafts)
+          : null;
+      const retryRemoved = jsonDraft ? [...removed, jsonDraft] : removed;
       if (
         !retrySilence ||
         silenceRetried ||
@@ -1528,7 +1552,9 @@ export function buildAgentGraph({
       // everywhere else, and in a human message never. The empty answer is NOT sent back: it said
       // nothing, and an empty assistant turn is the shape some providers refuse. Neither is persisted:
       // only the second answer returns to the thread.
-      const again = await ask(requestWith([...asked, text], removed, feedback));
+      const again = await ask(
+        requestWith([...asked, text], retryRemoved, feedback),
+      );
       onSilenceRetry?.({
         // NOTE: JSON written again is not delivered either, so it is the empty answer.
         outcome: heldJson(again) ? "empty" : silenceRetryOutcome(again),
@@ -1572,7 +1598,11 @@ export function buildAgentGraph({
           "graph: the turn was called off during the turn review of its reply, so no redo was asked",
         );
         return {
-          messages: [...narration, ...draftRemoved, calledOffTerminator()],
+          messages: [
+            ...narration,
+            ...withHeld(draftRemoved),
+            calledOffTerminator(),
+          ],
         };
       }
       const redo = await ask(
@@ -1592,7 +1622,7 @@ export function buildAgentGraph({
         // standing for the review and the delivery of the rounds to come (`isTurnRuleVeto`).
         const redone = ruleRefused ? markedRuleRedo(response) : response;
         return {
-          messages: [...narration, ...draftRemoved, silenced(redone)],
+          messages: [...narration, ...withHeld(draftRemoved), silenced(redone)],
         };
       }
     }
@@ -1652,16 +1682,14 @@ export function buildAgentGraph({
         response = await askRevision(revision, draftRemoved);
       }
     }
-    const removedIds = new Set(draftRemoved.map((m) => m.id));
+    // The turn ends with nothing written: a JSON draft the recovery would deliver is held back.
+    if (
+      ((response as AIMessage).tool_calls?.length ?? 0) === 0 &&
+      saidNothing(response)
+    )
+      holdJsonDraft(deliveredView(), heldDrafts);
     return {
-      messages: [
-        ...narration,
-        ...draftRemoved,
-        ...jsonDraftRemoved(deliveredView()).filter(
-          (m) => !removedIds.has(m.id),
-        ),
-        silenced(response),
-      ],
+      messages: [...narration, ...withHeld(draftRemoved), silenced(response)],
     };
   };
 
@@ -2132,6 +2160,8 @@ function recoveredReplyMessage(messages: BaseMessage[]): AIMessage | null {
     )
       return owedLater ? found : null;
     if (found) continue;
+    // A draft held back for carrying JSON was the latest thing written: nothing older stands in.
+    if (isJsonHeld(ai)) return null;
     const last = lastWritten(ai);
     if (last === "text") found = ai;
     // NOTE: a note the provider hid (./anthropic-progress-notes) is the latest thing the model meant

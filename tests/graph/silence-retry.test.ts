@@ -894,26 +894,24 @@ describe("a reply carrying JSON (issue #1833)", () => {
     ]);
   });
 
-  // A streamed Anthropic call carries its arguments in `input_json_delta` blocks at its index: they
-  // go with it, and a delta of another index stays.
+  // A streamed Anthropic call carries its arguments in `input_json_delta` blocks, raw or wrapped in
+  // `non_standard`, and the standard content can drop the call's index while the delta keeps it: with
+  // no call left, no delta stays.
   test("JSON beside a streamed call on an agent with no tools loses the call's argument deltas", async () => {
     const step = () =>
       new AIMessage({
         content: [
           { type: "text", text: ARGS, index: 0 },
-          {
-            type: "tool_use",
-            id: "c1",
-            name: "set_labels",
-            input: {},
-            index: 1,
-          },
+          { type: "tool_call", id: "c1", name: "set_labels", args: {} },
           { type: "input_json_delta", input: "{}", index: 1 },
           {
             type: "non_standard",
             value: { type: "input_json_delta", input: "{}", index: 1 },
           },
-          { type: "input_json_delta", input: "{}", index: 2 },
+          {
+            type: "non_standard",
+            value: { type: "redacted_thinking", data: "x" },
+          },
         ] as never,
         tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
       });
@@ -928,7 +926,7 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(heldBack()).toBe(1);
     const last = messages.at(-1) as AIMessage;
     expect(last.content).toEqual([
-      { type: "input_json_delta", input: "{}", index: 2 },
+      { type: "non_standard", value: { type: "redacted_thinking", data: "x" } },
     ]);
   });
 

@@ -2203,6 +2203,14 @@ function recoveredReplyMessage(
   return found;
 }
 
+// A block the delivery reads as text.
+function hasText(block: unknown): boolean {
+  return (
+    typeof block === "string" ||
+    (!!block && typeof block === "object" && "text" in block)
+  );
+}
+
 // What an assistant message wrote last, in block order: text a person can read (a `—` is not), a
 // note the provider hid, or neither.
 function lastWritten(
@@ -2225,6 +2233,18 @@ function lastWritten(
       return "note";
     if (written(contentToText([ai.content[i]] as MessageContent)))
       return "text";
+    // NOTE: the delivery reads adjacent text blocks as one string, so a cut object split across
+    // them (`{` in one, `"` in the next) is read the same way, from the run that ends here.
+    if (jsonIsText) {
+      let start = i;
+      while (start > 0 && hasText(ai.content[start - 1])) start--;
+      if (
+        writesJson(
+          contentToText(ai.content.slice(start, i + 1) as MessageContent),
+        )
+      )
+        return "text";
+    }
   }
   return null;
 }

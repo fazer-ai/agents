@@ -770,6 +770,37 @@ describe("a reply carrying JSON (issue #1833)", () => {
     );
   });
 
+  test("a cut object split across two text blocks beside a call is held", async () => {
+    let n = 0;
+    const step = () => {
+      n++;
+      if (n === 1)
+        return new AIMessage({
+          content: "Vou verificar.",
+          tool_calls: [{ name: "set_labels", args: {}, id: "c0" }],
+        });
+      if (n === 2)
+        return new AIMessage({
+          content: [
+            { type: "text", text: "{" },
+            { type: "text", text: '"' },
+          ] as never,
+          tool_calls: [{ name: "set_labels", args: {}, id: "c1" }],
+        });
+      return new AIMessage("");
+    };
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools },
+    );
+    expect(heldBack()).toBe(1);
+    expect(replyWrittenThisTurn(messages)).toBe("");
+  });
+
   test("the silence retry is not shown the JSON draft it holds back", async () => {
     const model = new ScriptedSilenceModel([
       { text: ARGS, calls: [{ name: "set_labels", args: {} }] },

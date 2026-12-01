@@ -152,6 +152,7 @@ import {
   isSystemMarker,
   sentAtStamp,
   sourceStamp,
+  stampedConversationId,
   turnWasCalledOff,
   undeliveredReplyNote,
 } from "./markers";
@@ -217,7 +218,7 @@ import {
   turnReachedTheCustomer,
 } from "./tools/native";
 import type { ReplyChoice } from "./tools/reply-as-text";
-import { turnInputId } from "./turn-input-id";
+import { turnInputId, turnInputKey, turnInputMessageId } from "./turn-input-id";
 import type { UsagePersist } from "./usage";
 
 // The agent runtime: resolve the inbox's agent config, build the model, run the LangGraph thread,
@@ -457,6 +458,10 @@ export interface RunLoadedTurnParams {
     // flush pass `toMessageId - 1`; the manual re-engage (which answers a tail the mark covers)
     // passes the mark it read on the way in, where null means "no mark was there", not "no ceiling".
     maxHandledAllowed: number | null;
+    // Whether this reply also answers the older messages whose words it read in the thread: a
+    // message whose own turn was superseded is answered by the reply of the turn that superseded it,
+    // so the claim covers it too, without deciding it, and a redelivery of it finds it answered.
+    coversThreadInputs?: boolean;
   } | null;
   // Whether the run that queued this turn is still wanted, asked inside the `ingest:` section and
   // before each post. `strict` (inside the section, before any write) stops the run on an unreadable
@@ -828,6 +833,46 @@ export async function runLoadedTurn(
   const target = params.claimReply;
   if (!target) return runTurnBody(params);
   const base = params.base ?? basePrisma;
+  // The older messages of this conversation whose words this reply read: every reactive input in
+  // the thread below the trigger, stamped with this conversation (the thread is per contact-inbox and
+  // spans its earlier conversations). The claim writes only the ones no row decides yet and that sit
+  // above the per-message floor. Unreadable thread: nothing extra is claimed.
+  const alsoAnswers = async (): Promise<number[]> => {
+    if (!target.coversThreadInputs) return [];
+    try {
+      const state = await buildThreadStateGraph(
+        params.deps?.checkpointer ?? (await getCheckpointer()),
+      ).getState({
+        configurable: {
+          thread_id: resolveGraphThreadId(
+            params.tenantId,
+            params.instanceId,
+            params.conversationId,
+            params.loaded.contactInboxId,
+          ),
+        },
+      });
+      const ids = new Set<number>();
+      for (const m of (state.values as { messages?: BaseMessage[] } | undefined)
+        ?.messages ?? []) {
+        const id = turnInputMessageId(m.id);
+        if (
+          id !== null &&
+          id < target.toMessageId &&
+          stampedConversationId(m) === params.conversationId
+        ) {
+          ids.add(id);
+        }
+      }
+      return [...ids];
+    } catch (e) {
+      logger.warn(
+        { err: e, conversationId: String(params.conversationId) },
+        "turn: could not read the thread for the older messages this reply answers; claiming the trigger only",
+      );
+      return [];
+    }
+  };
   // Memoized and asked by the first site one statement before a real send, not by the
   // supersede gate: turns that then say nothing (guardrail, empty reply, revoked document) must
   // leave the column untouched. Two racing turns still meet in one atomic CAS.
@@ -841,6 +886,7 @@ export async function runLoadedTurn(
       maxHandledAllowed: target.maxHandledAllowed,
       messageIds: target.messageIds,
       initiatedBy: target.initiatedBy,
+      alsoAnswers: await alsoAnswers(),
       base,
     });
     if (!claim.won) {
@@ -2341,7 +2387,7 @@ async function runTurnBody(
     // note itself. This narrows the window without closing it; the leftover case is two identical
     // system notes that nothing consumes.
     const inputKey =
-      params.messageId === undefined ? null : `turn:${params.messageId}`;
+      params.messageId === undefined ? null : turnInputKey(params.messageId);
     const before =
       handbackDeferred || inputKey !== null
         ? ((
@@ -3556,6 +3602,8 @@ export async function runAgentTurn(
             initiatedBy: "automatic",
             // NOTE: A mark already covering this message means somebody else settled it.
             maxHandledAllowed: triggerId - 1,
+            // NOTE: A message this one superseded has no claim of its own, and this reply answers it.
+            coversThreadInputs: true,
           }
         : null,
   });

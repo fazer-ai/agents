@@ -7,6 +7,17 @@ import type { AIMessage, BaseMessage } from "@langchain/core/messages";
 // customer, another directive) or a finished answer means another turn ran since, and replacing the
 // input would move it behind that turn. Without a key the id is fresh, as before. See docs/graph.md,
 // "What a failed attempt leaves in the thread".
+// The key a reactive turn writes the Chatwoot message it answers under.
+export function turnInputKey(messageId: number): string {
+  return `turn:${messageId}`;
+}
+
+// The Chatwoot message a thread entry was written for, when it is a reactive turn's input.
+export function turnInputMessageId(id: string | undefined): number | null {
+  const m = /^turn:(\d+)$/.exec(id ?? "");
+  return m ? Number(m[1]) : null;
+}
+
 export function turnInputId(
   key: string | null,
   thread: readonly BaseMessage[],

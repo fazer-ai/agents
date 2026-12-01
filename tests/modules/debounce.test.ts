@@ -2090,6 +2090,60 @@ describe.skipIf(!dbUp)("debounce", () => {
     ).toBe(true);
   });
 
+  // The older messages a reply also answers ride on the won claim without deciding it: one another
+  // row already closes keeps that row, none lands at or below the per-message floor, and a lost claim
+  // writes none of them.
+  test("a claim's older messages are written CLAIMED only where nothing else decided them (issue #1902)", async () => {
+    const convId = 19025;
+    await seedConversation(convId, { lastHandledMessageId: 10 });
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    const claim = (messageIds: number[], alsoAnswers: number[]) =>
+      claimReplyBurst({
+        tenantId,
+        conversationDbId: id,
+        toMessageId: Math.max(...messageIds),
+        maxHandledAllowed: Math.max(...messageIds) - 1,
+        messageIds,
+        alsoAnswers,
+        initiatedBy: "automatic",
+        base: appDb,
+      });
+    const rows = async () =>
+      (
+        await suDb.messageReplyClaim.findMany({
+          where: { conversationId: id },
+          select: { messageId: true, reason: true },
+          orderBy: { messageId: "asc" },
+        })
+      ).map((r) => [r.messageId, r.reason]);
+
+    // NOTE: The first claim opens the era at the mark, 10, so 9 stays below the floor.
+    expect(await claim([12], [9])).toEqual({ won: true });
+    expect(await rows()).toEqual([[12, "CLAIMED"]]);
+
+    await dispenseMessagesFromReply({
+      tenantId,
+      conversationDbId: id,
+      messageIds: [13],
+      base: appDb,
+    });
+    expect(await claim([16], [11, 12, 13, 15])).toEqual({ won: true });
+    expect(await rows()).toEqual([
+      [11, "CLAIMED"],
+      [12, "CLAIMED"],
+      [13, "DISPENSED"],
+      [15, "CLAIMED"],
+      [16, "CLAIMED"],
+    ]);
+
+    // NOTE: A lost claim writes none of its older messages.
+    expect(await claim([16], [14])).toEqual({ won: false, reason: "claimed" });
+    expect((await rows()).map(([m]) => m)).not.toContain(14);
+  });
+
   // A DISPENSAL THAT DOES NOT MOVE THE MARK OPENS THE ERA THAT MAKES IT VISIBLE.
   // `dispenseMessagesFromReply` is the only writer of a `DISPENSED` row that deliberately leaves
   // the mark, and on a conversation that never had a claim the floor is null: `readSelectionState`

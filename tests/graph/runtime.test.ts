@@ -12,6 +12,7 @@ import {
   ToolMessage,
 } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
+import type { RunnableConfig } from "@langchain/core/runnables";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -8583,6 +8584,293 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       select: { lastHandledMessageId: true },
     });
     expect(conv.lastHandledMessageId).toBeNull();
+  });
+
+  // A message superseded by a newer one has no claim of its own: the newer message's reply is the one
+  // that answers it, so that claim covers it, and a redelivery of it finds it answered.
+  describe("a superseded message is covered by the reply that answers its burst (issue #1902)", () => {
+    // The thread as Chatwoot answers it. `onRead` runs after the page is built, as a write landing
+    // between the gate's read and the claim.
+    function burstClient(ids: number[], onRead?: () => Promise<void>) {
+      const sent: string[] = [];
+      const typing: boolean[] = [];
+      const client = {
+        getMessages: async () => {
+          const payload = ids.map((id) => ({
+            id,
+            content: `mensagem ${id}`,
+            message_type: 0,
+            private: false,
+          }));
+          await onRead?.();
+          return { payload };
+        },
+        sendMessage: async (_c: number, content: string) => {
+          sent.push(content);
+          return {};
+        },
+        toggleTyping: async (_c: number, on: boolean) => {
+          typing.push(on);
+          return {};
+        },
+        sendPrivateNote: async () => ({}),
+        toggleStatus: async () => ({}),
+      } as unknown as ChatwootClient;
+      return { client, sent, typing };
+    }
+    const turn = (
+      convId: number,
+      messageId: number,
+      client: ChatwootClient,
+      checkpointer: MemorySaver,
+      sleep?: () => Promise<void>,
+    ) =>
+      runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({
+          conversationId: convId,
+          message: {
+            id: messageId,
+            content: `mensagem ${messageId}`,
+            messageType: "incoming",
+            private: false,
+          },
+        }),
+        base: appDb,
+        deps: {
+          makeModel: fakeModel,
+          makeClient: async () => client,
+          checkpointer,
+          ...(sleep ? { sleep } : {}),
+        },
+      });
+    const claimRows = async (convId: number) =>
+      (
+        await suDb.messageReplyClaim.findMany({
+          where: { tenantId, conversation: { chatwootConversationId: convId } },
+          select: { messageId: true, reason: true },
+          orderBy: { messageId: "asc" },
+        })
+      ).map((r) => [r.messageId, r.reason]);
+
+    test("superseded during the generation: the newer reply claims both, and the redelivery sends nothing", async () => {
+      await seedConversation(19021, null);
+      const checkpointer = new MemorySaver();
+      const { client, sent } = burstClient([1, 2]);
+      expect(await turn(19021, 1, client, checkpointer)).toBe("superseded");
+      expect(await turn(19021, 2, client, checkpointer)).toBe("posted");
+      expect(sent).toEqual([REPLY]);
+      // Chatwoot delivers message 1 again: it was answered by the reply above.
+      expect(await turn(19021, 1, client, checkpointer)).not.toBe("posted");
+      expect(sent).toEqual([REPLY]);
+      expect(await claimRows(19021)).toEqual([
+        [1, "CLAIMED"],
+        [2, "CLAIMED"],
+      ]);
+    });
+
+    test("superseded during the typing pause: the newer reply claims both, and the redelivery sends nothing", async () => {
+      const agent = await suDb.agent.findFirstOrThrow({
+        where: { tenantId },
+        select: { id: true },
+      });
+      await suDb.agent.update({
+        where: { id: agent.id },
+        data: { settings: { split: { enabled: true } } },
+      });
+      try {
+        await seedConversation(19022, null);
+        const checkpointer = new MemorySaver();
+        const ids = [1];
+        const { client, sent } = burstClient(ids);
+        // Message 2 lands while the first balloon's typing indicator is on.
+        const arrive = async () => {
+          if (!ids.includes(2)) ids.push(2);
+        };
+        expect(await turn(19022, 1, client, checkpointer, arrive)).toBe(
+          "superseded",
+        );
+        expect(sent).toEqual([]);
+        expect(await turn(19022, 2, client, checkpointer, arrive)).toBe(
+          "posted",
+        );
+        const answered = sent.length;
+        expect(answered).toBeGreaterThan(0);
+        expect(await turn(19022, 1, client, checkpointer, arrive)).not.toBe(
+          "posted",
+        );
+        expect(sent).toHaveLength(answered);
+        expect(await claimRows(19022)).toEqual([
+          [1, "CLAIMED"],
+          [2, "CLAIMED"],
+        ]);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agent.id },
+          data: { settings: { split: { enabled: false } } },
+        });
+      }
+    });
+
+    // A transfer's closing line is claimed inside the tool, before the post gate has read the page, and
+    // it is still the reply that answers the burst.
+    test("a transfer's closing line claims the superseded message too", async () => {
+      await seedConversation(19026, null);
+      const checkpointer = new MemorySaver();
+      const { client, sent } = burstClient([1, 2]);
+      expect(await turn(19026, 1, client, checkpointer)).toBe("superseded");
+      const CLOSING = "Vou te encaminhar para o time.";
+      const outcome = await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({
+          conversationId: 19026,
+          message: {
+            id: 2,
+            content: "mensagem 2",
+            messageType: "incoming",
+            private: false,
+          },
+        }),
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new HandoffThenReplyModel(
+              "Vou te encaminhar para o time!",
+              CLOSING,
+            ) as unknown as BaseChatModel,
+          makeClient: async () => client,
+          checkpointer,
+        },
+      });
+      expect(outcome).toBe("posted");
+      expect(sent).toEqual([CLOSING]);
+      expect(await claimRows(19026)).toEqual([
+        [1, "CLAIMED"],
+        [2, "CLAIMED"],
+      ]);
+    });
+
+    // The thread is per contact-inbox, so it carries the inputs of the contact's earlier conversations.
+    // Their message ids belong to those conversations, and this one's claim does not name them.
+    test("an input of the contact's earlier conversation is not claimed here", async () => {
+      const contactInboxId = 19027;
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootContactId: 19027,
+          name: "C",
+        },
+        select: { id: true },
+      });
+      for (const convId of [19027, 19028]) {
+        await suDb.conversation.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: convId,
+            contactInboxId,
+            contactId: contact.id,
+            status: "pending",
+            threadId: `${tenantId}:${instanceId}:${convId}`,
+            lastEventAt: new Date(),
+          },
+        });
+      }
+      const checkpointer = new MemorySaver();
+      const onContactInbox = (convId: number, messageId: number) =>
+        runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({
+            conversationId: convId,
+            contactInboxId,
+            message: {
+              id: messageId,
+              content: `mensagem ${messageId}`,
+              messageType: "incoming",
+              private: false,
+            },
+          }),
+          base: appDb,
+          deps: {
+            makeModel: fakeModel,
+            makeClient: async () =>
+              burstClient(convId === 19027 ? [1, 2] : [5]).client,
+            checkpointer,
+          },
+        });
+      expect(await onContactInbox(19027, 1)).toBe("superseded");
+      expect(await onContactInbox(19028, 5)).toBe("posted");
+      expect(await claimRows(19028)).toEqual([[5, "CLAIMED"]]);
+    });
+
+    // The thread decides what the reply answers: an older open message no turn ever folded in is not
+    // in it, so the newer reply does not claim it, and its own turn still answers it.
+    test("an older open message the thread never read stays owed", async () => {
+      await seedConversation(19023, null);
+      const checkpointer = new MemorySaver();
+      const { client, sent } = burstClient([1, 2]);
+      expect(await turn(19023, 2, client, checkpointer)).toBe("posted");
+      expect(await claimRows(19023)).toEqual([[2, "CLAIMED"]]);
+      expect(await turn(19023, 1, client, checkpointer)).toBe("posted");
+      expect(sent).toEqual([REPLY, REPLY]);
+    });
+
+    // The older message does not decide the claim: another turn taking it between the gate's read
+    // and the claim leaves this reply standing, where an all-or-nothing claim would drop it. The other
+    // claim lands on the first thread read after the gate's page, which is the one the claim asks.
+    test("an older message another turn claims after the gate read does not cost the newer reply", async () => {
+      await seedConversation(19024, null);
+      let armed = false;
+      let claimedByOther = false;
+      let claimOther = async () => {};
+      class ClaimingSaver extends MemorySaver {
+        override async getTuple(config: RunnableConfig) {
+          if (armed) {
+            armed = false;
+            await claimOther();
+          }
+          return super.getTuple(config);
+        }
+      }
+      const checkpointer = new ClaimingSaver();
+      const first = burstClient([1, 2]);
+      expect(await turn(19024, 1, first.client, checkpointer)).toBe(
+        "superseded",
+      );
+      const { id } = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 19024 },
+        select: { id: true },
+      });
+      claimOther = async () => {
+        const other = await claimReplyBurst({
+          tenantId,
+          conversationDbId: id,
+          toMessageId: 1,
+          maxHandledAllowed: null,
+          messageIds: [1],
+          initiatedBy: "automatic",
+          base: appDb,
+        });
+        claimedByOther = other.won;
+      };
+      const second = burstClient([1, 2], async () => {
+        armed = true;
+      });
+      expect(await turn(19024, 2, second.client, checkpointer)).toBe("posted");
+      expect(claimedByOther).toBe(true);
+      expect(second.sent).toEqual([REPLY]);
+      expect(await claimRows(19024)).toEqual([
+        [1, "CLAIMED"],
+        [2, "CLAIMED"],
+      ]);
+    });
   });
 
   // The typing pause before the first balloon is seconds the customer can still write in. A message

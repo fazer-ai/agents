@@ -234,6 +234,11 @@ export async function claimReplyBurst(params: {
   // is the closing line of a hand-over this turn completed: it overturns silences too, with no
   // handled ceiling, since the silence was the gate reading the conversation as the team's.
   initiatedBy: "automatic" | "operator" | "transfer";
+  // Messages this reply also answers without deciding the claim: an older message whose own turn
+  // stood down as superseded, whose words the newer turn read from the thread. Written CLAIMED in
+  // the same transaction once the claim is won, so a redelivery of one finds it answered. A message
+  // another row already closes keeps that row, and none is written at or below the floor.
+  alsoAnswers?: readonly number[];
   base?: PrismaClient;
 }): Promise<ReplyClaimOutcome> {
   const base = params.base ?? basePrisma;
@@ -356,6 +361,19 @@ export async function claimReplyBurst(params: {
             : {}),
         },
       });
+      const eraFloor = floor ?? Math.max(row.handled ?? 0, row.claimed ?? 0);
+      const extra = [...new Set(params.alsoAnswers ?? [])]
+        .filter((m) => m > eraFloor && !ids.includes(m))
+        .sort((a, b) => a - b);
+      if (extra.length > 0) {
+        await db.$executeRaw`
+          INSERT INTO "message_reply_claims"
+                 ("tenant_id", "conversation_id", "message_id", "reason")
+          SELECT ${params.tenantId}, ${params.conversationDbId}, m, 'CLAIMED'::"ReplyClaimReason"
+            FROM unnest(${extra}::int[]) AS m
+           ORDER BY m
+              ON CONFLICT ("conversation_id", "message_id") DO NOTHING`;
+      }
       return { won: true };
     },
   ).catch((e): ReplyClaimOutcome => {

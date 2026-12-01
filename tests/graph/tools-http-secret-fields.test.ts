@@ -349,6 +349,30 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     expect(
       scrubCredentialValues(`"bad \\x ${FIELDS.api_token}"`, secrets),
     ).toBe('"bad \\x ‹redacted›"');
+    // Plain text: a value the scanner reads as several tokens is still one echo.
+    expect(
+      scrubCredentialValues("denied for acct-123-456 today", ["acct-123-456"]),
+    ).toBe("denied for ‹redacted› today");
+    // An exponent-form value, and a number a reader renders as that value.
+    expect(scrubCredentialValues("[10e99,1]", ["1e+100"])).toBe(
+      '["‹redacted›",1]',
+    );
+    // A number a reader renders as the value, though its own digits differ.
+    expect(
+      scrubCredentialValues("[9007199254740993]", ["9007199254740992"]),
+    ).toBe('["‹redacted›"]');
+    // The same value as a value spelled with a fraction and trailing zeros.
+    expect(scrubCredentialValues("[1.23456e6,1]", ["1234560.0"])).toBe(
+      '["‹redacted›",1]',
+    );
+    // Distinct integers past MAX_SAFE_INTEGER do not meet through rounding.
+    expect(
+      scrubCredentialValues('{"id":9007199254740992}', ["9007199254740993"]),
+    ).toBe('{"id":9007199254740992}');
+    // Structure between tokens of a valid body is never cut.
+    expect(scrubCredentialValues("[false,123456]", ["false,"])).toBe(
+      "[false,123456]",
+    );
     // Thousands of nested arrays: no recursion to run out of.
     const deep = `${"[".repeat(20000)}"${FIELDS.api_token}"${"]".repeat(20000)}`;
     expect(scrubCredentialValues(deep, secrets)).not.toContain(

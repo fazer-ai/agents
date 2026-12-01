@@ -444,33 +444,58 @@ export function scrubCredentialValues(
     for (const f of forms) if (f) out = out.split(f).join(SCRUBBED);
     return out;
   };
-  // A number is an echo when it is the value as written or the same number in another spelling
-  // (`1.23456e5` for `123456`), since a reader that parses the body renders them alike.
-  const numeric = secrets
-    .filter((v) => /^-?\d+(?:\.\d+)?$/.test(v))
-    .map(Number);
-  const echoesNumber = (token: string): boolean =>
-    secrets.includes(token) || numeric.includes(Number(token));
+  // A number is an echo when it spells the value, when it is the same decimal value in another
+  // spelling (`1.23456e5` for `123456`, compared exactly, never rounded), or when a reader that parses
+  // the body renders it as the value (`10e99` renders `1e+100`).
+  const exact = new Set(secrets);
+  const canonical = new Set(
+    secrets.map(canonicalDecimal).filter((c): c is string => c !== null),
+  );
+  const echoesNumber = (t: string): boolean =>
+    exact.has(t) ||
+    exact.has(String(Number(t))) ||
+    canonical.has(canonicalDecimal(t) ?? "");
   const token = (t: string): string => {
     if (t[0] !== '"') return echoesNumber(t) ? JSON.stringify(SCRUBBED) : t;
     const decoded = decodeStringToken(t);
-    if (decoded === null) return scrubText(t);
+    // Undecodable only in a body that is not valid JSON, which the text pass below covers.
+    if (decoded === null) return t;
     const scrubbed = scrubText(decoded);
     if (scrubbed === decoded) return t;
     const encoded = JSON.stringify(scrubbed);
     // An unterminated token stays unterminated: the body was clipped there.
     return isClosedString(t) ? encoded : encoded.replace(/"$/, "");
   };
-  // Text between tokens is scrubbed as text; a token is judged whole, so a value can never be cut
-  // out of the middle of an unrelated number and leave the body invalid JSON.
-  let out = "";
-  let last = 0;
-  for (const m of text.matchAll(JSON_TOKEN)) {
-    const at = m.index ?? 0;
-    out += scrubText(text.slice(last, at)) + token(m[0]);
-    last = at + m[0].length;
+  const tokens = text.replace(JSON_TOKEN, token);
+  // A body that is valid JSON is judged token by token only: what sits between tokens is structure,
+  // and a text pass there could cut a value out of it and leave the body unparseable. Any other body
+  // (plain text, a clipped document) also gets the text pass over the whole of it, since a value
+  // there can span what the scanner reads as several tokens (`acct-123-456`).
+  return parsesAsJson(text) ? tokens : scrubText(tokens);
+}
+
+function parsesAsJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
   }
-  return out + scrubText(text.slice(last));
+}
+
+// A decimal number in one canonical spelling (`<digits>e<exponent>`, no leading or trailing zeros),
+// computed on the digits so two distinct values never meet through float rounding. Null for a string
+// that is not a JSON-style number, or whose exponent no real body writes (over 15 digits).
+function canonicalDecimal(s: string): string | null {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,15}))?$/.exec(s);
+  if (!m) return null;
+  const fraction = m[3] ?? "";
+  const digits = `${m[2]}${fraction}`.replace(/^0+/, "");
+  if (digits === "") return "0";
+  const trimmed = digits.replace(/0+$/, "");
+  const exponent =
+    Number(m[4] ?? "0") - fraction.length + (digits.length - trimmed.length);
+  return `${m[1]}${trimmed}e${exponent}`;
 }
 
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.

@@ -36,7 +36,7 @@ import {
   advanceHandledWatermark,
   claimReplyBurst,
   dispenseMessagesFromReply,
-  replyClaimAlreadyLost,
+  peekReplyClaim,
 } from "@/modules/debounce/watermark";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -1825,6 +1825,75 @@ describe.skipIf(!dbUp)("debounce", () => {
     ).toBeNull();
   });
 
+  // A claim landing after the selection and before the model stands the flush down before the model,
+  // with the same word the claim at the send reports, so the job still comes back for message 1.
+  test("a claim landing before the model stands the flush down without calling it (issue #1912)", async () => {
+    const convId = 19125;
+    await seedConversation(convId);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    const sent: Array<[number, string]> = [];
+    let modelCalls = 0;
+    const counting = new SideEffectModel(async () => {
+      modelCalls++;
+    });
+    // The turn's first read of its thread comes after the flush selected `[1, 2]`: another turn
+    // claims message 2 there.
+    let stolen = false;
+    class StealOnRead extends MemorySaver {
+      override async getTuple(
+        ...args: Parameters<MemorySaver["getTuple"]>
+      ): ReturnType<MemorySaver["getTuple"]> {
+        if (!stolen) {
+          stolen = true;
+          await claimReplyBurst({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 2,
+            maxHandledAllowed: 1,
+            messageIds: [2],
+            initiatedBy: "automatic",
+            base: appDb,
+          });
+        }
+        return super.getTuple(...args);
+      }
+    }
+
+    const out = await flushDebounceJob({
+      job: jobFor(convId),
+      base: appDb,
+      deps: {
+        makeModel: () => counting,
+        makeClient: makeStub({
+          pages: [
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+            ]),
+          ],
+          sent,
+          calls: { getMessages: 0 },
+        }),
+        checkpointer: new StealOnRead(),
+      },
+    });
+
+    expect(stolen).toBe(true);
+    expect({ modelCalls, sent, outcome: out.outcome }).toEqual({
+      modelCalls: 0,
+      sent: [],
+      outcome: "reschedule",
+    });
+    expect(
+      await suDb.messageReplyClaim.findFirst({
+        where: { conversationId: id, messageId: 1 },
+      }),
+    ).toBeNull();
+  });
+
   // AND THE RETRY ANSWERS WHAT NOBODY CLAIMED. The job comes back from a partial conflict, the
   // winning claim wrote `1002` into one of the scalars, and `readAnsweredFloor` is their max, so
   // message 1 sits below it with no claim row and no dispensal row anywhere. The claim would grant
@@ -1896,8 +1965,8 @@ describe.skipIf(!dbUp)("debounce", () => {
     ).not.toBeNull();
   });
 
-  // The read-only peek a turn asks before its typing indicator answers "lost" exactly when the claim
-  // would lose, in every state the claim decides on, and writes nothing.
+  // The read-only peek a turn asks before its model and before its typing indicator answers with the
+  // reason the claim would lose for, in every state the claim decides on, and writes nothing.
   test("the claim peek agrees with the claim and writes nothing", async () => {
     type Case = {
       name: string;
@@ -1906,7 +1975,9 @@ describe.skipIf(!dbUp)("debounce", () => {
       messageIds: number[];
       maxHandledAllowed: number | null;
       initiatedBy: "automatic" | "operator";
-      lost: boolean;
+      loss: "claimed" | "handled" | "dispensed" | "partial" | null;
+      // How much of the burst rows another turn's reply claim wrote cover.
+      answered: "all" | "some" | "none";
     };
     const claimOn = (id: bigint, messageIds: number[]) =>
       claimReplyBurst({
@@ -1926,7 +1997,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [1],
         maxHandledAllowed: null,
         initiatedBy: "automatic",
-        lost: false,
+        loss: null,
+        answered: "none",
       },
       {
         name: "the same message already claimed",
@@ -1937,7 +2009,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [1],
         maxHandledAllowed: null,
         initiatedBy: "automatic",
-        lost: true,
+        loss: "claimed",
+        answered: "all",
       },
       {
         name: "a burst overlapping a claimed one",
@@ -1948,7 +2021,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [5, 6],
         maxHandledAllowed: null,
         initiatedBy: "automatic",
-        lost: true,
+        loss: "partial",
+        answered: "some",
       },
       {
         name: "a burst disjoint from a claimed one",
@@ -1959,7 +2033,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [6],
         maxHandledAllowed: null,
         initiatedBy: "automatic",
-        lost: false,
+        loss: null,
+        answered: "none",
       },
       {
         name: "the handled mark past the caller's ceiling",
@@ -1973,7 +2048,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [11],
         maxHandledAllowed: 9,
         initiatedBy: "automatic",
-        lost: true,
+        loss: "handled",
+        answered: "none",
       },
       {
         name: "a dispensed message, automatic",
@@ -1989,7 +2065,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [20],
         maxHandledAllowed: null,
         initiatedBy: "automatic",
-        lost: true,
+        loss: "claimed",
+        answered: "none",
       },
       {
         name: "a range dispensed above the floor",
@@ -2010,7 +2087,151 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [31],
         maxHandledAllowed: null,
         initiatedBy: "automatic",
-        lost: true,
+        loss: "dispensed",
+        answered: "none",
+      },
+      {
+        name: "a burst partly inside a dispensed range",
+        convId: 18909,
+        setup: async (id) => {
+          await suDb.conversation.update({
+            where: { id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 31,
+            dispensed: { kind: "range", afterMessageId: 30 },
+            base: appDb,
+          });
+        },
+        messageIds: [31, 32],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        loss: "partial",
+        answered: "none",
+      },
+      {
+        name: "a range dispensed, the operator's re-engage",
+        convId: 18911,
+        setup: async (id) => {
+          await suDb.conversation.update({
+            where: { id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 31,
+            dispensed: { kind: "range", afterMessageId: 30 },
+            base: appDb,
+          });
+        },
+        messageIds: [31],
+        maxHandledAllowed: 31,
+        initiatedBy: "operator",
+        loss: null,
+        answered: "none",
+      },
+      {
+        name: "a claimed message inside a dispensed range",
+        convId: 18912,
+        setup: async (id) => {
+          expect((await claimOn(id, [31])).won).toBe(true);
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 31,
+            dispensed: { kind: "range", afterMessageId: 30 },
+            base: appDb,
+          });
+        },
+        messageIds: [31],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        loss: "dispensed",
+        answered: "all",
+      },
+      {
+        name: "a burst with one message claimed and one dispensed",
+        convId: 18913,
+        setup: async (id) => {
+          expect((await claimOn(id, [1])).won).toBe(true);
+          await dispenseMessagesFromReply({
+            tenantId,
+            conversationDbId: id,
+            messageIds: [2],
+            base: appDb,
+          });
+        },
+        messageIds: [1, 2],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        loss: "claimed",
+        answered: "none",
+      },
+      {
+        name: "the handled mark past the operator's ceiling, above the floor",
+        convId: 18914,
+        setup: async (id) => {
+          await suDb.conversation.update({
+            where: { id },
+            data: { replyClaimFloorMessageId: 0, lastHandledMessageId: 10 },
+          });
+        },
+        messageIds: [11],
+        maxHandledAllowed: 9,
+        initiatedBy: "operator",
+        loss: "handled",
+        answered: "none",
+      },
+      {
+        name: "a burst with one message claimed and one in a dispensed range",
+        convId: 18915,
+        setup: async (id) => {
+          expect((await claimOn(id, [5])).won).toBe(true);
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 6,
+            dispensed: { kind: "range", afterMessageId: 5 },
+            base: appDb,
+          });
+        },
+        messageIds: [5, 6],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        loss: "partial",
+        answered: "none",
+      },
+      {
+        name: "a burst with one message claimed and one below the floor",
+        convId: 18916,
+        setup: async (id) => {
+          await suDb.conversation.update({
+            where: { id },
+            data: { replyClaimFloorMessageId: 3 },
+          });
+          expect((await claimOn(id, [5])).won).toBe(true);
+        },
+        messageIds: [1, 5],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        loss: "claimed",
+        answered: "none",
+      },
+      {
+        name: "a claimed message, the operator's re-engage",
+        convId: 18910,
+        setup: async (id) => {
+          expect((await claimOn(id, [1])).won).toBe(true);
+        },
+        messageIds: [1],
+        maxHandledAllowed: null,
+        initiatedBy: "operator",
+        loss: "claimed",
+        answered: "all",
       },
       {
         name: "a dispensed message, the operator's re-engage",
@@ -2026,7 +2247,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         messageIds: [20],
         maxHandledAllowed: 20,
         initiatedBy: "operator",
-        lost: false,
+        loss: null,
+        answered: "none",
       },
     ];
     for (const c of cases) {
@@ -2048,15 +2270,21 @@ describe.skipIf(!dbUp)("debounce", () => {
       const before = await suDb.messageReplyClaim.count({
         where: { conversationId: id },
       });
-      const lost = await replyClaimAlreadyLost(args);
+      const { loss, answered } = await peekReplyClaim(args);
       expect(
         await suDb.messageReplyClaim.count({ where: { conversationId: id } }),
       ).toBe(before);
       const claim = await claimReplyBurst(args);
-      expect({ name: c.name, lost, claimLost: !claim.won }).toEqual({
+      expect({
         name: c.name,
-        lost: c.lost,
-        claimLost: c.lost,
+        loss,
+        answered,
+        claimLoss: claim.won ? null : claim.reason,
+      }).toEqual({
+        name: c.name,
+        loss: c.loss,
+        answered: c.answered,
+        claimLoss: c.loss,
       });
     }
     // A read that fails proves nothing either way, so the real claim is left to decide.
@@ -2068,7 +2296,7 @@ describe.skipIf(!dbUp)("debounce", () => {
       }),
     } as unknown as typeof appDb;
     expect(
-      await replyClaimAlreadyLost({
+      await peekReplyClaim({
         tenantId,
         conversationDbId: 1n,
         toMessageId: 1,
@@ -2077,9 +2305,9 @@ describe.skipIf(!dbUp)("debounce", () => {
         initiatedBy: "automatic",
         base: unreachable,
       }),
-    ).toBe(false);
+    ).toEqual({ loss: null, answered: "none" });
     expect(
-      await replyClaimAlreadyLost({
+      await peekReplyClaim({
         tenantId,
         conversationDbId: 987654321n,
         toMessageId: 1,
@@ -2088,7 +2316,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         initiatedBy: "automatic",
         base: appDb,
       }),
-    ).toBe(true);
+    ).toEqual({ loss: "claimed", answered: "none" });
   });
 
   // The older messages a reply also answers ride on the won claim without deciding it: one another

@@ -395,12 +395,14 @@ export async function claimReplyBurst(params: {
   });
 }
 
-// Whether `claimReplyBurst` would lose right now, read without its lock or its insert. A turn about to
-// show a typing indicator asks this first, so a burst another turn already holds is stood down before
-// the customer sees anything. Only "lost" is decisive: a "no" here proves nothing, since another turn
-// can claim between this read and the real claim, which still settles it. Claims only accumulate, so a
-// "lost" read here stays lost. A read that fails is inconclusive, and the real claim decides.
-export async function replyClaimAlreadyLost(params: {
+// What `claimReplyBurst` would answer now, read without its lock or its insert: `loss` is the reason
+// it would report (null: it would win). `answered` is how much of the burst reply claim rows cover,
+// a claim taken after its turn read the message: `all`, `some` (every other member still open), or
+// `none`. A mark or a dispensal does not prove a read (a later message's turn can pass one whose
+// delivery has not arrived), so it never counts. Only a loss is decisive: another turn can claim
+// between this read and the real claim, which still settles it, and claims only accumulate. A read
+// that fails is inconclusive.
+export async function peekReplyClaim(params: {
   tenantId: bigint;
   conversationDbId: bigint;
   toMessageId: number;
@@ -408,53 +410,76 @@ export async function replyClaimAlreadyLost(params: {
   messageIds: readonly number[];
   initiatedBy: "automatic" | "operator" | "transfer";
   base?: PrismaClient;
-}): Promise<boolean> {
+}): Promise<ReplyClaimPeek> {
   const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);
   const lowest = ids[0];
-  if (lowest === undefined) return true;
+  if (lowest === undefined) return { loss: "claimed", answered: "none" };
   const overturnsSilence = params.initiatedBy !== "automatic";
   return runScopedOn(
     params.base ?? basePrisma,
     sysCtx(params.tenantId),
-    async (db): Promise<boolean> => {
-      const rows = await db.$queryRaw<
+    async (db): Promise<ReplyClaimPeek> => {
+      // One statement, so the floor and the rows come from one snapshot: a first claim landing
+      // between two reads would pair a stale null floor with its fresh row.
+      const each = await db.$queryRaw<
         Array<{
           claimed: number | null;
           handled: number | null;
           floor: number | null;
-          dispensed: bigint;
-          taken: bigint;
+          id: number;
+          replied: boolean;
+          held: boolean;
+          ranged: boolean;
         }>
       >`SELECT c."last_replied_message_id" AS "claimed",
              c."last_handled_message_id" AS "handled",
              c."reply_claim_floor_message_id" AS "floor",
-             (SELECT count(*)
-                FROM unnest(${ids}::int[]) AS m
-               WHERE EXISTS (
-                       SELECT 1 FROM "reply_dispensals" d
-                        WHERE d."conversation_id" = c."id"
-                          AND m <= d."to_message_id"
-                          AND (d."from_message_id" IS NULL OR m > d."from_message_id"))) AS "dispensed",
-             (SELECT count(*)
-                FROM "message_reply_claims" r
-               WHERE r."conversation_id" = c."id"
-                 AND r."message_id" = ANY(${ids}::int[])
-                 AND (${!overturnsSilence} OR r."reason" = 'CLAIMED'::"ReplyClaimReason")) AS "taken"
+             m AS "id",
+             EXISTS (SELECT 1 FROM "message_reply_claims" r
+                      WHERE r."conversation_id" = c."id"
+                        AND r."message_id" = m
+                        AND r."reason" = 'CLAIMED'::"ReplyClaimReason") AS "replied",
+             EXISTS (SELECT 1 FROM "message_reply_claims" r
+                      WHERE r."conversation_id" = c."id"
+                        AND r."message_id" = m) AS "held",
+             EXISTS (SELECT 1 FROM "reply_dispensals" d
+                      WHERE d."conversation_id" = c."id"
+                        AND m <= d."to_message_id"
+                        AND (d."from_message_id" IS NULL OR m > d."from_message_id")) AS "ranged"
         FROM "conversations" c
+       CROSS JOIN unnest(${ids}::int[]) AS m
        WHERE c."id" = ${params.conversationDbId}`;
-      const row = rows[0];
-      if (row === undefined) return true;
-      if (scalarClaimRefusal(row, params, lowest)) return true;
-      if (!overturnsSilence && row.dispensed > 0n) return true;
-      return row.taken > 0n;
+      const row = each[0];
+      if (row === undefined) return { loss: "claimed", answered: "none" };
+      const open = (m: (typeof each)[number]): boolean =>
+        !m.held && !m.ranged && row.floor !== null && m.id > row.floor;
+      const answered: ReplyClaimPeek["answered"] = each.every((m) => m.replied)
+        ? "all"
+        : each.some((m) => m.replied) && each.every((m) => m.replied || open(m))
+          ? "some"
+          : "none";
+      const refusal = scalarClaimRefusal(row, params, lowest);
+      if (refusal) return { loss: refusal, answered };
+      const dispensed = each.filter((m) => m.ranged).length;
+      if (!overturnsSilence && dispensed > 0) {
+        return {
+          loss: dispensed === ids.length ? "dispensed" : "partial",
+          answered,
+        };
+      }
+      const taken = each.filter((m) =>
+        overturnsSilence ? m.replied : m.held,
+      ).length;
+      if (taken === 0) return { loss: null, answered: "none" };
+      return { loss: taken === ids.length ? "claimed" : "partial", answered };
     },
-  ).catch((err) => {
+  ).catch((err): ReplyClaimPeek => {
     logger.warn(
       { err },
       "reply claim peek failed (conv=%s); the claim decides",
       String(params.conversationDbId),
     );
-    return false;
+    return { loss: null, answered: "none" };
   });
 }
 
@@ -687,6 +712,16 @@ export type ReplyClaimOutcome =
       // is coming for the unclaimed messages, so the flush reschedules on this reason and no other.
       reason: "claimed" | "handled" | "dispensed" | "partial";
     };
+
+export type ReplyClaimLoss = Extract<
+  ReplyClaimOutcome,
+  { won: false }
+>["reason"];
+
+export type ReplyClaimPeek = {
+  loss: ReplyClaimLoss | null;
+  answered: "all" | "some" | "none";
+};
 
 // The rollback signal for the all-or-nothing insert above. A thrown error is what aborts the
 // interactive transaction; returning early would COMMIT the partial rows, which is the one outcome

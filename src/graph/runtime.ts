@@ -61,8 +61,10 @@ import {
   advanceHandledWatermark,
   claimReplyBurst,
   foreignReplyBoundary,
+  peekReplyClaim,
+  type ReplyClaimLoss,
+  type ReplyClaimPeek,
   readSelectionState,
-  replyClaimAlreadyLost,
   selectOpenMessages,
 } from "@/modules/debounce/watermark";
 import { approvalNoticesForTurn } from "@/modules/documents/approval";
@@ -476,6 +478,9 @@ export interface RunLoadedTurnParams {
     // Told which of those older messages the won claim wrote, so the caller can settle their
     // deliveries once the reply is out.
     onAlsoClaimed?: (messageIds: number[]) => void;
+    // Told that the turn stood down before its model because another turn's reply had claimed the
+    // burst: nothing was read, so this delivery is a duplicate.
+    onAnsweredElsewhere?: () => void;
   } | null;
   // Whether the run that queued this turn is still wanted, asked inside the `ingest:` section and
   // before each post. `strict` (inside the section, before any write) stops the run on an unreadable
@@ -836,6 +841,16 @@ async function deliverPendingAttachments(
   return { sent, failed, calledOff: stopped, lostClaim };
 }
 
+function describeClaimLoss(reason: ReplyClaimLoss): string {
+  return reason === "handled"
+    ? "the burst was already handled"
+    : reason === "dispensed"
+      ? "the burst was deliberately dispensed"
+      : reason === "partial"
+        ? "another turn holds part of this burst"
+        : "another turn holds the reply claim";
+}
+
 // Takes the reply claim, here because the direct turn, the debounce flush and the manual re-engage
 // all share this tail, and at-most-once holds only while they claim the same column. The claim is
 // never given back: a failed send leaves the burst marked, trading a lost reply (surfaced by
@@ -890,13 +905,7 @@ export async function runLoadedTurn(
       target.onLost?.(claim.reason);
       logger.info(
         "turn: %s (conv=%s target=%s), deferring",
-        claim.reason === "handled"
-          ? "the burst was already handled"
-          : claim.reason === "dispensed"
-            ? "the burst was deliberately dispensed"
-            : claim.reason === "partial"
-              ? "another turn holds part of this burst"
-              : "another turn holds the reply claim",
+        describeClaimLoss(claim.reason),
         String(params.conversationId),
         String(target.toMessageId),
       );
@@ -925,10 +934,9 @@ export async function runLoadedTurn(
     transferDecided = claim.won;
     return transferDecided;
   };
-  // Read-only: whether the claim above would lose now. Once it was asked its answer stands.
-  const claimAlreadyLost = async (): Promise<boolean> => {
-    if (decided !== null) return !decided;
-    return replyClaimAlreadyLost({
+  // Read-only: what the claim above would answer now.
+  const peek = (): Promise<ReplyClaimPeek> =>
+    peekReplyClaim({
       tenantId: params.tenantId,
       conversationDbId: target.conversationDbId,
       toMessageId: target.toMessageId,
@@ -937,12 +945,38 @@ export async function runLoadedTurn(
       initiatedBy: target.initiatedBy,
       base,
     });
+  // Once the claim was asked its answer stands.
+  const claimAlreadyLost = async (): Promise<boolean> => {
+    if (decided !== null) return !decided;
+    return (await peek()).loss !== null;
+  };
+  // Before the model: a burst another turn's reply already claimed (a redelivery, or the turn this one
+  // waited for on the thread) stands down here, so its model and tools never run. Only that loss: one
+  // from a mark or a dispensal does not prove the messages are in the thread, and the turn still reads
+  // them in before losing at the send. Reported as the claim at the send reports it. The claim itself
+  // stays at the send, where two racing turns meet.
+  const claimLostBeforeInvoke = async (): Promise<boolean> => {
+    const { loss, answered } = await peek();
+    if (loss === null || answered === "none") return false;
+    // NOTE: With part of the burst still open, only a caller told of the loss comes back for it (the
+    // flush reschedules): without one the turn reads it in and loses at the send.
+    if (answered === "some" && !target.onLost) return false;
+    target.onLost?.(loss);
+    target.onAnsweredElsewhere?.();
+    logger.info(
+      "turn: %s before the model (conv=%s target=%s), standing down",
+      describeClaimLoss(loss),
+      String(params.conversationId),
+      String(target.toMessageId),
+    );
+    return true;
   };
   return runTurnBody({
     ...params,
     claimBeforeSend,
     claimForTransfer,
     claimAlreadyLost,
+    claimLostBeforeInvoke,
     ...(target.coversHistoryInputs ? { noteHistoryRead } : {}),
   });
 }
@@ -953,6 +987,7 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
   claimBeforeSend?: () => Promise<boolean>;
   claimForTransfer?: () => Promise<boolean>;
   claimAlreadyLost?: () => Promise<boolean>;
+  claimLostBeforeInvoke?: () => Promise<boolean>;
   noteHistoryRead?: (history: readonly BaseMessage[]) => void;
 };
 
@@ -1968,6 +2003,8 @@ async function runTurnBody(
   let threadBusy = false;
   // The same shape, for a takeover during the wait; nothing was written.
   let takenOverUnread = false;
+  // The same shape, for a burst another turn's reply claimed while this turn waited; nothing was written.
+  let claimedElsewhere = false;
   // What a token-silenced turn produced, rolled back in the `finally` after the in-flight flag
   // the rollback refuses on is released.
   let silenceProduced: BaseMessage[] | null = null;
@@ -2112,6 +2149,14 @@ async function runTurnBody(
                 return null;
               }
             }
+            // NOTE: After the wait, where the turn this one waited for has claimed by now, and before
+            // the attendance writes below: a duplicate of a message another conversation's turn answered
+            // must not move this thread back to that conversation. Also before the turn limit, the input
+            // guardrail and the invoke, which can all act or call a model.
+            if (await params.claimLostBeforeInvoke?.()) {
+              claimedElsewhere = true;
+              return null;
+            }
             // Read after the claim: `markTurnOwning` can wait out an append that writes these
             // markers, and a stale row written back walks `lastSyncedMessageId` backwards. Whether
             // another invoke is reading comes from the claim (./thread-claim.ts).
@@ -2254,6 +2299,7 @@ async function runTurnBody(
         );
         return "stale";
       }
+      if (claimedElsewhere) return "superseded";
       if (takenOverUnread) {
         logger.info(
           "turn: a person took conversation %s over while this turn waited for the thread, standing down before the invoke; the message is still owed",
@@ -2288,6 +2334,9 @@ async function runTurnBody(
           })
         ).values as { messages?: BaseMessage[] } | undefined
       )?.messages;
+      // NOTE: The same read as inside the section above, before the hand-back note. Nothing waits on
+      // this thread, so it catches only a reply that already claimed.
+      if (await params.claimLostBeforeInvoke?.()) return "superseded";
       if (owesHandbackNote(channelNow ?? []) && (await botOwnsItNow())) {
         await fallbackGraph.updateState(
           { configurable: { thread_id: graphThreadId } },
@@ -3376,6 +3425,8 @@ export interface RunAgentTurnParams {
   onToolStart?: () => void;
   // The older messages the reply's claim also wrote (see `claimReply.onAlsoClaimed`).
   onAlsoClaimed?: (messageIds: number[]) => void;
+  // See `claimReply.onAnsweredElsewhere`; forwarded verbatim.
+  onAnsweredElsewhere?: () => void;
   // See `RunLoadedTurnParams.onReachedCustomer`; forwarded verbatim.
   onReachedCustomer?: () => void;
   tenantId: bigint;
@@ -3652,6 +3703,9 @@ export async function runAgentTurn(
             coversHistoryInputs: true,
             ...(params.onAlsoClaimed
               ? { onAlsoClaimed: params.onAlsoClaimed }
+              : {}),
+            ...(params.onAnsweredElsewhere
+              ? { onAnsweredElsewhere: params.onAnsweredElsewhere }
               : {}),
           }
         : null,

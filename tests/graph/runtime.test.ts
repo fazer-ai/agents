@@ -2943,7 +2943,16 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       tenantId,
       instanceId,
       agentBotId: 9,
-      event: incoming({ conversationId: 9727 }),
+      // NOTE: A newer message than the one our side answered: the claim already covers message 1.
+      event: incoming({
+        conversationId: 9727,
+        message: {
+          id: 2,
+          content: "oi",
+          messageType: "incoming",
+          private: false,
+        },
+      }),
       base: appDb,
       deps: {
         makeModel: () => new SkipOnlyModel() as unknown as BaseChatModel,
@@ -3567,7 +3576,16 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         tenantId,
         instanceId,
         agentBotId: 9,
-        event: incoming({ conversationId: 9733 }),
+        // NOTE: A newer message than the one our side answered: the claim already covers message 1.
+        event: incoming({
+          conversationId: 9733,
+          message: {
+            id: 2,
+            content: "oi",
+            messageType: "incoming",
+            private: false,
+          },
+        }),
         base: appDb,
         deps: {
           makeModel: () => ackThenSilence as unknown as BaseChatModel,
@@ -8601,6 +8619,538 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       select: { lastHandledMessageId: true },
     });
     expect(conv.lastHandledMessageId).toBeNull();
+  });
+
+  // A redelivered message that another turn already answered (or is answering) stands down before its
+  // model runs: the claim at the send would refuse the reply anyway, and by then every tool the model
+  // called (a reaction, a slow tool's acknowledgement to the customer) has already acted.
+  describe("a redelivery of an answered message stands down before the model (issue #1912)", () => {
+    const REACTED = "Certo!";
+    // One turn's model: the first round reacts to the customer's message, the next one replies.
+    // `rounds` counts every model call across the turns that share it.
+    function reactingModels(opts: { firstRound?: () => Promise<void> } = {}) {
+      const counts = { rounds: 0 };
+      const make = () => {
+        let n = 0;
+        return {
+          invoke: async () => new AIMessage(REACTED),
+          bindTools: () => ({
+            invoke: async () => {
+              counts.rounds++;
+              n++;
+              if (n === 1) {
+                await opts.firstRound?.();
+                return new AIMessage({
+                  content: "",
+                  tool_calls: [
+                    {
+                      name: "react_to_message",
+                      args: { emoji: "👍" },
+                      id: `call_react_${counts.rounds}`,
+                    },
+                  ],
+                });
+              }
+              return new AIMessage(REACTED);
+            },
+          }),
+        } as unknown as BaseChatModel;
+      };
+      return { counts, make };
+    }
+    // Chatwoot as the turn sees it: `ids` is the conversation's page, and every send and reaction
+    // lands in `sent` and `reactions`.
+    function channel(ids: number[]) {
+      const sent: string[] = [];
+      const reactions: number[] = [];
+      const client = {
+        getMessages: async () => ({
+          payload: ids.map((id) => ({
+            id,
+            content: `mensagem ${id}`,
+            message_type: 0,
+            private: false,
+          })),
+        }),
+        getLatestIncomingMessage: async () => ({
+          id: Math.max(...ids),
+          isReaction: false,
+        }),
+        addMessageReaction: async (_c: number, messageId: number) => {
+          reactions.push(messageId);
+          return {};
+        },
+        sendMessage: async (_c: number, content: string) => {
+          sent.push(content);
+          return {};
+        },
+        toggleTyping: async () => ({}),
+        sendPrivateNote: async () => ({}),
+        toggleStatus: async () => ({}),
+      } as unknown as ChatwootClient;
+      return { client, sent, reactions };
+    }
+    const deliver = (
+      convId: number,
+      messageId: number,
+      client: ChatwootClient,
+      makeModel: () => BaseChatModel,
+      checkpointer: MemorySaver,
+      contactInboxId?: number,
+    ) =>
+      runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({
+          conversationId: convId,
+          ...(contactInboxId === undefined ? {} : { contactInboxId }),
+          message: {
+            id: messageId,
+            content: `mensagem ${messageId}`,
+            messageType: "incoming",
+            private: false,
+          },
+        }),
+        base: appDb,
+        deps: { makeModel, makeClient: async () => client, checkpointer },
+      });
+
+    test("a redelivery of a message whose reply went out runs no model and no tool", async () => {
+      await seedConversation(19121, null);
+      const checkpointer = new MemorySaver();
+      const { counts, make } = reactingModels();
+      const ids = [1];
+      const { client, sent, reactions } = channel(ids);
+      expect(await deliver(19121, 1, client, make, checkpointer)).toBe(
+        "posted",
+      );
+      expect({ rounds: counts.rounds, reactions, sent }).toEqual({
+        rounds: 2,
+        reactions: [1],
+        sent: [REACTED],
+      });
+      // Chatwoot delivers message 1 again.
+      expect(await deliver(19121, 1, client, make, checkpointer)).toBe(
+        "superseded",
+      );
+      expect({ rounds: counts.rounds, reactions, sent }).toEqual({
+        rounds: 2,
+        reactions: [1],
+        sent: [REACTED],
+      });
+      // Control: a message nobody answered yet still gets its turn.
+      ids.push(2);
+      expect(await deliver(19121, 2, client, make, checkpointer)).toBe(
+        "posted",
+      );
+      expect({ rounds: counts.rounds, reactions, sent }).toEqual({
+        rounds: 4,
+        reactions: [1, 2],
+        sent: [REACTED, REACTED],
+      });
+    });
+
+    // A superseded message the newer reply also answered is covered by that reply's claim, so its
+    // redelivery stands down the same way.
+    test("a redelivery of a superseded message the newer reply answered runs no model and no tool", async () => {
+      await seedConversation(19122, null);
+      const checkpointer = new MemorySaver();
+      const { counts, make } = reactingModels();
+      const { client, sent, reactions } = channel([1, 2]);
+      expect(await deliver(19122, 1, client, make, checkpointer)).toBe(
+        "superseded",
+      );
+      expect(await deliver(19122, 2, client, make, checkpointer)).toBe(
+        "posted",
+      );
+      const before = {
+        rounds: counts.rounds,
+        reactions: [...reactions],
+        sent: [...sent],
+      };
+      expect(before.sent).toEqual([REACTED]);
+      expect(await deliver(19122, 1, client, make, checkpointer)).toBe(
+        "superseded",
+      );
+      expect({ rounds: counts.rounds, reactions, sent }).toEqual(before);
+    });
+
+    // A tool that writes to the customer inside the invoke: the slow tool's acknowledgement goes out
+    // through the Chatwoot client before the tool runs, ahead of any claim.
+    test("a redelivery sends no slow tool's acknowledgement", async () => {
+      await seedConversation(19123, null);
+      const agent = await suDb.agent.findFirstOrThrow({
+        where: { tenantId, name: "Atendente" },
+        select: { id: true },
+      });
+      const ACK = "Já verifico pra você…";
+      const tool = await suDb.toolDefinition.create({
+        data: {
+          tenantId,
+          name: "consulta_lenta_1912",
+          label: "Consulta lenta",
+          method: "GET",
+          urlTemplate: outboundUrl("/v1/slow"),
+          allowedHosts: [new URL(outboundUrl()).hostname],
+          ackEnabled: true,
+          ackMessage: ACK,
+        },
+      });
+      const selection = await suDb.agentToolSelection.create({
+        data: {
+          tenantId,
+          agentId: agent.id,
+          source: "HTTP",
+          toolDefinitionId: tool.id,
+          enabledTools: [],
+          knowledgeBaseIds: [],
+        },
+      });
+      const realFetch = globalThis.fetch;
+      let requests = 0;
+      globalThis.fetch = (async () => {
+        requests++;
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof globalThis.fetch;
+      let rounds = 0;
+      const make = () => {
+        let n = 0;
+        return {
+          invoke: async () => new AIMessage(REACTED),
+          bindTools: () => ({
+            invoke: async () => {
+              rounds++;
+              n++;
+              return n === 1
+                ? new AIMessage({
+                    content: "",
+                    tool_calls: [
+                      {
+                        name: "consulta_lenta_1912",
+                        args: { __wait_message: ACK },
+                        id: `call_slow_${rounds}`,
+                      },
+                    ],
+                  })
+                : new AIMessage(REACTED);
+            },
+          }),
+        } as unknown as BaseChatModel;
+      };
+      const { client, sent } = channel([1]);
+      const checkpointer = new MemorySaver();
+      try {
+        expect(await deliver(19123, 1, client, make, checkpointer)).toBe(
+          "posted",
+        );
+        expect({ rounds, requests, sent }).toEqual({
+          rounds: 2,
+          requests: 1,
+          sent: [ACK, REACTED],
+        });
+        expect(await deliver(19123, 1, client, make, checkpointer)).toBe(
+          "superseded",
+        );
+      } finally {
+        globalThis.fetch = realFetch;
+        await suDb.agentToolSelection.delete({ where: { id: selection.id } });
+        await suDb.toolDefinition.delete({ where: { id: tool.id } });
+      }
+      expect({ rounds, requests, sent }).toEqual({
+        rounds: 2,
+        requests: 1,
+        sent: [ACK, REACTED],
+      });
+    });
+
+    // A mark alone does not say the message was read: a later message's turn can move the handled mark
+    // past one whose delivery had not arrived yet. That turn still reads the message in before the claim
+    // refuses it at the send.
+    test("a message the handled mark covers but no reply claimed is still read into the thread", async () => {
+      await seedConversation(19125, null);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 19125 },
+        data: { lastHandledMessageId: 5 },
+      });
+      const checkpointer = new MemorySaver();
+      const { counts, make } = reactingModels();
+      const { client, sent } = channel([4]);
+      expect(await deliver(19125, 4, client, make, checkpointer)).toBe(
+        "superseded",
+      );
+      expect(sent).toEqual([]);
+      expect(counts.rounds).toBeGreaterThan(0);
+      const state = await buildThreadStateGraph(checkpointer).getState({
+        configurable: { thread_id: `${tenantId}:${instanceId}:19125` },
+      });
+      const thread =
+        (state.values as { messages?: BaseMessage[] }).messages ?? [];
+      expect(
+        thread.some(
+          (m) => m.getType() === "human" && String(m.content) === "mensagem 4",
+        ),
+      ).toBe(true);
+    });
+
+    // The contact's thread moved on to a newer conversation: a redelivery of a message the older
+    // conversation's reply answered stands down before the attendance writes, so the thread stays on
+    // the newer conversation.
+    test("a redelivery from the contact's earlier conversation leaves the thread on the newer one", async () => {
+      const contactInboxId = 19126;
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootContactId: 19126,
+          name: "C",
+        },
+        select: { id: true },
+      });
+      for (const convId of [19126, 19127]) {
+        await suDb.conversation.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: convId,
+            contactInboxId,
+            contactId: contact.id,
+            status: "pending",
+            threadId: `${tenantId}:${instanceId}:${convId}`,
+            lastEventAt: new Date(),
+          },
+        });
+      }
+      const checkpointer = new MemorySaver();
+      const { counts, make } = reactingModels();
+      const older = channel([1]);
+      const newer = channel([5]);
+      expect(
+        await deliver(
+          19126,
+          1,
+          older.client,
+          make,
+          checkpointer,
+          contactInboxId,
+        ),
+      ).toBe("posted");
+      expect(
+        await deliver(
+          19127,
+          5,
+          newer.client,
+          make,
+          checkpointer,
+          contactInboxId,
+        ),
+      ).toBe("posted");
+      const marker = () =>
+        suDb.agentThread.findFirstOrThrow({
+          where: { tenantId, contactInboxId },
+          select: { lastConversationId: true },
+        });
+      expect((await marker()).lastConversationId).toBe(19127);
+      const rounds = counts.rounds;
+      expect(
+        await deliver(
+          19126,
+          1,
+          older.client,
+          make,
+          checkpointer,
+          contactInboxId,
+        ),
+      ).toBe("superseded");
+      expect(counts.rounds).toBe(rounds);
+      expect((await marker()).lastConversationId).toBe(19127);
+    });
+
+    // The redelivery arrives while the first turn is still at its model: it waits for the thread, and
+    // once the first turn's reply is out it finds the claim taken and stands down before its own model.
+    test("a redelivery that arrives while the first turn is generating runs no model and no tool", async () => {
+      const convId = 19124;
+      const contactInboxId = 19124;
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootContactId: 19124,
+          name: "C",
+        },
+        select: { id: true },
+      });
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          contactInboxId,
+          contactId: contact.id,
+          status: "pending",
+          threadId: `${tenantId}:${instanceId}:${convId}`,
+          lastEventAt: new Date(),
+        },
+      });
+      let entered!: () => void;
+      const atModel = new Promise<void>((r) => {
+        entered = r;
+      });
+      let release!: () => void;
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      let first = true;
+      const models = reactingModels({
+        firstRound: async () => {
+          if (!first) return;
+          first = false;
+          entered();
+          await held;
+        },
+      });
+      const { counts, make } = models;
+      const { client, sent, reactions } = channel([1]);
+      const checkpointer = new MemorySaver();
+      let waits = 0;
+      const realWait = threadClaim.waitForTurnToClear;
+      const wait = spyOn(threadClaim, "waitForTurnToClear").mockImplementation(
+        async (...args) => {
+          waits += 1;
+          return realWait(...args);
+        },
+      );
+      try {
+        const original = deliver(
+          convId,
+          1,
+          client,
+          make,
+          checkpointer,
+          contactInboxId,
+        );
+        await atModel;
+        const waitsByOriginal = waits;
+        const redelivery = deliver(
+          convId,
+          1,
+          client,
+          make,
+          checkpointer,
+          contactInboxId,
+        );
+        // The redelivery is waiting on the thread the first turn holds.
+        await until("the redelivery to wait for the thread", () =>
+          waits > waitsByOriginal ? true : null,
+        );
+        expect(counts.rounds).toBe(1);
+        release();
+        expect(await original).toBe("posted");
+        expect(await redelivery).toBe("superseded");
+      } finally {
+        release();
+        wait.mockRestore();
+      }
+      expect({ rounds: counts.rounds, reactions, sent }).toEqual({
+        rounds: 2,
+        reactions: [1],
+        sent: [REACTED],
+      });
+    });
+
+    // Part of a burst another reply claimed leaves the rest owed, and only a caller told of `partial`
+    // comes back for it: without that callback the turn still reads the burst in.
+    test("a partly claimed burst still runs for a caller with no retry", async () => {
+      const convId = 19129;
+      await seedConversation(convId, null);
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      await suDb.conversation.update({
+        where: { id: conv.id },
+        data: { replyClaimFloorMessageId: 0 },
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId: 2,
+          reason: "CLAIMED",
+        },
+      });
+      const threadId = `${tenantId}:${instanceId}:${convId}`;
+      const agent = await suDb.agent.findFirstOrThrow({
+        where: { tenantId, name: "Atendente" },
+        select: { id: true },
+      });
+      const loaded = await runScopedOn(
+        appDb,
+        { tenantId, userId: null, role: "TENANT_ADMIN" },
+        (db) =>
+          loadAgentConfig(db, {
+            tenantId,
+            instanceId,
+            conversationId: convId,
+            agentId: agent.id,
+            threadId,
+          }),
+      );
+      if (!loaded) throw new Error("the agent did not load");
+      const { counts, make } = reactingModels();
+      const { client } = channel([1, 2]);
+      const lost: string[] = [];
+      const run = (
+        onLost?: (reason: string) => void,
+        maxHandledAllowed: number | null = null,
+      ) =>
+        runLoadedTurn({
+          loaded,
+          authContext: null,
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          agentBotId: 9,
+          threadId,
+          text: "mensagem 1\nmensagem 2",
+          readMessageIds: [1, 2],
+          inputMessageIds: [1, 2],
+          base: appDb,
+          stillWanted: null,
+          claimReply: {
+            conversationDbId: conv.id,
+            toMessageId: 2,
+            messageIds: [1, 2],
+            initiatedBy: "operator",
+            maxHandledAllowed,
+            ...(onLost ? { onLost } : {}),
+          },
+          deps: {
+            makeModel: make,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+          },
+        });
+      expect(await run()).toBe("superseded");
+      expect(counts.rounds).toBeGreaterThan(0);
+      const rounds = counts.rounds;
+      expect(await run((reason) => lost.push(reason))).toBe("superseded");
+      expect({ rounds: counts.rounds, lost }).toEqual({
+        rounds,
+        lost: ["partial"],
+      });
+      // The winner's turn went on to move the handled mark past the click's ceiling: the claim now
+      // refuses on the mark, and message 1 is still open.
+      await suDb.conversation.update({
+        where: { id: conv.id },
+        data: { lastHandledMessageId: 2 },
+      });
+      expect(await run(undefined, 1)).toBe("superseded");
+      expect(counts.rounds).toBeGreaterThan(rounds);
+    });
   });
 
   // A message superseded by a newer one has no claim of its own: the newer message's reply is the one

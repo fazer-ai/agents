@@ -6031,6 +6031,8 @@ async function processDelivery(
           // failed leaves its delivery open), settled once the turn is over.
           let alsoAnswered: number[] = [];
           let reachedCustomer = false;
+          // A duplicate: the turn stood down before its model on another turn's reply claim.
+          let answeredElsewhere = false;
           // Whatever the turn ended as, a throw included: the claim that wrote them is taken one
           // statement before a send and never given back, so nothing will answer them again. Answered
           // when something the turn sent reached the customer (a transfer can send its closing line and
@@ -6061,6 +6063,9 @@ async function processDelivery(
             },
             onAlsoClaimed: (ids) => {
               alsoAnswered = ids;
+            },
+            onAnsweredElsewhere: () => {
+              answeredElsewhere = true;
             },
             onReachedCustomer: () => {
               reachedCustomer = true;
@@ -6142,6 +6147,9 @@ async function processDelivery(
               // still folded the message in, and guardrails straddle the invoke both ways. The runtime's own
               // answer, repeated because `onFoldedIn`'s write is best-effort and a hardcoded `false` would lie.
               turnFoldedIn,
+              // NOTE: A duplicate settles only its own row: the winner may still be sending, and its delivery
+              // is the winner's to settle.
+              answeredElsewhere ? "this-delivery" : "conversation",
             );
           }
           // NOTE: The turn had nowhere to go: no agent is bound to this inbox. One line per customer message

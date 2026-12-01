@@ -405,6 +405,9 @@ export interface RunLoadedTurnParams {
   // Called as each tool call starts, before it can act. Past the first, the turn may have acted
   // outside the database, so a caller must not run it again on its own; a model call alone has not.
   onToolStart?: () => void;
+  // Called once, on the way out of the turn (a throw included), when something it sent reached the
+  // customer: a reply balloon, a transfer's closing line, an attachment.
+  onReachedCustomer?: () => void;
   // What the authorization endpoint said about this contact on the check that let THIS turn happen,
   // or null when the gate is off (or this path has no verdict of its own). Required, not optional:
   // every path that reaches here asks the gate immediately before it, and a path that forgot to
@@ -3177,17 +3180,19 @@ async function runTurnBody(
     throw err;
   } finally {
     clearTurnInFlight(threadId);
+    const reachedCustomer = turnReachedTheCustomer({
+      balloons: deliveredBalloons,
+      attachment: sentAttachment,
+      spokeOutsideTheReply: turnState.spokeOutsideTheReply,
+    });
+    if (reachedCustomer) params.onReachedCustomer?.();
     // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
     // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
     // on and an unawaited rollback reads.
     if (
       loaded.conversationDbId !== null &&
       flow.source === "inbox" &&
-      turnReachedTheCustomer({
-        balloons: deliveredBalloons,
-        attachment: sentAttachment,
-        spokeOutsideTheReply: turnState.spokeOutsideTheReply,
-      })
+      reachedCustomer
     )
       await recordTurnDelivery({
         tenantId,
@@ -3340,6 +3345,8 @@ export interface RunAgentTurnParams {
   onToolStart?: () => void;
   // The older messages the reply's claim also wrote (see `claimReply.onAlsoClaimed`).
   onAlsoClaimed?: (messageIds: number[]) => void;
+  // See `RunLoadedTurnParams.onReachedCustomer`; forwarded verbatim.
+  onReachedCustomer?: () => void;
   tenantId: bigint;
   instanceId: bigint;
   agentBotId: number | null;
@@ -3555,6 +3562,9 @@ export async function runAgentTurn(
   const outcome = await runLoadedTurn({
     ...(params.onFoldedIn ? { onFoldedIn: params.onFoldedIn } : {}),
     ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
+    ...(params.onReachedCustomer
+      ? { onReachedCustomer: params.onReachedCustomer }
+      : {}),
     // NOTE: The direct entry has nowhere to defer and a customer waiting, so it waits out a turn
     // already on the thread; joining it would send two replies, the second undoing the first's
     // channel.

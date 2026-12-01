@@ -8847,8 +8847,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       ]);
     });
 
-    // An input written before inputs carried their members names its message only by its source.
-    test("an older input with only a source stamp is claimed by that one message", async () => {
+    // An input written before inputs carried their members names its message only by its source,
+    // which does not say the model had its words (a voice note awaiting STT was stamped the same way).
+    test("an older input with only a source stamp is not claimed", async () => {
       await seedConversation(19034, null);
       const checkpointer = new MemorySaver();
       await buildThreadStateGraph(checkpointer).updateState(
@@ -8868,10 +8869,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       );
       const { client } = burstClient([1, 2]);
       expect(await turn(19034, 2, client, checkpointer)).toBe("posted");
-      expect(await claimRows(19034)).toEqual([
-        [1, "CLAIMED"],
-        [2, "CLAIMED"],
-      ]);
+      expect(await claimRows(19034)).toEqual([[2, "CLAIMED"]]);
     });
 
     // Only what came before the trigger: a newer input already in the thread (its own turn failed

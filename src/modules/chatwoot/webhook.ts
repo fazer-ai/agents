@@ -6028,8 +6028,32 @@ async function processDelivery(
           // the whole turn, answering twice and repeating every side-effecting tool. None of that bookkeeping
           // throws today, but the contract must not rest on three unrelated call sites.
           // The older messages this reply's claim also wrote (a turn that folded one in and then
-          // failed leaves its delivery open), settled below once the reply is out.
+          // failed leaves its delivery open), settled once the turn is over.
           let alsoAnswered: number[] = [];
+          let reachedCustomer = false;
+          // Whatever the turn ended as, a throw included: the claim that wrote them is taken one
+          // statement before a send and never given back, so nothing will answer them again. Answered
+          // when something the turn sent reached the customer (a transfer can send its closing line and
+          // still end as taken over), consumed otherwise. Best-effort, never masking the turn's error.
+          const settleAlsoAnswered = async (): Promise<void> => {
+            if (alsoAnswered.length === 0 || n.conversationId === null) return;
+            await retireCoveredDeliveries({
+              tenantId: params.tenantId,
+              instanceId: params.instanceId,
+              conversationId: n.conversationId,
+              conversationRowId: mirror.conversationRowId,
+              settlement: reachedCustomer ? "answered" : "consumed",
+              covered: true,
+              messageIds: alsoAnswered,
+              base,
+            }).catch((err) => {
+              logger.warn(
+                "chatwoot: could not settle the deliveries this reply also answered (conv=%s): %s",
+                String(n.conversationId),
+                errMsg(err),
+              );
+            });
+          };
           const outcome = await runAgentTurn({
             onFoldedIn,
             onToolStart: () => {
@@ -6037,6 +6061,9 @@ async function processDelivery(
             },
             onAlsoClaimed: (ids) => {
               alsoAnswered = ids;
+            },
+            onReachedCustomer: () => {
+              reachedCustomer = true;
             },
             tenantId: params.tenantId,
             instanceId: params.instanceId,
@@ -6046,12 +6073,14 @@ async function processDelivery(
             deps: params.deps,
             authContext: gate.authContext,
           }).then(
-            (o) => {
+            async (o) => {
               params.onDirectTurn?.({ kind: "outcome", outcome: o });
+              await settleAlsoAnswered();
               return o;
             },
-            (err: unknown) => {
+            async (err: unknown) => {
               params.onDirectTurn?.({ kind: "error", error: err });
+              await settleAlsoAnswered();
               throw err;
             },
           );
@@ -6114,29 +6143,6 @@ async function processDelivery(
               // answer, repeated because `onFoldedIn`'s write is best-effort and a hardcoded `false` would lie.
               turnFoldedIn,
             );
-            // NOTE: Settled the way this message is: the claim that wrote them is taken one statement
-            // before a send and never given back, so a turn that won it closed them whatever it ended as.
-            if (alsoAnswered.length > 0 && n.conversationId !== null) {
-              await retireCoveredDeliveries({
-                tenantId: params.tenantId,
-                instanceId: params.instanceId,
-                conversationId: n.conversationId,
-                conversationRowId: mirror.conversationRowId,
-                settlement:
-                  outcome === "posted" || outcome === "posted-partial"
-                    ? "answered"
-                    : "consumed",
-                covered: true,
-                messageIds: alsoAnswered,
-                base,
-              }).catch((err) => {
-                logger.warn(
-                  "chatwoot: could not settle the deliveries this reply also answered (conv=%s): %s",
-                  String(n.conversationId),
-                  errMsg(err),
-                );
-              });
-            }
           }
           // NOTE: The turn had nowhere to go: no agent is bound to this inbox. One line per customer message
           // nothing will answer, the same unit as the gate's line below. The outcome is the WHOLE condition:

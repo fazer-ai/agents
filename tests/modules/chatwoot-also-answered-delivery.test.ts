@@ -1,7 +1,7 @@
 // A DELIVERY THE DIRECT REPLY ALSO ANSWERED IS SETTLED WITH IT. A turn that folded its
 // message into the thread and then failed leaves that delivery open for the recovery. The next
-// message's reply reads the older one, and its claim covers it; the older delivery is settled as
-// answered once that reply is out, so the recovery does not replay a message already answered.
+// message's reply reads the older one, and its claim covers it. The older delivery is settled when
+// that turn is over, whatever it ended as, so the recovery does not replay a message already answered.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { HumanMessage } from "@langchain/core/messages";
@@ -18,7 +18,11 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
-import { HandoffThenReplyModel } from "../utils/scripted-models";
+import { flowLogRows } from "../utils/flowlog";
+import {
+  HandoffThenReplyModel,
+  HandoffThenThrowModel,
+} from "../utils/scripted-models";
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -137,12 +141,30 @@ describe.skipIf(!dbUp)(
     });
 
     test.each([
-      ["a reply", 9601, "posted"],
-      // NOTE: The closing line went out, and the turn then read the conversation as the team's.
-      ["a transfer the turn then reads as taken over", 9602, "taken-over"],
+      ["a reply", 9601, "reply", "PROCESSING", "posted"],
+      // NOTE: The closing line went out, and the turn then read the conversation as the team's. The
+      // row was already reported lost, so its correction says it was answered.
+      [
+        "a transfer the turn then reads as taken over",
+        9602,
+        "transfer",
+        "DEAD",
+        "taken-over",
+      ],
+      // NOTE: The closing line went out on the failure path, and the turn then threw.
+      [
+        "a transfer whose next model call throws",
+        9603,
+        "transfer-throws",
+        "PROCESSING",
+        "error",
+      ],
+      // NOTE: The claim was won and the send then failed: nothing reached the customer, so the
+      // correction says the message was consumed, not answered.
+      ["a reply whose send fails", 9604, "reply-unsent", "DEAD", "error"],
     ] as const)(
       "the older message's open delivery is settled once %s claimed it",
-      async (_label, convId, expected) => {
+      async (_label, convId, model, strandedStatus, expected) => {
         const contactInboxId = 96_000 + convId;
         const checkpointer = new MemorySaver();
         // NOTE: Message 1's turn folded it in and then failed: its words are in the thread, its
@@ -176,7 +198,7 @@ describe.skipIf(!dbUp)(
             chatwootInstanceId: instanceId,
             deliveryId: `aa-${process.pid}-stranded-${convId}`,
             event: "message_created",
-            status: "PROCESSING",
+            status: strandedStatus,
             claimedAt: new Date(),
             conversationId: convId,
             inboundMessageId: 1,
@@ -200,6 +222,7 @@ describe.skipIf(!dbUp)(
             ],
           }),
           sendMessage: async (_c: number, content: string) => {
+            if (model === "reply-unsent") throw new Error("send failed");
             sent.push(content);
             return {};
           },
@@ -254,23 +277,33 @@ describe.skipIf(!dbUp)(
           normalized: n,
           base: appDb,
           onDirectTurn: (r) => {
-            if (r.kind === "outcome") seen.outcome = r.outcome;
+            seen.outcome = r.kind === "outcome" ? r.outcome : "error";
           },
           deps: {
             makeModel: () =>
-              expected === "posted"
+              model === "reply" || model === "reply-unsent"
                 ? new FakeListChatModel({ responses: [REPLY] })
-                : (new HandoffThenReplyModel(
-                    "Vou te encaminhar!",
-                    CLOSING,
-                  ) as unknown as BaseChatModel),
+                : model === "transfer"
+                  ? (new HandoffThenReplyModel(
+                      "Vou te encaminhar!",
+                      CLOSING,
+                    ) as unknown as BaseChatModel)
+                  : (new HandoffThenThrowModel(
+                      CLOSING,
+                    ) as unknown as BaseChatModel),
             makeClient: async () => client,
             checkpointer,
           },
         });
 
         expect(seen.outcome).toBe(expected);
-        expect(sent).toEqual([expected === "posted" ? REPLY : CLOSING]);
+        expect(sent).toEqual(
+          model === "reply"
+            ? [REPLY]
+            : model === "reply-unsent"
+              ? []
+              : [CLOSING],
+        );
         const conv = await suDb.conversation.findFirstOrThrow({
           where: { tenantId, chatwootConversationId: convId },
           select: { id: true },
@@ -289,6 +322,23 @@ describe.skipIf(!dbUp)(
           select: { status: true },
         });
         expect(row.status).toBe("PROCESSED");
+        const corrections = await flowLogRows(suDb, {
+          where: { tenantId, conversationId: conv.id, stage: "delivery" },
+          select: { detail: true },
+          orderBy: { id: "asc" },
+        });
+        expect(
+          corrections
+            .map(
+              (c) => c.detail as { outcome?: string; conversationId?: number },
+            )
+            .filter((d) => d.conversationId === convId)
+            .map((d) => d.outcome),
+        ).toEqual(
+          strandedStatus === "DEAD"
+            ? [model === "reply-unsent" ? "consumed_late" : "answered_late"]
+            : [],
+        );
       },
     );
   },

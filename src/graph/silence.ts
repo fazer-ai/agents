@@ -29,6 +29,14 @@ export function saysNothing(text: string): boolean {
   );
 }
 
+// A reply that carries a JSON object: `{` then `"`, anywhere in the text, closed or cut, in a code
+// fence or not. It is a call the model wrote out instead of making, or data no customer should read,
+// and it is never delivered unless the agent allows it (`limits.allowJsonReply`). Template
+// placeholders (`{{nome}}`) and a bare `{}` are not it.
+export function writesJson(text: string): boolean {
+  return /\{\s*"/.test(text);
+}
+
 export interface CustomerFacingReply {
   // The model said nothing this turn. Callers post no text; what else the turn produced (a queued
   // image, a deferred resolve, a handoff line) is a separate question and still applies.

@@ -112,6 +112,7 @@ async function run(
 ) {
   ran.length = 0;
   let reviews = 0;
+  let heldBack = 0;
   const graph = buildAgentGraph({
     primary: { provider: "openai", model: "test-model" },
     model: model as unknown as BaseChatModel,
@@ -132,13 +133,16 @@ async function run(
             },
           }),
     onReplyRevised: (t) => opts.revised?.push(t),
+    onJsonHeldBack: () => {
+      heldBack++;
+    },
     recoversReply: () => true,
   });
   const out = await graph.invoke(
     { messages: [new HumanMessage("Quanto custa o ingresso do Show X?")] },
     { configurable: { thread_id: `rt-${Math.random()}` } },
   );
-  return { messages: out.messages as BaseMessage[], reviews };
+  return { messages: out.messages as BaseMessage[], reviews, heldBack };
 }
 
 const text = (m: BaseMessage | undefined) =>
@@ -195,6 +199,21 @@ describe("a rewrite that may consult the sources", () => {
       (m) => (m as AIMessage).tool_calls?.[0]?.name === "consultar_preco",
     );
     expect(caller).toBeDefined();
+  });
+
+  // A rewrite that writes JSON beside its source call and then ends with nothing written: the draft
+  // is held there, reported, and leaves the thread, as on a single-round rewrite.
+  test("a rewrite's JSON draft beside its source call is held when it then ends empty", async () => {
+    const written = '{"preco": "187 créditos"}';
+    const model = new BoundRecordingModel([
+      { text: "O ingresso custa 120 créditos." },
+      { text: written, calls: [{ name: "consultar_preco" }] },
+      { text: "" },
+    ]);
+    const { messages, heldBack } = await run(model);
+    expect(ran).toEqual(["consultar_preco"]);
+    expect(heldBack).toBe(1);
+    expect(messages.some((m) => text(m) === written)).toBe(false);
   });
 
   test("a call to a tool outside the sources is refused and never runs", async () => {

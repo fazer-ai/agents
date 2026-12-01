@@ -11,7 +11,10 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { TenantContext } from "@/lib/tenancy";
-import { runPlaygroundTurn } from "@/modules/playground/service";
+import {
+  runPlaygroundFollowup,
+  runPlaygroundTurn,
+} from "@/modules/playground/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import { FailingModel, UsageReportingModel } from "../utils/scripted-models";
@@ -195,6 +198,38 @@ describe.skipIf(!dbUp)(
         detail: { failure: "HTTP 500" },
       });
       expect(rows.filter((r) => r.level === "error")).toHaveLength(1);
+    });
+
+    // The playground has no retry, so JSON ends the turn silent, and the trail says why at `warn`
+    // like a live turn's.
+    test("a reply carrying JSON leaves the JSON line", async () => {
+      await turn(
+        new UsageReportingModel(['{"customerMessage": "Já te passo."}']),
+        new UsageReportingModel(["não usado"]),
+      );
+      const rows = await generateRows();
+      expect(rows.filter((r) => r.detail.jsonHeldBack === true)).toEqual([
+        expect.objectContaining({ level: "warn", status: "ok" }),
+      ]);
+    });
+
+    test("a simulated follow-up that writes JSON leaves the JSON line too", async () => {
+      await runPlaygroundFollowup({
+        ctx: ctx(),
+        agentId,
+        base: appDb,
+        deps: {
+          makeModel: (() =>
+            new UsageReportingModel([
+              '{"customerMessage": "Ainda está aí?"}',
+            ])) as never,
+          checkpointer: new MemorySaver(),
+        },
+      });
+      const rows = await generateRows();
+      expect(rows.filter((r) => r.detail.jsonHeldBack === true)).toEqual([
+        expect.objectContaining({ level: "warn", status: "ok" }),
+      ]);
     });
 
     test("a primary that answers leaves no fallback line, and closes under its own name", async () => {

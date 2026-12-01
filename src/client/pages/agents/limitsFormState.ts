@@ -21,6 +21,7 @@ export function limitsToForm(settings: unknown): LimitsState {
       read.maxTurnsPerHour === 0 ? "" : String(read.maxTurnsPerHour),
     maxProactivePerDay:
       read.maxProactivePerDay === 0 ? "" : String(read.maxProactivePerDay),
+    allowJsonReply: read.allowJsonReply,
   };
 }
 
@@ -30,6 +31,7 @@ export function limitsToStored(form: LimitsState): {
   retrySilence: boolean;
   maxTurnsPerHour: number;
   maxProactivePerDay: number;
+  allowJsonReply: boolean;
 } {
   return {
     maxToolCalls: Number(form.maxToolCalls) || 10,
@@ -42,5 +44,6 @@ export function limitsToStored(form: LimitsState): {
     // the default, so they would silently turn the limit back on.
     maxTurnsPerHour: Number(form.maxTurnsPerHour) || 0,
     maxProactivePerDay: Number(form.maxProactivePerDay) || 0,
+    allowJsonReply: form.allowJsonReply,
   };
 }

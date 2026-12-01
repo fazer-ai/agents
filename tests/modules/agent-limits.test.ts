@@ -53,6 +53,7 @@ describe("readLimitsConfig — maxHistoryTokens", () => {
       retrySilence: true,
       maxTurnsPerHour: DEFAULT_MAX_TURNS_PER_HOUR,
       maxProactivePerDay: DEFAULT_MAX_PROACTIVE_PER_DAY,
+      allowJsonReply: false,
     });
     // A bag that only carries the new knob must not silently reset the old one, and vice versa.
     expect(read({ maxToolCalls: 99 })).toEqual({
@@ -61,6 +62,7 @@ describe("readLimitsConfig — maxHistoryTokens", () => {
       retrySilence: true,
       maxTurnsPerHour: DEFAULT_MAX_TURNS_PER_HOUR,
       maxProactivePerDay: DEFAULT_MAX_PROACTIVE_PER_DAY,
+      allowJsonReply: false,
     });
   });
 });
@@ -79,6 +81,22 @@ describe("limits.retrySilence", () => {
     expect(read({ retrySilence: true }).retrySilence).toBe(true);
     expect(read({ retrySilence: null }).retrySilence).toBe(true);
     expect(read({ retrySilence: "false" }).retrySilence).toBe(true);
+  });
+});
+
+// A reply carrying JSON is held back unless the operator says `true`.
+describe("limits.allowJsonReply", () => {
+  const read = (limits: unknown) => readLimitsConfig({ limits });
+  test("off by default, with no settings at all", () => {
+    expect(readLimitsConfig(undefined).allowJsonReply).toBe(false);
+    expect(read({}).allowJsonReply).toBe(false);
+  });
+
+  test("only an explicit true turns it on", () => {
+    expect(read({ allowJsonReply: true }).allowJsonReply).toBe(true);
+    expect(read({ allowJsonReply: false }).allowJsonReply).toBe(false);
+    expect(read({ allowJsonReply: "true" }).allowJsonReply).toBe(false);
+    expect(read({ allowJsonReply: 1 }).allowJsonReply).toBe(false);
   });
 });
 

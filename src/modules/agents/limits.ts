@@ -19,6 +19,9 @@ export interface LimitsConfig {
   maxTurnsPerHour: number;
   // 0 = no limit, for the same reason.
   maxProactivePerDay: number;
+  // A reply carrying JSON (`{"`) is delivered. Off unless `true`: what reaches a customer that way is
+  // almost always a call the model wrote out instead of making.
+  allowJsonReply: boolean;
 }
 
 export const DEFAULT_MAX_TOOL_CALLS = 10;
@@ -46,6 +49,7 @@ export function readLimitsConfig(settings: unknown): LimitsConfig {
     retrySilence: true,
     maxTurnsPerHour: DEFAULT_MAX_TURNS_PER_HOUR,
     maxProactivePerDay: DEFAULT_MAX_PROACTIVE_PER_DAY,
+    allowJsonReply: false,
   };
   if (!settings || typeof settings !== "object") return def;
   const l = (settings as Record<string, unknown>).limits;
@@ -89,6 +93,8 @@ export function readLimitsConfig(settings: unknown): LimitsConfig {
     retrySilence,
     maxTurnsPerHour,
     maxProactivePerDay,
+    // Only an explicit `true` turns it on.
+    allowJsonReply: bag.allowJsonReply === true,
   };
 }
 

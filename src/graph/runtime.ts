@@ -143,6 +143,7 @@ import {
 import { owesHandbackNote } from "./handback";
 import { clearTurnInFlight, markTurnInFlight } from "./inflight";
 import { drainPendingIngest } from "./ingest-drain";
+import { closingLineHeldForJson, emitJsonHeldBack } from "./json-held-back";
 import {
   burstStartStamp,
   conversationDividerMessage,
@@ -1334,6 +1335,7 @@ async function runTurnBody(
       silenceRetried = true;
       silenceRetryOutcome = outcome;
     },
+    onJsonHeldBack: () => emitJsonHeldBack(flow),
     makeModel: params.deps?.makeModel,
     checkpointer: params.deps?.checkpointer,
     spokenNotice: () =>
@@ -1827,6 +1829,14 @@ async function runTurnBody(
   ): Promise<void> => {
     if (!handoffAnsweredTheTurn(handoffState)) return;
     const line = handoffState.customerMessage;
+    if (
+      closingLineHeldForJson(line, {
+        byOperator: handoffState.lineByOperator === true,
+        allowJsonReply: loaded.allowJsonReply,
+        flow,
+      })
+    )
+      return;
     try {
       let guarded = await runGuardrail("output", line);
       // NOTE: A trip here drops the queued images too, as the main gate below does: a verdict on
@@ -2573,10 +2583,21 @@ async function runTurnBody(
       // NOTE: The deferred resolve falls with the transfer, even when its closing line never reached
       // the customer: the human queue's conversation is not ours to close.
       if (handoffState.completed) turnState.resolveRequested = false;
+      // A closing line held back for JSON leaves the turn with nothing said, the way a declared
+      // silence does: cleared before the outcome is read, so the message is settled as answered with
+      // nothing rather than counted as posted under a claim that was never taken.
+      const lineHeld =
+        handoffAnsweredTheTurn(handoffState) &&
+        closingLineHeldForJson(handoffState.customerMessage, {
+          byOperator: handoffState.lineByOperator === true,
+          allowJsonReply: loaded.allowJsonReply,
+          flow,
+        });
+      if (lineHeld) handoffState.customerMessage = "";
       const handedOff = handoffAnsweredTheTurn(handoffState);
       // NOTE: The model's final text after a handoff duplicates the closing line, and the mirror may
       // still read bot-owned. Blanked, not returned, so queued images still pass every gate below.
-      if (handedOff) reply = "";
+      if (handedOff || lineHeld) reply = "";
       // NOTE: The transfer declared that this case gets no reply, so the model's next line is dropped
       // too. The proactive path needs nothing: its ownership probe already reads `open`.
       else if (handoffDeclaredSilence(handoffState)) {
@@ -2603,9 +2624,12 @@ async function runTurnBody(
         !handoffState.completed &&
         !turnDeliveredToCustomer(turnState, handoffState)
       ) {
-        // The same filter as any reply: a line that reduces to the silence token is silence.
+        // The same filter as any reply: a line that reduces to the silence token is silence, and one
+        // carrying JSON the agent may not send is no reply (the graph already reported it).
         const recovered = customerFacingReply(
-          replyWrittenThisTurn(result.messages as BaseMessage[]),
+          replyWrittenThisTurn(result.messages as BaseMessage[], {
+            blockJson: !loaded.allowJsonReply,
+          }),
         );
         if (recovered.text) {
           reply = recovered.text;

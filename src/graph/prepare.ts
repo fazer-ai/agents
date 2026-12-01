@@ -431,6 +431,9 @@ export interface AgentConfig {
   maxHistoryTokens: number | null;
   // Retry an unexplained silence once (agent.settings.limits.retrySilence).
   retrySilence: boolean;
+  // A reply may carry JSON (agent.settings.limits.allowJsonReply). Off, one that does is never
+  // delivered.
+  allowJsonReply: boolean;
   // Delivered turns per conversation per rolling hour; 0 = no limit
   // (agent.settings.limits.maxTurnsPerHour).
   maxTurnsPerHour: number;
@@ -1232,6 +1235,7 @@ export async function loadAgentConfig(
     maxToolCalls: limits.maxToolCalls,
     maxHistoryTokens: limits.maxHistoryTokens,
     retrySilence: limits.retrySilence,
+    allowJsonReply: limits.allowJsonReply,
     maxTurnsPerHour: limits.maxTurnsPerHour,
     maxProactivePerDay: limits.maxProactivePerDay,
     memoryCompaction: memoryCfg.enabled,
@@ -2553,6 +2557,8 @@ export interface GraphBuildDeps {
   // the turn already delivered.
   retrySilence?: () => boolean;
   onSilenceRetry?: (info: SilenceRetryInfo) => void;
+  // See BuildAgentGraphParams.onJsonHeldBack.
+  onJsonHeldBack?: () => void;
   // See BuildAgentGraphParams.reviewReply. The reactive turn and the playground pass it.
   reviewReply?: (turn: BaseMessage[], reply: string) => Promise<string | null>;
   revisionPlan?: () => RevisionPlan | null;
@@ -2746,6 +2752,8 @@ export async function buildModelAndGraph(
     stillWanted: deps.stillWanted,
     retrySilence: deps.retrySilence,
     onSilenceRetry: deps.onSilenceRetry,
+    allowJsonReply: cfg.allowJsonReply,
+    onJsonHeldBack: deps.onJsonHeldBack,
     reviewReply: deps.reviewReply,
     revisionPlan: deps.revisionPlan,
     onReplyRevised: deps.onReplyRevised,

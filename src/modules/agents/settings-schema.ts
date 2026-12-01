@@ -590,6 +590,10 @@ const limits = z.looseObject({
   maxProactivePerDay: ranged(LIMITS_RANGES.maxProactivePerDay)
     .optional()
     .describe("per conversation per 24h; 0 = off"),
+  allowJsonReply: z
+    .boolean()
+    .optional()
+    .describe("deliver a reply carrying JSON; default FALSE"),
 });
 
 const availability = z.looseObject({

@@ -870,6 +870,37 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     ]);
   });
 
+  // A nudge that may only note writes to the human handling the conversation, so structured data
+  // in it reaches them, while the same event on a bot-owned conversation holds the JSON back.
+  test("a note-only nudge keeps JSON, and a customer-facing one holds it back", async () => {
+    const reply = 'Pagamento confirmado: {"valor": 100, "moeda": "BRL"}';
+    const deps = () => ({
+      makeModel: () => new FakeListChatModel({ responses: [reply] }),
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    await seedConv(18340, "User");
+    const human = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18340`,
+      nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
+      base: appDb,
+      deps: { ...deps(), makeClient: human.makeClient },
+    });
+    expect(human.notes.map(([, t]) => t)).toEqual([reply]);
+    await seedConv(18341, null);
+    const bot = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18341`,
+      nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
+      base: appDb,
+      deps: { ...deps(), makeClient: bot.makeClient },
+    });
+    expect(bot.messages).toEqual([]);
+  });
+
   // The line records where the turn came from and the message it sent, so the console neither
   // infers "Follow-up" from the source nor guesses the bubble by time.
   async function originLine(convId: number) {
@@ -2361,6 +2392,45 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     // NOTE: The transfer lands before the line, because the caller cannot deliver until the tool
     // call returns. Chatwoot never shows a status change to the customer.
     expect(s.order).toEqual(["resolve", "message", "label"]);
+  });
+
+  test("a follow-up handoff whose closing line carries JSON sends no line, and the trail says why", async () => {
+    await seedConv(18338, null);
+    const s = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18338`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new HandoffThenReplyModel(
+            "",
+            '{"customerMessage": "Já te passo."}',
+          ) as never,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(s.messages).toEqual([]);
+    expect(s.resolved).toEqual([18338]);
+    const rows = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: {
+        tenantId,
+        stage: "generate",
+        level: "warn",
+        threadId: `${tenantId}:${instanceId}:18338`,
+      },
+      select: { detail: true },
+    });
+    expect(
+      rows.filter(
+        (r) =>
+          (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+      ),
+    ).toHaveLength(1);
   });
 
   // NOTE: On the proactive path an unsolicited message is the worst thing a follow-up can do, so
@@ -8063,6 +8133,44 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
           1 && (r.detail as Record<string, unknown> | null)?.willRetry === true,
     );
     expect(logged).toBe(true);
+  });
+  // A follow-up has no retry, so a step that writes JSON ends with nothing sent, and its trail says
+  // why at `warn`, so the alert channels see it like the reactive turn's.
+  test("a follow-up step that writes JSON sends nothing and leaves the JSON line", async () => {
+    await seedConv(18339, null, new Date());
+    const s = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18339`,
+      nudge: { source: "followup", kind: "inactivity", step: 1 },
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new ScriptedSilenceModel([
+            { text: 'Vou te transferir: {"customerMessage": "Já te passo."}' },
+          ]) as unknown as BaseChatModel,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      },
+    });
+    expect(s.messages).toEqual([]);
+    const rows = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: {
+        tenantId,
+        stage: "generate",
+        level: "warn",
+        threadId: `${tenantId}:${instanceId}:18339`,
+      },
+      select: { detail: true },
+    });
+    expect(
+      rows.filter(
+        (r) =>
+          (r.detail as Record<string, unknown> | null)?.jsonHeldBack === true,
+      ),
+    ).toHaveLength(1);
   });
   // The ends of the post-generation stretch whose word is a refusal only on that end (`silent`,
   // `noted`, `noted-window`), so the type cannot tell `refused` from `settled` there and the channel

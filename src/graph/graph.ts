@@ -60,7 +60,9 @@ import {
   callsRefusedByReview,
   droppedCallCount,
   droppedCallsStamp,
+  isJsonHeld,
   isTurnRuleVeto,
+  markedJsonHeld,
   markedNoEffect,
   markedRuleRedo,
   markedSetAside,
@@ -82,6 +84,7 @@ import {
   SKIP_REPLY_TOOL,
   saysNothing,
   skipReplyRan,
+  writesJson,
 } from "./silence";
 import { inCallScope } from "./tools/call-scope";
 import {
@@ -227,6 +230,12 @@ export interface BuildAgentGraphParams {
   retrySilence?: () => boolean;
   // Fired once when that retry ran, with what the second answer did, for the turn's trail.
   onSilenceRetry?: (info: SilenceRetryInfo) => void;
+  // A reply may carry JSON (`limits.allowJsonReply`). Off, one that does is never delivered: it is
+  // asked again under the silence retry's budget, or emptied (`writesJson`).
+  allowJsonReply?: boolean;
+  // Fired each time a final answer carrying JSON is held back, retried or emptied, so the caller can
+  // report it.
+  onJsonHeldBack?: () => void;
   // The factual-grounding review (modules/guardrails/grounding-gate.ts), asked with the turn as it
   // would end: the history plus the final answer. A note back means "revise": the model is asked once
   // more with it, and only that second answer returns to the thread. Asked at most once per invocation.
@@ -311,6 +320,10 @@ export interface SilenceRetryInfo {
 // The opening of the retry instruction, exported so a test can find it wherever it travels.
 export const SILENCE_RETRY_MARK =
   "[Sistema] Este turno terminou sem mensagem para o cliente";
+
+// The opening of the instruction after a reply carrying JSON, for the same reason.
+export const JSON_REPLY_RETRY_MARK =
+  "[Sistema] Não é possível enviar JSON ao cliente";
 
 export const DEFAULT_MAX_TOOL_CALLS = 10;
 
@@ -621,8 +634,14 @@ function onlySkipped(caller: BaseMessage | undefined): boolean {
 // which is what carries Anthropic's signed `thinking` / `redacted_thinking` through unchanged.
 function textlessContent(content: MessageContent): MessageContent {
   if (!Array.isArray(content)) return [];
+  // NOTE: every block `contentToText` reads is text, whatever its type (`output_text` from an
+  // OpenAI-compatible adapter): the delivery reads them all, so all of them go. A signed thinking
+  // block carries no `text` and stays.
   return content.filter(
-    (b) => typeof b !== "string" && (b as { type?: unknown }).type !== "text",
+    (b) =>
+      typeof b !== "string" &&
+      (b as { type?: unknown }).type !== "text" &&
+      !(b && typeof b === "object" && "text" in b),
   ) as MessageContent;
 }
 
@@ -879,6 +898,8 @@ export function buildAgentGraph({
   signal: jobSignal,
   retrySilence,
   onSilenceRetry,
+  allowJsonReply = false,
+  onJsonHeldBack,
   reviewReply,
   revisionPlan,
   onReplyRevised,
@@ -890,6 +911,55 @@ export function buildAgentGraph({
   clientToolNames,
 }: BuildAgentGraphParams) {
   const hasTools = !!tools && tools.length > 0;
+  // A final answer carrying JSON the agent may not send. Not one that also calls: its text is not the
+  // reply, the round after the calls writes that. With no tools bound there is no such round, and a
+  // call a provider returns anyway ends the turn, so its text is the final answer.
+  const heldJson = (m: BaseMessage): boolean =>
+    !allowJsonReply &&
+    (((m as AIMessage).tool_calls?.length ?? 0) === 0 || !hasTools) &&
+    writesJson(contentToText(m.content));
+  // The reply written beside an earlier call, as delivery would recover it.
+  const recoverable = (messages: BaseMessage[]): string =>
+    replyWrittenThisTurn(messages, { blockJson: !allowJsonReply });
+  // Each draft held back is reported once, by message id, however many readers ask about it.
+  const reportedJson = new Set<string>();
+  const reportJsonHeld = (m: BaseMessage) => {
+    if (m.id) {
+      if (reportedJson.has(m.id)) return;
+      reportedJson.add(m.id);
+    }
+    logger.warn("graph: a reply carrying JSON was held back, not delivered");
+    onJsonHeldBack?.();
+  };
+  // The draft written beside an earlier call that the recovery would deliver, when it carries JSON
+  // the agent may not send: reported, and its copy without the text (`markedJsonHeld`) kept in
+  // `held` to take its place in the thread. It was never sent, so the next turn must not read it as
+  // said, and the mark keeps an older draft from being recovered in its place. Asked only where a
+  // recovery is actually attempted: the turn ends with nothing written, or the silence retry is
+  // weighed, so a draft a later answer superseded is no hold-back.
+  const holdJsonDraft = (
+    view: BaseMessage[],
+    held: Map<string, BaseMessage>,
+  ): BaseMessage | null => {
+    if (allowJsonReply || !recoversReply?.()) return null;
+    const m = recoveredReplyMessage(view, true);
+    if (!m || !writesJson(contentToText(m.content))) return null;
+    reportJsonHeld(m);
+    if (typeof m.id !== "string") return null;
+    const copy = held.get(m.id) ?? markedJsonHeld(textlessCopy(m, m.id));
+    held.set(m.id, copy);
+    return copy;
+  };
+  // The final answer as it may go out: JSON the agent may not send and filler (`—`) are the empty
+  // answer for every reader, retried like one, recovered over like one, never delivered. JSON first,
+  // since a cut object (`{"`) is filler too and would go unreported.
+  const deliverable = (m: BaseMessage): BaseMessage => {
+    if (heldJson(m)) {
+      reportJsonHeld(m);
+      return withoutText(m);
+    }
+    return fillerOnly(m) ? withoutText(m) : m;
+  };
   // What the turn review judges against: the instructions this graph gave the model for the step
   // (its system prompt, MCP server instructions included, the spoken-reply notice of that round and
   // the turn's standing notices, such as a document waiting on approval), not only the agent's stored
@@ -1022,6 +1092,15 @@ export function buildAgentGraph({
     // seen: on a PARALLEL batch the calling message is not the end of the turn, and a companion's
     // extra round would leave it standing. Undelivered either way: the runtime posts the LAST message.
     const narration = staySilent ? silenceNarration(history) : [];
+    // The drafts this round held back for carrying JSON (`holdJsonDraft`), by id, and an update's
+    // removals with them in place: the held copy wins over any other copy of the same draft.
+    const heldDrafts = new Map<string, BaseMessage>();
+    const withHeld = (removed: readonly BaseMessage[]): BaseMessage[] => [
+      ...removed.filter(
+        (m) => typeof m.id !== "string" || !heldDrafts.has(m.id),
+      ),
+      ...heldDrafts.values(),
+    ];
     // The reviewer reads the thread the call reviews read, not the window the model got: `view` starts
     // with `history`, a suffix of `full`, so the trimmed front goes back ahead of it, and the customer
     // messages of the turn (`customerTurn`) come from the same untrimmed thread for both reviews.
@@ -1072,13 +1151,16 @@ export function buildAgentGraph({
       (silentTurn && hardLimit)
     ) {
       if (hardLimit) reportToolLimit({ maxToolCalls: max, toolCalls });
+      // A JSON draft is held back before the review is asked, so a review that flags the silence
+      // or throws still leaves its line.
+      holdJsonDraft(history, heldDrafts);
+      // Every reader of this exit reads the thread without the held draft.
+      const seen = withReplaced(history, withHeld([]));
       // The turn review of that same recovered reply, first: with no model call left to redo it, a
       // flagged one meets the fallback, and its draft leaves the thread.
       const turnFlagged = !!(await reviewHeadedOut(
-        history,
-        recoversReply?.()
-          ? customerFacingReply(replyWrittenThisTurn(history)).text
-          : "",
+        seen,
+        recoversReply?.() ? customerFacingReply(recoverable(seen)).text : "",
         false,
         false,
         true,
@@ -1092,10 +1174,10 @@ export function buildAgentGraph({
         !noReplyChannel &&
         !silentTurn &&
         recoversReply?.()
-          ? customerFacingReply(replyWrittenThisTurn(history)).text
+          ? customerFacingReply(recoverable(seen)).text
           : "";
       if (reviewReply && recovered) {
-        const note = await reviewReply(history, recovered);
+        const note = await reviewReply(seen, recovered);
         if (note) {
           replyRevised = true;
           onReplyRevised?.("");
@@ -1105,15 +1187,17 @@ export function buildAgentGraph({
       if (revision) {
         const r = revision;
         revision = null;
-        await r.plan?.review(history, "", r.info);
+        await r.plan?.review(seen, "", r.info);
         onReplyRevised?.("");
       }
       return {
         messages: [
           ...narration,
-          ...((replyRevised && recovered) || turnFlagged
-            ? recoveredDraftRemoved(history)
-            : []),
+          ...withHeld(
+            (replyRevised && recovered) || turnFlagged
+              ? recoveredDraftRemoved(seen)
+              : [],
+          ),
           ...(stalled ? dropRepeatedBatch(history) : []),
           new AIMessage(""),
         ],
@@ -1414,31 +1498,40 @@ export function buildAgentGraph({
         res = textOnly(res);
       }
       // NOTE: a rewrite that is only a `—` is no rewrite, for the callbacks below and for the thread.
-      if (fillerOnly(res)) res = withoutText(res);
+      res = deliverable(res);
       const reply = customerFacingReply(contentToText(res.content)).text;
       revision = null;
       // The rewrite is the text headed out. A flagged one meets the turn review's fallback, which
       // wins at delivery, so grounding does not review a text nobody reads.
-      const flagged = !!(await reviewHeadedOut(
-        [...history, res],
-        reply,
-        false,
-      ));
+      // The reviewers read the thread the rewrite was asked from, with the held drafts out of it.
+      const seen = withReplaced([...history, res], withHeld(removed));
+      const flagged = !!(await reviewHeadedOut(seen, reply, false));
       // A review that held returns no note but hands the conversation over: no re-review either.
       if (!flagged && !turnReviewHalted?.())
-        await r.plan?.review([...history, res], reply, r.info);
+        await r.plan?.review(seen, reply, r.info);
       onReplyRevised?.(reply);
       return res;
     };
-    if (revision) return { messages: [await askRevision(revision)] };
+    if (revision) {
+      const res = await askRevision(revision);
+      // NOTE: a rewrite that ends with nothing written after a source call: a JSON draft beside that
+      // call is held here, the way a single-round rewrite's is below.
+      if (
+        ((res as AIMessage).tool_calls?.length ?? 0) === 0 &&
+        saidNothing(res)
+      )
+        holdJsonDraft([...history, res], heldDrafts);
+      return { messages: [...heldDrafts.values(), res] };
+    }
 
     // The unexplained silence, asked once more per turn, a blank turn-review redo included. Only an
-    // answer that says nothing (`saysNothing`), with no calls, in a turn that declared no silence
-    // (`calledSkipThisTurn`), with no reply written beside a tool call on `view` (the thread as
-    // delivery reads it), and not at the hard limit, where the tools the instruction names are gone.
-    // The caller's predicate is asked last: it knows what this node cannot (a completed transfer).
-    // `asked`, `removed` and `feedback` are the request the blank answer came from: a redo's note,
-    // the drafts it took out and the reviewer's data travel into the retry too.
+    // answer that says nothing (`saysNothing`) or carries JSON the agent may not send, with no calls,
+    // in a turn that declared no silence (`calledSkipThisTurn`), not at the hard limit, where the tools
+    // the instruction names are gone, and, for a silence only, with no reply written beside a tool call
+    // on `view` (the thread as delivery reads it). JSON is the final text, so nothing recovers over
+    // it. The caller's predicate is asked last: it knows what this node cannot (a completed
+    // transfer). `asked`, `removed` and `feedback` are the request the blank answer came from: a
+    // redo's note, the drafts it took out and the reviewer's data travel into the retry too.
     const retryIfSilent = async (
       answer: BaseMessage,
       view: BaseMessage[],
@@ -1446,36 +1539,51 @@ export function buildAgentGraph({
       removed: readonly BaseMessage[] = [],
       feedback?: string,
     ): Promise<BaseMessage> => {
+      const wroteJson = heldJson(answer);
+      // A draft beside an earlier call that carries JSON is no reply to recover: held back now, so
+      // a retry that fails still leaves the line, and out of the retry's request, so the model is
+      // not shown as said what never went out.
+      const jsonDraft =
+        !wroteJson && saidNothing(answer)
+          ? holdJsonDraft(view, heldDrafts)
+          : null;
+      const retryRemoved = jsonDraft ? [...removed, jsonDraft] : removed;
       if (
         !retrySilence ||
         silenceRetried ||
         noReplyChannel ||
         hardLimit ||
-        !saidNothing(answer) ||
+        !(wroteJson || saidNothing(answer)) ||
         calledSkipThisTurn(history) ||
-        replyWrittenThisTurn(view) !== "" ||
+        (!wroteJson && recoverable(view) !== "") ||
         !retrySilence()
       )
         return answer;
       silenceRetried = true;
       const canSkip = (tools ?? []).some((t) => t.name === SKIP_REPLY_TOOL);
-      const text = silenceRetryText(
-        canSkip,
-        hiddenNotesThisTurn(history).length > 0,
-      );
+      if (wroteJson) reportJsonHeld(answer);
+      const text = wroteJson
+        ? JSON_REPLY_RETRY_TEXT
+        : silenceRetryText(canSkip, hiddenNotesThisTurn(history).length > 0);
       // It travels where the tool budget's wrap-up does, for the same reasons: after the history
       // as a system message where every destination keeps one there, inside the one system prompt
       // everywhere else, and in a human message never. The empty answer is NOT sent back: it said
       // nothing, and an empty assistant turn is the shape some providers refuse. Neither is persisted:
       // only the second answer returns to the thread.
-      const again = await ask(requestWith([...asked, text], removed, feedback));
-      onSilenceRetry?.({ outcome: silenceRetryOutcome(again) });
+      const again = await ask(
+        requestWith([...asked, text], retryRemoved, feedback),
+      );
+      onSilenceRetry?.({
+        // NOTE: JSON written again is not delivered either, so it is the empty answer.
+        outcome: heldJson(again) ? "empty" : silenceRetryOutcome(again),
+      });
       return again;
     };
     const first = await ask(messages);
     let response = await retryIfSilent(first, [...history, first]);
-    // NOTE: from here on a `—` is the empty answer: the review below must not take it as a candidate.
-    if (fillerOnly(response)) response = withoutText(response);
+    // NOTE: from here on a `—` or JSON the agent may not send is the empty answer: the review below
+    // must not take it as a candidate.
+    response = deliverable(response);
     // The turn review of the final answer, before the factual-grounding one. A note asks the model
     // again with the whole toolset, so a reply that promised a transfer can now make it. A redone
     // reply is reviewed again until the gate's attempts are spent. The reply under review is the one
@@ -1484,17 +1592,27 @@ export function buildAgentGraph({
     // (`deliveredView`, the flagged drafts taken out), so whatever the runtime recovers in the end is
     // a reply some review saw, and an older draft a removal uncovers is reviewed next.
     let draftRemoved: BaseMessage[] = [];
+    // The drafts held back for JSON count as removed for every view and request of the round.
     const deliveredView = () =>
-      withReplaced([...history, response], draftRemoved);
+      withReplaced([...history, response], withHeld(draftRemoved));
+    // A turn about to end with nothing written: a JSON draft the recovery would deliver is held back
+    // before any review reads the turn, so its line survives a review that redoes or throws.
+    const holdIfSilent = () => {
+      if (
+        ((response as AIMessage).tool_calls?.length ?? 0) === 0 &&
+        saidNothing(response)
+      )
+        holdJsonDraft(deliveredView(), heldDrafts);
+    };
     // A rule refused a reply of this round and nothing has gone out since: it stays so through a
     // redo the model reviewer asks for, since the debt is settled only when both checks pass.
     let ruleRefused = false;
     while (reviewTurnReply && !noReplyChannel && !silentTurn) {
       if (((response as AIMessage).tool_calls?.length ?? 0) > 0) break;
       const own = contentToText(response.content).trim();
+      holdIfSilent();
       const view = deliveredView();
-      const recovered =
-        !own && recoversReply?.() ? replyWrittenThisTurn(view) : "";
+      const recovered = !own && recoversReply?.() ? recoverable(view) : "";
       const draft = customerFacingReply(own || recovered).text;
       const note = await reviewHeadedOut(view, draft, true, !!own, true);
       if (!note) break;
@@ -1509,27 +1627,31 @@ export function buildAgentGraph({
           "graph: the turn was called off during the turn review of its reply, so no redo was asked",
         );
         return {
-          messages: [...narration, ...draftRemoved, calledOffTerminator()],
+          messages: [
+            ...narration,
+            ...withHeld(draftRemoved),
+            calledOffTerminator(),
+          ],
         };
       }
       const redo = await ask(
-        requestWith([note.instruction], draftRemoved, note.feedback),
+        requestWith([note.instruction], withHeld(draftRemoved), note.feedback),
       );
       response = await retryIfSilent(
         redo,
-        withReplaced([...history, redo], draftRemoved),
+        withReplaced([...history, redo], withHeld(draftRemoved)),
         [note.instruction],
-        draftRemoved,
+        withHeld(draftRemoved),
         note.feedback,
       );
-      if (fillerOnly(response)) response = withoutText(response);
+      response = deliverable(response);
       if (((response as AIMessage).tool_calls?.length ?? 0) > 0) {
         // The redo goes on with a call while a RULE's refusal is open, and what it wrote beside
         // the call is a reply the customer is owed: marked, so a `skip_reply` from before it stops
         // standing for the review and the delivery of the rounds to come (`isTurnRuleVeto`).
         const redone = ruleRefused ? markedRuleRedo(response) : response;
         return {
-          messages: [...narration, ...draftRemoved, silenced(redone)],
+          messages: [...narration, ...withHeld(draftRemoved), silenced(redone)],
         };
       }
     }
@@ -1537,6 +1659,7 @@ export function buildAgentGraph({
     // silence: the final text, or, when that is empty, the reply written beside an earlier call that
     // the runtime recovers and delivers (`replyWrittenThisTurn`). A revise note travels like the
     // silence retry's instruction, with the draft quoted inside it rather than sent as an assistant turn.
+    holdIfSilent();
     const groundingView = deliveredView();
     const candidate =
       reviewReply &&
@@ -1546,7 +1669,7 @@ export function buildAgentGraph({
       ((response as AIMessage).tool_calls?.length ?? 0) === 0
         ? customerFacingReply(
             contentToText(response.content).trim() ||
-              (recoversReply?.() ? replyWrittenThisTurn(groundingView) : ""),
+              (recoversReply?.() ? recoverable(groundingView) : ""),
           ).text
         : "";
     if (reviewReply && candidate) {
@@ -1586,10 +1709,14 @@ export function buildAgentGraph({
             outputTokens: 0,
           },
         };
-        response = await askRevision(revision, draftRemoved);
+        response = await askRevision(revision, withHeld(draftRemoved));
       }
     }
-    return { messages: [...narration, ...draftRemoved, silenced(response)] };
+    // A rewrite that ended with nothing written, the last place the recovery would be asked.
+    holdIfSilent();
+    return {
+      messages: [...narration, ...withHeld(draftRemoved), silenced(response)],
+    };
   };
 
   // The node as the graph runs it. A model call ended by the job's deadline fails with whatever
@@ -2025,14 +2152,25 @@ export function lastAssistantText(messages: BaseMessage[]): string {
 // answer was delivered then) has text, or when the turn called `skip_reply`: a declared silence is
 // never overridden, and it is read from the CALL, since a refused `skip_reply` still meant silence.
 // The LAST earlier text wins: it is the latest thing the model meant to say.
-export function replyWrittenThisTurn(messages: BaseMessage[]): string {
-  const m = recoveredReplyMessage(messages);
-  return m ? contentToText(m.content).trim() : "";
+export function replyWrittenThisTurn(
+  messages: BaseMessage[],
+  // Blocked unless the caller says the agent allows JSON, the side that never delivers it.
+  { blockJson = true }: { blockJson?: boolean } = {},
+): string {
+  const m = recoveredReplyMessage(messages, blockJson);
+  const text = m ? contentToText(m.content).trim() : "";
+  // NOTE: JSON the agent may not send is no reply to recover, whichever message wrote it.
+  return blockJson && writesJson(text) ? "" : text;
 }
 
 // The message whose text `replyWrittenThisTurn` recovers, the one place that choice is made, so the
 // draft a revise takes out is the same message the recovery would have delivered.
-function recoveredReplyMessage(messages: BaseMessage[]): AIMessage | null {
+// `jsonIsText`: a cut object (`{"`) reads as written, not as filler, so it is the draft found and
+// stops the scan the way a whole object does.
+function recoveredReplyMessage(
+  messages: BaseMessage[],
+  jsonIsText = false,
+): AIMessage | null {
   // A `skip_reply` the turn review vetoed declared no silence (see `calledSkipThisTurn`).
   const refused = callsRefusedByReview(sinceLastHuman(messages));
   let found: AIMessage | null = null;
@@ -2053,7 +2191,9 @@ function recoveredReplyMessage(messages: BaseMessage[]): AIMessage | null {
     )
       return owedLater ? found : null;
     if (found) continue;
-    const last = lastWritten(ai);
+    // A draft held back for carrying JSON was the latest thing written: nothing older stands in.
+    if (isJsonHeld(ai)) return null;
+    const last = lastWritten(ai, jsonIsText);
     if (last === "text") found = ai;
     // NOTE: a note the provider hid (./anthropic-progress-notes) is the latest thing the model meant
     // to say, and nothing can deliver it, so a preamble before it ("vou buscar") is no reply.
@@ -2063,24 +2203,33 @@ function recoveredReplyMessage(messages: BaseMessage[]): AIMessage | null {
 }
 
 // What an assistant message wrote last, in block order: text a person can read (a `—` is not), a
-// note the provider hid, or neither.
-function lastWritten(ai: AIMessage): "text" | "note" | null {
+// note the provider hid, or neither. What follows the last hidden note is read as one string, the
+// way the delivery joins it (`contentToText` skips the blocks that carry no text), so a cut object
+// split across blocks reads as written when `jsonIsText` says JSON counts.
+function lastWritten(
+  ai: AIMessage,
+  jsonIsText = false,
+): "text" | "note" | null {
+  const written = (t: string) =>
+    !saysNothing(t) || (jsonIsText && writesJson(t));
   if (!Array.isArray(ai.content))
-    return saysNothing(contentToText(ai.content)) ? null : "text";
-  const hides = hiddenNotesOf(ai).length > 0;
-  for (let i = ai.content.length - 1; i >= 0; i--) {
-    const b = ai.content[i] as { type?: unknown; thinking?: unknown };
-    if (
-      hides &&
-      b?.type === "thinking" &&
-      typeof b.thinking === "string" &&
-      b.thinking.trim()
-    )
-      return "note";
-    if (!saysNothing(contentToText([ai.content[i]] as MessageContent)))
-      return "text";
-  }
-  return null;
+    return written(contentToText(ai.content)) ? "text" : null;
+  let note = -1;
+  if (hiddenNotesOf(ai).length > 0)
+    for (let i = ai.content.length - 1; i >= 0; i--) {
+      const b = ai.content[i] as { type?: unknown; thinking?: unknown };
+      if (
+        b?.type === "thinking" &&
+        typeof b.thinking === "string" &&
+        b.thinking.trim()
+      ) {
+        note = i;
+        break;
+      }
+    }
+  if (written(contentToText(ai.content.slice(note + 1) as MessageContent)))
+    return "text";
+  return note >= 0 ? "note" : null;
 }
 
 // The retry of an unexplained silence, the helpers the agent node asks.
@@ -2151,6 +2300,9 @@ function silenceRetryText(canSkip: boolean, noteHidden: boolean): string {
     ? `${SILENCE_RETRY_MARK} e sem \`skip_reply\`, e um turno assim deixa o cliente sem saber se foi atendido. Decida agora, uma coisa só: se a última mensagem do cliente pede ou espera algo de você, responda; se não há nada a dizer (um agradecimento, um ok, uma despedida), chame \`skip_reply\` com o motivo. Não escreva só para não ficar em silêncio.`
     : `${SILENCE_RETRY_MARK}. Decida agora: se a última mensagem do cliente pede ou espera algo de você, responda; se não há nada a dizer, encerre sem escrever nada.`;
 }
+
+// The model may have written a call out instead of making it, and only it knows which was meant.
+const JSON_REPLY_RETRY_TEXT = `${JSON_REPLY_RETRY_MARK}, e a sua resposta não foi entregue. Se a intenção era executar uma ferramenta, tente novamente chamando a ferramenta.`;
 
 // A batch that CONTAINS `skip_reply` is a declared silence, alone or beside other calls (a model
 // declares it next to `resolve_conversation`). Read here from the call, because the tool has not run

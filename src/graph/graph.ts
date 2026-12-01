@@ -537,12 +537,22 @@ function withoutCalls(
   const toolCalls = (message.tool_calls ?? []).filter((c) => !isDropped(c.id));
   const content = Array.isArray(message.content)
     ? (message.content.filter((b) => {
-        const block = b as { type?: unknown; id?: unknown };
+        const block = b as {
+          type?: unknown;
+          id?: unknown;
+          value?: { type?: unknown; id?: unknown };
+        };
+        // Anthropic's standard content wraps an id-less `tool_use` in a `non_standard` block, and
+        // its adapter sends a `tool_call_chunk` as a `tool_use` too.
+        const wrapped =
+          block.type === "non_standard" && block.value?.type === "tool_use";
         const isCall =
+          wrapped ||
           block.type === "tool_use" ||
           block.type === "tool_call" ||
+          block.type === "tool_call_chunk" ||
           block.type === "function_call";
-        return !(isCall && isDropped(block.id));
+        return !(isCall && isDropped(wrapped ? block.value?.id : block.id));
       }) as MessageContent)
     : message.content;
   const kwargs: Record<string, unknown> = { ...message.additional_kwargs };
@@ -938,7 +948,7 @@ export function buildAgentGraph({
       if (reportedJson.has(m.id)) return;
       reportedJson.add(m.id);
     }
-    logger.warn("graph: a reply carrying JSON was held back, not delivered");
+    logger.warn("graph: a reply carrying JSON was held back from the customer");
     onJsonHeldBack?.(contentToText(m.content));
   };
   // The draft written beside an earlier call that the recovery would deliver, when it carries JSON

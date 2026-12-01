@@ -2692,8 +2692,8 @@ async function runAgentNudgeBody(
         // that happens BEFORE the post-generation retirement check below, so it asks first: outside
         // the window it posts an operator note, which a /reset that retired this job during the
         // failed invoke should not be followed by.
-        if (await stillWanted()) await deliverPromisedLine();
         reportHeldJson();
+        if (await stillWanted().catch(() => false)) await deliverPromisedLine();
         throw e;
       });
   } finally {

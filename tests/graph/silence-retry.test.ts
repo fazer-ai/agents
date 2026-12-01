@@ -860,6 +860,40 @@ describe("a reply carrying JSON (issue #1833)", () => {
     expect(last.additional_kwargs.tool_calls).toBeUndefined();
   });
 
+  // Anthropic's standard content wraps an id-less call in a `non_standard` block, and a call chunk
+  // is sent as a `tool_use` too: neither stays on a reply whose calls never ran.
+  test("JSON beside a call on an agent with no tools loses the wrapped and chunked call blocks", async () => {
+    const step = () =>
+      new AIMessage({
+        content: [
+          { type: "text", text: ARGS },
+          {
+            type: "non_standard",
+            value: { type: "tool_use", name: "set_labels", input: {} },
+          },
+          { type: "tool_call_chunk", name: "set_labels", args: "{}" },
+          {
+            type: "non_standard",
+            value: { type: "redacted_thinking", data: "x" },
+          },
+        ] as never,
+        tool_calls: [{ name: "set_labels", args: {} }],
+      });
+    const model = {
+      invoke: async () => step(),
+      bindTools: (_t: unknown) => ({ invoke: async () => step() }),
+    };
+    const { heldBack, messages } = await run(
+      model as unknown as ScriptedSilenceModel,
+      { tools: [] },
+    );
+    expect(heldBack()).toBe(1);
+    const last = messages.at(-1) as AIMessage;
+    expect(last.content).toEqual([
+      { type: "non_standard", value: { type: "redacted_thinking", data: "x" } },
+    ]);
+  });
+
   // LangChain's standard content (`LC_OUTPUT_VERSION=v1`) carries the call as a `tool_call` block,
   // from which the message's `tool_calls` is rebuilt, so the block goes too.
   test("JSON beside a call on an agent with no tools loses the standard call block", async () => {

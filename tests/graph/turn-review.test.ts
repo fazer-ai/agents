@@ -567,6 +567,30 @@ describe("the turn review in the graph", () => {
     expect(messages.some((m) => text(m) === written)).toBe(false);
   });
 
+  test("the reviews of a grounding rewrite read the thread without the held JSON draft", async () => {
+    const written = '{"customerMessage": "Já te passo."}';
+    const model = new BoundRecordingModel([
+      { text: written, calls: [{ name: "buscar_pedido" }] },
+      { text: "" },
+      { text: "Seu pedido chega amanhã." },
+      { text: "Seu pedido está em trânsito." },
+    ]);
+    const { replies, replyTurns } = await run(
+      model,
+      {},
+      {
+        recoversReply: () => true,
+        retrySilence: () => true,
+        grounding: (r) => (r === "Seu pedido chega amanhã." ? "REVISE" : null),
+        groundingReReview: () => {},
+      },
+    );
+    expect(replies).toContain("Seu pedido está em trânsito.");
+    expect(
+      replyTurns.some((turn) => turn.some((m) => text(m) === written)),
+    ).toBe(false);
+  });
+
   // The bug it catches: a stalled turn with nothing to recover ended unseen, so a rule's redo could
   // end in silence by repeating an answered call.
   test("on a stalled turn with nothing to recover the review is asked about the silence, with no redo", async () => {

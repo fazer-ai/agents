@@ -1503,14 +1503,12 @@ export function buildAgentGraph({
       revision = null;
       // The rewrite is the text headed out. A flagged one meets the turn review's fallback, which
       // wins at delivery, so grounding does not review a text nobody reads.
-      const flagged = !!(await reviewHeadedOut(
-        [...history, res],
-        reply,
-        false,
-      ));
+      // The reviewers read the thread the rewrite was asked from, with the held drafts out of it.
+      const seen = withReplaced([...history, res], withHeld(removed));
+      const flagged = !!(await reviewHeadedOut(seen, reply, false));
       // A review that held returns no note but hands the conversation over: no re-review either.
       if (!flagged && !turnReviewHalted?.())
-        await r.plan?.review([...history, res], reply, r.info);
+        await r.plan?.review(seen, reply, r.info);
       onReplyRevised?.(reply);
       return res;
     };
@@ -1531,8 +1529,9 @@ export function buildAgentGraph({
     // in a turn that declared no silence (`calledSkipThisTurn`), not at the hard limit, where the tools
     // the instruction names are gone, and, for a silence only, with no reply written beside a tool call
     // on `view` (the thread as delivery reads it). JSON is the final text, so nothing recovers over
-    // it. The caller's predicate is asked last: it knows what this node cannot (a completed transfer). `asked`, `removed` and `feedback` are the request the blank answer came
-    // from: a redo's note, the drafts it took out and the reviewer's data travel into the retry too.
+    // it. The caller's predicate is asked last: it knows what this node cannot (a completed
+    // transfer). `asked`, `removed` and `feedback` are the request the blank answer came from: a
+    // redo's note, the drafts it took out and the reviewer's data travel into the retry too.
     const retryIfSilent = async (
       answer: BaseMessage,
       view: BaseMessage[],

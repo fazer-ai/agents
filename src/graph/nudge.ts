@@ -1945,112 +1945,119 @@ async function runAgentNudgeBody(
   );
   // What this turn survives, for the turn-errors message the closing block posts.
   const turnErrors = new TurnErrors();
-  const graph = await buildModelAndGraph(cfg, tools, {
-    standingNotices,
-    makeModel: params.deps?.makeModel,
-    checkpointer,
-    // NOTE: THE SAME SEAM THE REACTIVE TURN HANDS DOWN: a nudge runs from a scheduler job that
-    // `/reset` retires, and the asks above and below sit BETWEEN steps while a tool call happens
-    // inside one, so without this a retirement during the model call leaves `set_labels` and
-    // `set_custom_attribute` free to write to a conversation the operator just cleared. Always
-    // present, because the local helper also reads the switch, the mode and the owner per hop, which
-    // can change even under a nudge nothing scheduled.
-    stillWanted: toolFence,
-    // NOTE: a reply that waited past the capacity threshold for a model permit: the operator's
-    // signal that the instance, not the model, is what the customer is waiting on.
-    onModelPermitWait: (wait) =>
-      emitCapacityWait(flow, "model_semaphore", wait),
-    // NOTE: a follow-up has no retry, so JSON it writes ends the step empty; the line says why.
-    onJsonHeldBack: () => emitJsonHeldBack(flow),
-    // NOTE: to the graph's model call and tool boundary, never to `graph.invoke` (see
-    // BuildAgentGraphParams.signal).
-    signal: params.signal,
-    // NOTE: the same line the reactive turn leaves: a proactive send that only worked on the second
-    // attempt must not read like a clean one in the Logs.
-    onModelRetry: ({ attempt, provider, model }) => {
-      turnErrors.modelRetried();
-      emitFlowEvent(flow, {
-        stage: "generate",
-        level: "info",
-        status: "ok",
-        // NOTE: the retry can happen on either model, and the row names the one that made it. The
-        // labels ride on the event rather than being defaulted here, so there is no default to get
-        // wrong.
-        provider,
-        model,
-        // NOTE: written before the retry runs; a retry that also comes back empty fails the send,
-        // and that is the line that alerts.
-        detail: { retriedEmptyResponse: attempt, willRetry: true },
-      });
+  // A nudge that may only note writes to the human handling the conversation, not to the customer,
+  // so the rule that holds back JSON from a customer reply does not apply to it.
+  const graph = await buildModelAndGraph(
+    canMessagePre ? cfg : { ...cfg, allowJsonReply: true },
+    tools,
+    {
+      standingNotices,
+      makeModel: params.deps?.makeModel,
+      checkpointer,
+      // NOTE: THE SAME SEAM THE REACTIVE TURN HANDS DOWN: a nudge runs from a scheduler job that
+      // `/reset` retires, and the asks above and below sit BETWEEN steps while a tool call happens
+      // inside one, so without this a retirement during the model call leaves `set_labels` and
+      // `set_custom_attribute` free to write to a conversation the operator just cleared. Always
+      // present, because the local helper also reads the switch, the mode and the owner per hop, which
+      // can change even under a nudge nothing scheduled.
+      stillWanted: toolFence,
+      // NOTE: a reply that waited past the capacity threshold for a model permit: the operator's
+      // signal that the instance, not the model, is what the customer is waiting on.
+      onModelPermitWait: (wait) =>
+        emitCapacityWait(flow, "model_semaphore", wait),
+      // NOTE: a follow-up has no retry, so JSON it writes ends the step empty; the line says why.
+      onJsonHeldBack: () => emitJsonHeldBack(flow),
+      // NOTE: to the graph's model call and tool boundary, never to `graph.invoke` (see
+      // BuildAgentGraphParams.signal).
+      signal: params.signal,
+      // NOTE: the same line the reactive turn leaves: a proactive send that only worked on the second
+      // attempt must not read like a clean one in the Logs.
+      onModelRetry: ({ attempt, provider, model }) => {
+        turnErrors.modelRetried();
+        emitFlowEvent(flow, {
+          stage: "generate",
+          level: "info",
+          status: "ok",
+          // NOTE: the retry can happen on either model, and the row names the one that made it. The
+          // labels ride on the event rather than being defaulted here, so there is no default to get
+          // wrong.
+          provider,
+          model,
+          // NOTE: written before the retry runs; a retry that also comes back empty fails the send,
+          // and that is the line that alerts.
+          detail: { retriedEmptyResponse: attempt, willRetry: true },
+        });
+      },
+      // A fallback that ANSWERS produces a successful turn, so nothing else on it would ever say the
+      // primary was down: the reply went out, the customer was served, and the only trace would be a
+      // usage row under another model's name. Warn rather than info — this is the operator's one
+      // signal that a provider they are paying for is not taking their traffic.
+      onModelFallback: (info) => {
+        turnErrors.fallbackAnswered(info);
+        emitFallbackAnswered(flow, "generate", cfg.mc.provider, info);
+      },
+      // NOTE: the turn's real ending when there was a second provider and it failed too. ATTRIBUTION,
+      // not a second alarm, so `info` while `status` stays "error": the `generate` stage around this
+      // call emits its OWN error when the turn throws, and alert coalescing keys on (channel, stage,
+      // level), so a second `generate`/`error` would page twice for one outage. This line only says
+      // WHICH model died, since the stage is labelled with the primary by construction.
+      onModelFallbackFailed: (info) =>
+        emitFallbackFailed(flow, "generate", info),
+      // The mirror image, and it fires BEFORE any failure: a fallback the operator configured and that
+      // cannot be built leaves the turn with nothing behind it, which is indistinguishable from having
+      // configured none. Reported once per turn build rather than on the failure, because by then it
+      // is too late to be the warning it needs to be.
+      onModelFallbackUnavailable: ({ provider, model, reason }) =>
+        emitFlowEvent(flow, {
+          stage: "generate",
+          level: "warn",
+          status: "ok",
+          provider,
+          model,
+          detail: { fallbackUnavailable: reason },
+        }),
+      // The same thread as the reactive turn, so the same repair, and the same line when it is this
+      // turn that makes it.
+      onDanglingToolCalls: ({ calls }) =>
+        emitFlowEvent(flow, {
+          stage: "memory",
+          level: "info",
+          status: "ok",
+          detail: { reason: "repaired_dangling_tool_call", calls },
+        }),
+      onUnansweredInputs: ({ directives, duplicates }) =>
+        emitFlowEvent(flow, {
+          stage: "memory",
+          level: "info",
+          status: "ok",
+          detail: {
+            reason: "repaired_unanswered_inputs",
+            directives,
+            duplicates,
+          },
+        }),
+      onContradictedHandoff: ({ calls }) =>
+        emitFlowEvent(flow, {
+          stage: "generate",
+          level: "info",
+          status: "ok",
+          detail: { handoffIgnored: "resolve_in_same_step", calls },
+        }),
+      // The proactive turn runs on the SAME thread as the reactive one, so it is subject to the same
+      // ceiling and has to leave the same trace. INFO for the reason given in runtime.ts.
+      onHistoryTrim: ({ kept, dropped, tokens }) =>
+        emitFlowEvent(flow, {
+          stage: "generate",
+          level: "info",
+          status: "ok",
+          detail: {
+            historyKept: kept,
+            historyDropped: dropped,
+            historyTokens: tokens,
+          },
+        }),
     },
-    // A fallback that ANSWERS produces a successful turn, so nothing else on it would ever say the
-    // primary was down: the reply went out, the customer was served, and the only trace would be a
-    // usage row under another model's name. Warn rather than info — this is the operator's one
-    // signal that a provider they are paying for is not taking their traffic.
-    onModelFallback: (info) => {
-      turnErrors.fallbackAnswered(info);
-      emitFallbackAnswered(flow, "generate", cfg.mc.provider, info);
-    },
-    // NOTE: the turn's real ending when there was a second provider and it failed too. ATTRIBUTION,
-    // not a second alarm, so `info` while `status` stays "error": the `generate` stage around this
-    // call emits its OWN error when the turn throws, and alert coalescing keys on (channel, stage,
-    // level), so a second `generate`/`error` would page twice for one outage. This line only says
-    // WHICH model died, since the stage is labelled with the primary by construction.
-    onModelFallbackFailed: (info) => emitFallbackFailed(flow, "generate", info),
-    // The mirror image, and it fires BEFORE any failure: a fallback the operator configured and that
-    // cannot be built leaves the turn with nothing behind it, which is indistinguishable from having
-    // configured none. Reported once per turn build rather than on the failure, because by then it
-    // is too late to be the warning it needs to be.
-    onModelFallbackUnavailable: ({ provider, model, reason }) =>
-      emitFlowEvent(flow, {
-        stage: "generate",
-        level: "warn",
-        status: "ok",
-        provider,
-        model,
-        detail: { fallbackUnavailable: reason },
-      }),
-    // The same thread as the reactive turn, so the same repair, and the same line when it is this
-    // turn that makes it.
-    onDanglingToolCalls: ({ calls }) =>
-      emitFlowEvent(flow, {
-        stage: "memory",
-        level: "info",
-        status: "ok",
-        detail: { reason: "repaired_dangling_tool_call", calls },
-      }),
-    onUnansweredInputs: ({ directives, duplicates }) =>
-      emitFlowEvent(flow, {
-        stage: "memory",
-        level: "info",
-        status: "ok",
-        detail: {
-          reason: "repaired_unanswered_inputs",
-          directives,
-          duplicates,
-        },
-      }),
-    onContradictedHandoff: ({ calls }) =>
-      emitFlowEvent(flow, {
-        stage: "generate",
-        level: "info",
-        status: "ok",
-        detail: { handoffIgnored: "resolve_in_same_step", calls },
-      }),
-    // The proactive turn runs on the SAME thread as the reactive one, so it is subject to the same
-    // ceiling and has to leave the same trace. INFO for the reason given in runtime.ts.
-    onHistoryTrim: ({ kept, dropped, tokens }) =>
-      emitFlowEvent(flow, {
-        stage: "generate",
-        level: "info",
-        status: "ok",
-        detail: {
-          historyKept: kept,
-          historyDropped: dropped,
-          historyTokens: tokens,
-        },
-      }),
-  });
+  );
   // Its tool calls on the flow log, as a reactive turn's are: a follow-up that hands over or stays
   // silent is counted where every other one is (docs/dashboard.md). Settled when the turn ends,
   // however it ends, so a tool that failed on every call is the turn's one `warn`.

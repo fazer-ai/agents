@@ -4542,7 +4542,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         };
       }
     }
-    await runAgentTurn({
+    const outcome = await runAgentTurn({
       tenantId,
       instanceId,
       agentBotId: 9,
@@ -4557,6 +4557,8 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     expect(calls.filter(([op]) => op === "sendMessage")).toEqual([]);
     expect(calls).toContainEqual(["toggleStatus", 18336, "open"]);
     expect(await jsonHeldBackLines(18336)).toBe(1);
+    // Nothing was said, so the turn is not counted as posted under a claim it never took.
+    expect(outcome).toBe("empty");
   });
 
   test("a repeated handoff-and-close batch still stops as a stall instead of spending the tool budget", async () => {

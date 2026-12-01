@@ -870,6 +870,37 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     ]);
   });
 
+  // A nudge that may only note writes to the human handling the conversation, so structured data
+  // in it reaches them, while the same event on a bot-owned conversation holds the JSON back.
+  test("a note-only nudge keeps JSON, and a customer-facing one holds it back", async () => {
+    const reply = 'Pagamento confirmado: {"valor": 100, "moeda": "BRL"}';
+    const deps = () => ({
+      makeModel: () => new FakeListChatModel({ responses: [reply] }),
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    await seedConv(18340, "User");
+    const human = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18340`,
+      nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
+      base: appDb,
+      deps: { ...deps(), makeClient: human.makeClient },
+    });
+    expect(human.notes.map(([, t]) => t)).toEqual([reply]);
+    await seedConv(18341, null);
+    const bot = stub();
+    await runAgentNudge({
+      tenantId,
+      threadId: `${tenantId}:${instanceId}:18341`,
+      nudge: { source: "ASAAS", status: "paid", value: 100, currency: "BRL" },
+      base: appDb,
+      deps: { ...deps(), makeClient: bot.makeClient },
+    });
+    expect(bot.messages).toEqual([]);
+  });
+
   // The line records where the turn came from and the message it sent, so the console neither
   // infers "Follow-up" from the source nor guesses the bubble by time.
   async function originLine(convId: number) {

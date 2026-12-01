@@ -2545,10 +2545,21 @@ async function runTurnBody(
       // NOTE: The deferred resolve falls with the transfer, even when its closing line never reached
       // the customer: the human queue's conversation is not ours to close.
       if (handoffState.completed) turnState.resolveRequested = false;
+      // A closing line held back for JSON leaves the turn with nothing said, the way a declared
+      // silence does: cleared before the outcome is read, so the message is settled as answered with
+      // nothing rather than counted as posted under a claim that was never taken.
+      const lineHeld =
+        handoffAnsweredTheTurn(handoffState) &&
+        closingLineHeldForJson(handoffState.customerMessage, {
+          byOperator: handoffState.lineByOperator === true,
+          allowJsonReply: loaded.allowJsonReply,
+          flow,
+        });
+      if (lineHeld) handoffState.customerMessage = "";
       const handedOff = handoffAnsweredTheTurn(handoffState);
       // NOTE: The model's final text after a handoff duplicates the closing line, and the mirror may
       // still read bot-owned. Blanked, not returned, so queued images still pass every gate below.
-      if (handedOff) reply = "";
+      if (handedOff || lineHeld) reply = "";
       // NOTE: The transfer declared that this case gets no reply, so the model's next line is dropped
       // too. The proactive path needs nothing: its ownership probe already reads `open`.
       else if (handoffDeclaredSilence(handoffState)) {

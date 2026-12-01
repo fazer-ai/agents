@@ -117,6 +117,12 @@ export interface FallbackModel {
 // turn), not part of the persisted history. Subgraphs (qualifier, proposal_writer, kanban_mover,
 // human_handoff) graft onto this skeleton in later increments.
 
+// A replacement the agent node decided, with the message it replaces as the node read it.
+export interface UnwrittenReplacement {
+  original: BaseMessage;
+  replacement: BaseMessage;
+}
+
 export interface BuildAgentGraphParams {
   model: BaseChatModel;
   systemPrompt: string;
@@ -254,6 +260,11 @@ export interface BuildAgentGraphParams {
   // Fired with the rewrite's text after a revise ("" when there is none), so the caller can stop a
   // refused draft that would otherwise be recovered and delivered.
   onReplyRevised?: (text: string) => void;
+  // Fired when the agent node throws after deciding replacements for messages already in the thread
+  // (a recovered draft a review refused, a JSON draft held back), each with the message it replaces
+  // as the node read it: a node that throws writes nothing, so the caller writes them
+  // (`writeUnwrittenReplacements`), and no later invoke reads a refused draft as said.
+  onUnwrittenReplacements?: (drafts: UnwrittenReplacement[]) => void;
   // Whether the caller would deliver the reply written beside an earlier call when the turn ends on
   // an empty answer (the runtime's recovery). Absent means it would not, and that text is not
   // reviewed: only what goes out is.
@@ -944,6 +955,7 @@ export function buildAgentGraph({
   reviewReply,
   revisionPlan,
   onReplyRevised,
+  onUnwrittenReplacements,
   recoversReply,
   reviewCall,
   reviewsCall,
@@ -1096,6 +1108,8 @@ export function buildAgentGraph({
     onToolLimit?.(info);
   };
 
+  // The replacements the running agent node has decided so far, read by its failure path.
+  let unwritten: () => UnwrittenReplacement[] = () => [];
   const agentNodeBody = async (state: typeof MessagesAnnotation.State) => {
     // Exactly one system message, and it must be first: prepend the configured prompt and drop
     // any that leaked into the history (a nudge persisted as a SystemMessage). Google rejects a second
@@ -1147,6 +1161,13 @@ export function buildAgentGraph({
       ),
       ...heldDrafts.values(),
     ];
+    // The recovered drafts a review refused this round, each as the copy that takes its place.
+    let draftRemoved: BaseMessage[] = [];
+    unwritten = () =>
+      withHeld(draftRemoved).flatMap((replacement) => {
+        const original = state.messages.find((m) => m.id === replacement.id);
+        return original ? [{ original, replacement }] : [];
+      });
     // The reviewer reads the thread the call reviews read, not the window the model got: `view` starts
     // with `history`, a suffix of `full`, so the trimmed front goes back ahead of it, and the customer
     // messages of the turn (`customerTurn`) come from the same untrimmed thread for both reviews.
@@ -1169,13 +1190,18 @@ export function buildAgentGraph({
       // Where the turn would end with no reply at all, the review is asked with the empty text too:
       // a rule that sent the reply back does not let its redo end in silence.
       orSilence = false,
+      // The tools the call that wrote the text was bound with, when they are not the round's: a
+      // grounding rewrite's sources, or none.
+      callable?: readonly string[],
     ): Promise<TurnReviewFeedback | null> =>
       reviewTurnReply && !noReplyChannel && !silentTurn && (text || orSilence)
         ? reviewTurnReply(reviewed(view), text, {
             canRedo,
-            ...(thisRound && reviewCallable
-              ? { callable: reviewCallable }
-              : {}),
+            ...(callable
+              ? { callable }
+              : thisRound && reviewCallable
+                ? { callable: reviewCallable }
+                : {}),
             instructions: thisRound
               ? reviewInstructionsThisRound
               : reviewInstructions,
@@ -1211,6 +1237,7 @@ export function buildAgentGraph({
         false,
         true,
       ));
+      if (turnFlagged) draftRemoved = recoveredDraftRemoved(seen);
       // The reply the runtime may still recover from beside an earlier call, reviewed here too: with
       // no model call left to rewrite it, a revise reads as an empty rewrite.
       const recovered =
@@ -1226,6 +1253,7 @@ export function buildAgentGraph({
         const note = await reviewReply(seen, recovered);
         if (note) {
           replyRevised = true;
+          draftRemoved = recoveredDraftRemoved(seen);
           onReplyRevised?.("");
         }
       }
@@ -1239,11 +1267,7 @@ export function buildAgentGraph({
       return {
         messages: [
           ...narration,
-          ...withHeld(
-            (replyRevised && recovered) || turnFlagged
-              ? recoveredDraftRemoved(seen)
-              : [],
-          ),
+          ...withHeld(draftRemoved),
           ...(stalled ? dropRepeatedBatch(history) : []),
           new AIMessage(""),
         ],
@@ -1566,7 +1590,14 @@ export function buildAgentGraph({
       // wins at delivery, so grounding does not review a text nobody reads.
       // The reviewers read the thread the rewrite was asked from, with the held drafts out of it.
       const seen = withReplaced([...history, res], withHeld(removed));
-      const flagged = !!(await reviewHeadedOut(seen, reply, false));
+      const flagged = !!(await reviewHeadedOut(
+        seen,
+        reply,
+        false,
+        false,
+        false,
+        canCall ? r.tools.map((t) => t.name) : [],
+      ));
       // A review that held returns no note but hands the conversation over: no re-review either.
       if (!flagged && !turnReviewHalted?.())
         await r.plan?.review(seen, reply, r.info);
@@ -1652,7 +1683,6 @@ export function buildAgentGraph({
     // (`replyWrittenThisTurn`). INVARIANT: every review reads the thread as delivery will
     // (`deliveredView`, the flagged drafts taken out), so whatever the runtime recovers in the end is
     // a reply some review saw, and an older draft a removal uncovers is reviewed next.
-    let draftRemoved: BaseMessage[] = [];
     // The drafts held back for JSON count as removed for every view and request of the round.
     const deliveredView = () =>
       withReplaced([...history, response], withHeld(draftRemoved));
@@ -1817,6 +1847,8 @@ export function buildAgentGraph({
         ],
       };
     } catch (err) {
+      const replacements = unwritten();
+      if (replacements.length > 0) onUnwrittenReplacements?.(replacements);
       if (jobSignal?.aborted && jobSignal.reason instanceof Error) {
         throw jobSignal.reason;
       }

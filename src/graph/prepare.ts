@@ -185,6 +185,7 @@ import {
   type FallbackModel,
   type RevisionPlan,
   type SilenceRetryInfo,
+  type UnwrittenReplacement,
 } from "./graph";
 import { DEFAULT_MODEL_CONFIG } from "./model-config";
 import { fallbackDeadlineMs, PRIMARY_MAX_RETRIES } from "./model-fallback";
@@ -2568,6 +2569,8 @@ export interface GraphBuildDeps {
   ) => Promise<TurnReviewFeedback | null>;
   revisionPlan?: () => RevisionPlan | null;
   onReplyRevised?: (text: string) => void;
+  // See BuildAgentGraphParams.onUnwrittenReplacements.
+  onUnwrittenReplacements?: (drafts: UnwrittenReplacement[]) => void;
   recoversReply?: () => boolean;
   // See BuildAgentGraphParams.reviewCall / reviewTurnReply. The reactive turn and the playground pass them.
   reviewCall?: (
@@ -2763,6 +2766,7 @@ export async function buildModelAndGraph(
     reviewReply: deps.reviewReply,
     revisionPlan: deps.revisionPlan,
     onReplyRevised: deps.onReplyRevised,
+    onUnwrittenReplacements: deps.onUnwrittenReplacements,
     recoversReply: deps.recoversReply,
     reviewCall: deps.reviewCall,
     reviewsCall: deps.reviewsCall,

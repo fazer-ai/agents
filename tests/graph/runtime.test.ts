@@ -13500,6 +13500,104 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         expect(notes.some(([, n]) => n.includes("NOTA-DEPOIS"))).toBe(false);
         expect(toggles).toEqual([[convId, "open"]]);
       });
+
+      // The bug it catches: the review refused the reply written beside an earlier call, the redo's
+      // model call failed, and the removal went with the node's update, so the thread the next turn
+      // loads still held the refused text as said.
+      test("a refused recovered draft stays out of the thread when the redo's model call fails", async () => {
+        await suDb.agent.update({
+          where: { id: gAgentId },
+          data: {
+            settings: {
+              split: { enabled: false },
+              handoff: { mode: "route" },
+              guardrails: {
+                enabled: true,
+                provider: "openai",
+                model: GUARD_MODEL,
+                credentialRef: gVaultRef,
+                input: { enabled: false },
+                output: { enabled: false },
+                turnReview: { enabled: true, action: "revise", maxAttempts: 2 },
+              },
+            },
+          },
+        });
+        const convId = 7937;
+        await seedConv(convId);
+        const sent: Array<[number, string]> = [];
+        const notes: Array<[number, string]> = [];
+        let asked = 0;
+        const writer = {
+          async invoke() {
+            return new AIMessage("");
+          },
+          bindTools() {
+            return {
+              async invoke() {
+                asked += 1;
+                if (asked === 1)
+                  return new AIMessage({
+                    content: "RASCUNHO-RECUSADO",
+                    tool_calls: [
+                      {
+                        name: "private_note",
+                        args: { content: "NOTA-DO-AGENTE" },
+                        id: "n1",
+                      },
+                    ],
+                  });
+                if (asked === 2) return new AIMessage("");
+                throw new Error("provedor fora do ar");
+              },
+            };
+          },
+        } as unknown as BaseChatModel;
+        const checkpointer = new MemorySaver();
+        await expect(
+          runAgentTurn({
+            tenantId: gTenantId,
+            instanceId: gInstanceId,
+            agentBotId: G_BOT,
+            event: incoming({ conversationId: convId, inboxId: G_INBOX }),
+            base: appDb,
+            deps: {
+              makeModel: (cfg: ResolvedModelConfig): BaseChatModel =>
+                cfg.model === GUARD_MODEL
+                  ? guardrailModel(async (msgs) => {
+                      const step = String(
+                        (msgs.at(-1) as BaseMessage | undefined)?.content,
+                      );
+                      const refused = step.includes(
+                        "sends this reply to the customer:\nRASCUNHO-RECUSADO",
+                      );
+                      return {
+                        content: JSON.stringify({
+                          violated: refused,
+                          categories: refused ? ["turn_review"] : [],
+                          rationale: refused ? "Não prometa isso." : "",
+                          suggestedReply: null,
+                        }),
+                      };
+                    })
+                  : writer,
+              makeClient: guardStub(sent, notes),
+              checkpointer,
+            },
+          }),
+        ).rejects.toThrow("provider error");
+        expect(asked).toBe(3);
+        expect(sent).toEqual([]);
+        const thread = await threadChannel(checkpointer, convId, {
+          tenantId: gTenantId,
+          instanceId: gInstanceId,
+        });
+        expect(thread.some(([, c]) => c.includes("RASCUNHO-RECUSADO"))).toBe(
+          false,
+        );
+        // The call it was written beside stays, answered.
+        expect(thread.filter(([type]) => type === "tool")).toHaveLength(1);
+      });
     });
 
     // NOTE: Which shape the call takes is decided from the guardrail's PROVIDER, and this is the only

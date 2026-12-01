@@ -17,6 +17,7 @@ import {
   isUndeliveredReplyNote,
   isUnranToolResult,
   pairedResults,
+  reportedNoEffect,
 } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import {
@@ -126,8 +127,8 @@ export function renderTranscript(
   maxHistoryTokens: number | null = null,
 ): string {
   const lines: string[] = [];
-  // A call answered by a refusal (vetoed, held, called off, set aside) never ran, so it is not
-  // remembered as a tool used: the turn review reads this summary as a record of what was done.
+  // Each call is remembered by what its result says (`callOutcome`): the turn review reads this
+  // summary as a record of what was done.
   const results = pairedResults(messages);
   for (const m of messages) {
     const type = m.getType();
@@ -168,32 +169,44 @@ export function renderTranscript(
     }
     const calls = (m as { tool_calls?: { id?: string; name: string }[] })
       .tool_calls;
-    const ran = Array.isArray(calls)
-      ? calls.filter((c) => {
-          const r = results.get(c);
-          return !r || !isUnranToolResult(r);
-        })
+    const outcomes = Array.isArray(calls)
+      ? calls.map((c) => ({ c, outcome: callOutcome(results.get(c)) }))
       : [];
+    const named = (o: CallOutcome) =>
+      outcomes
+        .filter((x) => x.outcome === o)
+        .map(({ c }) => (typeof c?.name === "string" ? c.name : "?"))
+        .join(", ");
     if (text) lines.push(`atendente: ${text}`);
     // Text beside a call that never ran ("your booking is confirmed" beside a vetoed booking) is
     // kept, since the runtime may have recovered and sent it, and the record says that call did not
     // run, so the text is never the only evidence that it did.
-    const unran = Array.isArray(calls)
-      ? calls.filter((c) => !ran.includes(c))
-      : [];
-    if (text && unran.length > 0)
-      lines.push(
-        `atendente [não executou: ${unran.map((c) => (typeof c?.name === "string" ? c.name : "?")).join(", ")}]`,
-      );
-    if (ran.length > 0) {
-      const names = ran
-        .map((c) => (typeof c?.name === "string" ? c.name : "?"))
-        .join(", ");
-      lines.push(`atendente [usou ferramenta: ${names}]`);
-    }
+    if (text && named("unran"))
+      lines.push(`atendente [não executou: ${named("unran")}]`);
+    if (named("ran"))
+      lines.push(`atendente [usou ferramenta: ${named("ran")}]`);
+    if (named("noEffect"))
+      lines.push(`atendente [executou sem efeito: ${named("noEffect")}]`);
+    if (named("uncertain"))
+      lines.push(`atendente [resultado incerto: ${named("uncertain")}]`);
   }
   const joined = lines.join("\n").replace(FENCE_TAG, "");
   return clipTranscript(joined, maxHistoryTokens);
+}
+
+type CallOutcome = "ran" | "unran" | "noEffect" | "uncertain";
+
+// What a call's result says about whether it ran. A refusal (vetoed, held, called off, set aside)
+// proves it did not, and a call that reported it did nothing ran with no effect, an error included.
+// Any other error, or no result at all, proves neither: it may have acted before failing, so it is
+// remembered apart from a call that answered, and its result body is still left out.
+function callOutcome(result: BaseMessage | undefined): CallOutcome {
+  if (!result) return "uncertain";
+  if (isUnranToolResult(result)) return "unran";
+  if (reportedNoEffect(result)) return "noEffect";
+  return (result as { status?: string }).status === "error"
+    ? "uncertain"
+    : "ran";
 }
 
 export async function summarizeAttendance(

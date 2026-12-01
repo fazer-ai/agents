@@ -16,6 +16,7 @@ import {
   humanAgentMessage,
   humanHandbackMessage,
   MEMORY_HEAD_OPEN,
+  markedNoEffect,
   memoryHeadMessage,
   nudgeMessage,
   turnReviewVetoToolResult,
@@ -325,6 +326,68 @@ describe("renderTranscript", () => {
         "atendente: Qual horário prefere?",
       ].join("\n"),
     );
+  });
+
+  // The bug it catches: a booking that timed out, and one never answered, were remembered with the
+  // same "usou ferramenta" line as one that succeeded, so the memory read as a booking made.
+  test("a call answered by an error or not answered at all is remembered as uncertain, without its result", () => {
+    const t = renderTranscript([
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          { name: "marcar_etiqueta", args: {}, id: "ok1" },
+          { name: "agendar", args: {}, id: "err1" },
+        ],
+      }),
+      new ToolMessage({ content: "ok", tool_call_id: "ok1" }),
+      new ToolMessage({
+        content: "Error: tempo esgotado ao reservar DETALHE-DO-RESULTADO",
+        tool_call_id: "err1",
+        status: "error",
+      }),
+      new AIMessage({
+        content: "",
+        tool_calls: [{ name: "cobrar", args: {}, id: "sem1" }],
+      }),
+      new AIMessage("Qual horário prefere?"),
+    ]);
+    expect(t).toBe(
+      [
+        "atendente [usou ferramenta: marcar_etiqueta]",
+        "atendente [resultado incerto: agendar]",
+        "atendente [resultado incerto: cobrar]",
+        "atendente: Qual horário prefere?",
+      ].join("\n"),
+    );
+    expect(t).not.toContain("DETALHE-DO-RESULTADO");
+  });
+
+  // The bug it catches: a contact update refused before writing anything is an error that reports
+  // it did nothing, and it was remembered as uncertain, as if the contact might have changed.
+  test("a call that reported it did nothing is remembered as run with no effect, error or not", () => {
+    const t = renderTranscript([
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          { name: "update_contact", args: {}, id: "ne1" },
+          { name: "marcar_etiqueta", args: {}, id: "ne2" },
+        ],
+      }),
+      markedNoEffect(
+        new ToolMessage({
+          content: "Error: campo recusado DETALHE-DO-RESULTADO",
+          tool_call_id: "ne1",
+          status: "error",
+        }),
+      ),
+      markedNoEffect(
+        new ToolMessage({ content: "já tinha", tool_call_id: "ne2" }),
+      ),
+    ]);
+    expect(t).toBe(
+      "atendente [executou sem efeito: update_contact, marcar_etiqueta]",
+    );
+    expect(t).not.toContain("DETALHE-DO-RESULTADO");
   });
 
   // The transcript is customer-written text placed inside a fence. Left alone, a customer could

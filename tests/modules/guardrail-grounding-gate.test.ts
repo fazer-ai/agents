@@ -364,8 +364,9 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
       makeModel: reviewer(VIOLATED).make,
     });
     const note = await gate?.review(turn());
-    expect(note).toContain("abre às 16h");
-    expect(note).toContain(DRAFT);
+    expect(note?.feedback).toContain("abre às 16h");
+    expect(note?.feedback).toContain(DRAFT);
+    expect(note?.instruction).not.toContain("abre às 16h");
     expect(gate?.pending()).toBeNull();
   });
 
@@ -817,7 +818,9 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
     );
     const { sent } = await reviewWith([head, ...fromMemory()], 24);
     const context = sent.split("<conversation_context>\n")[1] ?? "";
-    expect(context.startsWith("memory: <atendimentos-anteriores>")).toBe(true);
+    expect(context.startsWith("memory: &lt;atendimentos-anteriores&gt;")).toBe(
+      true,
+    );
     expect(context).toContain("O cliente se chama Rui");
     expect(context.indexOf("memory:")).toBeLessThan(
       context.indexOf("customer: Que horas abrem os portões?"),
@@ -896,6 +899,21 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
       flow: f,
       makeModel: r.make,
     })?.review(turn("catalogo", "x".repeat(GROUNDING_SOURCES_MAX + 1)));
+    expect(r.calls).toHaveLength(0);
+    expect((await lines(f.turnId))[0]?.outcome).toBe("sources_too_large");
+  });
+
+  test("results under the ceiling that pass it once escaped are not reviewed either", async () => {
+    const r = reviewer(VIOLATED);
+    const f = flow();
+    await buildGroundingGate({
+      langfuseCfg: null,
+      clock: CLOCK,
+      cfg: cfg("observe"),
+      reviewer: RUNS,
+      flow: f,
+      makeModel: r.make,
+    })?.review(turn("catalogo", "<".repeat(GROUNDING_SOURCES_MAX / 4 + 1)));
     expect(r.calls).toHaveLength(0);
     expect((await lines(f.turnId))[0]?.outcome).toBe("sources_too_large");
   });

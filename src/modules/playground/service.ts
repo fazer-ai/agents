@@ -470,7 +470,10 @@ async function buildPlaygroundGraph(params: {
   spokenNotice?: () => string | null;
   replyChoice?: ReplyChoice;
   // The factual-grounding review, built by the caller from the config it resolved.
-  reviewReply?: (turn: BaseMessage[], reply: string) => Promise<string | null>;
+  reviewReply?: (
+    turn: BaseMessage[],
+    reply: string,
+  ) => Promise<TurnReviewFeedback | null>;
   revisionPlan?: () => RevisionPlan | null;
   onReplyRevised?: (text: string) => void;
   // The turn review, built by the caller from the config it resolved.

@@ -97,6 +97,7 @@ const setLabels = tool(
 );
 
 const NOTE = "[Sistema] Revisão factual: NOTA-DE-TESTE";
+const REVISION = { instruction: NOTE, feedback: "" };
 
 async function run(
   model: BoundRecordingModel,
@@ -108,6 +109,7 @@ async function run(
     second?: (turn: BaseMessage[], reply: string, info: RevisionInfo) => void;
     revised?: string[];
     plan?: boolean;
+    feedback?: string;
   } = {},
 ) {
   ran.length = 0;
@@ -121,7 +123,10 @@ async function run(
     tools: [consultarPreco, abrirChamado, setLabels, enviarEmail],
     maxToolCalls: opts.turnMax,
     ...(opts.clientTools ? { clientToolNames: new Set(opts.clientTools) } : {}),
-    reviewReply: async () => (reviews++ === 0 ? NOTE : null),
+    reviewReply: async () =>
+      reviews++ === 0
+        ? { ...REVISION, feedback: opts.feedback ?? REVISION.feedback }
+        : null,
     revisionPlan:
       opts.plan === false
         ? undefined
@@ -322,6 +327,27 @@ describe("a rewrite that may consult the sources", () => {
         "`consultar_preco` (no máximo 3 chamadas)",
       );
     }
+  });
+
+  // The data goes where the rewrite first read it: before the call that round made, not after its
+  // result, so a provider that signs a thinking block over the prefix still finds the same prefix.
+  test("on the rewrite's second round the reviewer's data stays before the call the first round made", async () => {
+    const model = new BoundRecordingModel([
+      { text: "O ingresso custa 120 créditos." },
+      { text: "", calls: [{ name: "consultar_preco" }] },
+      { text: "O ingresso custa 187 créditos." },
+    ]);
+    await run(model, { feedback: "DADOS-DO-REVISOR" });
+    const [first, second] = model.seen.slice(1);
+    const data = (r: BaseMessage[] | undefined) =>
+      (r ?? []).findIndex((m) => text(m) === "DADOS-DO-REVISOR");
+    const call = (second ?? []).findIndex(
+      (m) => ((m as AIMessage).tool_calls?.length ?? 0) > 0,
+    );
+    expect(data(first)).toBeGreaterThan(0);
+    expect(call).toBeGreaterThan(0);
+    expect(data(second)).toBe(data(first));
+    expect(data(second)).toBeLessThan(call);
   });
 
   // The bug it catches: a rewrite handed its sources after the turn spent its tool budget, so the

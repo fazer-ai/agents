@@ -18,6 +18,7 @@ import {
 } from "@/graph/usage";
 import { scrubbedClip } from "@/lib/redact";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
+import { asData } from "./data-escape";
 import type {
   GuardrailAnnounce,
   GuardrailDecision,
@@ -33,10 +34,10 @@ import {
   groundingConversation,
   groundingMemory,
   groundingNow,
+  groundingRevision,
   groundingSourced,
   groundingToolCalls,
   reviewGrounding,
-  reviseNote,
   withoutRepeatedCalls,
 } from "./grounding";
 import {
@@ -48,7 +49,7 @@ import {
   type GuardrailsConfig,
   groundingHasSources,
 } from "./settings";
-import { replyAnchor } from "./turn-review";
+import { replyAnchor, type TurnReviewFeedback } from "./turn-review";
 import { analysisFailed } from "./verdict";
 
 // The factual-grounding check as the reactive turn and the playground run it. `review` is the graph's
@@ -83,7 +84,10 @@ export interface GroundingGateParams {
 
 export interface GroundingGate {
   // `reply` is the text that would go out: the final answer, or the one the runtime recovers.
-  review: (turn: BaseMessage[], reply?: string) => Promise<string | null>;
+  review: (
+    turn: BaseMessage[],
+    reply?: string,
+  ) => Promise<TurnReviewFeedback | null>;
   pending: () => GuardrailDecision | null;
   // The graph's `revisionPlan`: with `revise` and `reviseWithTools` on, the rewrite may consult the
   // sources, and its answer gets one more review; still flagged, the Output template goes out.
@@ -270,7 +274,12 @@ export function buildGroundingGate(
     };
     if (reference.chars > GROUNDING_REFERENCE_MAX)
       return couldNotReview("reference_too_large", sized);
-    if (resultChars > GROUNDING_SOURCES_MAX)
+    // NOTE: raw first, as the early exit; then the escaped text the reviewer is sent, up to 5x longer.
+    if (
+      resultChars > GROUNDING_SOURCES_MAX ||
+      calls.reduce((n, c) => n + asData(c.result).length, 0) >
+        GROUNDING_SOURCES_MAX
+    )
       return couldNotReview("sources_too_large", sized);
     const m = resolveModel();
     if (!m)
@@ -319,7 +328,7 @@ export function buildGroundingGate(
   const review = async (
     turn: BaseMessage[],
     candidate?: string,
-  ): Promise<string | null> => {
+  ): Promise<TurnReviewFeedback | null> => {
     const judged = await judge(turn, candidate);
     if (!judged) return null;
     const { verdict, timed, reply } = judged;
@@ -371,7 +380,7 @@ export function buildGroundingGate(
         action: "revise",
         ...replyAnchor(turn),
       });
-      return reviseNote(reply, claims);
+      return groundingRevision(reply, claims);
     }
     if (fg.action === "handoff") {
       decision = {

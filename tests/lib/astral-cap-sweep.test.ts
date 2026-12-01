@@ -415,9 +415,10 @@ const BARE_SLICES: Record<
   "src/client/pages/resources/OccurrenceRounds.tsx": [2, "array"],
   // A field's key from its name, cut after the name was reduced to [a-z0-9_].
   "src/client/pages/resources/occurrenceWords.ts": [1, "ascii"],
-  // The history without its last message, when that message is a stalled repeat the dangling-call
-  // repair leaves to the stall's own removal. An array of messages, never a string.
-  "src/graph/graph.ts": [1, "array"],
+  // Two, both arrays of messages, never a string: the history without its last message, when that
+  // message is a stalled repeat the dangling-call repair leaves to the stall's own removal, and a
+  // redo request's history split where the reviewer's data goes.
+  "src/graph/graph.ts": [2, "array"],
   // Two. An export batch over the body limit is halved: a slice of an ARRAY of spans. And the low
   // hex digits of a trace id read for the sampling decision: hex, so no cut lands inside a pair.
   "src/graph/langfuse-otel.ts": [2, "array + ascii"],

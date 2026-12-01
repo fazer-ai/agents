@@ -239,7 +239,11 @@ export interface BuildAgentGraphParams {
   // The factual-grounding review (modules/guardrails/grounding-gate.ts), asked with the turn as it
   // would end: the history plus the final answer. A note back means "revise": the model is asked once
   // more with it, and only that second answer returns to the thread. Asked at most once per invocation.
-  reviewReply?: (turn: BaseMessage[], reply: string) => Promise<string | null>;
+  // The note's `instruction` is fixed text for a system message, its `feedback` is data sent apart.
+  reviewReply?: (
+    turn: BaseMessage[],
+    reply: string,
+  ) => Promise<TurnReviewFeedback | null>;
   // Asked when a note comes back: the rewrite may then call the plan's sources that are reads, up to
   // its cap, and what it writes is reviewed once by `review`. Absent or null, the rewrite runs without
   // tools and is not reviewed again.
@@ -1036,6 +1040,10 @@ export function buildAgentGraph({
   // the answer that ends it. `admitted` is the call ids the tool node may run from the latest round.
   let revision: {
     note: string;
+    feedback: string;
+    // The message the data follows, fixed on the rewrite's first round: a later round keeps the data
+    // before the calls the rewrite made, as the model first read it.
+    anchor?: string | null;
     plan: RevisionPlan | null;
     tools: StructuredToolInterface[];
     attempts: number;
@@ -1437,23 +1445,33 @@ export function buildAgentGraph({
       extra: readonly string[],
       removed: readonly BaseMessage[],
       feedback?: string,
+      anchor?: string | null,
     ): BaseMessage[] => {
       const view = withReplaced(shown, removed);
-      const data = feedback ? [new HumanMessage(feedback)] : [];
+      const at = anchor ? view.findIndex((m) => m.id === anchor) : -1;
+      const anchored = at >= 0 && at < view.length - 1;
+      // A thread that ends on the customer's message (the refused draft left out) gets a fixed
+      // assistant turn before the data, in this request only: chat templates that require the roles
+      // to alternate refuse two user turns in a row. Joining the data to the customer's message
+      // instead was measured on gpt-4.1-mini to be obeyed as the customer's request.
+      const data = feedback
+        ? [
+            ...((anchored ? view[at] : view.at(-1)) instanceof HumanMessage
+              ? [new AIMessage(REFUSED_TURN_MARK)]
+              : []),
+            new HumanMessage(feedback),
+          ]
+        : [];
+      const body = anchored
+        ? [...view.slice(0, at + 1), ...data, ...view.slice(at + 1), ...wrapUp]
+        : [...view, ...wrapUp, ...data];
       return lateSystemAccepted
         ? [
             new SystemMessage(prompt),
-            ...view,
-            ...wrapUp,
-            ...data,
+            ...body,
             ...extra.map((t) => new SystemMessage(t)),
           ]
-        : [
-            new SystemMessage([prompt, ...extra].join("\n\n")),
-            ...view,
-            ...wrapUp,
-            ...data,
-          ];
+        : [new SystemMessage([prompt, ...extra].join("\n\n")), ...body];
     };
     // One round of the factual-grounding rewrite. The note travels like the silence retry's
     // instruction, on every round, so it is in front of the model when it writes the answer. Calls go
@@ -1479,7 +1497,12 @@ export function buildAgentGraph({
               : undefined,
           }
         : { primary: model, fallback: fallback?.model };
-      let res = await ask(requestWith([r.note], removed), bound);
+      if (r.anchor === undefined)
+        r.anchor = withReplaced(shown, removed).at(-1)?.id ?? null;
+      let res = await ask(
+        requestWith([r.note], removed, r.feedback, r.anchor),
+        bound,
+      );
       const usage = (res as AIMessage).usage_metadata;
       r.info.inputTokens += usage?.input_tokens ?? 0;
       r.info.outputTokens += usage?.output_tokens ?? 0;
@@ -1692,11 +1715,12 @@ export function buildAgentGraph({
         revision = {
           note:
             plan && sources.length > 0
-              ? `${note}\n\n${revisionToolsNote(
+              ? `${note.instruction}\n\n${revisionToolsNote(
                   sources.map((t) => t.name),
                   plan.maxToolCalls,
                 )}`
-              : note,
+              : note.instruction,
+          feedback: note.feedback,
           plan,
           tools: sources,
           attempts: 0,
@@ -2293,6 +2317,10 @@ function sinceLastHuman(history: BaseMessage[]): BaseMessage[] {
 // to name, and a turn that stays empty after it ends empty.
 // After a hidden note (./anthropic-progress-notes) the model believes it already answered, so the
 // instruction says the earlier text never reached the customer and asks for the message in full.
+// The assistant turn a redo request carries between the customer's message and the reviewer's data.
+const REFUSED_TURN_MARK =
+  "[resposta recusada pela revisão, não enviada ao cliente]";
+
 function silenceRetryText(canSkip: boolean, noteHidden: boolean): string {
   if (noteHidden)
     return `${SILENCE_RETRY_MARK}. O texto que você escreveu antes de chamar ferramentas não é entregue: o cliente ainda não recebeu nada neste turno. Escreva agora, por inteiro, a mensagem que ele deve receber.${canSkip ? " Se de fato não há nada a dizer (um agradecimento, um ok), chame `skip_reply` com o motivo." : ""}`;

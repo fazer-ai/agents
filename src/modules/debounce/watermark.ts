@@ -365,21 +365,27 @@ export async function claimReplyBurst(params: {
       const extra = [...new Set(params.alsoAnswers ?? [])]
         .filter((m) => m > eraFloor && !ids.includes(m))
         .sort((a, b) => a - b);
-      if (extra.length > 0) {
-        await db.$executeRaw`
+      if (extra.length === 0) return { won: true };
+      const also = await db.$queryRaw<Array<{ message_id: number }>>`
           INSERT INTO "message_reply_claims"
                  ("tenant_id", "conversation_id", "message_id", "reason")
           SELECT ${params.tenantId}, ${params.conversationDbId}, m, 'CLAIMED'::"ReplyClaimReason"
             FROM unnest(${extra}::int[]) AS m
            WHERE NOT EXISTS (
+                   SELECT 1 FROM "message_reply_claims" r
+                    WHERE r."conversation_id" = ${params.conversationDbId}
+                      AND r."message_id" = m)
+             AND NOT EXISTS (
                    SELECT 1 FROM "reply_dispensals" d
                     WHERE d."conversation_id" = ${params.conversationDbId}
                       AND m <= d."to_message_id"
                       AND (d."from_message_id" IS NULL OR m > d."from_message_id"))
            ORDER BY m
-              ON CONFLICT ("conversation_id", "message_id") DO NOTHING`;
-      }
-      return { won: true };
+              ON CONFLICT ("conversation_id", "message_id") DO NOTHING
+           RETURNING "message_id"`;
+      return also.length > 0
+        ? { won: true, alsoClaimed: also.map((r) => r.message_id) }
+        : { won: true };
     },
   ).catch((e): ReplyClaimOutcome => {
     if (e instanceof LostReplyClaim) {
@@ -673,7 +679,8 @@ export function selectOpenMessages(
 }
 
 export type ReplyClaimOutcome =
-  | { won: true }
+  // `alsoClaimed`: the older messages this claim wrote, present only when there are any.
+  | { won: true; alsoClaimed?: number[] }
   | {
       won: false;
       // `partial`: part of the set was free and part was not. The refusal is still whole, but nothing

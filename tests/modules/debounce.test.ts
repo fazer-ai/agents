@@ -2131,7 +2131,10 @@ describe.skipIf(!dbUp)("debounce", () => {
       messageIds: [13],
       base: appDb,
     });
-    expect(await claim([16], [11, 12, 13, 15])).toEqual({ won: true });
+    expect(await claim([16], [11, 12, 13, 15])).toEqual({
+      won: true,
+      alsoClaimed: [11, 15],
+    });
     expect(await rows()).toEqual([
       [11, "CLAIMED"],
       [12, "CLAIMED"],
@@ -2152,7 +2155,10 @@ describe.skipIf(!dbUp)("debounce", () => {
       dispensed: { kind: "range", afterMessageId: 16 },
       base: appDb,
     });
-    expect(await claim([20], [14, 17])).toEqual({ won: true });
+    expect(await claim([20], [14, 17])).toEqual({
+      won: true,
+      alsoClaimed: [14],
+    });
     expect((await rows()).map(([m]) => m)).toEqual([
       11, 12, 13, 14, 15, 16, 20,
     ]);

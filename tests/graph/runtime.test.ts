@@ -3028,6 +3028,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       threadId,
       text: "oi",
       readMessageIds: [],
+      inputMessageIds: [],
       base: appDb,
       claimReply: null,
       // The ask right before the claim still answers yes, and /reset lands on that same instant.
@@ -3132,6 +3133,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       threadId,
       text: "oi",
       readMessageIds: [],
+      inputMessageIds: [],
       base: appDb,
       claimReply: null,
       stillWanted: async ({ strict }) => {
@@ -3248,6 +3250,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           threadId,
           text: "oi",
           readMessageIds: [],
+          inputMessageIds: [],
           base: appDb,
           claimReply: null,
           stillWanted: null,
@@ -3333,6 +3336,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         threadId,
         text: "oi",
         readMessageIds: [],
+        inputMessageIds: [],
         base: appDb,
         claimReply: null,
         stillWanted: null,
@@ -3451,6 +3455,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       threadId,
       text: "oi",
       readMessageIds: [],
+      inputMessageIds: [],
       base: appDb,
       claimReply: null,
       // No exactly once, on the first ask after the model produced its call, which is the tool
@@ -8892,6 +8897,45 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       const { client } = burstClient([1, 2]);
       expect(await turn(19033, 2, client, checkpointer)).toBe("posted");
       expect(await claimRows(19033)).toEqual([[2, "CLAIMED"]]);
+    });
+
+    // A voice note still waiting on its transcription reached the thread as a placeholder: the newer
+    // reply did not read its words, so it stays for the transcription's own turn.
+    test("a superseded voice note awaiting transcription is not claimed", async () => {
+      await seedConversation(19035, null);
+      const checkpointer = new MemorySaver();
+      const { client, sent } = burstClient([1, 2]);
+      const voice = await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({
+          conversationId: 19035,
+          message: {
+            id: 1,
+            content: "",
+            messageType: "incoming",
+            private: false,
+            attachments: [
+              {
+                id: 5,
+                fileType: "audio",
+                dataUrl: "https://chat.example.com/voice.ogg",
+              },
+            ],
+          },
+        }),
+        base: appDb,
+        deps: {
+          makeModel: fakeModel,
+          makeClient: async () => client,
+          checkpointer,
+        },
+      });
+      expect(voice).toBe("superseded");
+      expect(await turn(19035, 2, client, checkpointer)).toBe("posted");
+      expect(sent).toEqual([REPLY]);
+      expect(await claimRows(19035)).toEqual([[2, "CLAIMED"]]);
     });
 
     // What the model did not read the reply does not answer: a superseded message the history

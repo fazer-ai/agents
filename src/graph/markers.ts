@@ -128,15 +128,16 @@ export function stampedSource(message: BaseMessage): string | null {
   return typeof raw === "string" && raw.length > 0 ? raw : null;
 }
 
-// Every Chatwoot message a reactive turn's input answers: the one message on the direct path, every
-// member of the burst on a flush. The source stamp names only the newest, and a reply that reads this
-// input later answers all of them.
+// Every Chatwoot message whose words a reactive turn's input carries: the one message on the direct
+// path, the members of the burst on a flush, never a voice note still waiting on its transcription.
+// The source stamp names only the newest, and a reply that reads this input later answers all of
+// them. Written even when empty, so the source fallback below cannot bring back an excluded one.
 const MESSAGE_IDS_KWARG = "fazerMessageIds";
 
 export function messageIdsStamp(
   ids: readonly number[],
 ): Record<string, unknown> {
-  return ids.length > 0 ? { [MESSAGE_IDS_KWARG]: [...ids] } : {};
+  return { [MESSAGE_IDS_KWARG]: [...ids] };
 }
 
 // The stamp above. An input written without it names its message only through the source stamp,

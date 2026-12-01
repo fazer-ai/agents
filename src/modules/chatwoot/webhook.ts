@@ -6036,10 +6036,16 @@ async function processDelivery(
           // wraps the bookkeeping after it: a recovery reading "error" puts the row back to DEAD and reruns
           // the whole turn, answering twice and repeating every side-effecting tool. None of that bookkeeping
           // throws today, but the contract must not rest on three unrelated call sites.
+          // The older messages this reply's claim also wrote (a turn that folded one in and then
+          // failed leaves its delivery open), settled below once the reply is out.
+          let alsoAnswered: number[] = [];
           const outcome = await runAgentTurn({
             onFoldedIn,
             onToolStart: () => {
               toolStarted = true;
+            },
+            onAlsoClaimed: (ids) => {
+              alsoAnswered = ids;
             },
             tenantId: params.tenantId,
             instanceId: params.instanceId,
@@ -6117,6 +6123,28 @@ async function processDelivery(
               // answer, repeated because `onFoldedIn`'s write is best-effort and a hardcoded `false` would lie.
               turnFoldedIn,
             );
+            if (
+              alsoAnswered.length > 0 &&
+              n.conversationId !== null &&
+              (outcome === "posted" || outcome === "posted-partial")
+            ) {
+              await retireCoveredDeliveries({
+                tenantId: params.tenantId,
+                instanceId: params.instanceId,
+                conversationId: n.conversationId,
+                conversationRowId: mirror.conversationRowId,
+                settlement: "answered",
+                covered: true,
+                messageIds: alsoAnswered,
+                base,
+              }).catch((err) => {
+                logger.warn(
+                  "chatwoot: could not settle the deliveries this reply also answered (conv=%s): %s",
+                  String(n.conversationId),
+                  errMsg(err),
+                );
+              });
+            }
           }
           // NOTE: The turn had nowhere to go: no agent is bound to this inbox. One line per customer message
           // nothing will answer, the same unit as the gate's line below. The outcome is the WHOLE condition:

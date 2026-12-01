@@ -404,6 +404,7 @@ describe.skipIf(!dbUp)("the WhatsApp read receipt of a turn", () => {
       text: "oi\ntudo bem?\nvoce atende hoje?",
       messageId: 5803,
       readMessageIds: [5801, 5802, 5803],
+      inputMessageIds: [5801, 5802, 5803],
       base: appDb,
       deps: {
         makeModel: () => new StubModel() as unknown as BaseChatModel,
@@ -442,6 +443,7 @@ describe.skipIf(!dbUp)("the WhatsApp read receipt of a turn", () => {
       text: "oi, ainda precisa?",
       messageId: 6001,
       readMessageIds: [6001],
+      inputMessageIds: [6001],
       base: appDb,
       deps: {
         makeModel: () => new StubModel() as unknown as BaseChatModel,
@@ -492,6 +494,7 @@ describe.skipIf(!dbUp)("the WhatsApp read receipt of a turn", () => {
       text: "oi, ainda precisa?",
       messageId: 6002,
       readMessageIds: [6002],
+      inputMessageIds: [6002],
       base: appDb,
       deps: {
         makeModel: () => new StubModel() as unknown as BaseChatModel,
@@ -529,6 +532,7 @@ describe.skipIf(!dbUp)("the WhatsApp read receipt of a turn", () => {
       text: "oi, tem alguem ai?",
       messageId: 6101,
       readMessageIds: [6101],
+      inputMessageIds: [6101],
       base: appDb,
       deps: {
         makeModel: () => new StubModel() as unknown as BaseChatModel,

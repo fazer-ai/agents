@@ -432,6 +432,9 @@ export interface RunLoadedTurnParams {
   // Every inbound message this turn answers, for the WhatsApp read receipt (empty: no receipt).
   // Required so a new coalescing entry point cannot compile while acknowledging only the newest.
   readMessageIds: number[];
+  // The messages whose words this turn's input carries (a voice note waiting on STT is only a
+  // placeholder), stamped on the input so a later reply that reads it knows what it answers.
+  inputMessageIds: number[];
   // Whether the customer's turn included a voice note; drives the "mirror" TTS reply mode.
   userSentAudio?: boolean;
   base?: PrismaClient;
@@ -464,6 +467,9 @@ export interface RunLoadedTurnParams {
     // own turn was superseded is answered by the reply of the turn that superseded it, so the claim
     // covers it too, without deciding it, and a redelivery of it finds it answered.
     coversHistoryInputs?: boolean;
+    // Told which of those older messages the won claim wrote, so the caller can settle their
+    // deliveries once the reply is out.
+    onAlsoClaimed?: (messageIds: number[]) => void;
   } | null;
   // Whether the run that queued this turn is still wanted, asked inside the `ingest:` section and
   // before each post. `strict` (inside the section, before any write) stops the run on an unreadable
@@ -872,6 +878,8 @@ export async function runLoadedTurn(
       alsoAnswers: alsoAnswers(),
       base,
     });
+    if (claim.won && claim.alsoClaimed)
+      target.onAlsoClaimed?.(claim.alsoClaimed);
     if (!claim.won) {
       target.onLost?.(claim.reason);
       logger.info(
@@ -906,6 +914,8 @@ export async function runLoadedTurn(
       alsoAnswers: alsoAnswers(),
       base,
     });
+    if (claim.won && claim.alsoClaimed)
+      target.onAlsoClaimed?.(claim.alsoClaimed);
     transferDecided = claim.won;
     return transferDecided;
   };
@@ -2453,7 +2463,7 @@ async function runTurnBody(
                 content: text,
                 additional_kwargs: {
                   ...conversationStamp(conversationId),
-                  ...messageIdsStamp(params.readMessageIds),
+                  ...messageIdsStamp(params.inputMessageIds),
                   ...sentAtStamp(loaded.promptOpts.messageAt),
                   ...burstStartStamp(loaded.burstStartedAt),
                   ...sourceStamp(
@@ -3327,6 +3337,8 @@ export interface RunAgentTurnParams {
   onFoldedIn?: () => void | Promise<void>;
   // See `RunLoadedTurnParams.onToolStart`; forwarded verbatim.
   onToolStart?: () => void;
+  // The older messages the reply's claim also wrote (see `claimReply.onAlsoClaimed`).
+  onAlsoClaimed?: (messageIds: number[]) => void;
   tenantId: bigint;
   instanceId: bigint;
   agentBotId: number | null;
@@ -3553,6 +3565,10 @@ export async function runAgentTurn(
     recheckOwnershipAfterWait: !awaitsTranscription(n),
     // NOTE: The direct path answers exactly one message, so the receipt set is that message.
     readMessageIds: typeof n.message?.id === "number" ? [n.message.id] : [],
+    inputMessageIds:
+      typeof n.message?.id === "number" && !awaitsTranscription(n)
+        ? [n.message.id]
+        : [],
     // NOTE: No job queued this turn, so the run is named by its episode, read off the message it
     // answers (./reset-episode.ts); a /reset then stops its tools. `null` without a mirrored
     // conversation, where nothing can reset it.
@@ -3592,6 +3608,9 @@ export async function runAgentTurn(
             maxHandledAllowed: triggerId - 1,
             // NOTE: A message this one superseded has no claim of its own, and this reply answers it.
             coversHistoryInputs: true,
+            ...(params.onAlsoClaimed
+              ? { onAlsoClaimed: params.onAlsoClaimed }
+              : {}),
           }
         : null,
   });

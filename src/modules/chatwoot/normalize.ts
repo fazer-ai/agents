@@ -872,6 +872,28 @@ export function awaitsTranscription(n: NormalizedChatwootEvent): boolean {
   return !(audios[0]?.transcribedText || n.message?.transcribedText);
 }
 
+// Whether a turn on this message would have its WORDS, narrower than whether a turn ran over it. A
+// voice note is a placeholder until STT writes back, and a flush can invoke in that window
+// (docs/stt.md, "Known limits"); recording that turn as covered would suppress the ingest the
+// write-back arms. `hasAudio` is the FILE TYPE, never STT eligibility: an attachment whose url has
+// not landed is still a placeholder, and "could STT run" would claim its words.
+export function turnHadTheWords(m: {
+  hasAudio: boolean;
+  transcribedText: string | null | undefined;
+}): boolean {
+  return !m.hasAudio || Boolean(m.transcribedText);
+}
+
+// The question above for one webhook message, with the transcription the renderer reads.
+export function messageHadTheWords(n: NormalizedChatwootEvent): boolean {
+  return turnHadTheWords({
+    hasAudio: (n.message?.attachments ?? []).some(
+      (a) => a.fileType === "audio",
+    ),
+    transcribedText: n.message?.transcribedText,
+  });
+}
+
 // THE ONE MAPPING FROM A NORMALIZED EVENT TO WHAT THE AGENT WOULD READ, asked by the turn, by the
 // spend-ceiling gate (would this message reach a model at all? `runAgentTurn` skips one that renders
 // to nothing before any billed call) and by `ingestUnhandledMessage` (what to fold into memory for a

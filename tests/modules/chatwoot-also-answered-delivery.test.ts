@@ -3,6 +3,7 @@
 // message's reply reads the older one, and its claim covers it; the older delivery is settled as
 // answered once that reply is out, so the recovery does not replay a message already answered.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { HumanMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
@@ -17,6 +18,7 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { HandoffThenReplyModel } from "../utils/scripted-models";
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -44,6 +46,7 @@ const suDb = su as PrismaClient;
 const INBOX = 96;
 const OUR_BOT = 9;
 const REPLY = "Claro, vamos agendar.";
+const CLOSING = "Vou te encaminhar para o time.";
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -133,135 +136,160 @@ describe.skipIf(!dbUp)(
       await appDb.$disconnect();
     });
 
-    test("the older message's open delivery is settled as answered once the reply is out", async () => {
-      const convId = 9601;
-      const contactInboxId = 96_000 + convId;
-      const checkpointer = new MemorySaver();
-      // NOTE: Message 1's turn folded it in and then failed: its words are in the thread, its
-      // delivery is still PROCESSING, and nothing claimed it.
-      await buildThreadStateGraph(checkpointer).updateState(
-        {
-          configurable: {
-            thread_id: contactInboxThreadId(
-              tenantId,
-              instanceId,
-              contactInboxId,
-            ),
-          },
-        },
-        {
-          messages: [
-            new HumanMessage({
-              id: "turn:1",
-              content: "oi",
-              additional_kwargs: {
-                ...conversationStamp(convId),
-                ...messageIdsStamp([1]),
-              },
-            }),
-          ],
-        },
-      );
-      const stranded = await suDb.chatwootWebhookDelivery.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          deliveryId: `aa-${process.pid}-stranded`,
-          event: "message_created",
-          status: "PROCESSING",
-          claimedAt: new Date(),
-          conversationId: convId,
-          inboundMessageId: 1,
-          routeAgentBotId: OUR_BOT,
-          routeObserved: false,
-        },
-        select: { id: true },
-      });
-
-      const sent: string[] = [];
-      const client = {
-        getMessages: async () => ({
-          payload: [
-            { id: 1, content: "oi", message_type: 0, private: false },
-            {
-              id: 2,
-              content: "queria agendar",
-              message_type: 0,
-              private: false,
+    test.each([
+      ["a reply", 9601, "posted"],
+      // NOTE: The closing line went out, and the turn then read the conversation as the team's.
+      ["a transfer the turn then reads as taken over", 9602, "taken-over"],
+    ] as const)(
+      "the older message's open delivery is settled once %s claimed it",
+      async (_label, convId, expected) => {
+        const contactInboxId = 96_000 + convId;
+        const checkpointer = new MemorySaver();
+        // NOTE: Message 1's turn folded it in and then failed: its words are in the thread, its
+        // delivery is still PROCESSING, and nothing claimed it.
+        await buildThreadStateGraph(checkpointer).updateState(
+          {
+            configurable: {
+              thread_id: contactInboxThreadId(
+                tenantId,
+                instanceId,
+                contactInboxId,
+              ),
             },
-          ],
-        }),
-        sendMessage: async (_c: number, content: string) => {
-          sent.push(content);
-          return {};
-        },
-        toggleTyping: async () => ({}),
-        markRead: async () => ({}),
-      } as unknown as ChatwootClient;
+          },
+          {
+            messages: [
+              new HumanMessage({
+                id: "turn:1",
+                content: "oi",
+                additional_kwargs: {
+                  ...conversationStamp(convId),
+                  ...messageIdsStamp([1]),
+                },
+              }),
+            ],
+          },
+        );
+        const stranded = await suDb.chatwootWebhookDelivery.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            deliveryId: `aa-${process.pid}-stranded-${convId}`,
+            event: "message_created",
+            status: "PROCESSING",
+            claimedAt: new Date(),
+            conversationId: convId,
+            inboundMessageId: 1,
+            routeAgentBotId: OUR_BOT,
+            routeObserved: false,
+          },
+          select: { id: true },
+        });
 
-      const n = normalizeChatwootEvent({
-        event: "message_created",
-        id: 2,
-        private: false,
-        content: "queria agendar",
-        message_type: "incoming",
-        sender: { id: 77, name: "Cliente", type: null },
-        conversation: {
-          id: convId,
-          inbox_id: INBOX,
-          status: "pending",
-          contact_inbox: { id: contactInboxId },
-          meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
-          channel: "Channel::Api",
-          last_activity_at: Math.floor(Date.now() / 1000),
-          updated_at: Math.floor(Date.now() / 1000),
-        },
-      });
-      if (!n) throw new Error("payload did not normalize");
-      deliverySeq += 1;
-      const delivery = await suDb.chatwootWebhookDelivery.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          deliveryId: `aa-${process.pid}-${deliverySeq}`,
+        const sent: string[] = [];
+        const client = {
+          getMessages: async () => ({
+            payload: [
+              { id: 1, content: "oi", message_type: 0, private: false },
+              {
+                id: 2,
+                content: "queria agendar",
+                message_type: 0,
+                private: false,
+              },
+            ],
+          }),
+          sendMessage: async (_c: number, content: string) => {
+            sent.push(content);
+            return {};
+          },
+          toggleTyping: async () => ({}),
+          markRead: async () => ({}),
+          sendPrivateNote: async () => ({}),
+          toggleStatus: async () => {
+            await suDb.conversation.updateMany({
+              where: { tenantId, chatwootConversationId: convId },
+              data: { status: "open", assigneeType: "User", assigneeId: 41 },
+            });
+            return {};
+          },
+        } as unknown as ChatwootClient;
+
+        const n = normalizeChatwootEvent({
           event: "message_created",
-          status: "PENDING",
-        },
-        select: { id: true },
-      });
-      await processChatwootDelivery({
-        tenantId,
-        instanceId,
-        deliveryRowId: delivery.id,
-        agentBotId: OUR_BOT,
-        normalized: n,
-        base: appDb,
-        deps: {
-          makeModel: () => new FakeListChatModel({ responses: [REPLY] }),
-          makeClient: async () => client,
-          checkpointer,
-        },
-      });
+          id: 2,
+          private: false,
+          content: "queria agendar",
+          message_type: "incoming",
+          sender: { id: 77, name: "Cliente", type: null },
+          conversation: {
+            id: convId,
+            inbox_id: INBOX,
+            status: "pending",
+            contact_inbox: { id: contactInboxId },
+            meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+            channel: "Channel::Api",
+            last_activity_at: Math.floor(Date.now() / 1000),
+            updated_at: Math.floor(Date.now() / 1000),
+          },
+        });
+        if (!n) throw new Error("payload did not normalize");
+        deliverySeq += 1;
+        const delivery = await suDb.chatwootWebhookDelivery.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            deliveryId: `aa-${process.pid}-${deliverySeq}`,
+            event: "message_created",
+            status: "PENDING",
+          },
+          select: { id: true },
+        });
+        const seen: { outcome: string | null } = { outcome: null };
+        await processChatwootDelivery({
+          tenantId,
+          instanceId,
+          deliveryRowId: delivery.id,
+          agentBotId: OUR_BOT,
+          normalized: n,
+          base: appDb,
+          onDirectTurn: (r) => {
+            if (r.kind === "outcome") seen.outcome = r.outcome;
+          },
+          deps: {
+            makeModel: () =>
+              expected === "posted"
+                ? new FakeListChatModel({ responses: [REPLY] })
+                : (new HandoffThenReplyModel(
+                    "Vou te encaminhar!",
+                    CLOSING,
+                  ) as unknown as BaseChatModel),
+            makeClient: async () => client,
+            checkpointer,
+          },
+        });
 
-      expect(sent).toEqual([REPLY]);
-      const conv = await suDb.conversation.findFirstOrThrow({
-        where: { tenantId, chatwootConversationId: convId },
-        select: { id: true },
-      });
-      expect(
-        (
-          await suDb.messageReplyClaim.findMany({
-            where: { conversationId: conv.id },
-            select: { messageId: true },
-            orderBy: { messageId: "asc" },
-          })
-        ).map((r) => r.messageId),
-      ).toEqual([1, 2]);
-      const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-        where: { id: stranded.id },
-        select: { status: true },
-      });
-      expect(row.status).toBe("PROCESSED");
-    });
+        expect(seen.outcome).toBe(expected);
+        expect(sent).toEqual([expected === "posted" ? REPLY : CLOSING]);
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        expect(
+          (
+            await suDb.messageReplyClaim.findMany({
+              where: { conversationId: conv.id },
+              select: { messageId: true },
+              orderBy: { messageId: "asc" },
+            })
+          ).map((r) => r.messageId),
+        ).toEqual([1, 2]);
+        const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+          where: { id: stranded.id },
+          select: { status: true },
+        });
+        expect(row.status).toBe("PROCESSED");
+      },
+    );
   },
 );

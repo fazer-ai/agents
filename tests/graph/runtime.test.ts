@@ -8901,42 +8901,55 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
 
     // A voice note still waiting on its transcription reached the thread as a placeholder: the newer
     // reply did not read its words, so it stays for the transcription's own turn.
-    test("a superseded voice note awaiting transcription is not claimed", async () => {
-      await seedConversation(19035, null);
-      const checkpointer = new MemorySaver();
-      const { client, sent } = burstClient([1, 2]);
-      const voice = await runAgentTurn({
-        tenantId,
-        instanceId,
-        agentBotId: 9,
-        event: incoming({
-          conversationId: 19035,
-          message: {
-            id: 1,
-            content: "",
-            messageType: "incoming",
-            private: false,
-            attachments: [
-              {
-                id: 5,
-                fileType: "audio",
-                dataUrl: "https://chat.example.com/voice.ogg",
-              },
-            ],
+    test.each([
+      ["awaiting transcription", 19035, {}],
+      // NOTE: A transcript on the attachment alone is not what the renderer reads: the input is
+      // still the placeholder.
+      [
+        "with the transcript only on its attachment",
+        19036,
+        { transcribedText: "queria agendar" },
+      ],
+    ])(
+      "a superseded voice note %s is not claimed",
+      async (_label, convId, onAttachment) => {
+        await seedConversation(convId, null);
+        const checkpointer = new MemorySaver();
+        const { client, sent } = burstClient([1, 2]);
+        const voice = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({
+            conversationId: convId,
+            message: {
+              id: 1,
+              content: "",
+              messageType: "incoming",
+              private: false,
+              attachments: [
+                {
+                  id: 5,
+                  fileType: "audio",
+                  dataUrl: "https://chat.example.com/voice.ogg",
+                  ...onAttachment,
+                },
+              ],
+            },
+          }),
+          base: appDb,
+          deps: {
+            makeModel: fakeModel,
+            makeClient: async () => client,
+            checkpointer,
           },
-        }),
-        base: appDb,
-        deps: {
-          makeModel: fakeModel,
-          makeClient: async () => client,
-          checkpointer,
-        },
-      });
-      expect(voice).toBe("superseded");
-      expect(await turn(19035, 2, client, checkpointer)).toBe("posted");
-      expect(sent).toEqual([REPLY]);
-      expect(await claimRows(19035)).toEqual([[2, "CLAIMED"]]);
-    });
+        });
+        expect(voice).toBe("superseded");
+        expect(await turn(convId, 2, client, checkpointer)).toBe("posted");
+        expect(sent).toEqual([REPLY]);
+        expect(await claimRows(convId)).toEqual([[2, "CLAIMED"]]);
+      },
+    );
 
     // What the model did not read the reply does not answer: a superseded message the history
     // ceiling dropped stays owed.

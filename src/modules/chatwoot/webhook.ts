@@ -249,6 +249,7 @@ import {
   normalizeChatwootEvent,
   parseLiveConversation,
   shouldBotHandle,
+  turnHadTheWords,
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
@@ -1748,17 +1749,7 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-// Whether a turn on this message would have its WORDS, narrower than whether a turn ran over it. A
-// voice note is a placeholder until STT writes back, and a flush can invoke in that window
-// (docs/stt.md, "Known limits"); recording that turn as covered would suppress the ingest the
-// write-back arms. `hasAudio` is the FILE TYPE, never STT eligibility: an attachment whose url has
-// not landed is still a placeholder, and "could STT run" would claim its words.
-export function turnHadTheWords(m: {
-  hasAudio: boolean;
-  transcribedText: string | null | undefined;
-}): boolean {
-  return !m.hasAudio || Boolean(m.transcribedText);
-}
+export { turnHadTheWords } from "./normalize";
 
 // Some transports attach the audio only after creating the message, so the first event carrying it
 // is a `message_updated` (the fork re-fires it). Analyze that audio, but never let the update drive
@@ -6123,17 +6114,18 @@ async function processDelivery(
               // answer, repeated because `onFoldedIn`'s write is best-effort and a hardcoded `false` would lie.
               turnFoldedIn,
             );
-            if (
-              alsoAnswered.length > 0 &&
-              n.conversationId !== null &&
-              (outcome === "posted" || outcome === "posted-partial")
-            ) {
+            // NOTE: Settled the way this message is: the claim that wrote them is taken one statement
+            // before a send and never given back, so a turn that won it closed them whatever it ended as.
+            if (alsoAnswered.length > 0 && n.conversationId !== null) {
               await retireCoveredDeliveries({
                 tenantId: params.tenantId,
                 instanceId: params.instanceId,
                 conversationId: n.conversationId,
                 conversationRowId: mirror.conversationRowId,
-                settlement: "answered",
+                settlement:
+                  outcome === "posted" || outcome === "posted-partial"
+                    ? "answered"
+                    : "consumed",
                 covered: true,
                 messageIds: alsoAnswered,
                 base,

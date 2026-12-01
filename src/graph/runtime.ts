@@ -37,6 +37,7 @@ import {
   firstAudioAttachment,
   incomingRenderable,
   isIncomingMessage,
+  messageHadTheWords,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { recordSends } from "@/modules/chatwoot/record-sends";
@@ -3566,7 +3567,7 @@ export async function runAgentTurn(
     // NOTE: The direct path answers exactly one message, so the receipt set is that message.
     readMessageIds: typeof n.message?.id === "number" ? [n.message.id] : [],
     inputMessageIds:
-      typeof n.message?.id === "number" && !awaitsTranscription(n)
+      typeof n.message?.id === "number" && messageHadTheWords(n)
         ? [n.message.id]
         : [],
     // NOTE: No job queued this turn, so the run is named by its episode, read off the message it

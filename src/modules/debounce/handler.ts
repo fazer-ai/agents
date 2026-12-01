@@ -1125,6 +1125,14 @@ export async function coalesceAndRunTurn(
   // straddles `graph.invoke` both ways). Recorded as coverage there, not settled: a send failing after
   // the invoke would skip the settlement, and closing a row mid-turn hides it from the sweep.
   let foldedIn = false;
+  // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
+  // placeholder here, and claiming it would suppress the ingest its write-back arms.
+  const withWords = inTurn.filter((m) =>
+    turnHadTheWords({
+      hasAudio: m.attachmentTypes.includes("audio"),
+      transcribedText: m.transcribedText,
+    }),
+  );
   const outcome = await runLoadedTurn({
     signal: ctx.signal,
     afterThrow: ctx.afterThrow,
@@ -1132,14 +1140,6 @@ export async function coalesceAndRunTurn(
     // into minutes, so the ownership gate runs again after the wait.
     waitedBeforeInvoke: waitedOnMedia,
     onFoldedIn: async () => {
-      // Only the messages whose words reached the turn's input: a voice note still waiting on
-      // STT is a placeholder here, and claiming it would suppress the ingest its write-back arms.
-      const withWords = inTurn.filter((m) =>
-        turnHadTheWords({
-          hasAudio: m.attachmentTypes.includes("audio"),
-          transcribedText: m.transcribedText,
-        }),
-      );
       foldedIn = withWords.length === pending.length;
       if (withWords.length > 0) {
         await recordTurnCoverage({
@@ -1174,6 +1174,7 @@ export async function coalesceAndRunTurn(
     // The WHOLE burst for the read receipt, not just the id above: WhatsApp acknowledges the
     // messages it is given, so passing only the newest leaves the ones before it on grey ticks.
     readMessageIds: pending.map((m) => m.id),
+    inputMessageIds: withWords.map((m) => m.id),
     userSentAudio: pending.some((m) => m.attachmentTypes.includes("audio")),
     base,
     deps,

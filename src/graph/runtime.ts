@@ -37,6 +37,7 @@ import {
   firstAudioAttachment,
   incomingRenderable,
   isIncomingMessage,
+  messageHadTheWords,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { recordSends } from "@/modules/chatwoot/record-sends";
@@ -150,8 +151,11 @@ import {
   conversationStamp,
   humanHandbackMessage,
   isSystemMarker,
+  messageIdsStamp,
   sentAtStamp,
   sourceStamp,
+  stampedConversationId,
+  stampedMessageIds,
   turnWasCalledOff,
   undeliveredReplyNote,
 } from "./markers";
@@ -401,6 +405,9 @@ export interface RunLoadedTurnParams {
   // Called as each tool call starts, before it can act. Past the first, the turn may have acted
   // outside the database, so a caller must not run it again on its own; a model call alone has not.
   onToolStart?: () => void;
+  // Called once, on the way out of the turn (a throw included), when something it sent reached the
+  // customer: a reply balloon, a transfer's closing line, an attachment.
+  onReachedCustomer?: () => void;
   // What the authorization endpoint said about this contact on the check that let THIS turn happen,
   // or null when the gate is off (or this path has no verdict of its own). Required, not optional:
   // every path that reaches here asks the gate immediately before it, and a path that forgot to
@@ -429,6 +436,9 @@ export interface RunLoadedTurnParams {
   // Every inbound message this turn answers, for the WhatsApp read receipt (empty: no receipt).
   // Required so a new coalescing entry point cannot compile while acknowledging only the newest.
   readMessageIds: number[];
+  // The messages whose words this turn's input carries (a voice note waiting on STT is only a
+  // placeholder), stamped on the input so a later reply that reads it knows what it answers.
+  inputMessageIds: number[];
   // Whether the customer's turn included a voice note; drives the "mirror" TTS reply mode.
   userSentAudio?: boolean;
   base?: PrismaClient;
@@ -457,6 +467,13 @@ export interface RunLoadedTurnParams {
     // flush pass `toMessageId - 1`; the manual re-engage (which answers a tail the mark covers)
     // passes the mark it read on the way in, where null means "no mark was there", not "no ceiling".
     maxHandledAllowed: number | null;
+    // Whether this reply also answers the older messages whose words its model read: a message whose
+    // own turn was superseded is answered by the reply of the turn that superseded it, so the claim
+    // covers it too, without deciding it, and a redelivery of it finds it answered.
+    coversHistoryInputs?: boolean;
+    // Told which of those older messages the won claim wrote, so the caller can settle their
+    // deliveries once the reply is out.
+    onAlsoClaimed?: (messageIds: number[]) => void;
   } | null;
   // Whether the run that queued this turn is still wanted, asked inside the `ingest:` section and
   // before each post. `strict` (inside the section, before any write) stops the run on an unreadable
@@ -828,6 +845,27 @@ export async function runLoadedTurn(
   const target = params.claimReply;
   if (!target) return runTurnBody(params);
   const base = params.base ?? basePrisma;
+  // The older messages this reply answers: the members of every input of this conversation below
+  // the trigger in the history any model round of this turn read (`noteHistoryRead`, after the
+  // ceiling), so a template sent before the invoke reads none, and text a round wrote beside an
+  // earlier call keeps what that round read. The claim writes only the ones no row or dispensal
+  // decides yet and that sit above the per-message floor.
+  const historyInputs = new Set<number>();
+  const alsoAnswers = (): number[] =>
+    [...historyInputs].filter((id) => !target.messageIds.includes(id));
+  const noteHistoryRead = (history: readonly BaseMessage[]): void => {
+    for (const m of history) {
+      if (
+        m.getType() !== "human" ||
+        stampedConversationId(m) !== params.conversationId
+      ) {
+        continue;
+      }
+      for (const id of stampedMessageIds(m)) {
+        if (id < target.toMessageId) historyInputs.add(id);
+      }
+    }
+  };
   // Memoized and asked by the first site one statement before a real send, not by the
   // supersede gate: turns that then say nothing (guardrail, empty reply, revoked document) must
   // leave the column untouched. Two racing turns still meet in one atomic CAS.
@@ -841,8 +879,11 @@ export async function runLoadedTurn(
       maxHandledAllowed: target.maxHandledAllowed,
       messageIds: target.messageIds,
       initiatedBy: target.initiatedBy,
+      alsoAnswers: alsoAnswers(),
       base,
     });
+    if (claim.won && claim.alsoClaimed)
+      target.onAlsoClaimed?.(claim.alsoClaimed);
     if (!claim.won) {
       target.onLost?.(claim.reason);
       logger.info(
@@ -874,8 +915,11 @@ export async function runLoadedTurn(
       maxHandledAllowed: target.maxHandledAllowed,
       messageIds: target.messageIds,
       initiatedBy: "transfer",
+      alsoAnswers: alsoAnswers(),
       base,
     });
+    if (claim.won && claim.alsoClaimed)
+      target.onAlsoClaimed?.(claim.alsoClaimed);
     transferDecided = claim.won;
     return transferDecided;
   };
@@ -897,6 +941,7 @@ export async function runLoadedTurn(
     claimBeforeSend,
     claimForTransfer,
     claimAlreadyLost,
+    ...(target.coversHistoryInputs ? { noteHistoryRead } : {}),
   });
 }
 
@@ -906,6 +951,7 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
   claimBeforeSend?: () => Promise<boolean>;
   claimForTransfer?: () => Promise<boolean>;
   claimAlreadyLost?: () => Promise<boolean>;
+  noteHistoryRead?: (history: readonly BaseMessage[]) => void;
 };
 
 // Whether a read receipt on this channel can reach anything. Unknown counts as WhatsApp: the
@@ -1346,6 +1392,7 @@ async function runTurnBody(
     // when the turn was called off".
     stillWanted: stillWantedFence,
     ...telemetry,
+    onHistoryRead: params.noteHistoryRead,
     // NOTE: To the graph's model call and tool boundary, never to `graph.invoke` (see
     // BuildAgentGraphParams.signal).
     signal: params.signal,
@@ -2420,6 +2467,7 @@ async function runTurnBody(
                 content: text,
                 additional_kwargs: {
                   ...conversationStamp(conversationId),
+                  ...messageIdsStamp(params.inputMessageIds),
                   ...sentAtStamp(loaded.promptOpts.messageAt),
                   ...burstStartStamp(loaded.burstStartedAt),
                   ...sourceStamp(
@@ -3132,17 +3180,19 @@ async function runTurnBody(
     throw err;
   } finally {
     clearTurnInFlight(threadId);
+    const reachedCustomer = turnReachedTheCustomer({
+      balloons: deliveredBalloons,
+      attachment: sentAttachment,
+      spokeOutsideTheReply: turnState.spokeOutsideTheReply,
+    });
+    if (reachedCustomer) params.onReachedCustomer?.();
     // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
     // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
     // on and an unawaited rollback reads.
     if (
       loaded.conversationDbId !== null &&
       flow.source === "inbox" &&
-      turnReachedTheCustomer({
-        balloons: deliveredBalloons,
-        attachment: sentAttachment,
-        spokeOutsideTheReply: turnState.spokeOutsideTheReply,
-      })
+      reachedCustomer
     )
       await recordTurnDelivery({
         tenantId,
@@ -3293,6 +3343,10 @@ export interface RunAgentTurnParams {
   onFoldedIn?: () => void | Promise<void>;
   // See `RunLoadedTurnParams.onToolStart`; forwarded verbatim.
   onToolStart?: () => void;
+  // The older messages the reply's claim also wrote (see `claimReply.onAlsoClaimed`).
+  onAlsoClaimed?: (messageIds: number[]) => void;
+  // See `RunLoadedTurnParams.onReachedCustomer`; forwarded verbatim.
+  onReachedCustomer?: () => void;
   tenantId: bigint;
   instanceId: bigint;
   agentBotId: number | null;
@@ -3508,6 +3562,9 @@ export async function runAgentTurn(
   const outcome = await runLoadedTurn({
     ...(params.onFoldedIn ? { onFoldedIn: params.onFoldedIn } : {}),
     ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
+    ...(params.onReachedCustomer
+      ? { onReachedCustomer: params.onReachedCustomer }
+      : {}),
     // NOTE: The direct entry has nowhere to defer and a customer waiting, so it waits out a turn
     // already on the thread; joining it would send two replies, the second undoing the first's
     // channel.
@@ -3519,6 +3576,10 @@ export async function runAgentTurn(
     recheckOwnershipAfterWait: !awaitsTranscription(n),
     // NOTE: The direct path answers exactly one message, so the receipt set is that message.
     readMessageIds: typeof n.message?.id === "number" ? [n.message.id] : [],
+    inputMessageIds:
+      typeof n.message?.id === "number" && messageHadTheWords(n)
+        ? [n.message.id]
+        : [],
     // NOTE: No job queued this turn, so the run is named by its episode, read off the message it
     // answers (./reset-episode.ts); a /reset then stops its tools. `null` without a mirrored
     // conversation, where nothing can reset it.
@@ -3556,6 +3617,11 @@ export async function runAgentTurn(
             initiatedBy: "automatic",
             // NOTE: A mark already covering this message means somebody else settled it.
             maxHandledAllowed: triggerId - 1,
+            // NOTE: A message this one superseded has no claim of its own, and this reply answers it.
+            coversHistoryInputs: true,
+            ...(params.onAlsoClaimed
+              ? { onAlsoClaimed: params.onAlsoClaimed }
+              : {}),
           }
         : null,
   });

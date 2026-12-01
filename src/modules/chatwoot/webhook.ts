@@ -249,6 +249,7 @@ import {
   normalizeChatwootEvent,
   parseLiveConversation,
   shouldBotHandle,
+  turnHadTheWords,
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
@@ -1748,17 +1749,7 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-// Whether a turn on this message would have its WORDS, narrower than whether a turn ran over it. A
-// voice note is a placeholder until STT writes back, and a flush can invoke in that window
-// (docs/stt.md, "Known limits"); recording that turn as covered would suppress the ingest the
-// write-back arms. `hasAudio` is the FILE TYPE, never STT eligibility: an attachment whose url has
-// not landed is still a placeholder, and "could STT run" would claim its words.
-export function turnHadTheWords(m: {
-  hasAudio: boolean;
-  transcribedText: string | null | undefined;
-}): boolean {
-  return !m.hasAudio || Boolean(m.transcribedText);
-}
+export { turnHadTheWords } from "./normalize";
 
 // Some transports attach the audio only after creating the message, so the first event carrying it
 // is a `message_updated` (the fork re-fires it). Analyze that audio, but never let the update drive
@@ -6036,10 +6027,43 @@ async function processDelivery(
           // wraps the bookkeeping after it: a recovery reading "error" puts the row back to DEAD and reruns
           // the whole turn, answering twice and repeating every side-effecting tool. None of that bookkeeping
           // throws today, but the contract must not rest on three unrelated call sites.
+          // The older messages this reply's claim also wrote (a turn that folded one in and then
+          // failed leaves its delivery open), settled once the turn is over.
+          let alsoAnswered: number[] = [];
+          let reachedCustomer = false;
+          // Whatever the turn ended as, a throw included: the claim that wrote them is taken one
+          // statement before a send and never given back, so nothing will answer them again. Answered
+          // when something the turn sent reached the customer (a transfer can send its closing line and
+          // still end as taken over), consumed otherwise. Best-effort, never masking the turn's error.
+          const settleAlsoAnswered = async (): Promise<void> => {
+            if (alsoAnswered.length === 0 || n.conversationId === null) return;
+            await retireCoveredDeliveries({
+              tenantId: params.tenantId,
+              instanceId: params.instanceId,
+              conversationId: n.conversationId,
+              conversationRowId: mirror.conversationRowId,
+              settlement: reachedCustomer ? "answered" : "consumed",
+              covered: true,
+              messageIds: alsoAnswered,
+              base,
+            }).catch((err) => {
+              logger.warn(
+                "chatwoot: could not settle the deliveries this reply also answered (conv=%s): %s",
+                String(n.conversationId),
+                errMsg(err),
+              );
+            });
+          };
           const outcome = await runAgentTurn({
             onFoldedIn,
             onToolStart: () => {
               toolStarted = true;
+            },
+            onAlsoClaimed: (ids) => {
+              alsoAnswered = ids;
+            },
+            onReachedCustomer: () => {
+              reachedCustomer = true;
             },
             tenantId: params.tenantId,
             instanceId: params.instanceId,
@@ -6049,12 +6073,14 @@ async function processDelivery(
             deps: params.deps,
             authContext: gate.authContext,
           }).then(
-            (o) => {
+            async (o) => {
               params.onDirectTurn?.({ kind: "outcome", outcome: o });
+              await settleAlsoAnswered();
               return o;
             },
-            (err: unknown) => {
+            async (err: unknown) => {
               params.onDirectTurn?.({ kind: "error", error: err });
+              await settleAlsoAnswered();
               throw err;
             },
           );

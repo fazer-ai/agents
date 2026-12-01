@@ -9,6 +9,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
 import { stampedBurstStart, stampedSentAt } from "@/graph/markers";
 import type { ResolvedModelConfig } from "@/graph/models";
+import { runAgentTurn } from "@/graph/runtime";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import { failsUntilAccountFixed } from "@/lib/provider-failure";
 import {
@@ -2090,6 +2091,79 @@ describe.skipIf(!dbUp)("debounce", () => {
     ).toBe(true);
   });
 
+  // The older messages a reply also answers ride on the won claim without deciding it: one another
+  // row already closes keeps that row, none lands at or below the per-message floor, and a lost claim
+  // writes none of them.
+  test("a claim's older messages are written CLAIMED only where nothing else decided them (issue #1902)", async () => {
+    const convId = 19025;
+    await seedConversation(convId, { lastHandledMessageId: 10 });
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    const claim = (messageIds: number[], alsoAnswers: number[]) =>
+      claimReplyBurst({
+        tenantId,
+        conversationDbId: id,
+        toMessageId: Math.max(...messageIds),
+        maxHandledAllowed: Math.max(...messageIds) - 1,
+        messageIds,
+        alsoAnswers,
+        initiatedBy: "automatic",
+        base: appDb,
+      });
+    const rows = async () =>
+      (
+        await suDb.messageReplyClaim.findMany({
+          where: { conversationId: id },
+          select: { messageId: true, reason: true },
+          orderBy: { messageId: "asc" },
+        })
+      ).map((r) => [r.messageId, r.reason]);
+
+    // NOTE: The first claim opens the era at the mark, 10, so 9 stays below the floor.
+    expect(await claim([12], [9])).toEqual({ won: true });
+    expect(await rows()).toEqual([[12, "CLAIMED"]]);
+
+    await dispenseMessagesFromReply({
+      tenantId,
+      conversationDbId: id,
+      messageIds: [13],
+      base: appDb,
+    });
+    expect(await claim([16], [11, 12, 13, 15])).toEqual({
+      won: true,
+      alsoClaimed: [11, 15],
+    });
+    expect(await rows()).toEqual([
+      [11, "CLAIMED"],
+      [12, "CLAIMED"],
+      [13, "DISPENSED"],
+      [15, "CLAIMED"],
+      [16, "CLAIMED"],
+    ]);
+
+    // NOTE: A lost claim writes none of its older messages.
+    expect(await claim([16], [14])).toEqual({ won: false, reason: "claimed" });
+    expect((await rows()).map(([m]) => m)).not.toContain(14);
+
+    // NOTE: A dispensal range keeps its silence: 17 stays out of the rows, 14 beside it is written.
+    await advanceHandledWatermark({
+      tenantId,
+      conversationDbId: id,
+      toMessageId: 17,
+      dispensed: { kind: "range", afterMessageId: 16 },
+      base: appDb,
+    });
+    expect(await claim([20], [14, 17])).toEqual({
+      won: true,
+      alsoClaimed: [14],
+    });
+    expect((await rows()).map(([m]) => m)).toEqual([
+      11, 12, 13, 14, 15, 16, 20,
+    ]);
+  });
+
   // A DISPENSAL THAT DOES NOT MOVE THE MARK OPENS THE ERA THAT MAKES IT VISIBLE.
   // `dispenseMessagesFromReply` is the only writer of a `DISPENSED` row that deliberately leaves
   // the mark, and on a conversation that never had a claim the floor is null: `readSelectionState`
@@ -3168,6 +3242,95 @@ describe.skipIf(!dbUp)("debounce", () => {
         where: { conversationId: id, messageId: 1 },
       }),
     ).toBeNull();
+  });
+
+  // A flush superseded by a message that then takes the direct path: the direct reply reads the
+  // flush's coalesced input, and its claim covers every member of that burst.
+  test("a direct reply covers every member of a superseded flush it read (issue #1902)", async () => {
+    const convId = 19032;
+    await seedConversation(convId);
+    const checkpointer = new MemorySaver();
+    const sent: Array<[number, string]> = [];
+    await flushDebounceJob({
+      job: jobFor(convId, { lastMessageId: 2 }),
+      base: appDb,
+      deps: {
+        makeModel: () => fakeModel(),
+        makeClient: makeStub({
+          pages: [
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+            ]),
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+              { id: 3, content: "queria agendar" },
+            ]),
+          ],
+          sent,
+          calls: { getMessages: 0 },
+        }),
+        checkpointer,
+      },
+    });
+    expect(sent).toEqual([]);
+    const outcome = await runAgentTurn({
+      tenantId,
+      instanceId,
+      agentBotId: 9,
+      event: {
+        event: "message_created",
+        conversationId: convId,
+        inboxId: CHATWOOT_INBOX_ID,
+        status: "pending",
+        assigneeType: null,
+        assigneeId: null,
+        assigneeName: null,
+        contactInboxId: null,
+        message: {
+          id: 3,
+          content: "queria agendar",
+          messageType: "incoming",
+          private: false,
+        },
+      },
+      base: appDb,
+      deps: {
+        makeModel: () => fakeModel(),
+        makeClient: makeStub({
+          pages: [
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+              { id: 3, content: "queria agendar" },
+            ]),
+          ],
+          sent,
+          calls: { getMessages: 0 },
+        }),
+        checkpointer,
+      },
+    });
+    expect(outcome).toBe("posted");
+    expect(sent.map(([, text]) => text)).toEqual([REPLY]);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    expect(
+      (
+        await suDb.messageReplyClaim.findMany({
+          where: { conversationId: id },
+          select: { messageId: true, reason: true },
+          orderBy: { messageId: "asc" },
+        })
+      ).map((r) => [r.messageId, r.reason]),
+    ).toEqual([
+      [1, "CLAIMED"],
+      [2, "CLAIMED"],
+      [3, "CLAIMED"],
+    ]);
   });
 
   // THE FENCE HOLDS BEFORE THE PER-MESSAGE ERA TOO. With the era floor still null the selection is

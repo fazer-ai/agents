@@ -361,4 +361,51 @@ describe.skipIf(!dbUp)("a refused reply on the conversation page", () => {
     const detail = await getConversationDetail(ctx(), convId, appDb);
     expect(detail.channelFailures.map((f) => f.messageId)).toEqual([921, 920]);
   });
+
+  test("a line this build cannot read neither hides an older readable one nor takes a slot", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    await channelErrorLine(convId, {
+      messageId: 940,
+      code: "131000",
+      codeRead: true,
+      class: "unknown",
+      action: "not_resent",
+    });
+    await channelErrorLine(convId, {
+      messageId: 941,
+      code: "131026",
+      codeRead: true,
+      class: "delivery",
+      action: "none",
+    });
+    await channelErrorLine(convId, {
+      messageId: 940,
+      code: "131000",
+      codeRead: true,
+      class: "unknown",
+      action: "retry_forever",
+    });
+    // The same id as text groups with 940 under `->>`, so it would hide 940 if it were picked.
+    await channelErrorLine(convId, {
+      messageId: "940",
+      code: "131000",
+      codeRead: true,
+      class: "unknown",
+      action: "resend",
+    });
+    for (let i = 0; i < CHANNEL_FAILURE_CAP; i++) {
+      await channelErrorLine(convId, {
+        messageId: 1000 + i,
+        code: "1",
+        codeRead: true,
+        class: "weather",
+        action: "none",
+      });
+    }
+    const detail = await getConversationDetail(ctx(), convId, appDb);
+    expect(detail.channelFailures.map((f) => [f.messageId, f.action])).toEqual([
+      [941, "none"],
+      [940, "not_resent"],
+    ]);
+  });
 });

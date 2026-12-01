@@ -448,7 +448,8 @@ function sameFailedDelivery(
     a.reason === b.reason &&
     a.resent === b.resent &&
     a.failure?.action === b.failure?.action &&
-    a.failure?.class === b.failure?.class
+    a.failure?.class === b.failure?.class &&
+    a.failure?.resend === b.failure?.resend
   );
 }
 

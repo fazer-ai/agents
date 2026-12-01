@@ -701,7 +701,6 @@
       "notResentNoText": "Not resent: there is no text to send in its place",
       "notResentPermanent": "Not resent: the channel reported an error that a resend would not fix",
       "notResentRepeat": "Not resent: it was already a resend",
-      "resendNotSent": "The resend did not go out",
       "resendScheduled": "Resend scheduled",
       "resendWasScheduled": "A resend was scheduled",
       "resent": "Resent",

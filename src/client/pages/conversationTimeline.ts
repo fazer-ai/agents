@@ -61,7 +61,7 @@ export function failedDeliveryActionText(
       return null;
     case "resend":
       if (d.resent) return t("conversation.delivery.resent", "Resent");
-      return resendState(d.failure.resend, t, {
+      return resendState(d.failure.resend, {
         pending: t("conversation.delivery.resendScheduled", "Resend scheduled"),
         unknown: t(
           "conversation.delivery.resendWasScheduled",
@@ -71,7 +71,7 @@ export function failedDeliveryActionText(
     case "text_fallback":
       if (d.resent)
         return t("conversation.delivery.resentAsText", "Resent as text");
-      return resendState(d.failure.resend, t, {
+      return resendState(d.failure.resend, {
         pending: t(
           "conversation.delivery.textResendScheduled",
           "Resend as text scheduled",
@@ -100,20 +100,14 @@ export function failedDeliveryActionText(
   }
 }
 
-// A resend that is not on the thread: still waiting to run, run without going out (the job stands
-// down when the conversation moved on), or a job no longer there to ask.
+// A resend that is not on the thread: "scheduled" only while its job waits to run. Once the job ran
+// it may have sent or stood down, and the thread may not have the replacement yet, so past that the
+// line says only that a resend was scheduled.
 function resendState(
   state: ChannelFailure["resend"],
-  t: TFunction,
   words: { pending: string; unknown: string },
 ): string {
-  if (state === "pending") return words.pending;
-  if (state === "ended")
-    return t(
-      "conversation.delivery.resendNotSent",
-      "The resend did not go out",
-    );
-  return words.unknown;
+  return state === "pending" ? words.pending : words.unknown;
 }
 
 // What a proactive bubble says about where it came from: an inactivity follow-up (with its step), a

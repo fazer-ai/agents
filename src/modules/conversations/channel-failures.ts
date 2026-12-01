@@ -20,8 +20,8 @@ export interface ConversationChannelFailure {
   class: ChannelFailureClass;
   action: ChannelFailureAction;
   // For a `resend` or `text_fallback`: whether the job that sends it is still waiting to run
-  // (`pending`) or has run (`ended`, so a resend not on the thread did not go out). null for every
-  // other action, and when the job is no longer there to ask.
+  // (`pending`) or has run (`ended`, which it does both after sending and after standing down). null
+  // for every other action, and when the job is no longer there to ask.
   resend: "pending" | "ended" | null;
   at: string;
 }
@@ -81,8 +81,9 @@ export async function getConversationChannelFailures(
 ): Promise<ConversationChannelFailure[]> {
   const tenantId = ctx.tenantId as bigint;
   return runScopedOn(base, ctx, async (db) => {
-    // The newest line per message, capped after that: a webhook Chatwoot redelivers writes the line
-    // again, and capping the raw rows would let the repeats push a refused message out of the list.
+    // The newest line this build can read per message, capped after that: a webhook Chatwoot
+    // redelivers writes the line again, and capping the raw rows would let the repeats push a refused
+    // message out of the list. An unreadable line neither hides an older one nor takes a slot.
     const rows = await db.$queryRaw<
       Array<{ detail: unknown; createdAt: Date }>
     >`
@@ -91,6 +92,9 @@ export async function getConversationChannelFailures(
         FROM "execution_logs"
         WHERE "tenant_id" = ${tenantId} AND "conversation_id" = ${conversationId}
           AND "source" = 'inbox' AND "stage" = 'channel_error'
+          AND jsonb_typeof("detail"->'messageId') = 'number'
+          AND "detail"->>'class' = ANY(${[...CLASSES]})
+          AND "detail"->>'action' = ANY(${[...ACTIONS]})
         ORDER BY "detail"->>'messageId', "id" DESC
       ) newest
       ORDER BY "id" DESC

@@ -179,4 +179,57 @@ describe("a refused reply on the conversation page", () => {
     expect(text.includes("Not delivered: the channel refused it")).toBe(true);
     expect(text.includes("(#132001) Template name does not exist")).toBe(true);
   });
+
+  test("a resend whose job runs while the page is open stops reading as scheduled", async () => {
+    installFakeWebSocket();
+    const line = (resend: "pending" | "ended") => ({
+      messageId: 950,
+      code: "131000",
+      class: "unknown",
+      action: "resend",
+      resend,
+      at: "2026-11-01T12:00:00.000Z",
+    });
+    const stub = stubConversationApi(
+      { channelFailures: [line("pending")] },
+      "TENANT_ADMIN",
+      "t1",
+    );
+    stub.messages = [
+      message({
+        id: 950,
+        content: "Até sexta.",
+        status: "failed",
+        externalError: "(#131000) Something went wrong",
+      }),
+    ];
+    await renderConversation(stub);
+    expect(
+      bubbleOf("Até sexta.").textContent?.includes("Resend scheduled"),
+    ).toBe(true);
+
+    // Only the job's state changes: same thread, same line otherwise.
+    stub.conversation = {
+      ...stub.conversation,
+      channelFailures: [line("ended")],
+    };
+    const socket = await waitFor(openSocket);
+    act(() => {
+      socket.deliver({
+        type: "conversation",
+        tenantId: "t1",
+        conversationId: "77",
+        lastEventAt: Date.now(),
+      });
+    });
+    await waitFor(
+      () =>
+        expect(
+          bubbleOf("Até sexta.").textContent?.includes(
+            "A resend was scheduled",
+          ),
+        ).toBe(true),
+      { timeout: 3_000 },
+    );
+  });
 });

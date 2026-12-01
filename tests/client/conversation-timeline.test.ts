@@ -331,16 +331,17 @@ describe("a refused bubble", () => {
     }
   });
 
-  test("a resend whose job ran without sending says so, and one with no job left says only that it was scheduled", () => {
+  test("a resend reads as scheduled only while its job waits, and as once scheduled after", () => {
     const text = (f: ChannelFailure) =>
       failedDeliveryActionText({ reason: null, failure: f, resent: false }, t);
+    // A job that ran may have sent or stood down, and the thread may not carry the replacement yet.
     expect(text(failure(2, "resend", "unknown", "ended"))).toBe(
-      "The resend did not go out",
-    );
-    expect(text(failure(2, "text_fallback", "media", "ended"))).toBe(
-      "The resend did not go out",
+      "A resend was scheduled",
     );
     expect(text(failure(2, "resend"))).toBe("A resend was scheduled");
+    expect(text(failure(2, "text_fallback", "media", "ended"))).toBe(
+      "A resend as text was scheduled",
+    );
     expect(text(failure(2, "text_fallback", "media"))).toBe(
       "A resend as text was scheduled",
     );

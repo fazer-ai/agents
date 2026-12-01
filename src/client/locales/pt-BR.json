@@ -719,7 +719,6 @@
       "notResentNoText": "Não reenviada: não há texto para enviar no lugar",
       "notResentPermanent": "Não reenviada: o canal informou um erro que um reenvio não resolveria",
       "notResentRepeat": "Não reenviada: ela já era um reenvio",
-      "resendNotSent": "O reenvio não saiu",
       "resendScheduled": "Reenvio agendado",
       "resendWasScheduled": "Um reenvio foi agendado",
       "resent": "Reenviada",

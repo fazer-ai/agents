@@ -97,6 +97,7 @@ const setLabels = tool(
 );
 
 const NOTE = "[Sistema] Revisão factual: NOTA-DE-TESTE";
+const REVISION = { instruction: NOTE, feedback: "" };
 
 async function run(
   model: BoundRecordingModel,
@@ -120,7 +121,7 @@ async function run(
     tools: [consultarPreco, abrirChamado, setLabels, enviarEmail],
     maxToolCalls: opts.turnMax,
     ...(opts.clientTools ? { clientToolNames: new Set(opts.clientTools) } : {}),
-    reviewReply: async () => (reviews++ === 0 ? NOTE : null),
+    reviewReply: async () => (reviews++ === 0 ? REVISION : null),
     revisionPlan:
       opts.plan === false
         ? undefined

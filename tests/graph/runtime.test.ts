@@ -10492,8 +10492,13 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           bindTools(tools: Array<{ name: string }>) {
             return {
               async invoke(msgs: BaseMessage[]) {
+                // Since the customer's message: the rewrite's data travels as a human message too.
                 const sinceHuman = msgs.slice(
-                  msgs.findLastIndex((m) => m.getType() === "human") + 1,
+                  msgs.findLastIndex(
+                    (m) =>
+                      m.getType() === "human" &&
+                      !String(m.content).startsWith(REVISE_NOTE_MARK),
+                  ) + 1,
                 );
                 const revising = sinceHuman.some((m) =>
                   String(m.content).startsWith(REVISE_NOTE_MARK),

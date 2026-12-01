@@ -48,6 +48,7 @@ import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { selectClosedPrefix } from "@/modules/memory/cut";
 import { invokeStructured } from "./analyze";
 import { type DatedContextMessage, isNudge } from "./context";
+import { asData } from "./data-escape";
 import type {
   GuardrailAnnounce,
   GuardrailDecision,
@@ -168,9 +169,6 @@ const EARLIER_RESULT_MAX = 600;
 // operator's note on it and its per-turn context.
 const TOOL_INSTRUCTION_MAX = 4000;
 const STEP_TAG = "proposed_step";
-// Data inside a block has its angle brackets escaped, so no text it carries can open or close a tag,
-// however nested. Removing known tags instead leaves a tag behind once an inner one is cut out.
-const asData = (s: string) => s.replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 // A new judge prompt behind an opt-in check, measured by the operator in `observe` before it acts. The
 // repo does not edit the prompt of an existing judge without an A/B battery, and this one is not one.

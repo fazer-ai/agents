@@ -230,7 +230,11 @@ export interface BuildAgentGraphParams {
   // The factual-grounding review (modules/guardrails/grounding-gate.ts), asked with the turn as it
   // would end: the history plus the final answer. A note back means "revise": the model is asked once
   // more with it, and only that second answer returns to the thread. Asked at most once per invocation.
-  reviewReply?: (turn: BaseMessage[], reply: string) => Promise<string | null>;
+  // The note's `instruction` is fixed text for a system message, its `feedback` is data sent apart.
+  reviewReply?: (
+    turn: BaseMessage[],
+    reply: string,
+  ) => Promise<TurnReviewFeedback | null>;
   // Asked when a note comes back: the rewrite may then call the plan's sources that are reads, up to
   // its cap, and what it writes is reviewed once by `review`. Absent or null, the rewrite runs without
   // tools and is not reviewed again.
@@ -966,6 +970,7 @@ export function buildAgentGraph({
   // the answer that ends it. `admitted` is the call ids the tool node may run from the latest round.
   let revision: {
     note: string;
+    feedback: string;
     plan: RevisionPlan | null;
     tools: StructuredToolInterface[];
     attempts: number;
@@ -1395,7 +1400,7 @@ export function buildAgentGraph({
               : undefined,
           }
         : { primary: model, fallback: fallback?.model };
-      let res = await ask(requestWith([r.note], removed), bound);
+      let res = await ask(requestWith([r.note], removed, r.feedback), bound);
       const usage = (res as AIMessage).usage_metadata;
       r.info.inputTokens += usage?.input_tokens ?? 0;
       r.info.outputTokens += usage?.output_tokens ?? 0;
@@ -1569,11 +1574,12 @@ export function buildAgentGraph({
         revision = {
           note:
             plan && sources.length > 0
-              ? `${note}\n\n${revisionToolsNote(
+              ? `${note.instruction}\n\n${revisionToolsNote(
                   sources.map((t) => t.name),
                   plan.maxToolCalls,
                 )}`
-              : note,
+              : note.instruction,
+          feedback: note.feedback,
           plan,
           tools: sources,
           attempts: 0,

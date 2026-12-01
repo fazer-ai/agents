@@ -450,7 +450,9 @@ describe("a bare-punctuation answer under the factual-grounding review", () => {
       onReplyRevised: (text) => revised.push(text),
       reviewReply: async (_turn, reply) => {
         seenReplies.push(reply);
-        return seenReplies.length === 1 ? note : null;
+        return seenReplies.length === 1 && note
+          ? { instruction: note, feedback: "" }
+          : null;
       },
     });
     return { model, seenReplies, revised, graph };

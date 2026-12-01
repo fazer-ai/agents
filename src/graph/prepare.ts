@@ -2554,7 +2554,10 @@ export interface GraphBuildDeps {
   retrySilence?: () => boolean;
   onSilenceRetry?: (info: SilenceRetryInfo) => void;
   // See BuildAgentGraphParams.reviewReply. The reactive turn and the playground pass it.
-  reviewReply?: (turn: BaseMessage[], reply: string) => Promise<string | null>;
+  reviewReply?: (
+    turn: BaseMessage[],
+    reply: string,
+  ) => Promise<TurnReviewFeedback | null>;
   revisionPlan?: () => RevisionPlan | null;
   onReplyRevised?: (text: string) => void;
   recoversReply?: () => boolean;

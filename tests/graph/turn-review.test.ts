@@ -162,7 +162,10 @@ async function run(
         })
       : undefined,
     reviewReply: opts.grounding
-      ? async (_turn, reply) => opts.grounding?.(reply) ?? null
+      ? async (_turn, reply) => {
+          const note = opts.grounding?.(reply);
+          return note ? { instruction: note, feedback: "" } : null;
+        }
       : undefined,
     reviewCall: async (_turn, call, o) => {
       calls.push(call.name);

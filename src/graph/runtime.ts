@@ -1107,10 +1107,13 @@ async function runTurnBody(
   // it never answered. Asked again after it: `shouldPost` is a Chatwoot round trip, and a /reset on
   // the entry conversation retires the widget's flush with nothing new on the widget's page. A burst
   // retired in that window is consumed unanswered, accepted over posting into a reset conversation.
-  const postBlocked = async (): Promise<
+  const postBlocked = async (
+    // True when the caller asked `writeCalledOff` itself, with no I/O since.
+    fenceJustAsked = false,
+  ): Promise<
     "stale" | "agent-unavailable" | "superseded" | "answered-elsewhere" | null
   > => {
-    if (await writeCalledOff()) return standDown();
+    if (!fenceJustAsked && (await writeCalledOff())) return standDown();
     if (params.shouldPost) {
       // The gate reports what it saw; this is the one place that maps it to an outcome.
       const verdict = await params.shouldPost();
@@ -1721,8 +1724,6 @@ async function runTurnBody(
           frequency: loaded.signatureConfig.frequency,
         }
       : null;
-    // NOTE: Asked again for the text path, reached directly or after a failed TTS attempt.
-    if (await writeCalledOff()) return "stale";
     // A gate of its own is asked inside, after the first balloon's typing pause. The plain claim
     // stays here, before the indicator, so a turn that lost it shows the customer nothing.
     const gatedAfterPause =
@@ -1731,6 +1732,9 @@ async function runTurnBody(
     // itself, which loses without writing and reports the loss as it always has.
     const claimLostBeforePause =
       gatedAfterPause && ((await params.claimAlreadyLost?.()) ?? false);
+    // NOTE: Asked again for the text path (reached directly or after a failed TTS attempt), after the
+    // peek's read, so the ask is the last thing before the indicator.
+    if (await writeCalledOff()) return "stale";
     if ((!gatedAfterPause || claimLostBeforePause) && !(await claim()))
       return "superseded";
     const balloons = await deliverReply(
@@ -2963,7 +2967,8 @@ async function runTurnBody(
         replyClaim === claimBeforeSend
           ? async (): Promise<boolean> => {
               if (!sendClaimed) {
-                heldBackBy = await postBlocked();
+                // NOTE: `deliverReply` asks the same fence right before this gate.
+                heldBackBy = await postBlocked(true);
                 if (heldBackBy) return false;
               }
               return replyClaim();

@@ -250,7 +250,8 @@ export async function deliverReply(
   // caller passes its own, so the text that follows the audio reads as the same reply.
   replyKey: string = crypto.randomUUID(),
   // Asked once, one statement before the first send: after the first balloon's typing pause, which
-  // is seconds the customer can still write in. A no sends nothing and comes back `heldBack`.
+  // is seconds the customer can still write in, and right after `calledOff`, with no I/O between the
+  // two. A no sends nothing and comes back `heldBack`.
   beforeFirstSend: (() => Promise<boolean>) | null = null,
 ): Promise<ReplyDelivery> {
   const literal = modelText ? literalForChatwoot : (text: string) => text;
@@ -282,6 +283,9 @@ export async function deliverReply(
             )
           : [literal(reply)];
         const landed = { delivered: 1, failed: false, unproven: false };
+        if (beforeFirstSend && (await calledOff())) {
+          return { delivered: 0, failed: false, unproven: false };
+        }
         if (beforeFirstSend && !(await beforeFirstSend())) {
           return {
             delivered: 0,

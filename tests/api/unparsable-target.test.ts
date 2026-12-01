@@ -100,7 +100,7 @@ describe("a request target that does not parse", () => {
     expect(JSON.parse(res.body)).toEqual({
       error: EN_CATALOG.errors.invalidRequest,
     });
-    // The refusal names the served build and carries helmet's headers, as every response does.
+    // NOTE: the refusal runs after the build stamp and helmet, so it carries their headers.
     expect(res.head).toContain(`x-app-build: ${BUILD.buildId}`);
     expect(res.head).toContain("x-content-type-options: nosniff");
   });

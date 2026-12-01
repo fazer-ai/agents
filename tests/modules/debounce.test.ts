@@ -9,6 +9,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
 import { stampedBurstStart, stampedSentAt } from "@/graph/markers";
 import type { ResolvedModelConfig } from "@/graph/models";
+import { runAgentTurn } from "@/graph/runtime";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import { failsUntilAccountFixed } from "@/lib/provider-failure";
 import {
@@ -3235,6 +3236,95 @@ describe.skipIf(!dbUp)("debounce", () => {
         where: { conversationId: id, messageId: 1 },
       }),
     ).toBeNull();
+  });
+
+  // A flush superseded by a message that then takes the direct path: the direct reply reads the
+  // flush's coalesced input, and its claim covers every member of that burst.
+  test("a direct reply covers every member of a superseded flush it read (issue #1902)", async () => {
+    const convId = 19032;
+    await seedConversation(convId);
+    const checkpointer = new MemorySaver();
+    const sent: Array<[number, string]> = [];
+    await flushDebounceJob({
+      job: jobFor(convId, { lastMessageId: 2 }),
+      base: appDb,
+      deps: {
+        makeModel: () => fakeModel(),
+        makeClient: makeStub({
+          pages: [
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+            ]),
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+              { id: 3, content: "queria agendar" },
+            ]),
+          ],
+          sent,
+          calls: { getMessages: 0 },
+        }),
+        checkpointer,
+      },
+    });
+    expect(sent).toEqual([]);
+    const outcome = await runAgentTurn({
+      tenantId,
+      instanceId,
+      agentBotId: 9,
+      event: {
+        event: "message_created",
+        conversationId: convId,
+        inboxId: CHATWOOT_INBOX_ID,
+        status: "pending",
+        assigneeType: null,
+        assigneeId: null,
+        assigneeName: null,
+        contactInboxId: null,
+        message: {
+          id: 3,
+          content: "queria agendar",
+          messageType: "incoming",
+          private: false,
+        },
+      },
+      base: appDb,
+      deps: {
+        makeModel: () => fakeModel(),
+        makeClient: makeStub({
+          pages: [
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+              { id: 3, content: "queria agendar" },
+            ]),
+          ],
+          sent,
+          calls: { getMessages: 0 },
+        }),
+        checkpointer,
+      },
+    });
+    expect(outcome).toBe("posted");
+    expect(sent.map(([, text]) => text)).toEqual([REPLY]);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    expect(
+      (
+        await suDb.messageReplyClaim.findMany({
+          where: { conversationId: id },
+          select: { messageId: true, reason: true },
+          orderBy: { messageId: "asc" },
+        })
+      ).map((r) => [r.messageId, r.reason]),
+    ).toEqual([
+      [1, "CLAIMED"],
+      [2, "CLAIMED"],
+      [3, "CLAIMED"],
+    ]);
   });
 
   // THE FENCE HOLDS BEFORE THE PER-MESSAGE ERA TOO. With the era floor still null the selection is

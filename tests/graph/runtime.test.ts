@@ -38,6 +38,7 @@ import {
   humanHandbackMessage,
   isConversationDivider,
   messageIdsStamp,
+  sourceStamp,
   stampedConversationId,
   UNDELIVERED_REPLY_NOTE,
 } from "@/graph/markers";
@@ -8839,6 +8840,58 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         [2, "CLAIMED"],
         [3, "CLAIMED"],
       ]);
+    });
+
+    // An input written before inputs carried their members names its message only by its source.
+    test("an older input with only a source stamp is claimed by that one message", async () => {
+      await seedConversation(19034, null);
+      const checkpointer = new MemorySaver();
+      await buildThreadStateGraph(checkpointer).updateState(
+        { configurable: { thread_id: `${tenantId}:${instanceId}:19034` } },
+        {
+          messages: [
+            new HumanMessage({
+              id: "turn:1",
+              content: "mensagem 1",
+              additional_kwargs: {
+                ...conversationStamp(19034),
+                ...sourceStamp("message:1"),
+              },
+            }),
+          ],
+        },
+      );
+      const { client } = burstClient([1, 2]);
+      expect(await turn(19034, 2, client, checkpointer)).toBe("posted");
+      expect(await claimRows(19034)).toEqual([
+        [1, "CLAIMED"],
+        [2, "CLAIMED"],
+      ]);
+    });
+
+    // Only what came before the trigger: a newer input already in the thread (its own turn failed
+    // after folding it in) is that message's to answer, even when the page this turn read lacks it.
+    test("a newer input in the history is not claimed by an older trigger", async () => {
+      await seedConversation(19033, null);
+      const checkpointer = new MemorySaver();
+      await buildThreadStateGraph(checkpointer).updateState(
+        { configurable: { thread_id: `${tenantId}:${instanceId}:19033` } },
+        {
+          messages: [
+            new HumanMessage({
+              id: "turn:3",
+              content: "mensagem 3",
+              additional_kwargs: {
+                ...conversationStamp(19033),
+                ...messageIdsStamp([3]),
+              },
+            }),
+          ],
+        },
+      );
+      const { client } = burstClient([1, 2]);
+      expect(await turn(19033, 2, client, checkpointer)).toBe("posted");
+      expect(await claimRows(19033)).toEqual([[2, "CLAIMED"]]);
     });
 
     // What the model did not read the reply does not answer: a superseded message the history

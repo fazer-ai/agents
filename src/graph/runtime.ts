@@ -835,17 +835,15 @@ export async function runLoadedTurn(
   const target = params.claimReply;
   if (!target) return runTurnBody(params);
   const base = params.base ?? basePrisma;
-  // The older messages this reply answers: the members of every input of this conversation in the
-  // history the last model round read (`noteHistoryRead` below), so a template sent before the
-  // invoke, or a message the history ceiling dropped, is not among them. The claim writes only the
-  // ones no row or dispensal decides yet and that sit above the per-message floor.
-  let historyInputs: number[] = [];
+  // The older messages this reply answers: the members of every input of this conversation below
+  // the trigger in the history any model round of this turn read (`noteHistoryRead`, after the
+  // ceiling), so a template sent before the invoke reads none, and text a round wrote beside an
+  // earlier call keeps what that round read. The claim writes only the ones no row or dispensal
+  // decides yet and that sit above the per-message floor.
+  const historyInputs = new Set<number>();
   const alsoAnswers = (): number[] =>
-    target.coversHistoryInputs
-      ? historyInputs.filter((id) => !target.messageIds.includes(id))
-      : [];
+    [...historyInputs].filter((id) => !target.messageIds.includes(id));
   const noteHistoryRead = (history: readonly BaseMessage[]): void => {
-    const ids = new Set<number>();
     for (const m of history) {
       if (
         m.getType() !== "human" ||
@@ -853,9 +851,10 @@ export async function runLoadedTurn(
       ) {
         continue;
       }
-      for (const id of stampedMessageIds(m)) ids.add(id);
+      for (const id of stampedMessageIds(m)) {
+        if (id < target.toMessageId) historyInputs.add(id);
+      }
     }
-    historyInputs = [...ids];
   };
   // Memoized and asked by the first site one statement before a real send, not by the
   // supersede gate: turns that then say nothing (guardrail, empty reply, revoked document) must
@@ -928,7 +927,7 @@ export async function runLoadedTurn(
     claimBeforeSend,
     claimForTransfer,
     claimAlreadyLost,
-    noteHistoryRead,
+    ...(target.coversHistoryInputs ? { noteHistoryRead } : {}),
   });
 }
 

@@ -139,11 +139,15 @@ export function messageIdsStamp(
   return ids.length > 0 ? { [MESSAGE_IDS_KWARG]: [...ids] } : {};
 }
 
+// The stamp above. An input written without it names its message only through the source stamp,
+// and then that one message is all it is known to answer.
 export function stampedMessageIds(message: BaseMessage): number[] {
   const raw = message.additional_kwargs?.[MESSAGE_IDS_KWARG];
-  return Array.isArray(raw)
-    ? raw.filter((id): id is number => Number.isInteger(id))
-    : [];
+  if (Array.isArray(raw)) {
+    return raw.filter((id): id is number => Number.isInteger(id));
+  }
+  const source = /^message:(\d+)$/.exec(stampedSource(message) ?? "");
+  return source ? [Number(source[1])] : [];
 }
 
 // Which attendance the thread is on: the last stamped message's, not "any message stamped with X". A

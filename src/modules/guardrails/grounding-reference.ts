@@ -39,10 +39,10 @@ export async function loadGroundingReference(
   const ids = knowledgeBaseIds.flatMap((id) => parseDbId(id) ?? []);
   // Measured in the database first: a base past the ceiling is not reviewed, so its bodies, which can
   // run to millions of characters, are never loaded on the turn. The raw count is a lower bound of the
-  // escaped one and costs no scan of the text, so a base past the ceiling already raw is refused with
-  // it, and the escaped sum, in the unit `escapedLength` counts (UTF-16 units, `&` five, `<` and `>`
-  // four, a character past U+FFFF two), runs only for a base under it: escaping every body of a large
-  // base on every turn costs twenty times the raw count. One statement, so both read the same rows.
+  // escaped one and skips the replacements the escaped sum runs over every body, so a base past the
+  // ceiling already raw is refused with it, and the escaped sum, in the unit `escapedLength` counts
+  // (UTF-16 units, `&` five, `<` and `>` four, a character past U+FFFF two), runs only for a base under
+  // it: on a large base it costs twenty times the raw count. One statement, so both read the same rows.
   const [size] = await db.$queryRaw<
     Array<{ n: number; raw: bigint; escaped: bigint | null }>
   >`

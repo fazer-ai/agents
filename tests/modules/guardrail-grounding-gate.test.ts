@@ -903,6 +903,21 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
     expect((await lines(f.turnId))[0]?.outcome).toBe("sources_too_large");
   });
 
+  test("results under the ceiling that pass it once escaped are not reviewed either", async () => {
+    const r = reviewer(VIOLATED);
+    const f = flow();
+    await buildGroundingGate({
+      langfuseCfg: null,
+      clock: CLOCK,
+      cfg: cfg("observe"),
+      reviewer: RUNS,
+      flow: f,
+      makeModel: r.make,
+    })?.review(turn("catalogo", "<".repeat(GROUNDING_SOURCES_MAX / 4 + 1)));
+    expect(r.calls).toHaveLength(0);
+    expect((await lines(f.turnId))[0]?.outcome).toBe("sources_too_large");
+  });
+
   test("a reviewer the resolver refused is reported with its reason, never as clean", async () => {
     const f = flow();
     const r = reviewer(VIOLATED);

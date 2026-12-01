@@ -193,6 +193,21 @@ test("a document indexed between the size and the read still counts against the 
   ]);
 });
 
+test("a reference under the ceiling that passes it once escaped is not sent", async () => {
+  const marked = "<".repeat(GROUNDING_REFERENCE_MAX / 4 + 1);
+  const db = {
+    $queryRaw: async () => [{ n: 1, chars: BigInt(marked.length) }],
+    knowledgeDocument: {
+      findMany: async () => [
+        { title: "a", content: marked, kb: { name: "b" } },
+      ],
+    },
+  } as never;
+  const ref = await loadGroundingReference(db, ["1"]);
+  expect(ref.docs).toEqual([]);
+  expect(ref.chars).toBeGreaterThan(GROUNDING_REFERENCE_MAX);
+});
+
 describe("the settings", () => {
   test("the reader keeps decimal ids once each and drops the rest", () => {
     const g = readGuardrailsConfig({

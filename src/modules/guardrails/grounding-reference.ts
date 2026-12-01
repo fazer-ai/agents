@@ -1,5 +1,6 @@
 import { parseDbId } from "@/lib/db-id";
 import type { ScopedDb } from "@/lib/tenancy";
+import { asData } from "./data-escape";
 import { GROUNDING_REFERENCE_MAX } from "./grounding";
 
 // The reference bases of the factual-grounding check (docs/factual-grounding.md): the READY documents
@@ -57,7 +58,8 @@ export async function loadGroundingReference(
   }));
   // Measured again on what was read: a document indexed between the two statements is in `docs` and
   // not in the count above, and the ceiling is about what would be sent.
-  const read = docs.reduce((n, d) => n + d.content.length, 0);
+  // Counted escaped, as the reviewer is sent it.
+  const read = docs.reduce((n, d) => n + asData(d.content).length, 0);
   return read > GROUNDING_REFERENCE_MAX
     ? { docs: [], count: docs.length, chars: read }
     : { docs, count: docs.length, chars: read };

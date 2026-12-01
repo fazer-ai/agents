@@ -262,7 +262,7 @@ export interface BuildAgentGraphParams {
   onReplyRevised?: (text: string) => void;
   // Fired when the agent node throws after deciding replacements for messages already in the thread
   // (a recovered draft a review refused, a JSON draft held back), each with the message it replaces
-  // as the node read it: a node that throws writes nothing, so the caller writes them
+  // as the checkpoint holds it: a node that throws writes nothing, so the caller writes them
   // (`writeUnwrittenReplacements`), and no later invoke reads a refused draft as said.
   onUnwrittenReplacements?: (drafts: UnwrittenReplacement[]) => void;
   // Whether the caller would deliver the reply written beside an earlier call when the turn ends on
@@ -1109,7 +1109,7 @@ export function buildAgentGraph({
   };
 
   // The replacements the running agent node has decided so far, read by its failure path.
-  let unwritten: () => UnwrittenReplacement[] = () => [];
+  let unwritten: () => BaseMessage[] = () => [];
   const agentNodeBody = async (state: typeof MessagesAnnotation.State) => {
     // Exactly one system message, and it must be first: prepend the configured prompt and drop
     // any that leaked into the history (a nudge persisted as a SystemMessage). Google rejects a second
@@ -1163,11 +1163,7 @@ export function buildAgentGraph({
     ];
     // The recovered drafts a review refused this round, each as the copy that takes its place.
     let draftRemoved: BaseMessage[] = [];
-    unwritten = () =>
-      withHeld(draftRemoved).flatMap((replacement) => {
-        const original = state.messages.find((m) => m.id === replacement.id);
-        return original ? [{ original, replacement }] : [];
-      });
+    unwritten = () => withHeld(draftRemoved);
     // The reviewer reads the thread the call reviews read, not the window the model got: `view` starts
     // with `history`, a suffix of `full`, so the trimmed front goes back ahead of it, and the customer
     // messages of the turn (`customerTurn`) come from the same untrimmed thread for both reviews.
@@ -1847,7 +1843,14 @@ export function buildAgentGraph({
         ],
       };
     } catch (err) {
-      const replacements = unwritten();
+      // Each paired with the message as the CHECKPOINT holds it, the state this node was
+      // given, not the dangling-call repaired copy the body read: nothing of the repair was written,
+      // so the stored message is the one the caller finds, and the replacement (built on the
+      // repaired copy) also lands the repair.
+      const replacements = unwritten().flatMap((replacement) => {
+        const original = state.messages.find((m) => m.id === replacement.id);
+        return original ? [{ original, replacement }] : [];
+      });
       if (replacements.length > 0) onUnwrittenReplacements?.(replacements);
       if (jobSignal?.aborted && jobSignal.reason instanceof Error) {
         throw jobSignal.reason;

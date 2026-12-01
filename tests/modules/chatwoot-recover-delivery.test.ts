@@ -7,6 +7,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type { BaseMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -21,11 +22,13 @@ import {
   markTurnInFlight,
 } from "@/graph/inflight";
 import type { RuntimeDeps } from "@/graph/runtime";
+import { FOLLOWUP_SKIP_SENTINEL } from "@/graph/silence";
 import {
   clearTurnOwning,
   markTurnOwning,
   threadBusyForResetOn,
 } from "@/graph/thread-claim";
+import { buildThreadStateGraph } from "@/graph/thread-state";
 import * as tenancy from "@/lib/tenancy";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
@@ -651,6 +654,57 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // answer.
     expect(stub.sent).toEqual([[convId, REPLY]]);
     expect(await ledger(rowId)).toEqual({ status: "PROCESSED", attempts: 1 });
+  });
+
+  // The bug it catches: the recovery held its reservation on the thread until the turn returned, so
+  // every rewrite of the channel at the end of the replayed turn read it as another invoke and left
+  // what it was there to take out.
+  test("a replayed turn's end-of-turn rewrite of the thread is not refused by the recovery's own hold", async () => {
+    const convId = 8891;
+    const messageId = 9391;
+    await seedConversation(convId);
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+    });
+    const checkpointer = new MemorySaver();
+    // A reply that is only the silence token: the turn sends nothing and takes the token back out.
+    await recoverStrandedDelivery({
+      tenantId,
+      deliveryRowId: rowId,
+      base: appDb,
+      deps: {
+        ...depsWith(stub),
+        makeModel: () =>
+          new FakeListChatModel({ responses: [FOLLOWUP_SKIP_SENTINEL] }),
+        checkpointer,
+      },
+    });
+    expect(stub.sent).toEqual([]);
+    const graphKey = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      71_000 + convId,
+    );
+    const messages = ((
+      (
+        await buildThreadStateGraph(checkpointer).getState({
+          configurable: { thread_id: graphKey },
+        })
+      ).values as { messages?: BaseMessage[] }
+    )?.messages ?? []) as BaseMessage[];
+    // Positive control: the replay wrote the thread, so an empty read would measure nothing.
+    expect(messages.some((m) => m.getType() === "human")).toBe(true);
+    expect(
+      messages.filter((m) =>
+        JSON.stringify(m.content).includes(FOLLOWUP_SKIP_SENTINEL),
+      ),
+    ).toEqual([]);
+    expect(isTurnInFlight(graphKey)).toBe(false);
+    expect(isTurnInFlight(threadOf(convId))).toBe(false);
   });
 
   describe("a conversation the mirror never learned", () => {
@@ -2341,6 +2395,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(noAgent.map((r) => r.detail)).toEqual([
       { outcome: "no_agent", chatwootInboxId: UNBOUND_INBOX },
     ]);
+    // No turn took the recovery's reservation, so the recovery gives it back itself.
+    expect(isTurnInFlight(threadOf(convId))).toBe(false);
+    expect(
+      isTurnInFlight(
+        contactInboxThreadId(tenantId, instanceId, 71_000 + convId),
+      ),
+    ).toBe(false);
   });
 
   // The observer's path relies on this recovery for a delivery that died before its watermark. An
@@ -5411,7 +5472,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         import.meta.url,
       ),
     ).text();
-    const mark = src.indexOf("markTurnReserved(handoffKey);");
+    const mark = src.indexOf("reserveTurn(handoffKey, graphKey);");
     expect(mark).toBeGreaterThan(-1);
     // The LAST refusal before the mark, not the first: the fence asks in three steps and the middle
     // one awaits, so anchoring on the first would measure the wrong stretch and pass while the gap

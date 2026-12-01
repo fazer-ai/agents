@@ -37,6 +37,27 @@ export function clearTurnReserved(threadId: string): void {
   else reserved.delete(threadId);
 }
 
+// A reservation the reserving caller hands to the turn it reserves for. The turn gives it back
+// with its own claims, before rewriting the channel at its end (a refused or failed turn's cleanup,
+// what was sent in the draft's place, the silence token's rollback): each rewrite stands down on
+// `isTurnInFlight`, and a reservation still held there is the turn's own, read as another invoke.
+// Releasing twice is a no-op, so the caller's `finally` still balances it when no turn ran.
+export interface TurnReservation {
+  release(): void;
+}
+
+export function reserveTurn(...threadIds: string[]): TurnReservation {
+  for (const id of threadIds) markTurnReserved(id);
+  let held = true;
+  return {
+    release() {
+      if (!held) return;
+      held = false;
+      for (const id of threadIds) clearTurnReserved(id);
+    },
+  };
+}
+
 // Releases ONE claim. Callers must release exactly what they took: an unbalanced release is not a
 // harmless no-op, it hands the thread to a compaction while another invoke is still reading it.
 export function clearTurnInFlight(threadId: string): void {

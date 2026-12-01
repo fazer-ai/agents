@@ -145,7 +145,11 @@ import {
   type UnwrittenReplacement,
 } from "./graph";
 import { owesHandbackNote } from "./handback";
-import { clearTurnInFlight, markTurnInFlight } from "./inflight";
+import {
+  clearTurnInFlight,
+  markTurnInFlight,
+  type TurnReservation,
+} from "./inflight";
 import { drainPendingIngest } from "./ingest-drain";
 import { closingLineHeldForJson, emitJsonHeldBack } from "./json-held-back";
 import {
@@ -412,6 +416,10 @@ export interface RunLoadedTurnParams {
   // Called once, on the way out of the turn (a throw included), when something it sent reached the
   // customer: a reply balloon, a transfer's closing line, an attachment.
   onReachedCustomer?: () => void;
+  // A reservation the caller holds on this turn's thread keys (a delivery recovery's), given back
+  // with the turn's own claims so the rewrites of the channel at the end of the turn do not read it
+  // as another invoke (`TurnReservation` in ./inflight.ts).
+  reservation?: TurnReservation;
   // What the authorization endpoint said about this contact on the check that let THIS turn happen,
   // or null when the gate is off (or this path has no verdict of its own). Required, not optional:
   // every path that reaches here asks the gate immediately before it, and a path that forgot to
@@ -3237,6 +3245,9 @@ async function runTurnBody(
     throw err;
   } finally {
     clearTurnInFlight(threadId);
+    // NOTE: With the turn's own claims, before any await: the unawaited rollback above and the
+    // rewrites below all stand down on `isTurnInFlight`, which counts the caller's reservation.
+    params.reservation?.release();
     const reachedCustomer = turnReachedTheCustomer({
       balloons: deliveredBalloons,
       attachment: sentAttachment,
@@ -3429,6 +3440,8 @@ export interface RunAgentTurnParams {
   onAnsweredElsewhere?: () => void;
   // See `RunLoadedTurnParams.onReachedCustomer`; forwarded verbatim.
   onReachedCustomer?: () => void;
+  // See `RunLoadedTurnParams.reservation`; forwarded verbatim.
+  reservation?: TurnReservation;
   tenantId: bigint;
   instanceId: bigint;
   agentBotId: number | null;
@@ -3647,6 +3660,7 @@ export async function runAgentTurn(
     ...(params.onReachedCustomer
       ? { onReachedCustomer: params.onReachedCustomer }
       : {}),
+    ...(params.reservation ? { reservation: params.reservation } : {}),
     // NOTE: The direct entry has nowhere to defer and a customer waiting, so it waits out a turn
     // already on the thread; joining it would send two replies, the second undoing the first's
     // channel.

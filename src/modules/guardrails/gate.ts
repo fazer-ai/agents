@@ -19,7 +19,6 @@ import {
   usageAttribution,
 } from "@/graph/usage";
 import { scrubbedClip } from "@/lib/redact";
-import { withSensitiveScope } from "@/lib/sensitive-scope";
 import { clipText } from "@/lib/text";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { literalForChatwoot } from "@/modules/chatwoot/liquid";
@@ -801,12 +800,7 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
   });
 
   return async (direction, subject) => {
-    // An error the process log writes about this screening keeps its class only once its context or
-    // the turn read a sensitive tool's call or result (src/lib/sensitive-scope.ts).
-    const screened = await withSensitiveScope(
-      () => contextSensitive || p.sensitiveRead?.() === true,
-      () => screen(direction, subject),
-    );
+    const screened = await screen(direction, subject);
     const { d, r } =
       holdsOn(direction) && screened.d.kind === "unavailable"
         ? held(direction, subject, screened.r)

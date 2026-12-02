@@ -1129,6 +1129,11 @@ export function buildAgentGraph({
 
   // The replacements the running agent node has decided so far, read by its failure path.
   let unwritten: () => BaseMessage[] = () => [];
+  // Whether a model answer of the running node asked for a sensitive tool, in any form (an unparsed
+  // call in `invalid_tool_calls` included). A review can refuse that draft and keep only a redo or a
+  // rewrite that names no tool, whose text can still repeat the arguments: every assistant message
+  // the node writes then keeps the mark (`markingSensitiveCalls`).
+  let nodeAskedSensitive = false;
   const agentNodeBody = async (state: typeof MessagesAnnotation.State) => {
     // Exactly one system message, and it must be first: prepend the configured prompt and drop
     // any that leaked into the history (a nudge persisted as a SystemMessage). Google rejects a second
@@ -1417,6 +1422,15 @@ export function buildAgentGraph({
     // retry below asks it a second time, with different messages, under the same rules. `bound`
     // replaces the turn's toolset: the raw model, or the sources, for the factual-grounding rewrite.
     const ask = async (
+      msgs: BaseMessage[],
+      bound?: Bound,
+    ): Promise<BaseMessage> => {
+      const answer = await askModel(msgs, bound);
+      if (stepCallsSensitiveTool(answer, sensitiveNames))
+        nodeAskedSensitive = true;
+      return answer;
+    };
+    const askModel = async (
       msgs: BaseMessage[],
       bound?: Bound,
     ): Promise<BaseMessage> => {
@@ -2111,12 +2125,14 @@ export function buildAgentGraph({
       node: (state: S) => Promise<U>,
     ) =>
     async (state: S): Promise<U> => {
+      nodeAskedSensitive = false;
       const out = await node(state);
       if (sensitiveNames.size === 0 || !Array.isArray(out?.messages))
         return out;
       for (const m of out.messages) {
         if (m.getType() !== "ai") continue;
-        if (stepCallsSensitiveTool(m, sensitiveNames)) markedSensitive(m);
+        if (nodeAskedSensitive || stepCallsSensitiveTool(m, sensitiveNames))
+          markedSensitive(m);
       }
       return out;
     };

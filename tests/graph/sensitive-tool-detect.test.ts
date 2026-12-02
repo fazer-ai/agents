@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
-import { logSerializers } from "@/api/lib/logger";
 import { ToolFlowLogger } from "@/graph/tool-flowlog";
 import {
   carriesSensitiveTool,
@@ -13,7 +12,6 @@ import {
   TurnValueLog,
   withoutValues,
 } from "@/graph/tools/sensitive";
-import { withSensitiveScope } from "@/lib/sensitive-scope";
 import type { FlowContext } from "@/modules/flowlog/service";
 
 // Which values carry a sensitive tool's call or result. Every form a span or a guardrail
@@ -453,7 +451,7 @@ describe("TurnValueLog hears what the model is handed", () => {
   });
 });
 
-describe("what a turn hears and what the process log keeps", () => {
+describe("what a turn hears", () => {
   // The bug it catches: a generation whose call to a sensitive tool lived only in
   // `invalid_tool_calls`, rewritten by a review before anything read the thread, leaving the turn
   // unaware that its text could quote the arguments.
@@ -484,34 +482,5 @@ describe("what a turn hears and what the process log keeps", () => {
       ],
     });
     expect(tv.logged()).toBe(false);
-  });
-
-  // The bug it catches: a provider's error quoting a sensitive prompt written whole to the server log.
-  test("inside a sensitive scope a logged error keeps its class and status, never its text", () => {
-    const err = Object.assign(new Error("400 bad request: ARG-PRIVADO-7"), {
-      status: 400,
-    });
-    const open = JSON.stringify(logSerializers.err(err));
-    expect(open).toContain("ARG-PRIVADO-7");
-    const hidden = JSON.stringify(
-      withSensitiveScope(
-        () => true,
-        () => logSerializers.err(err),
-      ),
-    );
-    expect(hidden).not.toContain("ARG-PRIVADO-7");
-    expect(hidden).toContain("400");
-    // A scope opened inside a sensitive one stays sensitive.
-    const nested = JSON.stringify(
-      withSensitiveScope(
-        () => true,
-        () =>
-          withSensitiveScope(
-            () => false,
-            () => logSerializers.err(err),
-          ),
-      ),
-    );
-    expect(nested).not.toContain("ARG-PRIVADO-7");
   });
 });

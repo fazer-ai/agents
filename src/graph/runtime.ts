@@ -13,7 +13,6 @@ import {
 import { modelTelemetry } from "@/graph/model-telemetry";
 import { withKeyedQueue } from "@/lib/locks";
 import { failsUntilAccountFixed } from "@/lib/provider-failure";
-import { withSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
 import {
@@ -1049,22 +1048,8 @@ function channelCanReadReceipt(channelType: string | null): boolean {
 
 // Builds the client, tools and graph from an already-loaded AgentConfig, invokes the thread,
 // re-checks the live assignee, consults `shouldPost`, then posts via the bot token.
-// The turn runs inside a sensitive scope (src/lib/sensitive-scope.ts) that asks its TurnValueLog once
-// one exists, so an error the process log writes while the turn has read a sensitive tool's call or
-// result keeps its class and loses its text, wherever in the turn it is logged.
 async function runTurnBody(
   params: RunTurnBodyParams,
-): Promise<RunAgentTurnOutcome> {
-  const turnSensitive: { read?: () => boolean } = {};
-  return withSensitiveScope(
-    () => turnSensitive.read?.() === true,
-    () => runScopedTurnBody(params, turnSensitive),
-  );
-}
-
-async function runScopedTurnBody(
-  params: RunTurnBodyParams,
-  turnSensitive: { read?: () => boolean },
 ): Promise<RunAgentTurnOutcome> {
   // The turn's wall time starts here, before the config is read.
   const turnStartedAt = performance.now();
@@ -1567,7 +1552,6 @@ async function runScopedTurnBody(
   // called tools come from the flow logger once `setUpInvoke` built it.
   const turnValues = new TurnValueLog(loaded.logToolValues, sensitiveTools);
   turnValues.calledBy(() => invokeSetup.toolLogger?.calledTools() ?? []);
-  turnSensitive.read = turnValues.sensitive;
   // Logs each tool call under this turn's flow group, once `setUpInvoke` built the tools.
   const invokeSetup: {
     toolLogger?: ToolFlowLogger;

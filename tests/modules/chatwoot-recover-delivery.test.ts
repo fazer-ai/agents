@@ -32,6 +32,7 @@ import {
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import * as tenancy from "@/lib/tenancy";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
@@ -6957,54 +6958,183 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(lines[0]?.conversationId).not.toBeNull();
     });
 
-    // The job ends there too: the loss is not decided, so it neither retries a send that may have
-    // landed nor says the customer went unanswered, which could hand the conversation to the team for
-    // a second answer.
-    test("a recovery job whose reply cannot be confirmed ends without saying the message went unanswered", async () => {
-      const convId = 9020;
-      const messageId = 9520;
-      await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        attempts: MAX_RECOVERY_ATTEMPTS - 1,
-      });
-      const { deliveryId } =
-        await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-          where: { id: rowId },
-          select: { deliveryId: true },
+    // The job ends there too: the loss is not decided, so it does not retry a send that may have
+    // landed, and its line asks the operator to check rather than saying the customer went
+    // unanswered, with no hand-over to the team for a second answer. A transfer's closing line
+    // stamps no badge of its own, so this line is the only place that doubt is said. The last case
+    // is a turn whose tail threw after it reported the doubt: the throw is not retried either.
+    test.each([
+      ["reply", 9020, "reply"],
+      ["transfer line before a throw", 9021, "transfer"],
+      ["transfer line before a throw and a failed tail", 9022, "tail"],
+      ["reply and a failed final write", 9023, "final-write"],
+      ["reply on a row that cannot be put back", 9024, "left-processed"],
+    ] as const)(
+      "a recovery job whose %s cannot be confirmed asks for a check instead of saying the message went unanswered",
+      async (_label, convId, variant) => {
+        const messageId = convId + 500;
+        await seedConversation(convId);
+        const rowId = await seedDeadDelivery({
+          conversationId: convId,
+          inboundMessageId: messageId,
         });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
-        failSendFrom: 1,
-        failReadAfterRefusedSend: true,
-      });
+        const { deliveryId } =
+          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: rowId },
+            select: { deliveryId: true },
+          });
+        const stub = stubChatwoot({
+          page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+          failSendFrom: 1,
+          failReadAfterRefusedSend: true,
+        });
+        const client = await stub.makeClient({} as never);
+        const withTransfer = {
+          ...(client as unknown as Record<string, unknown>),
+          toggleStatus: async () => ({}),
+        } as unknown as ChatwootClient;
+        // After the turn reported its doubt, whether the agent observes cannot be read, which throws
+        // out of the delivery path.
+        const observes =
+          variant === "tail"
+            ? spyOn(speaksModule, "agentObservesNow").mockResolvedValue(
+                "unreadable",
+              )
+            : null;
+        // One ledger write fails. `final-write`: the delivery path's last one, which marks the row
+        // PROCESSED after the turn already settled it, so the row is PROCESSED, which nothing
+        // revisits. `left-processed`: every write that would put the row back to DEAD from there.
+        type LedgerWrite = {
+          where: { id?: unknown; status?: unknown };
+          data: { status?: unknown };
+        };
+        const fails = (method: PropertyKey, args: LedgerWrite): boolean =>
+          args.where.id === rowId &&
+          ((variant === "final-write" &&
+            method === "update" &&
+            args.data.status === "PROCESSED") ||
+            (variant === "left-processed" &&
+              method === "updateMany" &&
+              args.where.status === "PROCESSED" &&
+              args.data.status === "DEAD"));
+        let failedWrites = 0;
+        const original = tenancy.runScopedOn;
+        const bound = <T extends object>(o: T, k: PropertyKey) => {
+          const v = Reflect.get(o, k);
+          return typeof v === "function" ? v.bind(o) : v;
+        };
+        const ledgerFault =
+          variant === "final-write" || variant === "left-processed"
+            ? spyOn(tenancy, "runScopedOn").mockImplementation(((
+                b: never,
+                ctx: never,
+                fn: (db: unknown) => Promise<unknown>,
+              ) =>
+                original(b, ctx, (db) =>
+                  fn(
+                    new Proxy(db, {
+                      get: (t, k) =>
+                        k !== "chatwootWebhookDelivery"
+                          ? bound(t, k)
+                          : new Proxy(t.chatwootWebhookDelivery, {
+                              get: (d, m) =>
+                                m !== "update" && m !== "updateMany"
+                                  ? bound(d, m)
+                                  : async (args: LedgerWrite) => {
+                                      if (fails(m, args)) {
+                                        failedWrites += 1;
+                                        throw new Error("ledger write failed");
+                                      }
+                                      return (
+                                        bound(d, m) as (
+                                          a: LedgerWrite,
+                                        ) => Promise<unknown>
+                                      )(args);
+                                    },
+                            }),
+                    }),
+                  ),
+                )) as never)
+            : null;
+        let result: Awaited<ReturnType<typeof runRecoveryJob>>;
+        let observeReads = 0;
+        try {
+          result = await runRecoveryJob(
+            jobFor({ deliveryRowId: String(rowId) }),
+            appDb,
+            {
+              makeClient: async () =>
+                variant === "reply" ||
+                variant === "final-write" ||
+                variant === "left-processed"
+                  ? client
+                  : withTransfer,
+              makeModel: () =>
+                variant === "reply" ||
+                variant === "final-write" ||
+                variant === "left-processed"
+                  ? new FakeListChatModel({ responses: ["Olá!"] })
+                  : (new HandoffThenThrowModel(
+                      "Vou te encaminhar para o time.",
+                    ) as unknown as BaseChatModel),
+              checkpointer: new MemorySaver(),
+              sleep: async () => {},
+            },
+          );
+          observeReads = observes?.mock.calls.length ?? 0;
+        } finally {
+          observes?.mockRestore();
+          ledgerFault?.mockRestore();
+        }
+        // NOTE: the tail really threw; without this each case is an earlier one again.
+        if (variant === "tail") expect(observeReads).toBeGreaterThan(0);
+        if (variant === "final-write") expect(failedWrites).toBe(1);
+        // NOTE: all three attempts to put it back.
+        if (variant === "left-processed") expect(failedWrites).toBe(3);
 
-      const result = await runRecoveryJob(
-        jobFor({ deliveryRowId: String(rowId) }),
-        appDb,
-        {
-          makeClient: stub.makeClient,
-          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
-          checkpointer: new MemorySaver(),
-          sleep: async () => {},
-        },
-      );
-
-      expect(result.outcome).toBe("done");
-      expect((await ledger(rowId)).status).toBe("DEAD");
-      // flowlog-scope: tenant-wide. The line names its delivery, whose id is this test's alone.
-      const lines = await flowLogRows(suDb, {
-        orderBy: { id: "asc" },
-        where: {
-          tenantId,
-          stage: "delivery",
-          detail: { path: ["deliveryId"], equals: deliveryId },
-        },
-        select: { level: true },
-      });
-      expect(lines).toEqual([]);
-    });
+        expect(result.outcome).toBe("done");
+        expect(stub.sent).toEqual([]);
+        expect(await ledger(rowId)).toEqual({
+          status: variant === "left-processed" ? "PROCESSED" : "DEAD",
+          attempts: 1,
+        });
+        // NOTE: no hand-over note.
+        expect(stub.notes).toEqual([]);
+        // flowlog-scope: tenant-wide. The line names its delivery, whose id is this test's alone.
+        const lines = await flowLogRows(suDb, {
+          orderBy: { id: "asc" },
+          where: {
+            tenantId,
+            stage: "delivery",
+            detail: { path: ["deliveryId"], equals: deliveryId },
+          },
+          select: { level: true, detail: true },
+        });
+        expect(
+          lines.map((l) => [
+            l.level,
+            (l.detail as Record<string, unknown> | null)?.outcome,
+          ]),
+        ).toEqual([["error", "unconfirmed"]]);
+        // The line decides the row: the dead-letter hook, which reads no account, finds it and adds
+        // no "unanswered" line after it.
+        await announceUnanswered(tenantId, rowId, appDb, {
+          readConversation: false,
+          leftProcessed: variant === "left-processed",
+        });
+        // flowlog-scope: tenant-wide. The line names its delivery, whose id is this test's alone.
+        const after = await flowLogRows(suDb, {
+          orderBy: { id: "asc" },
+          where: {
+            tenantId,
+            stage: "delivery",
+            detail: { path: ["deliveryId"], equals: deliveryId },
+          },
+          select: { id: true },
+        });
+        expect(after).toHaveLength(1);
+      },
+    );
 
     // A delivery that owed only the agent's memory (a transcription write-back, an observer's route)
     // leaves nobody unanswered when its recovery gives up: the line says the words never reached the
@@ -7324,6 +7454,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         externalSender?: string;
         reaction?: boolean;
         imported?: boolean;
+        // The channel refused it, or this platform posted it under a user sender.
+        refused?: boolean;
+        platformSent?: boolean;
         // Which bot or person, by Chatwoot id. Defaults to one that is not our bot (AGENT_BOT_ID).
         senderId?: number;
       };
@@ -7347,6 +7480,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
                 : {}),
               ...(m.reaction ? { is_reaction: true } : {}),
               ...(m.imported ? { imported: true } : {}),
+              ...(m.refused
+                ? { external_error: "Message failed to send" }
+                : {}),
+              ...(m.platformSent ? { [CHATWOOT_PLATFORM_SENT_KEY]: true } : {}),
             },
           })),
         };
@@ -7431,6 +7568,31 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           ["error", "unanswered", undefined],
         ]);
         expect(await ledger(rowId)).toMatchObject({ status: "DEAD" });
+      });
+
+      // Nor does a person's reply the channel refused, which reached nobody, or a message this
+      // platform posted under a user sender (a case opening): the same rows a claimed stand-down
+      // does not count as a person's answer.
+      test("a refused reply or a platform post after it leaves it unanswered", async () => {
+        for (const [convId, messageId, row] of [
+          [28990, 29991, { refused: true }],
+          [28991, 29995, { platformSent: true }],
+        ] as const) {
+          const { conv, rowId } = await endedRow(convId, messageId);
+          const stub = stubChatwoot({
+            caughtUp: afterPage([
+              { id: messageId + 3, type: 1, sender: "user", ...row },
+            ]),
+          });
+          await runRecoveryJob(
+            jobFor({ deliveryRowId: String(rowId) }),
+            appDb,
+            depsWith(stub),
+          );
+          expect(await outcomes(conv.id)).toEqual([
+            ["error", "unanswered", undefined],
+          ]);
+        }
       });
 
       test("an observer's lost memory on a conversation that moved on is superseded too", async () => {

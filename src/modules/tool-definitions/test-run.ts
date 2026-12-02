@@ -201,14 +201,25 @@ export async function runToolTest(
     }).shapes,
     method,
   };
-  if (credentialRef && readVaultRefId(credentialRef) !== null) {
+  if (credentialRef) {
     // The save's own checks, on the stored entry: a reference that no longer resolves (deleted while
-    // the editor was open) or a multi-field value that cannot be read would send the request with
-    // empty fields to the real endpoint. A store failure is ours, like the metadata read above.
+    // the editor was open), one that is not a reference at all, or a multi-field value that cannot be
+    // read would send the request with empty fields to the real endpoint. A store failure is ours,
+    // like the metadata read above. A stored tool (the fetch-back) may hold an older spelling every
+    // reader accepts (`vault: 7`), so the checks read its canonical form. A reference no reader
+    // parses is refused without echoing it: an old column can hold arbitrary text.
+    const refId = readVaultRefId(credentialRef);
+    if (refId === null) {
+      throw new AppError(
+        "credentialRef is not a vault reference (expected vault:<id>)",
+        400,
+      );
+    }
+    const checkedRef = formatVaultRef(refId);
     try {
       await runScopedOn(base, ctx, async (db) => {
-        await requireVaultRef(db, credentialRef, "credentialRef");
-        await assertSecretPlaceholdersFit(db, testShapes, credentialRef);
+        await requireVaultRef(db, checkedRef, "credentialRef");
+        await assertSecretPlaceholdersFit(db, testShapes, checkedRef);
       });
     } catch (err) {
       if (err instanceof AppError) throw err;
@@ -217,7 +228,7 @@ export async function runToolTest(
         500,
       );
     }
-  } else if (!credentialRef) {
+  } else {
     assertNoSecretFieldsUnattached(testShapes);
   }
 

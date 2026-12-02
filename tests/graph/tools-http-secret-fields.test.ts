@@ -412,6 +412,70 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
+  test("a whole value that ends at the read cap is redacted, even when its own start repeats at its end", () => {
+    expect(scrubCredentialValues("x abcdefga", ["abcdefga"], true)).toBe(
+      "x ‹redacted›",
+    );
+    // Occurrences that overlap each other are one redaction, with no fragment left between them.
+    expect(scrubCredentialValues("x abababababab y", ["abababab"])).toBe(
+      "x ‹redacted› y",
+    );
+  });
+
+  test("a value echoed in the URL as the parser serialized it is scrubbed", async () => {
+    const quoted = "it's a long key";
+    const tool = buildHttpTool(
+      def({
+        urlTemplate: `https://${PUBLIC}/v1/{{secret.quoted}}?k={{secret.quoted}}`,
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => ({ quoted }),
+        fetchImpl: (async (url: string) =>
+          new Response(`echo: ${url}`, {
+            status: 200,
+          })) as unknown as typeof fetch,
+      },
+    );
+    const out = String(await tool.invoke({}));
+    expect(decodeURIComponent(out)).not.toContain(quoted);
+    expect(out.split("‹redacted›").length - 1).toBe(2);
+  });
+
+  test("a form-encoded query value with a lone surrogate is scrubbed as URLSearchParams sent it", () => {
+    const value = "abcdefgh\uD800";
+    const sent = new URLSearchParams({ value }).toString().substring(6);
+    expect(scrubCredentialValues(`q=${sent}`, [value])).toBe("q=‹redacted›");
+  });
+
+  test("an escaped value in a JSON string the read cap left unterminated is scrubbed, whole or cut", () => {
+    const value = "abc/defgh-key";
+    expect(
+      scrubCredentialValues('{"e":"pre abc\\/defgh-key tail', [value], true),
+    ).toBe('{"e":"pre ‹redacted› tail');
+    expect(scrubCredentialValues('{"e":"pre abc\\/def', [value], true)).toBe(
+      '{"e":"pre ‹redacted›',
+    );
+    // The cut split an escape after the whole value: what precedes it still decodes.
+    expect(
+      scrubCredentialValues('{"e":"pre abc\\/defgh-key \\u00', [value], true),
+    ).toBe('{"e":"pre ‹redacted› ');
+  });
+
+  test("a value echoed as a JSON number keeps the body valid JSON", () => {
+    const out = scrubCredentialValues('{"pin": 12345678 ,"name":"x"}', [
+      "12345678",
+    ]);
+    expect(JSON.parse(out)).toEqual({ pin: "‹redacted›", name: "x" });
+  });
+
+  test("escaped strings are scanned once, however many escaped quotes an unterminated one holds", () => {
+    const body = `"${'\\"'.repeat(200000)}`;
+    const started = performance.now();
+    scrubCredentialValues(body, ["fake-api-token"], true);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("a body cut short by the read cap loses the start of a value it ends on", () => {
     const values = [FIELDS.api_token, FIELDS.cf_client_id];
     // Cut inside the value: the prefix it ends on is redacted.

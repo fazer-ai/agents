@@ -713,6 +713,81 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect(calls).toBe(0);
   });
 
+  test("the editor's test run refuses a reference no reader parses, without echoing it, before sending", async () => {
+    let calls = 0;
+    const never = (async () => {
+      calls += 1;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    for (const ref of ["vault:abc", "sk-live-not-a-reference"]) {
+      const run = runToolTest(
+        ctx(),
+        {
+          definition: {
+            method: "POST",
+            urlTemplate: `https://${PUBLIC}/v1/thing`,
+            allowedHosts: [PUBLIC],
+            headers: { "X-A": "{{secret.api_token}}" },
+            credentialRef: ref,
+          },
+        },
+        appDb,
+        { fetchImpl: never },
+      );
+      await expect(run).rejects.toThrow(/not a vault reference/);
+      await expect(run).rejects.not.toThrow(ref);
+    }
+    expect(calls).toBe(0);
+  });
+
+  test("a credential the store cannot inject is 500: it is ours, not the definition's", async () => {
+    const err = await runToolTest(
+      ctx(),
+      {
+        definition: {
+          method: "GET",
+          urlTemplate: `https://${PUBLIC}/v1/thing`,
+          allowedHosts: [PUBLIC],
+          headers: { Authorization: "Bearer {{secret}}" },
+          credentialRef: genericRef,
+        },
+      },
+      appDb,
+      {
+        fetchImpl: (async () => new Response("{}")) as unknown as typeof fetch,
+        resolveCredentialImpl: async () => {
+          throw new Error("db down");
+        },
+      },
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AppError);
+    expect((err as AppError).statusCode).toBe(500);
+    expect((err as AppError).message).toContain("db down");
+  });
+
+  test("a stored tool's older reference spelling still runs, as every reader resolves it", async () => {
+    let sent: Record<string, string> = {};
+    const echo = (async (_url: string, init: RequestInit) => {
+      sent = init.headers as Record<string, string>;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    await runToolTest(
+      ctx(),
+      {
+        definition: {
+          method: "GET",
+          urlTemplate: `https://${PUBLIC}/v1/thing`,
+          allowedHosts: [PUBLIC],
+          headers: { Authorization: "Bearer {{secret}}" },
+          credentialRef: genericRef.replace("vault:", "vault: "),
+        },
+      },
+      appDb,
+      { fetchImpl: echo },
+    );
+    expect(sent.Authorization).toBe("Bearer abc123TOKEN");
+  });
+
   test("the missing-field warning reads the body only when the method sends it", async () => {
     const r = await create({
       credential_ref: multiRef,

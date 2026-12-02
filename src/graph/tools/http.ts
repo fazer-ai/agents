@@ -385,58 +385,177 @@ const LONE_PLACEHOLDER = new RegExp(
 const SCRUBBED = "‹redacted›";
 
 // Removes each field value of a multi-field credential from a response body before the model, the
-// flow log or the trace reads it: every literal occurrence as sent (raw, JSON-escaped, and in the two
-// URL encodings a request carries it in), on the raw text before anything parses it, and then each
-// JSON string that still decodes to one (a provider may escape `/` or non-ASCII characters its own
-// way). A body the reader cut short also loses the start of a value it ends on. An API that
-// re-encodes a value some other way (a hash, base64, a number in another notation) is not covered:
-// the guarantee is that the value never reaches the model, the log or the trace as it was sent.
-// Values are at least `MIN_OPERATOR_FIELD_CHARS` long, refused below that when saved.
+// flow log or the trace reads it: the union of every occurrence of each spelling the request could
+// carry it in, located on the body as it arrived (plus the start of a value the read cap cut), then
+// each JSON string written with escapes, decoded and redacted the same way. A value echoed as a JSON
+// number becomes a JSON string, so the body still parses. Spellings, limits and the reasons are in
+// docs/integrations.md (`multi_field` section).
 export function scrubCredentialValues(
   text: string,
   values: readonly string[],
   clipped = false,
 ): string {
+  const forms = credentialSpellings(values);
+  if (forms.length === 0) return text;
+  const literal = redactSpellings(text, forms, clipped, true);
+  return rewriteEscapedStrings(literal, (token, terminated) => {
+    const body = terminated ? token : withoutSplitEscape(token);
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(terminated ? body : `${body}"`);
+    } catch {
+      return token;
+    }
+    if (typeof decoded !== "string") return token;
+    const redacted = redactSpellings(
+      decoded,
+      forms,
+      clipped && !terminated,
+      false,
+    );
+    if (redacted === decoded) return token;
+    const encoded = JSON.stringify(redacted);
+    return terminated ? encoded : encoded.slice(0, -1);
+  });
+}
+
+// Every spelling a value can travel in. Each encoding is computed on its own: `encodeURIComponent`
+// throws on an ill-formed string, `URLSearchParams` does not (it sends U+FFFD's encoding instead).
+function credentialSpellings(values: readonly string[]): string[] {
   const spellings = new Set<string>();
   for (const v of values) {
     if (!v) continue;
     spellings.add(v);
     spellings.add(JSON.stringify(v).slice(1, -1));
-    // How the request carried it: `encodeURIComponent` in the URL, `URLSearchParams` in the query.
-    // Both throw on an ill-formed string, which then has no such spelling to match.
+    let encoded: string | null = null;
     try {
-      spellings.add(encodeURIComponent(v));
+      encoded = encodeURIComponent(v);
+    } catch {
+      // no URL-template spelling
+    }
+    if (encoded !== null) {
+      spellings.add(encoded);
+      // The URL template is parsed before it is sent, and the parser encodes again where its own
+      // sets differ (an apostrophe in the query of an https URL), so the sent spelling is its output.
+      const parsed = new URL(`https://h/${encoded}?${encoded}#${encoded}`);
+      spellings.add(parsed.pathname.slice(1));
+      spellings.add(parsed.search.slice(1));
+      spellings.add(parsed.hash.slice(1));
+    }
+    try {
       spellings.add(new URLSearchParams({ v }).toString().substring(2));
     } catch {
-      // no URL spelling
+      // no form spelling
     }
   }
-  const forms = [...spellings].sort((a, b) => b.length - a.length);
-  const scrub = (t: string): string => {
-    let out = t;
-    for (const f of forms) out = out.split(f).join(SCRUBBED);
-    return out;
-  };
-  // The cut is measured on the body as it arrived, before any replacement shortens a value.
-  const cut = clipped ? clippedValueStart(text, forms) : 0;
-  const head = scrub(cut > 0 ? text.substring(0, text.length - cut) : text);
-  // A JSON string spelled with escapes no form above matches, decoded and scrubbed. Only a token
-  // with a backslash can spell a string differently, and one that still matches is re-encoded.
-  const out = head.replace(STRING_WITH_ESCAPE, (token) => {
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(token);
-    } catch {
-      return token;
-    }
-    if (typeof decoded !== "string") return token;
-    const scrubbed = scrub(decoded);
-    return scrubbed === decoded ? token : JSON.stringify(scrubbed);
-  });
-  return cut > 0 ? `${out}${SCRUBBED}` : out;
+  spellings.delete("");
+  return [...spellings];
 }
 
-const STRING_WITH_ESCAPE = /"(?:[^"\\]*\\.)+[^"\\]*"/g;
+// Redacts the union of every occurrence of every form, plus the start of a form the text ends on
+// when it was cut. All positions are measured on the text as given, before anything is replaced. A
+// whole range that is a JSON number in value position becomes a JSON string when `jsonNumbers`.
+function redactSpellings(
+  t: string,
+  forms: readonly string[],
+  clipped: boolean,
+  jsonNumbers: boolean,
+): string {
+  const ranges: Array<[number, number]> = [];
+  for (const f of forms) {
+    for (let i = t.indexOf(f); i !== -1; i = t.indexOf(f, i + 1)) {
+      ranges.push([i, i + f.length]);
+    }
+  }
+  const cut = clipped ? clippedValueStart(t, forms) : 0;
+  if (cut > 0) ranges.push([t.length - cut, t.length]);
+  if (ranges.length === 0) return t;
+  ranges.sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let at = 0;
+  let open = ranges[0] as [number, number];
+  const flush = ([s, e]: [number, number]) => {
+    out += t.slice(at, s);
+    out +=
+      jsonNumbers && e < t.length && isJsonNumberValue(t, s, e)
+        ? `"${SCRUBBED}"`
+        : SCRUBBED;
+    at = e;
+  };
+  for (const r of ranges) {
+    if (r[0] <= open[1]) open = [open[0], Math.max(open[1], r[1])];
+    else {
+      flush(open);
+      open = r;
+    }
+  }
+  flush(open);
+  return out + t.slice(at);
+}
+
+// Digits sitting where a JSON value goes: after `:`, `[` or `,` and before `,`, `}` or `]` (spaces
+// between allowed). The whole number, not a run inside a longer one.
+function isJsonNumberValue(t: string, s: number, e: number): boolean {
+  if (!/^\d+$/.test(t.slice(s, e))) return false;
+  let p = s - 1;
+  while (p >= 0 && /\s/.test(t[p] as string)) p--;
+  let n = e;
+  while (n < t.length && /\s/.test(t[n] as string)) n++;
+  return (
+    p >= 0 &&
+    ":[,".includes(t[p] as string) &&
+    n < t.length &&
+    ",}]".includes(t[n] as string)
+  );
+}
+
+// One forward pass over the text's JSON strings (a quote, then up to the next quote no backslash
+// escapes): each that holds an escape goes through `fix`, the last one with `terminated` false when
+// the text ends inside it. Linear: no string is scanned twice.
+function rewriteEscapedStrings(
+  t: string,
+  fix: (token: string, terminated: boolean) => string,
+): string {
+  let out = "";
+  let last = 0;
+  let i = 0;
+  while (i < t.length) {
+    const q = t.indexOf('"', i);
+    if (q === -1) break;
+    let j = q + 1;
+    let escaped = false;
+    while (j < t.length && t[j] !== '"') {
+      if (t[j] === "\\") {
+        escaped = true;
+        j += 2;
+      } else j += 1;
+    }
+    const terminated = j < t.length;
+    const end = terminated ? j + 1 : t.length;
+    if (escaped) {
+      out += t.slice(last, q) + fix(t.slice(q, end), terminated);
+      last = end;
+    }
+    i = end;
+  }
+  return out + t.slice(last);
+}
+
+// An unterminated string token without the escape the cut split (`\` or `\u` and fewer than four
+// hex digits at its end), so what remains decodes.
+function withoutSplitEscape(token: string): string {
+  let k = 1;
+  while (k < token.length) {
+    if (token[k] !== "\\") {
+      k += 1;
+      continue;
+    }
+    const size = token[k + 1] === "u" ? 6 : 2;
+    if (k + size > token.length) return token.slice(0, k);
+    k += size;
+  }
+  return token;
+}
 
 // The length of the longest proper start of any form that the text ends on, found with a KMP
 // automaton over the text's last `length - 1` characters (too few to hold a whole form): linear in

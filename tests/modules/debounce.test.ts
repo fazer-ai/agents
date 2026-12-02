@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import {
+  AIMessage,
+  type BaseMessage,
+  HumanMessage,
+} from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -1894,6 +1898,83 @@ describe.skipIf(!dbUp)("debounce", () => {
     ).toBeNull();
   });
 
+  // A burst a dispensal partly decides runs as before when the claim at the send would lose for a
+  // reason the flush does not retry: standing down there would leave the open member unread with no
+  // job coming back for it.
+  test("a partly dispensed burst whose loss the flush does not retry still reads it in (issue #1921)", async () => {
+    const convId = 19214;
+    await seedConversation(convId);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    const sent: Array<[number, string]> = [];
+    let modelCalls = 0;
+    const counting = new SideEffectModel(async () => {
+      modelCalls++;
+    });
+    // After the flush selected `[1, 2]`: a gate dispenses 1 by id (its words appended by ingestion),
+    // then another turn claims 3, which opens the per-message era at 1. The claim at the send would now
+    // lose `claimed` for the whole burst, while 2 is still open.
+    let armed = false;
+    let stolen = false;
+    class StealOnRead extends MemorySaver {
+      override async getTuple(
+        ...args: Parameters<MemorySaver["getTuple"]>
+      ): ReturnType<MemorySaver["getTuple"]> {
+        if (armed && !stolen) {
+          stolen = true;
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 1,
+            dispensed: { kind: "messages", messageIds: [1] },
+            base: appDb,
+          });
+          await claimReplyBurst({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 3,
+            maxHandledAllowed: 2,
+            messageIds: [3],
+            initiatedBy: "automatic",
+            base: appDb,
+          });
+        }
+        return super.getTuple(...args);
+      }
+    }
+    const checkpointer = new StealOnRead();
+    await buildThreadStateGraph(checkpointer).updateState(
+      { configurable: { thread_id: threadOf(convId) } },
+      { messages: [new HumanMessage({ id: "ingest:1", content: "oi" })] },
+    );
+    armed = true;
+
+    await flushDebounceJob({
+      job: jobFor(convId),
+      base: appDb,
+      deps: {
+        makeModel: () => counting,
+        makeClient: makeStub({
+          pages: [
+            page([
+              { id: 1, content: "oi" },
+              { id: 2, content: "tudo bem?" },
+            ]),
+          ],
+          sent,
+          calls: { getMessages: 0 },
+        }),
+        checkpointer,
+      },
+    });
+
+    expect(stolen).toBe(true);
+    expect(sent).toEqual([]);
+    expect(modelCalls).toBeGreaterThan(0);
+  });
+
   // AND THE RETRY ANSWERS WHAT NOBODY CLAIMED. The job comes back from a partial conflict, the
   // winning claim wrote `1002` into one of the scalars, and `readAnsweredFloor` is their max, so
   // message 1 sits below it with no claim row and no dispensal row anywhere. The claim would grant
@@ -1976,8 +2057,10 @@ describe.skipIf(!dbUp)("debounce", () => {
       maxHandledAllowed: number | null;
       initiatedBy: "automatic" | "operator";
       loss: "claimed" | "handled" | "dispensed" | "partial" | null;
-      // How much of the burst rows another turn's reply claim wrote cover.
-      answered: "all" | "some" | "none";
+      // How much of the burst the rows this caller's claim refuses on cover.
+      decided: "all" | "some" | "none";
+      // The members only a `DISPENSED` row decides, when that is not everything.
+      dispensedIds?: number[];
     };
     const claimOn = (id: bigint, messageIds: number[]) =>
       claimReplyBurst({
@@ -1998,7 +2081,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: null,
-        answered: "none",
+        decided: "none",
       },
       {
         name: "the same message already claimed",
@@ -2010,7 +2093,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "claimed",
-        answered: "all",
+        decided: "all",
       },
       {
         name: "a burst overlapping a claimed one",
@@ -2022,7 +2105,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "partial",
-        answered: "some",
+        decided: "some",
       },
       {
         name: "a burst disjoint from a claimed one",
@@ -2034,7 +2117,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: null,
-        answered: "none",
+        decided: "none",
       },
       {
         name: "the handled mark past the caller's ceiling",
@@ -2049,7 +2132,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: 9,
         initiatedBy: "automatic",
         loss: "handled",
-        answered: "none",
+        decided: "none",
       },
       {
         name: "a dispensed message, automatic",
@@ -2066,7 +2149,67 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "claimed",
-        answered: "none",
+        decided: "all",
+        dispensedIds: [20],
+      },
+      {
+        name: "a message dispensed by id with the mark, before the per-message era",
+        convId: 18917,
+        setup: async (id) => {
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 20,
+            dispensed: { kind: "messages", messageIds: [20] },
+            base: appDb,
+          });
+        },
+        messageIds: [20],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        loss: "handled",
+        decided: "all",
+        dispensedIds: [20],
+      },
+      {
+        name: "a burst with one message dispensed by id and one open",
+        convId: 18918,
+        setup: async (id) => {
+          await suDb.conversation.update({
+            where: { id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          await dispenseMessagesFromReply({
+            tenantId,
+            conversationDbId: id,
+            messageIds: [20],
+            base: appDb,
+          });
+        },
+        messageIds: [20, 21],
+        maxHandledAllowed: null,
+        initiatedBy: "automatic",
+        loss: "partial",
+        decided: "some",
+        dispensedIds: [20],
+      },
+      {
+        name: "a burst with one message claimed and one dispensed, the operator's re-engage",
+        convId: 18919,
+        setup: async (id) => {
+          expect((await claimOn(id, [1])).won).toBe(true);
+          await dispenseMessagesFromReply({
+            tenantId,
+            conversationDbId: id,
+            messageIds: [2],
+            base: appDb,
+          });
+        },
+        messageIds: [1, 2],
+        maxHandledAllowed: null,
+        initiatedBy: "operator",
+        loss: "partial",
+        decided: "none",
       },
       {
         name: "a range dispensed above the floor",
@@ -2088,7 +2231,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "dispensed",
-        answered: "none",
+        decided: "none",
       },
       {
         name: "a burst partly inside a dispensed range",
@@ -2110,7 +2253,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "partial",
-        answered: "none",
+        decided: "none",
       },
       {
         name: "a range dispensed, the operator's re-engage",
@@ -2132,7 +2275,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: 31,
         initiatedBy: "operator",
         loss: null,
-        answered: "none",
+        decided: "none",
       },
       {
         name: "a claimed message inside a dispensed range",
@@ -2151,7 +2294,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "dispensed",
-        answered: "all",
+        decided: "all",
       },
       {
         name: "a burst with one message claimed and one dispensed",
@@ -2169,7 +2312,8 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "claimed",
-        answered: "none",
+        decided: "all",
+        dispensedIds: [2],
       },
       {
         name: "the handled mark past the operator's ceiling, above the floor",
@@ -2184,7 +2328,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: 9,
         initiatedBy: "operator",
         loss: "handled",
-        answered: "none",
+        decided: "none",
       },
       {
         name: "a burst with one message claimed and one in a dispensed range",
@@ -2203,7 +2347,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "partial",
-        answered: "none",
+        decided: "none",
       },
       {
         name: "a burst with one message claimed and one below the floor",
@@ -2219,7 +2363,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "automatic",
         loss: "claimed",
-        answered: "none",
+        decided: "none",
       },
       {
         name: "a claimed message, the operator's re-engage",
@@ -2231,7 +2375,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: null,
         initiatedBy: "operator",
         loss: "claimed",
-        answered: "all",
+        decided: "all",
       },
       {
         name: "a dispensed message, the operator's re-engage",
@@ -2248,7 +2392,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         maxHandledAllowed: 20,
         initiatedBy: "operator",
         loss: null,
-        answered: "none",
+        decided: "none",
       },
     ];
     for (const c of cases) {
@@ -2270,7 +2414,7 @@ describe.skipIf(!dbUp)("debounce", () => {
       const before = await suDb.messageReplyClaim.count({
         where: { conversationId: id },
       });
-      const { loss, answered } = await peekReplyClaim(args);
+      const { loss, decided, dispensedIds } = await peekReplyClaim(args);
       expect(
         await suDb.messageReplyClaim.count({ where: { conversationId: id } }),
       ).toBe(before);
@@ -2278,12 +2422,14 @@ describe.skipIf(!dbUp)("debounce", () => {
       expect({
         name: c.name,
         loss,
-        answered,
+        decided,
+        dispensedIds,
         claimLoss: claim.won ? null : claim.reason,
       }).toEqual({
         name: c.name,
         loss: c.loss,
-        answered: c.answered,
+        decided: c.decided,
+        dispensedIds: c.dispensedIds ?? [],
         claimLoss: c.loss,
       });
     }
@@ -2305,7 +2451,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         initiatedBy: "automatic",
         base: unreachable,
       }),
-    ).toEqual({ loss: null, answered: "none" });
+    ).toEqual({ loss: null, decided: "none", dispensedIds: [] });
     expect(
       await peekReplyClaim({
         tenantId,
@@ -2316,7 +2462,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         initiatedBy: "automatic",
         base: appDb,
       }),
-    ).toEqual({ loss: "claimed", answered: "none" });
+    ).toEqual({ loss: "claimed", decided: "none", dispensedIds: [] });
   });
 
   // The older messages a reply also answers ride on the won claim without deciding it: one another

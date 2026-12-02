@@ -3558,6 +3558,46 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
 
+  // The same row, when its recovery gives up before it could state the role: the evidence still says
+  // observer, so the loss is the memory's and is said, whatever the mark says about a reply.
+  test("a marked row with no role, whose evidence says observer, still says its memory was lost", async () => {
+    const convId = 9066;
+    const messageId = 9566;
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: convId,
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+        inboxId: observedInboxDbId,
+        threadId: threadOf(convId),
+        lastEventAt: new Date((SENT_AT - 600) * 1000),
+        contactInboxId: 71_000 + convId,
+      },
+      select: { id: true },
+    });
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      routeAgentBotId: OBSERVER_BOT_ID,
+      routeObserved: null,
+    });
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: { sendUnconfirmedAt: new Date() },
+    });
+    await announceUnanswered(tenantId, rowId, appDb, {
+      readConversation: false,
+    });
+    expect(
+      (await deliveryLines(conv.id)).map(
+        (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+      ),
+    ).toEqual(["memory_unrecovered"]);
+  });
+
   // A responder's doubtful send decides every row of the message, a row that never stated its role
   // included. Its replay posts nothing when the evidence says observer, so the decision does not stop
   // the ingestion it owes.

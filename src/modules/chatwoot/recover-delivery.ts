@@ -2099,6 +2099,58 @@ async function supersededLive(params: {
   }
 }
 
+// Whether the row carries a doubtful send's mark, read under a row lock held to the end of the caller's
+// transaction: a mark written meanwhile waits for it.
+async function markedLocked(
+  db: Pick<PrismaClient, "$queryRaw">,
+  deliveryRowId: bigint,
+): Promise<boolean> {
+  const rows = await db.$queryRaw<{ marked: boolean }[]>`
+    SELECT send_unconfirmed_at IS NOT NULL AS marked
+    FROM chatwoot_webhook_deliveries
+    WHERE id = ${deliveryRowId}
+    FOR UPDATE`;
+  return rows[0]?.marked === true;
+}
+
+// The observer's role for a row that never stated one, off the mirror's inbox, as the recovery reads it.
+async function observedByMirror(
+  tenantId: bigint,
+  row: {
+    chatwootInstanceId: bigint;
+    conversationId: number | null;
+    routeAgentBotId: number | null;
+    receivedAt: Date;
+  },
+  base: PrismaClient,
+): Promise<boolean> {
+  const routeBotId = row.routeAgentBotId;
+  const conversationId = row.conversationId;
+  if (routeBotId === null || conversationId === null) return false;
+  const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId,
+          chatwootInstanceId: row.chatwootInstanceId,
+          chatwootConversationId: conversationId,
+        },
+      },
+      select: { inboxId: true, assigneeType: true, assigneeId: true },
+    }),
+  );
+  if (conv?.inboxId == null) return false;
+  return observedByEvidence({
+    tenantId,
+    instanceId: row.chatwootInstanceId,
+    routeBotId,
+    inboxDbId: conv.inboxId,
+    receivedAt: row.receivedAt,
+    holders: [conv],
+    base,
+  });
+}
+
 // The outcomes that settle a ledger row's story, one of them once per row: a row found superseded is
 // not reported unanswered by a later pass that could not read the conversation, nor the other way
 // round. Keyed on `deliveryRowId`, since Chatwoot's delivery id is unique per instance only.
@@ -2216,6 +2268,7 @@ export async function announceUnanswered(
           routeAgentBotId: true,
           owesMemoryOnly: true,
           sendUnconfirmedAt: true,
+          receivedAt: true,
         },
       }),
     );
@@ -2223,7 +2276,15 @@ export async function announceUnanswered(
     // A delivery that owed only the agent's memory leaves nobody unanswered: what was lost is the
     // words in the memory, a degraded turn later and not a customer waiting, so it is a `warn` with its
     // own outcome.
-    const reply = owesAReply(row);
+    // A marked row that never stated its role is an observer's where the evidence says so, as the
+    // recovery read it: what it lost is the memory, which the mark says nothing about.
+    const reply =
+      owesAReply(row) &&
+      !(
+        row.sendUnconfirmedAt !== null &&
+        row.routeObserved === null &&
+        (await observedByMirror(tenantId, row, base))
+      );
     // Marked by a send that could not be confirmed: nobody is known to be waiting, and the mark carries
     // its own line. A memory loss is told apart from it, since the mark says nothing about memory.
     if (reply && row.sendUnconfirmedAt !== null) return;
@@ -2401,15 +2462,11 @@ export async function announceUnanswered(
           lockKey: decisionLockKey(deliveryRowId),
           // NOTE: and, for a reply loss, whether a doubtful send marked the row since the first look:
           // its line may still be on its way, and the mark alone says nobody is known to be waiting.
+          // The row is locked until this line commits, so a mark either lands before the read or
+          // waits for the line, and its own line then says the doubt after it.
           already: async (db) =>
             (await said(db)) ||
-            (reply &&
-              (
-                await db.chatwootWebhookDelivery.findUnique({
-                  where: { id: deliveryRowId },
-                  select: { sendUnconfirmedAt: true },
-                })
-              )?.sendUnconfirmedAt != null),
+            (reply && (await markedLocked(db, deliveryRowId))),
         },
       },
     );

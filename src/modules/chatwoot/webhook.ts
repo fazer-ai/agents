@@ -7182,6 +7182,19 @@ async function processDelivery(
       params.onReplayReturned?.();
     return "processed";
   }
+  // The row carries the doubt before its close, whatever the hook managed: a live row closed unmarked
+  // would leave neither the mark nor the operator's line, and nothing revisits PROCESSED. A write
+  // that fails here throws, leaving the delivery to report itself failed.
+  if (turnSendUnconfirmed)
+    await decideUnconfirmedRow(
+      {
+        tenantId: params.tenantId,
+        conversationRowId: mirror.conversationRowId,
+        deliveryRowId: params.deliveryRowId,
+        base,
+      },
+      ["PROCESSING", "DEAD"],
+    );
   const closed = await runScopedOn(
     base,
     sysCtx(params.tenantId),
@@ -7214,16 +7227,5 @@ async function processDelivery(
     },
   );
   if (closed === "refused") return "skipped";
-  // A write that fails here throws, leaving the delivery to report itself failed.
-  if (!closed)
-    await decideUnconfirmedRow(
-      {
-        tenantId: params.tenantId,
-        conversationRowId: mirror.conversationRowId,
-        deliveryRowId: params.deliveryRowId,
-        base,
-      },
-      ["PROCESSING", "DEAD"],
-    );
   return "processed";
 }

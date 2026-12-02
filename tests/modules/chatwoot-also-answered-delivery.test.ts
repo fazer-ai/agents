@@ -245,6 +245,15 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "posted-partial",
       ],
+      // NOTE: ...on a live row the sweep never reached, whose combined mark after the turn cannot be
+      // stored: tx2 marks the row before it closes it, so it is not closed without the doubt.
+      [
+        "a reply whose send cannot be confirmed and whose first mark fails",
+        9618,
+        "reply-unconfirmed-hook-unstored",
+        "DEAD",
+        "posted-partial",
+      ],
       // NOTE: A transfer whose closing line was refused, on a conversation the mirror still calls the
       // bot's: the turn ends as posted, and nothing it sent reached the customer.
       [
@@ -373,6 +382,7 @@ describe.skipIf(!dbUp)(
         const sent: string[] = [];
         const reclaimed = model === "transfer-unconfirmed-reclaimed";
         const unstored = model === "transfer-unconfirmed-swept-unstored";
+        const hookUnstored = model === "reply-unconfirmed-hook-unstored";
         const reclaimedEarly = model === "transfer-unconfirmed-reclaimed-early";
         const sweptAnswered =
           model === "transfer-unconfirmed-swept" || reclaimed || unstored;
@@ -383,6 +393,7 @@ describe.skipIf(!dbUp)(
           model === "transfer-unconfirmed-unread-swept";
         const unconfirmed =
           model === "reply-unconfirmed" ||
+          hookUnstored ||
           model === "transfer-unconfirmed" ||
           model === "transfer-unconfirmed-throws" ||
           reclaimedEarly ||
@@ -430,6 +441,7 @@ describe.skipIf(!dbUp)(
             if (
               model === "reply-unsent" ||
               model === "reply-unconfirmed" ||
+              hookUnstored ||
               (model === "ack-unsent" && content === REPLY) ||
               ((model === "transfer-unconfirmed" ||
                 model === "transfer-unconfirmed-throws" ||
@@ -440,7 +452,13 @@ describe.skipIf(!dbUp)(
                 content === CLOSING)
             ) {
               sendRefused = true;
-              if (unconfirmed && !unread && !sweptAnswered && own.id !== null)
+              if (
+                unconfirmed &&
+                !unread &&
+                !sweptAnswered &&
+                !hookUnstored &&
+                own.id !== null
+              )
                 await suDb.chatwootWebhookDelivery.update({
                   where: { id: own.id },
                   // NOTE: the sweep reported the row lost and a recovery claimed it back, with a claim of
@@ -534,19 +552,38 @@ describe.skipIf(!dbUp)(
                 },
               )
             : null;
+        // The turn's combined mark, then tx2's own, refused: the failure path is what marks the row.
         const realDecide = sweepModule.decideUnconfirmedRow;
+        const realDoubtful = sweepModule.decideDoubtfulRows;
         let refusedOwn = 0;
+        let refusedHook = 0;
+        const atRetry: { marked: boolean | null } = { marked: null };
         const lossy = unstored
           ? spyOn(sweepModule, "decideUnconfirmedRow").mockImplementation(
               async (params, status) => {
-                if (params.deliveryRowId === delivery.id && refusedOwn < 2) {
-                  refusedOwn += 1;
-                  throw new Error("mark not stored");
+                if (params.deliveryRowId === delivery.id) {
+                  if (refusedOwn === 0) {
+                    refusedOwn += 1;
+                    throw new Error("mark not stored");
+                  }
+                  atRetry.marked ??= await markedRow(delivery.id);
                 }
                 return realDecide(params, status);
               },
             )
           : null;
+        const lossyHook =
+          unstored || hookUnstored
+            ? spyOn(sweepModule, "decideDoubtfulRows").mockImplementation(
+                async (params) => {
+                  if (params.ownRowId === delivery.id) {
+                    refusedHook += 1;
+                    throw new Error("marks not stored");
+                  }
+                  return realDoubtful(params);
+                },
+              )
+            : null;
         // Whether this row was decided when the turn's own settlement of the message ran: the tail
         // after the turn is where a recovery claim (after the sweep) can arrive.
         const realRetire = sweepModule.retireCoveredDeliveries;
@@ -597,7 +634,8 @@ describe.skipIf(!dbUp)(
             makeModel: () =>
               model === "reply" ||
               model === "reply-unsent" ||
-              model === "reply-unconfirmed"
+              model === "reply-unconfirmed" ||
+              hookUnstored
                 ? new FakeListChatModel({ responses: [REPLY] })
                 : model === "ack-unsent"
                   ? (ackThenReply() as unknown as BaseChatModel)
@@ -623,6 +661,7 @@ describe.skipIf(!dbUp)(
           .finally(async () => {
             observes?.mockRestore();
             lossy?.mockRestore();
+            lossyHook?.mockRestore();
             settling?.mockRestore();
             releasing?.mockRestore();
             if (slowTool) await slowTool.revoke();
@@ -631,7 +670,14 @@ describe.skipIf(!dbUp)(
         expect(seen.outcome).toBe(expected);
         expect(threw).toBe(unread || unstored);
         // NOTE: refused right after the turn and again by tx2, then stored by the failure path.
-        if (unstored) expect(refusedOwn).toBe(2);
+        if (unstored) {
+          expect({ refusedHook, refusedOwn }).toEqual({
+            refusedHook: 1,
+            refusedOwn: 1,
+          });
+          expect(atRetry.marked).toBe(false);
+          expect(await markedRow(delivery.id)).toBe(true);
+        }
         if (reclaimedEarly) {
           expect(atRelease.decided).toBe(true);
           // NOTE: and the older message the reply also claimed, already reported lost.
@@ -689,8 +735,14 @@ describe.skipIf(!dbUp)(
           ).toBe(
             (unread && !swept) || reclaimed || reclaimedEarly
               ? "PROCESSING"
-              : "DEAD",
+              : hookUnstored
+                ? "PROCESSED"
+                : "DEAD",
           );
+          if (hookUnstored) {
+            expect(refusedHook).toBe(1);
+            expect(await markedRow(delivery.id)).toBe(true);
+          }
         }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },

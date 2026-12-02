@@ -11,11 +11,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { chatwootThreadId, resolveGraphThreadId } from "@/graph/checkpointer";
-import {
-  clearTurnReserved,
-  isTurnInFlight,
-  markTurnReserved,
-} from "@/graph/inflight";
+import { isTurnInFlight, reserveTurn } from "@/graph/inflight";
 import type { RuntimeDeps } from "@/graph/runtime";
 import { turnOwnsThread } from "@/graph/thread-claim";
 import { parseDbId } from "@/lib/db-id";
@@ -1221,16 +1217,15 @@ async function runRecovery(params: {
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
   // reaches no ingestion branch, and the delivery still comes back `"processed"`.
   let ingestOutcome: string | null = null;
-  // NOTE: held across the handoff, not merely probed, so the fence's answer stays true until the
-  // turn takes its own claim; balanced in the `finally`, since an unbalanced mark defers every reader
-  // of the key until restart (../../graph/inflight.ts). BOTH keys: the conversation key keeps
-  // `followUpHandler` and a second recovery off, and the GRAPH key keeps `/reset`
-  // (`threadBusyForResetOn`) from clearing a memory this turn then restores. RESERVATIONS, not
-  // invokes: counted as one, `markTurnOwning` would skip the attendance divider on a new
+  // Held across the handoff and the turn, not merely probed, so the fence's answer stays true until
+  // the replay recorded its outcome; released in the `finally`, since an unbalanced mark defers
+  // every reader of the key until restart. BOTH keys:
+  // the conversation key keeps `followUpHandler` and a second recovery off, and the GRAPH key keeps
+  // `/reset` (`threadBusyForResetOn`) from clearing a memory this turn then restores. RESERVATIONS,
+  // not invokes: counted as one, `markTurnOwning` would skip the attendance divider on a new
   // conversation. Process-local, left on docs/deploy.md §4's single-replica invariant; the window
   // and why the durable claim is not taken here: docs/chatwoot.md, "Mirror sync".
-  markTurnReserved(handoffKey);
-  markTurnReserved(graphKey);
+  const reservation = reserveTurn(handoffKey, graphKey);
   try {
     outcome = await processChatwootDelivery({
       tenantId: params.tenantId,
@@ -1259,6 +1254,9 @@ async function runRecovery(params: {
       // a handler stalled half an hour BEFORE its turn (every await there has its own deadline, so
       // the process is pathological), overlapping as two live deliveries can.
       claimFrom: "DEAD",
+      // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
+      // as another invoke; every other reader still does.
+      reservation,
       onIngest: (o) => {
         ingestOutcome = o;
       },
@@ -1304,8 +1302,7 @@ async function runRecovery(params: {
     // Both, in the same place, for the reason the mark states: an unbalanced one makes every reader
     // of that key defer on this conversation until the process restarts, and for the graph key that
     // reader is the reset command, which would refuse for good.
-    clearTurnReserved(handoffKey);
-    clearTurnReserved(graphKey);
+    reservation.release();
   }
   // "skipped" means the claim matched nothing: another recovery took the row between the read above
   // and the CAS. The winner is running it, so this pass has nothing left to do and nothing to retry.

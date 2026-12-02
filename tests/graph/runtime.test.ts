@@ -83,6 +83,7 @@ import { GuardrailHandoffFailedError } from "@/modules/guardrails/handoff";
 import { readGuardrailHealth } from "@/modules/guardrails/health";
 import { selectClosedPrefix } from "@/modules/memory/cut";
 import { SPOKEN_NOTICE_DEFAULT } from "@/modules/tts/settings-shared";
+import * as turnLimitService from "@/modules/turn-limit/service";
 import { verifyOutboundSignature } from "@/modules/webhooks/outbound/signing";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -1871,6 +1872,281 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  // The bug it catches: a caller that reserved the thread for this turn (a delivery recovery) held
+  // the reservation until the turn returned, and the refused turn's rollback, which runs inside it,
+  // read the reservation as another invoke and left the undelivered answer in the thread.
+  test("a refused turn is rolled back while its caller holds a reservation on the thread", async () => {
+    // A contact inbox, as a recovery replays it: two keys reserved, and the durable claim's release
+    // is an await the rollback runs inside. A person takes the conversation while the model writes.
+    const contactInboxId = 7467;
+    const contact = await suDb.contact.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootContactId: 88467,
+        name: "C",
+      },
+      select: { id: true },
+    });
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 9467,
+        contactInboxId,
+        contactId: contact.id,
+        status: "pending",
+        threadId: `${tenantId}:${instanceId}:9467`,
+        lastEventAt: new Date(),
+      },
+    });
+    const graphKey = contactInboxThreadId(tenantId, instanceId, contactInboxId);
+    const reservation = inflight.reserveTurn(
+      `${tenantId}:${instanceId}:9467`,
+      graphKey,
+    );
+    const saver = new MemorySaver();
+    const sent: Array<[number, string]> = [];
+    try {
+      const outcome = await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({ conversationId: 9467, contactInboxId }),
+        base: appDb,
+        reservation,
+        deps: {
+          makeModel: () => {
+            const answer = async () => {
+              await suDb.conversation.updateMany({
+                where: {
+                  tenantId,
+                  chatwootInstanceId: instanceId,
+                  chatwootConversationId: 9467,
+                },
+                data: { assigneeType: "User", assigneeId: 5 },
+              });
+              return new AIMessage("RESPOSTA-NAO-ENTREGUE");
+            };
+            return {
+              invoke: answer,
+              bindTools: () => ({ invoke: answer }),
+            } as unknown as BaseChatModel;
+          },
+          makeClient: makeStubClient(sent),
+          checkpointer: saver,
+        },
+      });
+      expect(outcome).toBe("taken-over");
+    } finally {
+      reservation.release();
+    }
+    expect(sent).toEqual([]);
+    const thread = await threadOf(saver, graphKey);
+    // Positive control: the customer's message is there, so the read reached the thread.
+    expect(thread.some(([type]) => type === "human")).toBe(true);
+    expect(
+      thread.filter(([, c]) => c.includes("RESPOSTA-NAO-ENTREGUE")),
+    ).toEqual([]);
+  });
+
+  // A refused turn that already reached the customer (a transfer's closing line) records the
+  // delivery before it releases its durable claim, an await its queued rollback must not run inside:
+  // there the rollback reads the turn's own claim and keeps the final answer nobody received. Once
+  // the claims are released it still takes the durable write claim, so a turn another replica holds
+  // on the thread makes it stand down.
+  for (const [conv, contactInboxId, chatwootContactId, otherReplica] of [
+    [9468, 7468, 88468, false],
+    [9469, 7469, 88469, true],
+  ] as const)
+    test(`a refused turn that reached the customer is rolled back after its claims are released${otherReplica ? ", and stands down while another replica holds the thread" : ""}`, async () => {
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootContactId,
+          name: "C",
+        },
+        select: { id: true },
+      });
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: conv,
+          contactInboxId,
+          contactId: contact.id,
+          status: "pending",
+          threadId: `${tenantId}:${instanceId}:${conv}`,
+          lastEventAt: new Date(),
+        },
+      });
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxId,
+      );
+      const owner = { tenantId, instanceId, contactInboxId, graphThreadId };
+      let replicaHold: Awaited<ReturnType<typeof markTurnOwning>> | null = null;
+      const sent: Array<[number, string]> = [];
+      const client = {
+        sendMessage: async (c: number, content: string) => {
+          sent.push([c, content]);
+          return {};
+        },
+        sendPrivateNote: async () => ({}),
+        // The webhook lands during the turn: by the recheck the row is no longer the bot's.
+        toggleStatus: async (c: number, status: string) => {
+          await suDb.conversation.updateMany({
+            where: {
+              tenantId,
+              chatwootInstanceId: instanceId,
+              chatwootConversationId: c,
+            },
+            data: { status },
+          });
+          // A turn on another replica joins the thread: on the row, not in this process's Map.
+          if (otherReplica && !replicaHold) {
+            replicaHold = await markTurnOwning(owner, appDb);
+            clearTurnInFlight(graphThreadId);
+          }
+          return {};
+        },
+      } as unknown as ChatwootClient;
+      let n = 0;
+      const answer = async () => {
+        n += 1;
+        return n === 1
+          ? new AIMessage({
+              content: "",
+              tool_calls: [
+                {
+                  name: "handoff_to_human",
+                  args: { customerMessage: "Vou te passar para um humano." },
+                  id: "call_handoff",
+                },
+              ],
+            })
+          : new AIMessage("RESPOSTA-FINAL-NAO-ENTREGUE");
+      };
+      const saver = new MemorySaver();
+      try {
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: conv, contactInboxId }),
+          base: appDb,
+          deps: {
+            makeModel: () =>
+              ({
+                invoke: answer,
+                bindTools: () => ({ invoke: answer }),
+              }) as unknown as BaseChatModel,
+            makeClient: async () => client,
+            checkpointer: saver,
+          },
+        });
+        expect(outcome).toBe("taken-over");
+      } finally {
+        if (replicaHold) {
+          markTurnInFlight(graphThreadId);
+          await clearTurnOwning(owner, appDb, replicaHold);
+        }
+      }
+      expect(otherReplica ? replicaHold !== null : true).toBe(true);
+      expect(sent).toEqual([[conv, "Vou te passar para um humano."]]);
+      const thread = await threadOf(saver, graphThreadId);
+      // Positive control: the transfer stays, so the read reached the thread.
+      expect(thread.some(([type]) => type === "tool")).toBe(true);
+      expect(
+        thread.filter(([, c]) => c.includes("RESPOSTA-FINAL-NAO-ENTREGUE")),
+      ).toHaveLength(otherReplica ? 1 : 0);
+    });
+
+  // Without a contact inbox the turn holds no durable claim, and a next turn waits on neither the
+  // queue nor a claim, so the rollback runs as soon as the local hold is released rather than after
+  // the delivery is recorded.
+  test("a refused turn with no durable claim is rolled back before its delivery is recorded", async () => {
+    await seedConversation(9470, null);
+    const saver = new MemorySaver();
+    const answered = async () =>
+      (await threadChannel(saver, 9470)).some(([, c]) =>
+        c.includes("RESPOSTA-FINAL-NAO-ENTREGUE"),
+      );
+    let removedWhileRecording: boolean | null = null;
+    const record = spyOn(
+      turnLimitService,
+      "recordTurnDelivery",
+    ).mockImplementation(async () => {
+      removedWhileRecording = await until(
+        "the rollback, while the delivery is recorded",
+        async () => !(await answered()),
+        { deadlineMs: 1500 },
+      )
+        .then(() => true)
+        .catch(() => false);
+    });
+    const sent: Array<[number, string]> = [];
+    const client = {
+      sendMessage: async (c: number, content: string) => {
+        sent.push([c, content]);
+        return {};
+      },
+      sendPrivateNote: async () => ({}),
+      toggleStatus: async (c: number, status: string) => {
+        await suDb.conversation.updateMany({
+          where: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: c,
+          },
+          data: { status },
+        });
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    let n = 0;
+    const answer = async () => {
+      n += 1;
+      return n === 1
+        ? new AIMessage({
+            content: "",
+            tool_calls: [
+              {
+                name: "handoff_to_human",
+                args: { customerMessage: "Vou te passar para um humano." },
+                id: "call_handoff",
+              },
+            ],
+          })
+        : new AIMessage("RESPOSTA-FINAL-NAO-ENTREGUE");
+    };
+    try {
+      const outcome = await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({ conversationId: 9470 }),
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            ({
+              invoke: answer,
+              bindTools: () => ({ invoke: answer }),
+            }) as unknown as BaseChatModel,
+          makeClient: async () => client,
+          checkpointer: saver,
+        },
+      });
+      expect(outcome).toBe("taken-over");
+    } finally {
+      record.mockRestore();
+    }
+    expect(removedWhileRecording as boolean | null).toBe(true);
+    expect(await answered()).toBe(false);
   });
 
   // NOTE: Both of these lose the ownership recheck and return the same "taken-over", but must NOT
@@ -13090,6 +13366,69 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       ).toEqual([["human", "oi"]]);
     });
 
+    // The template that went out takes the draft's place in the thread even when the caller holds a
+    // reservation for this turn, as a delivery recovery does: the write leaves that one out.
+    test("output 'template': the template takes the draft's place while the caller holds a reservation", async () => {
+      await setGuardrails({
+        enabled: true,
+        provider: "openai",
+        model: GUARD_MODEL,
+        credentialRef: gVaultRef,
+        input: { enabled: false },
+        output: {
+          enabled: true,
+          action: "template",
+          templateMessage: "TEMPLATE-ENVIADO",
+          checks: {
+            toxicity: true,
+            unsafeContent: false,
+            competitorMentions: false,
+            promptAdherence: false,
+          },
+        },
+      });
+      await seedConv(93171);
+      const reservation = inflight.reserveTurn(
+        `${gTenantId}:${gInstanceId}:93171`,
+      );
+      const checkpointer = new MemorySaver();
+      const sent: Array<[number, string]> = [];
+      const verdict = JSON.stringify({
+        violated: true,
+        categories: ["toxicity"],
+        rationale: "reply",
+      });
+      try {
+        await runAgentTurn({
+          tenantId: gTenantId,
+          instanceId: gInstanceId,
+          agentBotId: G_BOT,
+          event: incoming({ conversationId: 93171, inboxId: G_INBOX }),
+          base: appDb,
+          reservation,
+          deps: {
+            makeModel: (cfg: ResolvedModelConfig): BaseChatModel =>
+              cfg.model === GUARD_MODEL
+                ? guardrailModel(async () => ({ content: verdict }))
+                : new FakeListChatModel({ responses: ["RASCUNHO-BLOQUEADO"] }),
+            makeClient: guardStub(sent, []),
+            checkpointer,
+          },
+        });
+      } finally {
+        reservation.release();
+      }
+      expect(sent).toEqual([[93171, "TEMPLATE-ENVIADO"]]);
+      const thread = await threadChannel(checkpointer, 93171, {
+        tenantId: gTenantId,
+        instanceId: gInstanceId,
+      });
+      expect(thread).toEqual([
+        ["human", "oi"],
+        ["ai", "TEMPLATE-ENVIADO"],
+      ]);
+    });
+
     // NOTE: On the INPUT direction the analyzed text is the CUSTOMER's own message, so `generated`
     // has nothing to repair and the model composes from an empty desk (`runGuardrail` passes no
     // system prompt or customer message for input): it writes in the customer's voice, names banned
@@ -14190,100 +14529,124 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       // The bug it catches: the review refused the reply written beside an earlier call, the redo's
       // model call failed, and the removal went with the node's update, so the thread the next turn
       // loads still held the refused text as said.
-      test("a refused recovered draft stays out of the thread when the redo's model call fails", async () => {
-        await suDb.agent.update({
-          where: { id: gAgentId },
-          data: {
-            settings: {
-              split: { enabled: false },
-              handoff: { mode: "route" },
-              guardrails: {
-                enabled: true,
-                provider: "openai",
-                model: GUARD_MODEL,
-                credentialRef: gVaultRef,
-                input: { enabled: false },
-                output: { enabled: false },
-                turnReview: { enabled: true, action: "revise", maxAttempts: 2 },
+      // And the same with the thread reserved by the caller, as a delivery recovery holds it across
+      // the turn: the turn gives the reservation back with its own claims, so the cleanup does not
+      // read it as another invoke.
+      for (const [convId, reservedByCaller] of [
+        [7937, false],
+        [7938, true],
+      ] as const)
+        test(`a refused recovered draft stays out of the thread when the redo's model call fails${reservedByCaller ? ", with the thread reserved by the caller" : ""}`, async () => {
+          await suDb.agent.update({
+            where: { id: gAgentId },
+            data: {
+              settings: {
+                split: { enabled: false },
+                handoff: { mode: "route" },
+                guardrails: {
+                  enabled: true,
+                  provider: "openai",
+                  model: GUARD_MODEL,
+                  credentialRef: gVaultRef,
+                  input: { enabled: false },
+                  output: { enabled: false },
+                  turnReview: {
+                    enabled: true,
+                    action: "revise",
+                    maxAttempts: 2,
+                  },
+                },
               },
             },
-          },
-        });
-        const convId = 7937;
-        await seedConv(convId);
-        const sent: Array<[number, string]> = [];
-        const notes: Array<[number, string]> = [];
-        let asked = 0;
-        const writer = {
-          async invoke() {
-            return new AIMessage("");
-          },
-          bindTools() {
-            return {
-              async invoke() {
-                asked += 1;
-                if (asked === 1)
-                  return new AIMessage({
-                    content: "RASCUNHO-RECUSADO",
-                    tool_calls: [
-                      {
-                        name: "private_note",
-                        args: { content: "NOTA-DO-AGENTE" },
-                        id: "n1",
-                      },
-                    ],
-                  });
-                if (asked === 2) return new AIMessage("");
-                throw new Error("provedor fora do ar");
+          });
+          await seedConv(convId);
+          const reservation = reservedByCaller
+            ? inflight.reserveTurn(`${gTenantId}:${gInstanceId}:${convId}`)
+            : undefined;
+          const sent: Array<[number, string]> = [];
+          const notes: Array<[number, string]> = [];
+          let asked = 0;
+          const writer = {
+            async invoke() {
+              return new AIMessage("");
+            },
+            bindTools() {
+              return {
+                async invoke() {
+                  asked += 1;
+                  if (asked === 1)
+                    return new AIMessage({
+                      content: "RASCUNHO-RECUSADO",
+                      tool_calls: [
+                        {
+                          name: "private_note",
+                          args: { content: "NOTA-DO-AGENTE" },
+                          id: "n1",
+                        },
+                      ],
+                    });
+                  if (asked === 2) return new AIMessage("");
+                  throw new Error("provedor fora do ar");
+                },
+              };
+            },
+          } as unknown as BaseChatModel;
+          const checkpointer = new MemorySaver();
+          await expect(
+            runAgentTurn({
+              tenantId: gTenantId,
+              instanceId: gInstanceId,
+              agentBotId: G_BOT,
+              event: incoming({ conversationId: convId, inboxId: G_INBOX }),
+              base: appDb,
+              ...(reservation ? { reservation } : {}),
+              deps: {
+                makeModel: (cfg: ResolvedModelConfig): BaseChatModel =>
+                  cfg.model === GUARD_MODEL
+                    ? guardrailModel(async (msgs) => {
+                        const step = String(
+                          (msgs.at(-1) as BaseMessage | undefined)?.content,
+                        );
+                        const refused = step.includes(
+                          "sends this reply to the customer:\nRASCUNHO-RECUSADO",
+                        );
+                        return {
+                          content: JSON.stringify({
+                            violated: refused,
+                            categories: refused ? ["turn_review"] : [],
+                            rationale: refused ? "Não prometa isso." : "",
+                            suggestedReply: null,
+                          }),
+                        };
+                      })
+                    : writer,
+                makeClient: guardStub(sent, notes),
+                checkpointer,
               },
-            };
-          },
-        } as unknown as BaseChatModel;
-        const checkpointer = new MemorySaver();
-        await expect(
-          runAgentTurn({
+            }),
+          ).rejects.toThrow("provider error");
+          // The reservation is still the caller's once the turn is over: every other reader of the
+          // thread defers until the caller releases it, as the recovery's `finally` does.
+          if (reservation)
+            expect(
+              inflight.isTurnInFlight(`${gTenantId}:${gInstanceId}:${convId}`),
+            ).toBe(true);
+          reservation?.release();
+          expect(
+            inflight.isTurnInFlight(`${gTenantId}:${gInstanceId}:${convId}`),
+          ).toBe(false);
+          expect(asked).toBe(3);
+          expect(sent).toEqual([]);
+          const thread = await threadChannel(checkpointer, convId, {
             tenantId: gTenantId,
             instanceId: gInstanceId,
-            agentBotId: G_BOT,
-            event: incoming({ conversationId: convId, inboxId: G_INBOX }),
-            base: appDb,
-            deps: {
-              makeModel: (cfg: ResolvedModelConfig): BaseChatModel =>
-                cfg.model === GUARD_MODEL
-                  ? guardrailModel(async (msgs) => {
-                      const step = String(
-                        (msgs.at(-1) as BaseMessage | undefined)?.content,
-                      );
-                      const refused = step.includes(
-                        "sends this reply to the customer:\nRASCUNHO-RECUSADO",
-                      );
-                      return {
-                        content: JSON.stringify({
-                          violated: refused,
-                          categories: refused ? ["turn_review"] : [],
-                          rationale: refused ? "Não prometa isso." : "",
-                          suggestedReply: null,
-                        }),
-                      };
-                    })
-                  : writer,
-              makeClient: guardStub(sent, notes),
-              checkpointer,
-            },
-          }),
-        ).rejects.toThrow("provider error");
-        expect(asked).toBe(3);
-        expect(sent).toEqual([]);
-        const thread = await threadChannel(checkpointer, convId, {
-          tenantId: gTenantId,
-          instanceId: gInstanceId,
+          });
+          expect(thread.some(([, c]) => c.includes("RASCUNHO-RECUSADO"))).toBe(
+            false,
+          );
+          // The call it was written beside stays, answered.
+          expect(thread.filter(([type]) => type === "tool")).toHaveLength(1);
         });
-        expect(thread.some(([, c]) => c.includes("RASCUNHO-RECUSADO"))).toBe(
-          false,
-        );
-        // The call it was written beside stays, answered.
-        expect(thread.filter(([type]) => type === "tool")).toHaveLength(1);
-      });
     });
 
     // NOTE: Which shape the call takes is decided from the guardrail's PROVIDER, and this is the only
@@ -15366,6 +15729,74 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         expect(log.sent).toEqual([[7044, "TEMPLATE-RECUSA"]]);
         expect(log.toggles).toEqual([]);
         expect(log.assigns).toEqual([]);
+      });
+
+      // On a contact-inbox thread the refused reply's rollback runs once the durable claim is
+      // released; the failed transfer's throw waits for it, so the caller never reads the failure
+      // while the reply is still in the thread.
+      test("a failed transfer on a contact-inbox thread throws only after the refused reply is out", async () => {
+        await configure("output", {
+          action: "handoff",
+          handoffMessage: "ENCAMINHADO",
+        });
+        const contactInboxId = 97053;
+        const contact = await suDb.contact.create({
+          data: {
+            tenantId: gTenantId,
+            chatwootInstanceId: gInstanceId,
+            chatwootContactId: 87053,
+            name: "C",
+          },
+          select: { id: true },
+        });
+        await suDb.conversation.create({
+          data: {
+            tenantId: gTenantId,
+            chatwootInstanceId: gInstanceId,
+            chatwootConversationId: 7053,
+            contactInboxId,
+            contactId: contact.id,
+            status: "pending",
+            assigneeType: null,
+            threadId: `${gTenantId}:${gInstanceId}:7053`,
+            lastEventAt: new Date(),
+          },
+        });
+        const log = newLog();
+        const saver = new MemorySaver();
+        await expect(
+          runAgentTurn({
+            tenantId: gTenantId,
+            instanceId: gInstanceId,
+            agentBotId: G_BOT,
+            event: incoming({
+              conversationId: 7053,
+              inboxId: G_INBOX,
+              contactInboxId,
+            }),
+            base: appDb,
+            deps: {
+              makeModel: branchingModel(TRIP),
+              makeClient: async () => {
+                const c = await handoffStub(log)();
+                return {
+                  ...c,
+                  toggleStatus: async () => {
+                    throw new Error("chatwoot 500");
+                  },
+                } as unknown as ChatwootClient;
+              },
+              checkpointer: saver,
+            },
+          }),
+        ).rejects.toBeInstanceOf(GuardrailHandoffFailedError);
+        const thread = await threadOf(
+          saver,
+          contactInboxThreadId(gTenantId, gInstanceId, contactInboxId),
+        );
+        // Positive control: the customer's message is there, so the read reached the thread.
+        expect(thread.some(([type]) => type === "human")).toBe(true);
+        expect(thread.filter(([type]) => type === "ai")).toEqual([]);
       });
 
       // A transfer that did not land sends no line promising a person, and the note says so.

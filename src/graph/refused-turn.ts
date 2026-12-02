@@ -12,6 +12,7 @@ import {
   clearTurnInFlight,
   isTurnInFlight,
   markTurnInFlight,
+  type TurnReservation,
 } from "./inflight";
 import {
   isCalledOffToolResult,
@@ -259,19 +260,22 @@ async function exclusiveChannelWrite<T>(
     graphThreadId: string;
     owner?: ThreadOwner | null;
     base?: PrismaClient;
+    after?: Promise<unknown>;
+    reservation?: TurnReservation;
   },
   busy: T,
   write: () => Promise<T>,
 ): Promise<T> {
   const { graphThreadId, owner, base } = params;
   return withKeyedQueue(`ingest:${graphThreadId}`, async () => {
-    if (isTurnInFlight(graphThreadId)) return busy;
+    if (params.after) await params.after;
+    if (isTurnInFlight(graphThreadId, params.reservation)) return busy;
     // Before the Map mark, forced: `claimIngestWrite` asks `isTurnInFlight` itself, so marking
     // first would refuse on account of the caller. Same order as ingest.ts (queue, then claim), which
     // is why the two cannot deadlock.
     let claim: IngestWriteClaim | null = null;
     if (owner && base) {
-      const held = await claimIngestWrite(owner, base);
+      const held = await claimIngestWrite(owner, base, params.reservation);
       // NOTE: A turn holds the thread on some replica. The same answer the Map gives, decided from the row
       // — which is the half that can see another process.
       if (held.state === "busy") return busy;
@@ -331,6 +335,11 @@ export async function undoRefusedTurn(params: {
   // contact inbox can have.
   owner?: ThreadOwner | null;
   base?: PrismaClient;
+  // Awaited inside the write's place in the `ingest:` queue, before anything is asked: a caller that
+  // queues the write while it still holds the thread resolves it once its claims are released.
+  after?: Promise<unknown>;
+  // The reservation a caller holds for this very turn (`TurnReservation`): not another invoke.
+  reservation?: TurnReservation;
 }): Promise<RollbackPlan> {
   const { checkpointer, graphThreadId, produced, kind } = params;
   const plan =
@@ -389,8 +398,9 @@ export async function undoRefusedTurn(params: {
 }
 
 // Whether the stored message is still, field by field, the one read earlier: a replacement takes
-// the whole message's place, so a rewrite that kept the text and changed the calls (the dangling-call
-// repair) or the metadata must not be undone by it.
+// the whole message's place, so a rewrite that kept the text and changed any other persisted field
+// (the calls, as the dangling-call repair does, the metadata, the usage, the name) must not be undone
+// by it.
 function isUnchangedSince(current: BaseMessage, read: BaseMessage): boolean {
   const fields = (m: BaseMessage) =>
     JSON.stringify([
@@ -400,6 +410,8 @@ function isUnchangedSince(current: BaseMessage, read: BaseMessage): boolean {
       (m as AIMessage).invalid_tool_calls ?? [],
       m.additional_kwargs ?? {},
       m.response_metadata ?? {},
+      (m as AIMessage).usage_metadata ?? null,
+      m.name ?? null,
     ]);
   return fields(current) === fields(read);
 }
@@ -407,7 +419,8 @@ function isUnchangedSince(current: BaseMessage, read: BaseMessage): boolean {
 // The replacements a failed agent node decided (`onUnwrittenReplacements`): a node that throws writes
 // nothing, so the caller writes them once its own claim is released, under `exclusiveChannelWrite`
 // like every rewrite of the channel. Each one replaces its message only while that message is still
-// the one the node read (`isUnchangedSince`): another invoke may have rewritten it since.
+// the one the node was given from the checkpoint (`isUnchangedSince`): another invoke may have
+// rewritten it since.
 // Returns how many were written, or `busy` when another invoke holds the thread.
 export async function writeUnwrittenReplacements(params: {
   checkpointer: BaseCheckpointSaver;
@@ -415,6 +428,7 @@ export async function writeUnwrittenReplacements(params: {
   drafts: readonly { original: BaseMessage; replacement: BaseMessage }[];
   owner?: ThreadOwner | null;
   base?: PrismaClient;
+  reservation?: TurnReservation;
 }): Promise<number | "busy"> {
   const graph = buildThreadStateGraph(params.checkpointer);
   const threadCfg = { configurable: { thread_id: params.graphThreadId } };
@@ -515,6 +529,7 @@ export async function rememberWhatWasSent(params: {
   draftBeside?: { original: BaseMessage; textless: BaseMessage } | null;
   owner?: ThreadOwner | null;
   base?: PrismaClient;
+  reservation?: TurnReservation;
   logPrefix: string;
 }): Promise<RollbackPlan | null> {
   const { sent, logPrefix, ...rest } = params;

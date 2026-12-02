@@ -17,6 +17,7 @@ import {
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import {
   isCalledOffToolResult,
+  isJsonHeld,
   isUnranToolResult,
   reportedNoEffect,
   turnWasCalledOff,
@@ -793,11 +794,30 @@ describe("the turn review in the graph", () => {
       clearTurnInFlight(threadId);
     }
     expect(await said()).toBe(true);
-    // A message rewritten since the node read it is left as it is now: its text, or only its calls.
+    // A message rewritten since the node read it is left as it is now: its text, only its calls,
+    // or only its usage or name, which the replacement would put back as they were.
     const [draft] = drafts;
+    const stored = draft?.original as AIMessage;
+    const readAs = (over: Partial<AIMessage>) =>
+      new AIMessage({
+        id: stored.id,
+        content: stored.content,
+        tool_calls: stored.tool_calls,
+        invalid_tool_calls: stored.invalid_tool_calls,
+        additional_kwargs: stored.additional_kwargs,
+        response_metadata: stored.response_metadata,
+        ...(stored.usage_metadata
+          ? { usage_metadata: stored.usage_metadata }
+          : {}),
+        ...over,
+      });
     for (const read of [
       new AIMessage({ id: draft?.original.id, content: "outro" }),
       new AIMessage({ id: draft?.original.id, content: "Rascunho recusado." }),
+      readAs({
+        usage_metadata: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      }),
+      readAs({ name: "outro-nome" }),
     ])
       expect(
         await writeUnwrittenReplacements({
@@ -809,11 +829,14 @@ describe("the turn review in the graph", () => {
         }),
       ).toBe(0);
     expect(await said()).toBe(true);
+    // Positive control for the reads above: the same copy with nothing changed is written.
     expect(
       await writeUnwrittenReplacements({
         checkpointer,
         graphThreadId: threadId,
-        drafts,
+        drafts: draft
+          ? [{ original: readAs({}), replacement: draft.replacement }]
+          : [],
       }),
     ).toBe(1);
     expect(await said()).toBe(false);
@@ -823,6 +846,126 @@ describe("the turn review in the graph", () => {
         .messages as BaseMessage[]
     ).filter((m) => m.getType() === "tool");
     expect(kept.map((m) => (m as ToolMessage).name)).toEqual(["buscar_pedido"]);
+  });
+
+  // The bug it catches: the node read the dangling-call repaired copy of the draft and handed it
+  // over as the original, so the stored message, which still carries the unanswered call, never
+  // matched it and the refused text stayed.
+  test("a refused draft beside a call that never ran is taken out when the redo fails", async () => {
+    const model = new BoundRecordingModel([
+      { text: "" },
+      { text: "", throws: true },
+    ]);
+    const checkpointer = new MemorySaver();
+    const unwritten: UnwrittenReplacement[][] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer,
+      tools: [buscarPedido],
+      recoversReply: () => true,
+      reviewTurnReply: async (_turn, reply) =>
+        reply === "Rascunho recusado."
+          ? { instruction: REPLY_NOTE, feedback: REVIEWER_FEEDBACK }
+          : null,
+      onUnwrittenReplacements: (r) => {
+        unwritten.push(r);
+      },
+    });
+    const config = { configurable: { thread_id: `tr-${Math.random()}` } };
+    // The draft was written beside two calls, and only one has a result: the other never ran.
+    await expect(
+      graph.invoke(
+        {
+          messages: [
+            new HumanMessage("Cadê meu pedido?"),
+            new AIMessage({
+              content: "Rascunho recusado.",
+              tool_calls: [
+                { name: "buscar_pedido", args: {}, id: "feita" },
+                { name: "buscar_pedido", args: {}, id: "perdida" },
+              ],
+            }),
+            new ToolMessage({
+              content: '{"pedido":"123"}',
+              tool_call_id: "feita",
+              name: "buscar_pedido",
+            }),
+          ],
+        },
+        config,
+      ),
+    ).rejects.toThrow("provider error");
+    const stored = async () =>
+      (
+        ((await buildThreadStateGraph(checkpointer).getState(config)).values
+          .messages ?? []) as BaseMessage[]
+      ).find((m) => m.getType() === "ai") as AIMessage | undefined;
+    // Nothing of the failed node reached the checkpoint: the draft is there with both calls.
+    expect(text(await stored())).toBe("Rascunho recusado.");
+    expect((await stored())?.tool_calls?.map((c) => c.id)).toEqual([
+      "feita",
+      "perdida",
+    ]);
+    const drafts = unwritten[0] ?? [];
+    expect(
+      drafts.map((d) => (d.original as AIMessage).tool_calls?.map((c) => c.id)),
+    ).toEqual([["feita", "perdida"]]);
+    expect(
+      await writeUnwrittenReplacements({
+        checkpointer,
+        graphThreadId: config.configurable.thread_id,
+        drafts,
+      }),
+    ).toBe(1);
+    // Only the text is out: the calls stay as stored, since a result for the one that never ran can
+    // still land before the write, and the next node repairs it if it is still unanswered.
+    expect(text(await stored())).toBe("");
+    expect((await stored())?.tool_calls?.map((c) => c.id)).toEqual([
+      "feita",
+      "perdida",
+    ]);
+  });
+
+  // A draft held back for carrying JSON keeps its mark when the node fails after holding it: the
+  // mark is what stops a recovery from reaching an older draft.
+  test("a JSON draft held back before the node fails is handed over still marked", async () => {
+    const model = new BoundRecordingModel([
+      { text: '{"pedido":"123"}', calls: [{ name: "buscar_pedido" }] },
+      { text: "" },
+      { text: "", throws: true },
+    ]);
+    const unwritten: UnwrittenReplacement[][] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      tools: [buscarPedido],
+      recoversReply: () => true,
+      // The silence that follows the held draft is sent back once, and the redo fails.
+      reviewTurnReply: async () =>
+        model.seen.length === 2
+          ? { instruction: REPLY_NOTE, feedback: REVIEWER_FEEDBACK }
+          : null,
+      onUnwrittenReplacements: (r) => {
+        unwritten.push(r);
+      },
+    });
+    await expect(
+      graph.invoke(
+        { messages: [new HumanMessage("Cadê meu pedido?")] },
+        { configurable: { thread_id: `tr-${Math.random()}` } },
+      ),
+    ).rejects.toThrow("provider error");
+    expect(
+      (unwritten[0] ?? []).map((d) => [
+        text(d.original),
+        text(d.replacement),
+        isJsonHeld(d.replacement),
+      ]),
+    ).toEqual([['{"pedido":"123"}', "", true]]);
   });
 
   // A redo that fails with nothing taken out hands over nothing.

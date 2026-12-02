@@ -145,7 +145,11 @@ import {
   type UnwrittenReplacement,
 } from "./graph";
 import { owesHandbackNote } from "./handback";
-import { clearTurnInFlight, markTurnInFlight } from "./inflight";
+import {
+  clearTurnInFlight,
+  markTurnInFlight,
+  type TurnReservation,
+} from "./inflight";
 import { drainPendingIngest } from "./ingest-drain";
 import { closingLineHeldForJson, emitJsonHeldBack } from "./json-held-back";
 import {
@@ -412,6 +416,10 @@ export interface RunLoadedTurnParams {
   // Called once, on the way out of the turn (a throw included), when something it sent reached the
   // customer: a reply balloon, a transfer's closing line, an attachment.
   onReachedCustomer?: () => void;
+  // A reservation the caller holds on this turn's thread keys (a delivery recovery's), handed to
+  // the rewrites of the channel at the end of the turn so they do not read it as another invoke
+  // (`TurnReservation` in ./inflight.ts). The caller releases it.
+  reservation?: TurnReservation;
   // What the authorization endpoint said about this contact on the check that let THIS turn happen,
   // or null when the gate is off (or this path has no verdict of its own). Required, not optional:
   // every path that reaches here asks the gate immediately before it, and a path that forgot to
@@ -2048,6 +2056,14 @@ async function runTurnBody(
   // A turn that throws is retried or lost, and a lost one writes the failure note: neither says
   // anything here.
   let turnThrew = false;
+  // Resolved in the `finally` once both claims are released, on every exit: the refused turn's
+  // rollback takes its place in the `ingest:` queue inside the `try` and reads the thread only then.
+  let releaseRollback: () => void = () => {};
+  // The queued rollback, awaited before a throw at the end of the `finally` replaces the outcome.
+  let queuedRollback: Promise<RunAgentTurnOutcome> | null = null;
+  const claimsReleased = new Promise<void>((resolve) => {
+    releaseRollback = resolve;
+  });
   try {
     // NOTE: Attendance boundary. A new conversation on this thread is claimed inside the `ingest:`
     // section ingestion also takes: the divider is written as its own message and the marker
@@ -2672,6 +2688,12 @@ async function runTurnBody(
         draftBeside: draftWasRecovered
           ? recoveredDraftOf(result.messages as BaseMessage[])
           : null,
+        after: claimsReleased,
+        reservation: params.reservation,
+        // NOTE: Run once the claims are released, when a turn on another replica may start, so it
+        // takes the durable write claim like the other rewrites after them.
+        owner: graphOwner,
+        base,
         // NOTE: `superseded` only, because only there does a turn come next that must tell the
         // customer. A takeover hands the conversation to a person who sees the act in
         // Chatwoot, and `stale` was called off by the operator.
@@ -3281,49 +3303,58 @@ async function runTurnBody(
         },
       });
     }
-    // NOTE: Not awaited, and inside the `try`: `undoRefusedTurn` stands down while `isTurnInFlight`
-    // holds, and the `finally` clears it before the queued rollback runs. The call still takes its
-    // place in the `ingest:` queue now, before the durable claim is released.
-    return ended.undo ? rollBack(ended.outcome) : ended.outcome;
+    // NOTE: Not awaited, and inside the `try`: the call takes its place in the `ingest:` queue now,
+    // before the durable claim is released, and reads the thread once the `finally` released both
+    // claims (`claimsReleased`), since `undoRefusedTurn` stands down while `isTurnInFlight` holds.
+    if (!ended.undo) return ended.outcome;
+    queuedRollback = rollBack(ended.outcome);
+    return queuedRollback;
   } catch (err) {
     turnThrew = true;
     throw err;
   } finally {
     clearTurnInFlight(threadId);
-    const reachedCustomer = turnReachedTheCustomer({
-      balloons: deliveredBalloons,
-      attachment: sentAttachment,
-      spokeOutsideTheReply: turnState.spokeOutsideTheReply,
-    });
-    if (reachedCustomer) params.onReachedCustomer?.();
-    // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
-    // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
-    // on and an unawaited rollback reads.
-    if (
-      loaded.conversationDbId !== null &&
-      flow.source === "inbox" &&
-      reachedCustomer
-    )
-      await recordTurnDelivery({
-        tenantId,
-        conversationDbId: loaded.conversationDbId,
-        proactive: false,
-        base,
+    // NOTE: With no durable claim there is nothing left to release, and a next turn on this thread
+    // waits on neither the queue nor a claim, so the rollback must not wait on the delivery record.
+    if (!graphOwner) releaseRollback();
+    try {
+      const reachedCustomer = turnReachedTheCustomer({
+        balloons: deliveredBalloons,
+        attachment: sentAttachment,
+        spokeOutsideTheReply: turnState.spokeOutsideTheReply,
       });
-    if (graphOwner) {
-      const heldOwner: ThreadOwner = graphOwner;
-      try {
-        await clearTurnOwning(
-          heldOwner,
+      if (reachedCustomer) params.onReachedCustomer?.();
+      // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
+      // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
+      // on.
+      if (
+        loaded.conversationDbId !== null &&
+        flow.source === "inbox" &&
+        reachedCustomer
+      )
+        await recordTurnDelivery({
+          tenantId,
+          conversationDbId: loaded.conversationDbId,
+          proactive: false,
           base,
-          graphHold ?? { epoch: null, heldBefore: false },
-        );
-      } catch (err) {
-        logger.warn(
-          { err, thread: heldOwner.graphThreadId },
-          "failed to release the durable turn claim; its lease will expire",
-        );
+        });
+      if (graphOwner) {
+        const heldOwner: ThreadOwner = graphOwner;
+        try {
+          await clearTurnOwning(
+            heldOwner,
+            base,
+            graphHold ?? { epoch: null, heldBefore: false },
+          );
+        } catch (err) {
+          logger.warn(
+            { err, thread: heldOwner.graphThreadId },
+            "failed to release the durable turn claim; its lease will expire",
+          );
+        }
       }
+    } finally {
+      releaseRollback();
     }
     // NOTE: Last, after both claims are released: `markTurnInFlight(threadId)` and the durable
     // `markTurnOwning` on `graphThreadId`, a different key whenever there is a contact-inbox.
@@ -3340,6 +3371,7 @@ async function runTurnBody(
           : null,
         owner: graphOwner,
         base,
+        reservation: params.reservation,
         logPrefix: "turn",
       });
       if (plan?.action === "remove")
@@ -3358,6 +3390,7 @@ async function runTurnBody(
         drafts: unwrittenReplacements,
         owner: graphOwner,
         base,
+        reservation: params.reservation,
       }).catch((err) => {
         logger.warn(
           { err, conversationId: String(conversationId) },
@@ -3383,6 +3416,7 @@ async function runTurnBody(
           // replica waits; null without a contact inbox (process-local check only, ./thread-claim.ts).
           owner: graphOwner,
           base,
+          reservation: params.reservation,
         });
         if (plan?.action === "remove") {
           logger.info(
@@ -3463,6 +3497,10 @@ async function runTurnBody(
         },
       });
     status.finished(deliveredBalloons);
+    // NOTE: A throw below replaces the pending rollback as the outcome, so the caller would see the
+    // failure with the refused reply still in the thread. Its own failure is not the turn's.
+    if ((handoffFailed || turnLimitHandoffFailed) && queuedRollback)
+      await queuedRollback.catch(() => {});
     // NOTE: Last, so nothing above is skipped by it.
     // biome-ignore lint/correctness/noUnsafeFinally: the throw replaces the settling outcome on purpose
     if (handoffFailed) throw new GuardrailHandoffFailedError(handoffFailed);
@@ -3482,6 +3520,8 @@ export interface RunAgentTurnParams {
   onAnsweredElsewhere?: () => void;
   // See `RunLoadedTurnParams.onReachedCustomer`; forwarded verbatim.
   onReachedCustomer?: () => void;
+  // See `RunLoadedTurnParams.reservation`; forwarded verbatim.
+  reservation?: TurnReservation;
   tenantId: bigint;
   instanceId: bigint;
   agentBotId: number | null;
@@ -3700,6 +3740,7 @@ export async function runAgentTurn(
     ...(params.onReachedCustomer
       ? { onReachedCustomer: params.onReachedCustomer }
       : {}),
+    ...(params.reservation ? { reservation: params.reservation } : {}),
     // NOTE: The direct entry has nowhere to defer and a customer waiting, so it waits out a turn
     // already on the thread; joining it would send two replies, the second undoing the first's
     // channel.

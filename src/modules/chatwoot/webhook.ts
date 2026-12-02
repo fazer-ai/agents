@@ -14,7 +14,7 @@ import {
   getCheckpointer,
   resolveGraphThreadId,
 } from "@/graph/checkpointer";
-import { isTurnInFlight } from "@/graph/inflight";
+import { isTurnInFlight, type TurnReservation } from "@/graph/inflight";
 import type { IngestRole } from "@/graph/ingest";
 import {
   armIngest,
@@ -1740,6 +1740,9 @@ export interface ProcessChatwootParams {
   // Whether the mirror applied the whole payload, opt-in like `onDirectTurn`: false when it held a
   // write back for a reason a later run of the same payload would not meet.
   onMirrored?: (whole: boolean) => void;
+  // A delivery recovery's reservation on the conversation's thread keys, handed to the direct turn
+  // (`RunAgentTurnParams.reservation`). The caller releases it once this returns.
+  reservation?: TurnReservation;
   base?: PrismaClient;
   // Injectable runtime deps (tests): fake model/client/checkpointer + the contact-auth fetch.
   deps?: RuntimeDeps;
@@ -6070,6 +6073,7 @@ async function processDelivery(
             onReachedCustomer: () => {
               reachedCustomer = true;
             },
+            ...(params.reservation ? { reservation: params.reservation } : {}),
             tenantId: params.tenantId,
             instanceId: params.instanceId,
             agentBotId: params.agentBotId,

@@ -205,6 +205,9 @@ export async function runOtherInboxSummary(
   } | null;
   const liveInboxId = Number(live?.inbox_id);
   let { provider, inboxDbId } = loaded;
+  // The agent's own inbox is the cost's fallback only where the conversation is still in the inbox it
+  // was armed under: moved, the mirror's inbox can be the one it left.
+  let billedFallback = cfg.inboxDbId;
   if (liveInboxId !== p.chatwootInboxId) {
     if (
       !selectedInboxIds(cfg.otherInboxesConfig, Number(p.instanceId)).has(
@@ -227,6 +230,7 @@ export async function runOtherInboxSummary(
     );
     provider = moved?.provider ?? null;
     inboxDbId = moved?.id ?? null;
+    billedFallback = null;
   }
   const read = await readOtherConversation({
     client,
@@ -296,10 +300,10 @@ export async function runOtherInboxSummary(
     // The agent's history budget bounds what this model is handed, as it does for compaction.
     fitTranscript(read.renderWithin, cfg.maxHistoryTokens),
     OTHER_INBOX_SUMMARY_MAX,
-    // The inbox comes from the payload's inbox row, not the conversation mirror: a conversation only
-    // people handle has no mirror, and its summary's cost still belongs to that inbox on the dashboard.
+    // The inbox comes from the inbox row it is read under, not the conversation mirror: a conversation
+    // only people handle has no mirror, and its summary's cost still belongs to that inbox.
     buildCallbacks(
-      { ...cfg, inboxDbId: inboxDbId ?? cfg.inboxDbId },
+      { ...cfg, inboxDbId: inboxDbId ?? billedFallback },
       {
         tenantId,
         threadId: chatwootThreadId(tenantId, p.instanceId, p.conversationId),

@@ -546,6 +546,50 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     }
   });
 
+  // Moved to a picked inbox the tenant has no row for yet, the cost is left unattributed rather than
+  // billed to the inbox the mirror still names, which is the one the conversation left.
+  test("a conversation moved to an inbox with no row is not billed to the inbox it left", async () => {
+    await setAgent({
+      otherInboxes: {
+        enabled: true,
+        inboxes: [
+          { instanceId: Number(instanceId), inboxId: INBOX_B },
+          { instanceId: Number(instanceId), inboxId: INBOX_B + 9 },
+        ],
+      },
+    });
+    const left = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_B },
+    });
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        inboxId: left.id,
+        chatwootConversationId: CONV,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:${CONV}`,
+        lastEventAt: new Date(),
+      },
+    });
+    try {
+      const model = new UsageReportingModel(["RESUMO"]);
+      const result = await runOtherInboxSummary(job(), suDb, {
+        now: () => NOW,
+        loadClient: async () => chatwoot(messages, INBOX_B + 9),
+        makeModel: () => model,
+      });
+      expect(result).toEqual({ outcome: "done" });
+      expect(model.calls).toHaveLength(1);
+      expect(
+        (await suDb.llmUsage.findFirstOrThrow({ where: { tenantId } })).inboxId,
+      ).toBeNull();
+    } finally {
+      await setAgent(on());
+      await suDb.conversation.delete({ where: { id: conv.id } });
+    }
+  });
+
   test("a run past the scheduler's deadline neither calls the model nor writes", async () => {
     const model = new UsageReportingModel(["RESUMO-TARDIO"]);
     const ac = new AbortController();
@@ -831,19 +875,24 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
         settled = true;
       });
       let waited = false;
-      await until(
-        "the race to wait on the held transaction, or to finish",
-        async () => {
-          if (settled) return true;
-          const [row] = await suDb.$queryRaw<{ n: bigint }[]>`
-          SELECT count(*) AS n FROM pg_stat_activity
-           WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))`;
-          waited = row?.n === 1n;
-          return waited;
-        },
-      );
-      if (waited) await whileWaiting?.();
-      commit();
+      try {
+        await until(
+          "the race to wait on the held transaction, or to finish",
+          async () => {
+            if (settled) return true;
+            const [row] = await suDb.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+             WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))`;
+            waited = row?.n === 1n;
+            return waited;
+          },
+        );
+        if (waited) await whileWaiting?.();
+      } finally {
+        // Released and joined on every exit, so no lock or arm outlives the test that failed.
+        commit();
+        await Promise.allSettled([txn, raced]);
+      }
       await txn;
       await raced;
       return waited;

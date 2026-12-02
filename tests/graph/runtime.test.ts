@@ -27,6 +27,7 @@ import * as inflight from "@/graph/inflight";
 import {
   clearTurnInFlight,
   isTurnInFlight,
+  isTurnRunning,
   markTurnInFlight,
 } from "@/graph/inflight";
 import { ingestMessageIntoThread } from "@/graph/ingest";
@@ -10396,6 +10397,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
               { ours: true } | { ours: false; closed: null }
             >;
             claim?: { conversationDbId: bigint };
+            waitForThreadTurn?: boolean;
           },
         ) {
           const loaded = await loadedFor(convId);
@@ -10425,6 +10427,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
                 }
               : null,
             waitedBeforeInvoke: opts.waitedBeforeInvoke ?? true,
+            ...(opts.waitForThreadTurn ? { waitForThreadTurn: true } : {}),
             deps: {
               makeModel: make,
               makeClient: async () => client,
@@ -10610,6 +10613,60 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         // The read ahead of the setup said a person had the conversation, and the section read it back
         // as the bot's: the setup still comes before the section's reads, so a reply that claims the
         // burst while the servers answer stops the turn before its model.
+        // The pass that builds the skipped setup does not wait for the thread first: another turn that
+        // starts in that gap could claim the burst before a setup that no longer reads the claim.
+        test("the pass that builds a skipped setup builds it before waiting for the thread again", async () => {
+          const convId = 19351;
+          await seedConversation(convId, null);
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: convId },
+            data: { contactInboxId: convId },
+          });
+          const graphThreadId = contactInboxThreadId(
+            tenantId,
+            instanceId,
+            convId,
+          );
+          let reads = 0;
+          let anotherTurn: Promise<void> | null = null;
+          let inFlightAtDiscovery = null as boolean | null;
+          let discovered = () => {};
+          const discovery = new Promise<void>((resolve) => {
+            discovered = resolve;
+          });
+          await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => true,
+              waitForThreadTurn: true,
+              // The section's read: another turn starts on the thread, and leaves once this turn has
+              // asked its servers. A pass that waited for it first would wait out the turn's ceiling.
+              ownershipRead: async () => {
+                if (reads++ === 0) return { ours: false, closed: null };
+                if (reads === 2) {
+                  markTurnInFlight(graphThreadId);
+                  anotherTurn = discovery.then(() =>
+                    clearTurnInFlight(graphThreadId),
+                  );
+                }
+                return { ours: true };
+              },
+              onDiscover: async () => {
+                inFlightAtDiscovery ??=
+                  anotherTurn !== null &&
+                  reads >= 2 &&
+                  isTurnRunning(graphThreadId);
+                discovered();
+              },
+            }),
+          );
+          try {
+            expect(inFlightAtDiscovery).toBe(true);
+          } finally {
+            discovered();
+            await anotherTurn;
+          }
+        }, 15_000);
+
         // The pass that builds the skipped setup reads nothing ahead of it: reads that keep disagreeing
         // with the section would otherwise send the turn round the loop for good.
         test("reads that keep disagreeing with the section give the setup back once", async () => {

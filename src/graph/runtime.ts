@@ -2229,7 +2229,10 @@ async function runTurnBody(
         // NOTE: Waited out here, outside the `ingest:<thread>` queue: the previous turn's rollback
         // takes that key after releasing the thread, and waiting inside it would starve the rollback,
         // so this turn would load the undone answer or silence token as history.
-        if (turnWaitUntil !== null)
+        // NOTE: Not on the pass that builds a setup the section gave the hold back for: another wait
+        // there lets a turn claim the burst before a setup that reads nothing ahead of it. The section
+        // that follows waits again if the thread is held.
+        if (turnWaitUntil !== null && !(setUpOnRetry && !setUp))
           await waitForTurnToClear(owner, base, turnWaitUntil);
         // NOTE: Skipped, since the setup asks every MCP server for its tools, when a read ahead of it
         // finds the run withdrawn, a person holding the conversation after a wait, or the burst

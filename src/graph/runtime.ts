@@ -950,17 +950,18 @@ export async function runLoadedTurn(
     if (decided !== null) return !decided;
     return (await peek()).loss !== null;
   };
-  // Before the model: a burst another turn's reply already claimed (a redelivery, or the turn this one
-  // waited for on the thread) stands down here, so its model and tools never run. Only that loss: one
-  // from a mark or a dispensal does not prove the messages are in the thread, and the turn still reads
+  // Before the model: a burst whose messages carry the rows the claim at the send refuses on (another
+  // turn's reply claim, or a dispensal written by id, say by the ownership gate while a person held the
+  // conversation) stands down here, so its model and tools never run. Not a loss from the mark or a
+  // dispensal range alone, which does not prove the messages are in the thread: that turn still reads
   // them in before losing at the send. Reported as the claim at the send reports it. The claim itself
   // stays at the send, where two racing turns meet.
   const claimLostBeforeInvoke = async (): Promise<boolean> => {
-    const { loss, answered } = await peek();
-    if (loss === null || answered === "none") return false;
+    const { loss, decided } = await peek();
+    if (loss === null || decided === "none") return false;
     // NOTE: With part of the burst still open, only a caller told of the loss comes back for it (the
     // flush reschedules): without one the turn reads it in and loses at the send.
-    if (answered === "some" && !target.onLost) return false;
+    if (decided === "some" && !target.onLost) return false;
     target.onLost?.(loss);
     target.onAnsweredElsewhere?.();
     logger.info(

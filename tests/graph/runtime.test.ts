@@ -69,6 +69,7 @@ import { getConversationDetail } from "@/modules/conversations/service";
 import {
   advanceHandledWatermark,
   claimReplyBurst,
+  dispenseMessagesFromReply,
 } from "@/modules/debounce/watermark";
 import { storageKey } from "@/modules/documents/issue";
 import { documentStarter } from "@/modules/documents/starters";
@@ -8895,6 +8896,65 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         ),
       ).toBe(true);
     });
+
+    // A message a gate closed by id (the ownership gate while a person held the conversation, which
+    // also writes the mark when no claim opened the per-message era yet) is refused at the send, so
+    // its redelivery stands down before the model, with or without that era.
+    test.each([
+      ["the per-message era not open yet", 19211, "advance"],
+      ["the per-message era open", 19212, "dispense"],
+    ] as const)(
+      "a redelivery of a message a gate dispensed runs no model and no tool, %s (issue #1921)",
+      async (_label, convId, writer) => {
+        await seedConversation(convId, null);
+        const { id } = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        if (writer === "advance") {
+          await advanceHandledWatermark({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 1,
+            dispensed: { kind: "messages", messageIds: [1] },
+            base: appDb,
+          });
+        } else {
+          await suDb.conversation.update({
+            where: { id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          await dispenseMessagesFromReply({
+            tenantId,
+            conversationDbId: id,
+            messageIds: [1],
+            base: appDb,
+          });
+        }
+        const checkpointer = new MemorySaver();
+        const { counts, make } = reactingModels();
+        const ids = [1];
+        const { client, sent, reactions } = channel(ids);
+        expect(await deliver(convId, 1, client, make, checkpointer)).toBe(
+          "superseded",
+        );
+        expect({ rounds: counts.rounds, reactions, sent }).toEqual({
+          rounds: 0,
+          reactions: [],
+          sent: [],
+        });
+        // Control: the customer's next message is still answered.
+        ids.push(2);
+        expect(await deliver(convId, 2, client, make, checkpointer)).toBe(
+          "posted",
+        );
+        expect({ rounds: counts.rounds, reactions, sent }).toEqual({
+          rounds: 2,
+          reactions: [2],
+          sent: [REACTED],
+        });
+      },
+    );
 
     // The contact's thread moved on to a newer conversation: a redelivery of a message the older
     // conversation's reply answered stands down before the attendance writes, so the thread stays on

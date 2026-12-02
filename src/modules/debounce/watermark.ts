@@ -395,13 +395,14 @@ export async function claimReplyBurst(params: {
   });
 }
 
-// What `claimReplyBurst` would answer now, read without its lock or its insert: `loss` is the reason
-// it would report (null: it would win). `answered` is how much of the burst reply claim rows cover,
-// a claim taken after its turn read the message: `all`, `some` (every other member still open), or
-// `none`. A mark or a dispensal does not prove a read (a later message's turn can pass one whose
-// delivery has not arrived), so it never counts. Only a loss is decisive: another turn can claim
-// between this read and the real claim, which still settles it, and claims only accumulate. A read
-// that fails is inconclusive.
+// What `claimReplyBurst` would answer now, without its lock or its insert: `loss` is the reason it would
+// report (null: it would win), `decided` how much of the burst the per-message rows its insert collides
+// with cover (`all`, `some` with every other member still open, `none`). A `CLAIMED` row was taken after
+// its turn read the message; a `DISPENSED` one was written by id by whatever decided not to answer it,
+// and counts only for an automatic caller, since the operator's click overturns it. The handled mark and
+// a dispensal range cover a span (a later turn can move the mark past an undelivered message), so they
+// never count. Only a loss is decisive: claims only accumulate, and the real claim still settles a race.
+// A read that fails is inconclusive.
 export async function peekReplyClaim(params: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -413,7 +414,7 @@ export async function peekReplyClaim(params: {
 }): Promise<ReplyClaimPeek> {
   const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);
   const lowest = ids[0];
-  if (lowest === undefined) return { loss: "claimed", answered: "none" };
+  if (lowest === undefined) return { loss: "claimed", decided: "none" };
   const overturnsSilence = params.initiatedBy !== "automatic";
   return runScopedOn(
     params.base ?? basePrisma,
@@ -450,28 +451,29 @@ export async function peekReplyClaim(params: {
        CROSS JOIN unnest(${ids}::int[]) AS m
        WHERE c."id" = ${params.conversationDbId}`;
       const row = each[0];
-      if (row === undefined) return { loss: "claimed", answered: "none" };
+      if (row === undefined) return { loss: "claimed", decided: "none" };
+      // The row the claim's insert collides with, the same predicate as its `ON CONFLICT`.
+      const rowRefuses = (m: (typeof each)[number]): boolean =>
+        overturnsSilence ? m.replied : m.held;
       const open = (m: (typeof each)[number]): boolean =>
         !m.held && !m.ranged && row.floor !== null && m.id > row.floor;
-      const answered: ReplyClaimPeek["answered"] = each.every((m) => m.replied)
+      const decided: ReplyClaimPeek["decided"] = each.every(rowRefuses)
         ? "all"
-        : each.some((m) => m.replied) && each.every((m) => m.replied || open(m))
+        : each.some(rowRefuses) && each.every((m) => rowRefuses(m) || open(m))
           ? "some"
           : "none";
       const refusal = scalarClaimRefusal(row, params, lowest);
-      if (refusal) return { loss: refusal, answered };
+      if (refusal) return { loss: refusal, decided };
       const dispensed = each.filter((m) => m.ranged).length;
       if (!overturnsSilence && dispensed > 0) {
         return {
           loss: dispensed === ids.length ? "dispensed" : "partial",
-          answered,
+          decided,
         };
       }
-      const taken = each.filter((m) =>
-        overturnsSilence ? m.replied : m.held,
-      ).length;
-      if (taken === 0) return { loss: null, answered: "none" };
-      return { loss: taken === ids.length ? "claimed" : "partial", answered };
+      const taken = each.filter(rowRefuses).length;
+      if (taken === 0) return { loss: null, decided: "none" };
+      return { loss: taken === ids.length ? "claimed" : "partial", decided };
     },
   ).catch((err): ReplyClaimPeek => {
     logger.warn(
@@ -479,7 +481,7 @@ export async function peekReplyClaim(params: {
       "reply claim peek failed (conv=%s); the claim decides",
       String(params.conversationDbId),
     );
-    return { loss: null, answered: "none" };
+    return { loss: null, decided: "none" };
   });
 }
 
@@ -720,7 +722,7 @@ export type ReplyClaimLoss = Extract<
 
 export type ReplyClaimPeek = {
   loss: ReplyClaimLoss | null;
-  answered: "all" | "some" | "none";
+  decided: "all" | "some" | "none";
 };
 
 // The rollback signal for the all-or-nothing insert above. A thrown error is what aborts the

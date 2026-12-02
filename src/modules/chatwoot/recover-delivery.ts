@@ -462,8 +462,6 @@ async function runRecovery(params: {
         ? true
         : null),
   };
-  if (row.routeObserved === null && roleRow.routeObserved === true)
-    await stateObservedRole(params.tenantId, row, base);
   // Ended here only where the mirror's inbox answered the role: with no mirror inbox, the live one
   // below is the evidence, and the decision is asked again once it has been read.
   if (
@@ -563,9 +561,22 @@ async function runRecovery(params: {
       ) {
         roleRow = { ...row, routeObserved: true };
         replayPosts = owesAReply(roleRow);
-        await stateObservedRole(params.tenantId, row, base);
       }
     }
+    // NOTE: the inferred role is written on the row only once a parsed snapshot agrees: no reading
+    // (the mirror, the live conversation, the reconciled mirror) says the route's bot holds it.
+    if (
+      row.routeObserved === null &&
+      roleRow.routeObserved === true &&
+      live !== null &&
+      ![conv, live, reconciled?.state].some(
+        (h) =>
+          h?.assigneeType === "AgentBot" &&
+          h.assigneeId !== null &&
+          h.assigneeId === row.routeAgentBotId,
+      )
+    )
+      await stateObservedRole(params.tenantId, row, base);
     // NOTE: only on a snapshot that parsed and named its inbox: without both, nothing proved the role
     // either way, and the read is retried as `unreachable`.
     if (params.decidedUnstated && roleRow.routeObserved !== true)

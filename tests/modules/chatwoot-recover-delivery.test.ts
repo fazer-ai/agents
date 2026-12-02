@@ -3940,6 +3940,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   test.each([
     ["nothing parseable", 9055, () => ({})],
     [
+      "an inbox and nothing else parseable",
+      9070,
+      () => ({ inbox_id: OBSERVED_INBOX }),
+    ],
+    [
       "a snapshot that names no inbox",
       9057,
       (id: number) => ({ id, status: "pending", meta: { assignee: null } }),
@@ -3991,6 +3996,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toBe("unreachable");
       expect(stub.sent).toEqual([]);
       expect((await ledger(rowId)).status).toBe("DEAD");
+      expect(
+        (
+          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: rowId },
+            select: { routeObserved: true },
+          })
+        ).routeObserved,
+      ).toBeNull();
     },
   );
 
@@ -4084,6 +4097,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     ).toBe("unrecoverable");
     expect(stub.sent).toEqual([]);
     expect((await ledger(rowId)).status).toBe("DEAD");
+    // NOTE: nor is the observer's role written on the row for a later reader to trust.
+    expect(
+      (
+        await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+          where: { id: rowId },
+          select: { routeObserved: true },
+        })
+      ).routeObserved,
+    ).toBeNull();
   });
 
   test("a stranded delivery that names its bot and no role, on a conversation that bot holds, is not replayed as an observer's", async () => {

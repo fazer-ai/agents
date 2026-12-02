@@ -1332,6 +1332,10 @@ async function runRecovery(params: {
   let returned = false;
   // The claim the replay took, which the put-back below is fenced by.
   let replayClaimedAt: Date | null = null;
+  // Whether the replay stood down on a reply claim already taken for its message. That claim is
+  // written one statement before a send and never given back, so it is the doubt that survives a
+  // lost mark and a re-armed job: whether that send landed is not known.
+  let stoodDownOnClaim = false;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1380,6 +1384,9 @@ async function runRecovery(params: {
       },
       onReplayClaimed: (at) => {
         replayClaimedAt = at;
+      },
+      onStoodDownOnClaim: () => {
+        stoodDownOnClaim = true;
       },
       // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
       // as another invoke; every other reader still does.
@@ -1509,7 +1516,24 @@ async function runRecovery(params: {
     // claim and the customer is still owed. The attempt stays spent, so `MAX_RECOVERY_ATTEMPTS`
     // bounds the retrying. From PROCESSED, the state nothing revisits (the sweep reads PENDING and
     // PROCESSING), so a write that cannot land is said at `error`, naming the row. No closing line,
-    // because nothing closed.
+    // because nothing closed. A replay that stood down on an earlier attempt's reply claim marks the
+    // row first: that attempt may have sent, so the row ends on the doubt rather than as a loss.
+    if (stoodDownOnClaim)
+      await decideUnconfirmedRow(
+        {
+          tenantId: params.tenantId,
+          conversationRowId: conv?.id ?? null,
+          deliveryRowId: row.id,
+          base,
+        },
+        ["DEAD", "PROCESSING", "PROCESSED"],
+      ).catch((err) => {
+        logger.error(
+          "chatwoot recovery: %s stood down on an earlier attempt's reply claim and could not be marked: %s",
+          row.deliveryId,
+          err instanceof Error ? err.message : String(err),
+        );
+      });
     const put = await putRowBack({
       base,
       tenantId: params.tenantId,
@@ -1549,6 +1573,7 @@ async function runRecovery(params: {
     // could not answer) and the memory-only case (an inbox unbound or switched off) are conditions
     // an operator repairs, so they back off toward the dead-letter line. Every SETTLED non-answer is
     // nothing a retry improves, so the job completes and the row stays DEAD on the operator's page.
+    if (stoodDownOnClaim) return "unconfirmed";
     return turnThrew || memoryUnsettled ? "unreachable" : "superseded";
   }
 

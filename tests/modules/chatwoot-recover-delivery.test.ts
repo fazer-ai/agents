@@ -8471,7 +8471,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
     // Where every fence on the ledger was lost (the mark never written, the mark-only payload replaced by
     // a re-arm), the reply claim the first attempt took one statement before its send still holds: the
-    // replay stands down on it before its model and sends nothing.
+    // replay stands down on it before its model, sends nothing, and marks the row with that doubt.
     test("a replay of an unmarked row whose message an earlier send claimed sends nothing", async () => {
       const convId = 9082;
       const messageId = convId + 500;
@@ -8493,13 +8493,23 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
       });
       const turns = { built: 0 };
-      await runRecoveryJob(
+      const result = await runRecoveryJob(
         jobFor({ deliveryRowId: String(rowId) }),
         appDb,
         depsWith(stub, turns),
       );
       expect(turns.built).toBe(0);
       expect(stub.sent).toEqual([]);
+      // NOTE: and it ends on the doubt that claim carries: marked, no hand-over, no unanswered line.
+      expect(result).toEqual({ outcome: "done" });
+      expect(stub.notes).toEqual([]);
+      expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
+      expect(await marked(rowId)).toBe(true);
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
     });
 
     // A mark-only job that died still owes the mark: its dead-letter hook marks the row, whose line says

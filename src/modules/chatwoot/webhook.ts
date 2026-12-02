@@ -1735,6 +1735,9 @@ export interface ProcessChatwootParams {
   // Told the claim a replay took (its `claimedAt`), so the recovery's own put-back changes only that
   // claim and never a later attempt's.
   onReplayClaimed?: (claimedAt: Date) => void;
+  // Told when a replay stood down on a reply claim already taken for its message: an earlier attempt
+  // took it one statement before a send, and whether that send landed is not known.
+  onStoodDownOnClaim?: () => void;
   // The role the route had WHEN THE DELIVERY ARRIVED, from the ledger's `routeObserved`; only a
   // recovery passes it. Bindings move, and re-deriving could replay a watcher's delivery as the
   // responder, which answers. A live delivery leaves it undefined.
@@ -6222,6 +6225,7 @@ async function processDelivery(
             },
             onAnsweredElsewhere: () => {
               answeredElsewhere = true;
+              if (claimFrom === "DEAD") params.onStoodDownOnClaim?.();
             },
             onAnswerDelivery: async (d) => {
               answerDelivery = d;

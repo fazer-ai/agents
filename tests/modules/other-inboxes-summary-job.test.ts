@@ -19,6 +19,7 @@ import {
 } from "@/modules/other-inboxes/context";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
 import { runOtherInboxSummary } from "@/modules/other-inboxes/summary-job";
+import { markRunning, markSettled } from "@/modules/scheduler/running";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -800,6 +801,7 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
         tx: Parameters<Parameters<typeof suDb.$transaction>[0]>[0],
       ) => Promise<unknown>,
       race: () => Promise<unknown>,
+      whileWaiting?: () => Promise<void>,
     ) {
       let commit = () => {};
       const committed = new Promise<void>((resolve) => {
@@ -837,6 +839,7 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
           return waited;
         },
       );
+      if (waited) await whileWaiting?.();
       commit();
       await txn;
       await raced;
@@ -930,6 +933,61 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
           boundary: (row.payload as { resetAtMessageId?: unknown })
             .resetAtMessageId,
         }).toEqual({ status: "PENDING", claimSeq: 8, boundary: 4 });
+      });
+    });
+
+    // The reset retires a claimed row while its handler still runs: the arm takes that row over too.
+    test("an arm under the new boundary takes over a retired row whose handler still runs", async () => {
+      await withConversation(async (convId) => {
+        await arm(null);
+        const { id } = await armedRow();
+        await suDb.schedulerJob.update({
+          where: { id },
+          data: { status: "DONE", claimSeq: 7 },
+        });
+        markRunning(id);
+        try {
+          await suDb.conversation.update({
+            where: { id: convId },
+            data: { resetAtMessageId: 4 },
+          });
+          await arm(4);
+        } finally {
+          markSettled(id);
+        }
+        const row = await armedRow();
+        expect({
+          status: row.status,
+          claimSeq: row.claimSeq,
+          boundary: (row.payload as { resetAtMessageId?: unknown })
+            .resetAtMessageId,
+        }).toEqual({ status: "PENDING", claimSeq: 8, boundary: 4 });
+      });
+    });
+
+    // An arm waits for its turn before it locks the job row, so the row it then locks is the one the
+    // arm ahead of it committed, and nothing holds that row while it waits.
+    test("an arm waiting for its turn holds no lock on the job row", async () => {
+      await withConversation(async () => {
+        await arm(null);
+        let rowFree = null as boolean | null;
+        const waited = await whileHeld(
+          (tx) =>
+            tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`other-inbox-summary:${tenantId}:${dedupeKey()}`})::bigint)`,
+          () => arm(null),
+          async () => {
+            rowFree = await suDb
+              .$transaction(async (tx) => {
+                await tx.$queryRaw`
+                  SELECT id FROM scheduler_jobs
+                   WHERE tenant_id = ${tenantId} AND dedupe_key = ${dedupeKey()}
+                   FOR UPDATE NOWAIT`;
+                return true;
+              })
+              .catch(() => false);
+          },
+        );
+        expect({ waited, rowFree }).toEqual({ waited: true, rowFree: true });
       });
     });
 

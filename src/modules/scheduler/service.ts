@@ -280,6 +280,9 @@ export async function enqueueJobUnlessClaimed(
       lastError: string | null;
     }) => boolean | Promise<boolean>;
     stillWanted?: (db: ScopedDb) => Promise<boolean>;
+    // An advisory lock taken before that row lock, for arms that take turns even before the row
+    // exists: an arm that waited on it then locks the row the arm ahead of it committed.
+    serializeOn?: string;
   },
 ): Promise<boolean> {
   const base = params.base ?? basePrisma;
@@ -290,6 +293,9 @@ export async function enqueueJobUnlessClaimed(
       kind: params.kind,
       dedupeKey: params.dedupeKey,
     };
+    if (params.serializeOn !== undefined) {
+      await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.serializeOn})::bigint)`;
+    }
     if (params.stillWanted) {
       await db.$queryRaw`
         SELECT id FROM scheduler_jobs

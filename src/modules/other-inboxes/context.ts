@@ -134,14 +134,15 @@ export async function armOtherInboxSummary(p: {
     runAt: p.runAt,
     rearm: "new-work",
     payload,
-    leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
+    // A later run of an older boundary is taken over below, before this is asked.
+    leaveLaterRun: () => true,
     // An arm whose read predates a `/reset` neither revives the job nor replaces one armed under the
     // new boundary, and one made under the new boundary is not lost to a run of the old. Arms of one
     // conversation take turns on an advisory lock, which holds with or without a job row or a mirror
     // row to lock. The boundary is read under a share lock on the mirror row, which the reset's
     // boundary write waits for, so the reset cannot land between this read and the enqueue.
+    serializeOn: `other-inbox-summary:${p.tenantId}:${dedupeKey}`,
     stillWanted: async (db) => {
-      await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`other-inbox-summary:${p.tenantId}:${dedupeKey}`})::bigint)`;
       const conv = await db.$queryRaw<
         { reset_at_message_id: number | null }[]
       >`SELECT reset_at_message_id FROM conversations
@@ -153,7 +154,7 @@ export async function armOtherInboxSummary(p: {
       }
       const row = await db.schedulerJob.findFirst({
         where: { tenantId: p.tenantId, kind: "OTHER_INBOX_SUMMARY", dedupeKey },
-        select: { id: true, status: true, payload: true },
+        select: { id: true, payload: true },
       });
       const armed = row ? armedBoundary(row.payload) : undefined;
       if (row === null || armed === undefined || armed === p.resetAtMessageId) {
@@ -163,21 +164,20 @@ export async function armOtherInboxSummary(p: {
       if (boundaryOrder(armed) > boundaryOrder(p.resetAtMessageId)) {
         return false;
       }
-      // A run of an older boundary in flight discards what it reads, so this arm takes the row from
-      // it: the claim token moves, the run's outcome is not written, and this arm's run follows.
-      if (row.status === "CLAIMED") {
-        await db.schedulerJob.updateMany({
-          where: { id: row.id, status: "CLAIMED" },
-          data: {
-            status: "PENDING",
-            runAt: p.runAt,
-            payload,
-            attempts: 0,
-            lastError: null,
-            claimSeq: { increment: 1 },
-          },
-        });
-      }
+      // A job of an older boundary is taken over in any state: pending, claimed, or retired by the
+      // reset while its handler still runs. Such a run discards what it reads, so the claim token
+      // moves, its outcome is not written, and this arm's run follows it.
+      await db.schedulerJob.updateMany({
+        where: { id: row.id },
+        data: {
+          status: "PENDING",
+          runAt: p.runAt,
+          payload,
+          attempts: 0,
+          lastError: null,
+          claimSeq: { increment: 1 },
+        },
+      });
       return true;
     },
     base: p.base,

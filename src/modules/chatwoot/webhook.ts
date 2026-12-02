@@ -1732,6 +1732,9 @@ export interface ProcessChatwootParams {
   // Which state the opening CAS claims from. Omitted = "PENDING", a delivery arriving. "DEAD" is a
   // recovery taking back a row the sweep gave up on; see the CAS for why it is one statement.
   claimFrom?: "PENDING" | "DEAD";
+  // Told when a replay whose send could not be confirmed put its own row back to DEAD: from then on
+  // the row is the loss list's again, and another turn may correct it.
+  onReplayReturned?: () => void;
   // The role the route had WHEN THE DELIVERY ARRIVED, from the ledger's `routeObserved`; only a
   // recovery passes it. Bindings move, and re-deriving could replay a watcher's delivery as the
   // responder, which answers. A live delivery leaves it undefined.
@@ -5841,6 +5844,9 @@ async function processDelivery(
     // the `this-delivery` scope.
     covered: boolean,
     scope: "conversation" | "this-delivery" = "conversation",
+    // NOTE: Leaves this delivery's own row open, for a caller that may still throw to leave the message
+    // to the sweep: tx2 closes it once nothing did.
+    keepOwnRow = false,
   ): Promise<void> => {
     // NOTE: Narrows for the call below; every caller is already inside a branch with a conversation.
     if (n.conversationId === null) return;
@@ -5853,13 +5859,17 @@ async function processDelivery(
         conversationRowId: mirror.conversationRowId,
         deliveryRowId: params.deliveryRowId,
         base,
-      }).catch((e) => {
-        logger.warn(
-          "chatwoot: could not put the replayed delivery back to DEAD (conv=%s): %s",
-          convLabel,
-          errMsg(e),
-        );
-      });
+      })
+        .then((returned) => {
+          if (returned) params.onReplayReturned?.();
+        })
+        .catch((e) => {
+          logger.warn(
+            "chatwoot: could not put the replayed delivery back to DEAD (conv=%s): %s",
+            convLabel,
+            errMsg(e),
+          );
+        });
     }
     try {
       await retireCoveredDeliveries({
@@ -5868,7 +5878,9 @@ async function processDelivery(
         conversationId: n.conversationId,
         conversationRowId: mirror.conversationRowId,
         settlement,
-        ...(replayInDoubt ? { keepRowId: params.deliveryRowId } : {}),
+        ...(replayInDoubt || keepOwnRow
+          ? { keepRowId: params.deliveryRowId }
+          : {}),
         // NOTE: `covered` rides the wide scope only: a single-row settlement speaks for this route, not the
         // message (the union in ../chatwoot/delivery-sweep.ts enforces it).
         ...(scope === "this-delivery"
@@ -6169,7 +6181,13 @@ async function processDelivery(
               // the failure path): the trigger's rows say so too, so one the sweep already reported
               // lost is decided rather than answered again by its queued recovery.
               if (answerDelivery === "unconfirmed" && n.message?.id != null)
-                await settleDelivery(n.message.id, "unconfirmed", turnFoldedIn);
+                await settleDelivery(
+                  n.message.id,
+                  "unconfirmed",
+                  turnFoldedIn,
+                  "conversation",
+                  true,
+                );
               throw err;
             },
           );
@@ -7081,12 +7099,15 @@ async function processDelivery(
   // A send that could not be confirmed is the exception: a row the sweep turned DEAD meanwhile stays
   // on the loss list, so only a row still PROCESSING is closed, and a replay's row goes back to DEAD.
   if (turnSendUnconfirmed && claimFrom === "DEAD") {
-    await returnUnconfirmedReplay({
-      tenantId: params.tenantId,
-      conversationRowId: mirror.conversationRowId,
-      deliveryRowId: params.deliveryRowId,
-      base,
-    });
+    if (
+      await returnUnconfirmedReplay({
+        tenantId: params.tenantId,
+        conversationRowId: mirror.conversationRowId,
+        deliveryRowId: params.deliveryRowId,
+        base,
+      })
+    )
+      params.onReplayReturned?.();
     return "processed";
   }
   await runScopedOn(base, sysCtx(params.tenantId), async (db) => {

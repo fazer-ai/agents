@@ -2,7 +2,7 @@
 // message into the thread and then failed leaves that delivery open for the recovery. The next
 // message's reply reads the older one, and its claim covers it. The older delivery is settled when
 // that turn is over, whatever it ended as, so the recovery does not replay a message already answered.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
@@ -13,6 +13,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { conversationStamp, messageIdsStamp } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import * as speaksModule from "@/modules/agents/speaks";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
@@ -259,6 +260,15 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "error",
       ],
+      // NOTE: The same throw on a live delivery whose observer read then fails: the handler throws to
+      // leave the message for the sweep, so its own row has to still be open for the sweep to find.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw and a failed observer read",
+        9611,
+        "transfer-unconfirmed-unread",
+        "DEAD",
+        "error",
+      ],
       // NOTE: The same doubt on a transfer's closing line.
       [
         "a transfer whose closing line cannot be confirmed",
@@ -314,10 +324,12 @@ describe.skipIf(!dbUp)(
         });
 
         const sent: string[] = [];
+        const unread = model === "transfer-unconfirmed-unread";
         const unconfirmed =
           model === "reply-unconfirmed" ||
           model === "transfer-unconfirmed" ||
-          model === "transfer-unconfirmed-throws";
+          model === "transfer-unconfirmed-throws" ||
+          unread;
         // An earlier delivery of the trigger message itself, already reported lost: the trigger's
         // own settlement reaches it too, and an unconfirmed send must not correct it either.
         const sibling = unconfirmed
@@ -363,11 +375,12 @@ describe.skipIf(!dbUp)(
               (model === "ack-unsent" && content === REPLY) ||
               ((model === "transfer-unconfirmed" ||
                 model === "transfer-unconfirmed-throws" ||
+                unread ||
                 model === "transfer-line-unsent") &&
                 content === CLOSING)
             ) {
               sendRefused = true;
-              if (unconfirmed && own.id !== null)
+              if (unconfirmed && !unread && own.id !== null)
                 await suDb.chatwootWebhookDelivery.update({
                   where: { id: own.id },
                   data: { status: "DEAD" },
@@ -432,6 +445,12 @@ describe.skipIf(!dbUp)(
         own.id = delivery.id;
         const seen: { outcome: string | null } = { outcome: null };
         const slowTool = model === "ack-unsent" ? await grantSlowTool() : null;
+        const observes = unread
+          ? spyOn(speaksModule, "agentObservesNow").mockResolvedValue(
+              "unreadable",
+            )
+          : null;
+        let threw = false;
         await processChatwootDelivery({
           tenantId,
           instanceId,
@@ -463,11 +482,18 @@ describe.skipIf(!dbUp)(
             makeClient: async () => client,
             checkpointer,
           },
-        }).finally(async () => {
-          if (slowTool) await slowTool.revoke();
-        });
+        })
+          .catch((e) => {
+            if (!unread) throw e;
+            threw = true;
+          })
+          .finally(async () => {
+            observes?.mockRestore();
+            if (slowTool) await slowTool.revoke();
+          });
 
         expect(seen.outcome).toBe(expected);
+        expect(threw).toBe(unread);
         expect(sent).toEqual(
           model === "reply"
             ? [REPLY]
@@ -507,7 +533,7 @@ describe.skipIf(!dbUp)(
             ).status,
           ).toBe("DEAD");
           // NOTE: the trigger's own row, reported lost while the turn ran, is not closed by the
-          // delivery path's last write either.
+          // delivery path's last write either. Not swept and left by a throw, it is still open.
           expect(
             (
               await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
@@ -515,7 +541,7 @@ describe.skipIf(!dbUp)(
                 select: { status: true },
               })
             ).status,
-          ).toBe("DEAD");
+          ).toBe(unread ? "PROCESSING" : "DEAD");
         }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },
@@ -533,17 +559,19 @@ describe.skipIf(!dbUp)(
           // NOTE: each row left DEAD by a send that could not be confirmed gets the line that decides
           // it, so its queued recovery does not later say it went unanswered and hand it over: the
           // older message's, the earlier delivery of the trigger, and the trigger's own.
-          unconfirmed
-            ? ["unconfirmed", "unconfirmed", "unconfirmed"]
-            : strandedStatus === "DEAD"
-              ? [
-                  model === "reply-unsent" ||
-                  model === "ack-unsent" ||
-                  model === "transfer-line-unsent"
-                    ? "consumed_late"
-                    : "answered_late",
-                ]
-              : [],
+          unread
+            ? ["unconfirmed", "unconfirmed"]
+            : unconfirmed
+              ? ["unconfirmed", "unconfirmed", "unconfirmed"]
+              : strandedStatus === "DEAD"
+                ? [
+                    model === "reply-unsent" ||
+                    model === "ack-unsent" ||
+                    model === "transfer-line-unsent"
+                      ? "consumed_late"
+                      : "answered_late",
+                  ]
+                : [],
         );
       },
     );

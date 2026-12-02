@@ -441,21 +441,26 @@ async function decideUnconfirmed(
 // again and whose next recovery finds the decision, where the other order leaves a DEAD row an attempt
 // replays. A line that cannot be stored throws with the row still PROCESSING, and the recovery puts
 // it back and writes the line itself when its job ends.
+// True when this call moved the row back.
 export async function returnUnconfirmedReplay(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
-): Promise<void> {
+): Promise<boolean> {
   const decided = await decideReplay(params, "PROCESSING");
-  if (decided === "absent") return;
+  if (decided === "absent") return false;
   if (decided === "failed")
     throw new Error(
       `chatwoot: could not store that delivery row ${params.deliveryRowId} waits on a send that could not be confirmed; left PROCESSING`,
     );
-  await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.updateMany({
-      where: { id: params.deliveryRowId, status: "PROCESSING" },
-      data: { status: "DEAD" },
-    }),
+  const { count } = await runScopedOn(
+    params.base,
+    sysCtx(params.tenantId),
+    (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId, status: "PROCESSING" },
+        data: { status: "DEAD" },
+      }),
   );
+  return count === 1;
 }
 
 // The decision a replay's row needs before anything makes it claimable again, written whatever the row's

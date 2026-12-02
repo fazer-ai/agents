@@ -1254,6 +1254,9 @@ async function runRecovery(params: {
   let turnOutcome: string | null = null;
   // Whether that turn's only send was refused with its reconciliation read failed.
   let turnUnconfirmed = false;
+  // Whether the delivery path put the row back to DEAD itself. From then on it is the loss list's,
+  // and a put-back here could undo a later turn's correction of it.
+  let returned = false;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1297,6 +1300,9 @@ async function runRecovery(params: {
       // a handler stalled half an hour BEFORE its turn (every await there has its own deadline, so
       // the process is pathological), overlapping as two live deliveries can.
       claimFrom: "DEAD",
+      onReplayReturned: () => {
+        returned = true;
+      },
       // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
       // as another invoke; every other reader still does.
       reservation,
@@ -1321,7 +1327,10 @@ async function runRecovery(params: {
     // would answer twice if that send landed, so the row goes back to DEAD from wherever the tail
     // left it (PROCESSING, or PROCESSED when only a later write failed) and the job ends.
     if (turnUnconfirmed) {
-      if (!(await decidedBeforePutBack(params.tenantId, row, conv?.id, base)))
+      if (
+        returned ||
+        !(await decidedBeforePutBack(params.tenantId, row, conv?.id, base))
+      )
         return "unconfirmed";
       let put = await putRowBack({
         base,
@@ -1420,7 +1429,8 @@ async function runRecovery(params: {
   if (turnThrew || turnUnsettled || memoryUnsettled) {
     if (
       turnUnconfirmed &&
-      !(await decidedBeforePutBack(params.tenantId, row, conv?.id, base))
+      (returned ||
+        !(await decidedBeforePutBack(params.tenantId, row, conv?.id, base)))
     )
       return "unconfirmed";
     // The row goes BACK to DEAD, the same repair as for a throw: it left the worklist at the

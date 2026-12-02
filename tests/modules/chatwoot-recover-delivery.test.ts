@@ -36,6 +36,7 @@ import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
+import * as deliverySweepModule from "@/modules/chatwoot/delivery-sweep";
 import {
   retireCoveredDeliveries,
   returnUnconfirmedReplay,
@@ -7750,6 +7751,71 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         { status: "PROCESSED", decided: false },
         { status: "DEAD", decided: true },
       ]);
+    });
+
+    // Once the delivery path has put the replay's row back to DEAD, it is the loss list's again, and a
+    // later turn that answers the message corrects it. The recovery does not put it back over that.
+    test("a replay's row a later turn corrects after the delivery path returned it stays corrected", async () => {
+      const convId = 9038;
+      const messageId = 9538;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const original = deliverySweepModule.returnUnconfirmedReplay;
+      let corrected = false;
+      const later = spyOn(
+        deliverySweepModule,
+        "returnUnconfirmedReplay",
+      ).mockImplementation(async (args) => {
+        const returned = await original(args);
+        if (returned && !corrected) {
+          corrected = true;
+          await retireCoveredDeliveries({
+            tenantId,
+            instanceId,
+            conversationId: convId,
+            conversationRowId: conv.id,
+            settlement: "answered",
+            messageIds: [messageId],
+            covered: true,
+            base: appDb,
+          });
+        }
+        return returned;
+      });
+      let outcome: string;
+      try {
+        outcome = await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: {
+            makeClient: stub.makeClient,
+            makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+            checkpointer: new MemorySaver(),
+            sleep: async () => {},
+          },
+        });
+      } finally {
+        later.mockRestore();
+      }
+
+      expect(corrected).toBe(true);
+      expect(outcome).toBe("unconfirmed");
+      expect((await ledger(rowId)).status).toBe("PROCESSED");
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed", "answered_late"]);
     });
 
     // A row another line already decided (an announcer's) needs no second one: the replay's row goes

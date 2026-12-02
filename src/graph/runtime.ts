@@ -2154,10 +2154,14 @@ async function runTurnBody(
         // NOTE: A burst already claimed elsewhere stands down before the setup, which asks every MCP
         // server for its tools; the read inside the section, after the setup, is the one that decides.
         if (!setUp) {
-          // NOTE: Drained first: a dispensed member whose words are still a queued ingestion reads as
-          // held only once it is folded in.
-          await drainPendingIngest(tenantId, graphThreadId, base);
-          if (await params.claimLostBeforeInvoke?.(heldInThread)) {
+          // A dispensed member whose words are still a queued ingestion reads as held once the queue
+          // is drained, so the drain runs here only when the words are missing.
+          const heldOnceDrained = async (ids: readonly number[]) => {
+            if (await heldInThread(ids)) return true;
+            await drainPendingIngest(tenantId, graphThreadId, base);
+            return heldInThread(ids);
+          };
+          if (await params.claimLostBeforeInvoke?.(heldOnceDrained)) {
             claimedElsewhere = true;
             break;
           }

@@ -9996,30 +9996,25 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         await seedConversation(convId, null);
         const { client, sent } = setupChannel([1]);
         let release = () => {};
-        let markStarted = () => {};
-        // The receipt's own reads come first, so the model may start before it: it waits for the
-        // request to leave, at most a second, and then asks whether it is still out.
-        const started = new Promise<void>((resolve) => {
-          markStarted = resolve;
-          setTimeout(resolve, 1_000);
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
         });
         const seen: {
           receiptPending: boolean;
           pendingAtModel: boolean | null;
         } = { receiptPending: false, pendingAtModel: null };
+        // The receipt is held until the model releases it: a turn that awaited it before the model
+        // never gets there.
         (client as unknown as Record<string, unknown>).markRead = async () => {
           seen.receiptPending = true;
-          markStarted();
-          await new Promise<void>((resolve) => {
-            release = resolve;
-            setTimeout(resolve, 2_000);
-          });
+          await released;
           seen.receiptPending = false;
           return {};
         };
         const model = {
           invoke: async () => {
-            await started;
+            // NOTE: The receipt's own reads come first, so the model can start before it leaves.
+            await until("the read receipt to leave", () => seen.receiptPending);
             seen.pendingAtModel ??= seen.receiptPending;
             release();
             return new AIMessage(REACTED);
@@ -10044,7 +10039,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           receiptPending: false,
           sent: [REACTED],
         });
-      });
+      }, 10_000);
 
       test("a person taking the conversation during the setup stands the direct turn down unread", async () => {
         const convId = 19283;

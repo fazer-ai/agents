@@ -3779,6 +3779,49 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     }
   });
 
+  // The same decided row that never stated its role, on the responder's own route: nothing says it
+  // was an observer's, so the recovery ends on the decision instead of replaying a possible answer.
+  test("a decided row that names the responder's bot and no role ends on the decision", async () => {
+    const convId = 9051;
+    const messageId = 9551;
+    const conv = await seedConversation(convId, {
+      lastEventAt: new Date((SENT_AT - 600) * 1000),
+    });
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      routeAgentBotId: AGENT_BOT_ID,
+      routeObserved: null,
+    });
+    await suDb.executionLog.create({
+      data: {
+        tenantId,
+        turnId: crypto.randomUUID(),
+        conversationId: conv.id,
+        stage: "delivery",
+        level: "error",
+        status: "error",
+        source: "inbox",
+        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+      },
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "oi" }]),
+    });
+    expect(
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: depsWith(stub),
+      }),
+    ).toBe("superseded");
+    // Ended before Chatwoot is asked anything.
+    expect(stub.asked).toEqual([]);
+    expect(stub.sent).toEqual([]);
+    expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
+  });
+
   // ...AND THE SAME ROW, WITH THE GENERATION SAYING NO BINDING MOVED, IS REPLAYED. The stamp alone
   // refuses too much: an inbox bound while its own traffic was in flight produces this pair. The
   // generation moves on every binding write and nothing else, so when it has not moved since
@@ -8240,6 +8283,43 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           (l) => (l.detail as Record<string, unknown> | null)?.outcome,
         ),
       ).toEqual(["unconfirmed"]);
+    });
+
+    // A live row a doubtful send decided (its handler decides it right after the turn) is not closed
+    // by a deliberate silence either: its own handler closes it, on its own claim.
+    test("a consumed settlement does not close a live row an unconfirmed send decided", async () => {
+      const convId = 9052;
+      const messageId = 9552;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        status: "PROCESSING",
+        routeObserved: false,
+      });
+      await suDb.executionLog.create({
+        data: {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          conversationId: conv.id,
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          source: "inbox",
+          detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+        },
+      });
+      await retireCoveredDeliveries({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        conversationRowId: conv.id,
+        settlement: "consumed",
+        messageIds: [messageId],
+        covered: false,
+        base: appDb,
+      });
+      expect((await ledger(rowId)).status).toBe("PROCESSING");
     });
 
     // A doubtful send closes the live rows like the turn's own, but not one that owes memory only:

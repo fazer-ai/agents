@@ -382,143 +382,42 @@ const PLACEHOLDER = new RegExp(
 const LONE_PLACEHOLDER = new RegExp(
   `^\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}$`,
 );
-// A credential value shorter than this is not scrubbed out of a response: replacing every "on" or
-// "12" in a body would destroy the answer, and a value that short is not a secret worth the name.
-const SCRUB_MIN_CHARS = 6;
 const SCRUBBED = "‹redacted›";
 
-// The string and number tokens of a body, with a number's boundaries as the reading needs them. As
-// JSON, a number sits after `[`, `,`, `:`, whitespace or the start and before `,`, `]`, `}`,
-// whitespace or the end. As text, a number is any run of digits not inside a word or a longer
-// number (`pin=1.23456e5.` holds one, `acct-123-456` and `v1.5` hold none).
-const STRING_TOKEN = String.raw`"(?:[^"\\]|\\.)*"|"(?:[^"\\]|\\.)*\\?$`;
-const NUMBER_BODY = String.raw`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`;
-const JSON_TOKEN = new RegExp(
-  String.raw`${STRING_TOKEN}|(?<=^|[\s,:[])${NUMBER_BODY}(?=$|[\s,\]}])`,
-  "g",
-);
-const TEXT_TOKEN = new RegExp(
-  String.raw`${STRING_TOKEN}|(?<![\w.-])${NUMBER_BODY}(?!\w|\.\d)`,
-  "g",
-);
-// What JSON puts between tokens: punctuation, whitespace and the literals, the last one possibly cut
-// short where a capped read ended the body.
-const JSON_GAP =
-  /^(?:[\s,:[\]{}]|true|false|null)*(?:t(?:r(?:ue?)?)?|f(?:a(?:l(?:se?)?)?)?|n(?:u(?:ll?)?)?)?$/;
-
-// Whether a string token is closed: it ends in a quote that is not itself escaped.
-function isClosedString(token: string): boolean {
-  if (token.length < 2 || !token.endsWith('"')) return false;
-  let backslashes = 0;
-  for (let i = token.length - 2; i >= 1 && token[i] === "\\"; i--) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 0;
-}
-
-// A string token's value. An unterminated one (a body clipped mid-string) is decoded by closing it,
-// after dropping an escape the cut left half-written (a dangling backslash, a partial `\uXXXX`).
-function decodeStringToken(token: string): string | null {
-  const attempts = isClosedString(token)
-    ? [token]
-    : [`${token}"`, `${token.replace(/\\(?:u[0-9a-fA-F]{0,3})?$/, "")}"`];
-  for (const a of attempts) {
-    try {
-      const v = JSON.parse(a);
-      if (typeof v === "string") return v;
-    } catch {
-      // the next attempt
-    }
-  }
-  return null;
-}
-
-// Removes each credential value from a response body before the model, the flow log or the trace
-// reads it. A body that reads as JSON is judged token by token, never by parsing the document: each
-// string token is decoded (JSON spells one string many ways) and re-encoded only if it changed, a
-// number token equal to a value becomes a string, every duplicate key is seen, untouched tokens keep
-// their bytes, and a body clipped mid-string still has its last token decoded. A body that does not
-// is text, and every spelling is also scrubbed across it: as sent, JSON-escaped, percent-encoded and
-// as `URLSearchParams` writes it.
+// Removes each field value of a multi-field credential from a response body before the model, the
+// flow log or the trace reads it: every literal occurrence, as sent and as JSON escapes it, matched
+// on the raw text before anything parses it. A body the reader cut short also loses a value cut at
+// the cut, since the tail it ends on would still spell most of it. An API that re-encodes a value
+// some other way (a hash, base64, a number in another notation) is not covered: the guarantee is
+// that the value never reaches the model, the log or the trace as it was sent. Values are at least
+// `MIN_OPERATOR_FIELD_CHARS` long (refused below that when the credential is saved), so a match is
+// never a common word or a short number.
 export function scrubCredentialValues(
   text: string,
   values: readonly string[],
+  clipped = false,
 ): string {
-  const secrets = [
-    ...new Set(values.filter((v) => v.length >= SCRUB_MIN_CHARS)),
-  ].sort((a, b) => b.length - a.length);
-  if (secrets.length === 0) return text;
   const spellings = new Set<string>();
-  for (const v of secrets) {
+  for (const v of values) {
+    if (!v) continue;
     spellings.add(v);
     spellings.add(JSON.stringify(v).slice(1, -1));
-    spellings.add(encodeURIComponent(v));
-    spellings.add(new URLSearchParams({ v }).toString().slice(2));
   }
   const forms = [...spellings].sort((a, b) => b.length - a.length);
-  const scrubText = (t: string): string => {
-    let out = t;
-    for (const f of forms) if (f) out = out.split(f).join(SCRUBBED);
-    return out;
-  };
-  // A number is an echo when it spells the value, when it is the same decimal value in another
-  // spelling (`1.23456e5` for `123456`, compared exactly, never rounded), or when a reader that parses
-  // the body renders it as the value (`10e99` renders `1e+100`).
-  const exact = new Set(secrets);
-  const canonical = new Set(
-    secrets.map(canonicalDecimal).filter((c): c is string => c !== null),
-  );
-  const echoesNumber = (t: string): boolean =>
-    exact.has(t) ||
-    exact.has(String(Number(t))) ||
-    (canonical.size > 0 && canonical.has(canonicalDecimal(t) ?? ""));
-  const token = (t: string): string => {
-    if (t[0] !== '"') return echoesNumber(t) ? JSON.stringify(SCRUBBED) : t;
-    const decoded = decodeStringToken(t);
-    // A quoted run JSON cannot decode (a bad escape) is scrubbed as it is written.
-    if (decoded === null) return scrubText(t);
-    const scrubbed = scrubText(decoded);
-    if (scrubbed === decoded) return t;
-    const encoded = JSON.stringify(scrubbed);
-    // An unterminated token stays unterminated: the body was clipped there.
-    return isClosedString(t) ? encoded : encoded.replace(/"$/, "");
-  };
-  // A body that reads as JSON, whole or cut short by the read cap (nothing between its tokens but
-  // structure), is judged token by token only: a text pass over the structure could cut a value out
-  // of a longer number. Any other body is text, scrubbed whole after its tokens, since a value there
-  // can span what the scanner reads as several tokens (`tenant:123456`).
-  let judged = "";
-  let last = 0;
-  for (const m of text.matchAll(JSON_TOKEN)) {
-    const at = m.index ?? 0;
-    const gap = text.slice(last, at);
-    if (!JSON_GAP.test(gap)) return scrubText(text.replace(TEXT_TOKEN, token));
-    judged += gap + token(m[0]);
-    last = at + m[0].length;
+  let out = text;
+  for (const f of forms) out = out.split(f).join(SCRUBBED);
+  if (!clipped) return out;
+  // The longest start of a spelling the clipped body ends on.
+  let cut = 0;
+  for (const f of forms) {
+    for (let n = Math.min(f.length - 1, out.length); n > cut; n--) {
+      if (out.endsWith(f.substring(0, n))) {
+        cut = n;
+        break;
+      }
+    }
   }
-  if (!JSON_GAP.test(text.slice(last))) {
-    return scrubText(text.replace(TEXT_TOKEN, token));
-  }
-  return judged + text.slice(last);
-}
-
-// A decimal number in one canonical spelling (`<digits>e<exponent>`, no leading or trailing zeros),
-// computed on the digits so two distinct values never meet through float rounding. Null for a string
-// that is not a JSON-style number, or whose exponent, past its leading zeros, has over 15 digits.
-function canonicalDecimal(s: string): string | null {
-  const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?)0*(\d{1,15}))?$/.exec(s);
-  if (!m) return null;
-  const fraction = m[3] ?? "";
-  const digits = `${m[2]}${fraction}`.replace(/^0+/, "");
-  if (digits === "") return "0";
-  // Trailing zeros by a scan from the end: a regex here backtracks over long inner runs of zeros.
-  let end = digits.length;
-  while (digits[end - 1] === "0") end -= 1;
-  const exponent =
-    Number(`${m[4] ?? ""}${m[5] ?? "0"}`) -
-    fraction.length +
-    (digits.length - end);
-  return `${m[1]}${digits.slice(0, end)}e${exponent}`;
+  return cut > 0 ? `${out.substring(0, out.length - cut)}${SCRUBBED}` : out;
 }
 
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.
@@ -1188,7 +1087,11 @@ export function buildHttpTool(
     // the body without the multi-field credential's values. Single-value credentials are left as
     // they were (an upstream that echoes `{{secret}}` keeps doing so), see docs/tools.md.
     const text = secretFields
-      ? scrubCredentialValues(responseBody.text, Object.values(secretFields))
+      ? scrubCredentialValues(
+          responseBody.text,
+          Object.values(secretFields),
+          responseBody.chars > responseBody.text.length,
+        )
       : responseBody.text;
     // THE PROJECTION runs BEFORE the clip: the fields a template wants can sit past the
     // clip point, where rendering after the cut could never reach them. The clip still applies
@@ -1218,7 +1121,7 @@ export function buildHttpTool(
       // A SECOND CUT, upstream: past the read cap the body arrives truncated, so JSON stops
       // parsing and the template reports "not JSON". Without this branch the advice would blame
       // a sound template and report the cap instead of the provider's real size.
-      const capped = responseBody.chars > text.length;
+      const capped = responseBody.chars > responseBody.text.length;
       const advice =
         rendered.skipped === null
           ? "shorten it or point it at fewer fields"
@@ -1227,14 +1130,14 @@ export function buildHttpTool(
             : rendered.skipped === "not-2xx"
               ? "this tool's response template does not apply outside 2xx, where the body is the error the model has to read"
               : capped
-                ? `only the first ${text.length} characters of the body were read, so it could not be parsed as JSON and this tool's response template was not applied`
+                ? `only the first ${responseBody.text.length} characters of the body were read, so it could not be parsed as JSON and this tool's response template was not applied`
                 : "this tool's response template could not be applied because the body is not JSON";
       reportClip(
         {
           chars: templated ? modelBody.length : responseBody.chars,
           limit: maxChars,
           templated,
-          ...(capped ? { readCap: text.length } : {}),
+          ...(capped ? { readCap: responseBody.text.length } : {}),
           ...(rendered.skipped ? { skipped: rendered.skipped } : {}),
           ...(declared
             ? {

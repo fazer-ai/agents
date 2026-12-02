@@ -214,6 +214,8 @@ export function renderedVariableNames(shapes: {
   query?: unknown;
   body?: unknown;
   inputSchema?: unknown;
+  // When given, a body is read only for a method that sends one (POST, PUT, PATCH), as at runtime.
+  method?: unknown;
 }): Set<string> {
   const names = new Set<string>();
   const add = (tpl: unknown) => {
@@ -222,24 +224,44 @@ export function renderedVariableNames(shapes: {
   };
   add(shapes.urlTemplate);
   // Header and query values are read the way the runtime reads them: a stored non-string is
-  // stringified (`["{{secret}}"]` becomes `{{secret}}`), and a null query value is skipped.
-  if (isPlainObject(shapes.headers))
-    for (const v of Object.values(shapes.headers)) add(String(v));
-  if (isPlainObject(shapes.query))
-    for (const v of Object.values(shapes.query)) if (v != null) add(String(v));
-  const body = shapes.body;
+  // stringified (`["{{secret}}"]` becomes `{{secret}}`), a null query value is skipped, and a legacy
+  // array-shaped map is walked by its entries like an object. A value that cannot be stringified is
+  // skipped rather than thrown: this scan runs while an agent's tools are assembled, where one bad
+  // row must not take the others down (its own call still fails, as it always did).
+  for (const v of storedValues(shapes.headers)) add(stringified(v));
+  for (const v of storedValues(shapes.query))
+    if (v != null) add(stringified(v));
+  const body = sendsBody(shapes.method) ? shapes.body : undefined;
   if (isPlainObject(body)) {
     if (body.mode === "raw") add(body.raw);
     if (body.mode === "kv" && Array.isArray(body.rows)) {
       for (const row of body.rows) if (isPlainObject(row)) add(row.value);
     }
   }
-  if (isPlainObject(shapes.inputSchema)) {
-    for (const f of Object.values(shapes.inputSchema)) {
-      if (isPlainObject(f) && f.source === "fixed") add(f.value);
-    }
+  for (const f of storedValues(shapes.inputSchema)) {
+    if (isPlainObject(f) && f.source === "fixed") add(f.value);
   }
   return names;
+}
+
+function sendsBody(method: unknown): boolean {
+  if (typeof method !== "string") return true;
+  const m = method.toUpperCase();
+  return m === "POST" || m === "PUT" || m === "PATCH";
+}
+
+// The values of a stored map, which older rows may hold as an array.
+function storedValues(map: unknown): unknown[] {
+  return typeof map === "object" && map !== null ? Object.values(map) : [];
+}
+
+function stringified(v: unknown): string | undefined {
+  if (typeof v === "string") return v;
+  try {
+    return String(v);
+  } catch {
+    return undefined;
+  }
 }
 
 function fieldNames(schema: unknown): string[] {

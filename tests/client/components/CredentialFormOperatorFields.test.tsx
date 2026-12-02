@@ -69,9 +69,9 @@ describe("the multi_field credential form", () => {
     fireEvent.click(screen.getByText("Add field"));
     fireEvent.click(screen.getByText("Add field"));
     const typed = [
-      ["cf_client_id", "cid-1"],
-      ["cf_client_secret", "csec-2"],
-      ["api_token", "tok-3"],
+      ["cf_client_id", "client-id-one"],
+      ["cf_client_secret", "client-secret-two"],
+      ["api_token", "api-token-three"],
     ];
     typed.forEach(([n, v], i) => {
       fireEvent.change(names()[i] as HTMLElement, { target: { value: n } });
@@ -104,9 +104,35 @@ describe("the multi_field credential form", () => {
     fireEvent.change(names()[0] as HTMLElement, {
       target: { value: "has-dash" },
     });
-    fireEvent.change(values()[0] as HTMLElement, { target: { value: "v" } });
+    fireEvent.change(values()[0] as HTMLElement, {
+      target: { value: "long-enough-value" },
+    });
     expect(
       screen.getByText("Letters, digits and _ only (up to 64)."),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText("Save"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes.some((w) => w.method === "POST")).toBe(false);
+  });
+
+  test("a value shorter than 8 characters blocks the save", async () => {
+    render(
+      <ToastProvider>
+        <CredentialForm
+          mode="create"
+          initialName="partner"
+          initialKind="multi_field"
+          onSaved={() => {}}
+          onCancel={() => {}}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.change(names()[0] as HTMLElement, { target: { value: "pin" } });
+    fireEvent.change(values()[0] as HTMLElement, { target: { value: "1234" } });
+    expect(
+      screen.getByText(
+        "At least 8 characters, so tool responses can be cleaned of it.",
+      ),
     ).toBeTruthy();
     fireEvent.click(screen.getByText("Save"));
     await new Promise((r) => setTimeout(r, 20));
@@ -170,7 +196,7 @@ describe("the multi_field credential form, partial edits", () => {
         </ToastProvider>,
       );
       fireEvent.change(screen.getAllByLabelText("Value")[0] as HTMLElement, {
-        target: { value: "only-one" },
+        target: { value: "only-one-value" },
       });
       expect(
         screen.getByText("Fill in all fields to update the credential."),
@@ -178,6 +204,46 @@ describe("the multi_field credential form, partial edits", () => {
       fireEvent.click(screen.getByText("Save"));
       await new Promise((r) => setTimeout(r, 20));
       expect(puts).toBe(0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("the multi_field credential form, a refusal about a field named like the form's own inputs", () => {
+  afterEach(cleanup);
+  test("a refusal about the field `name` lands on that field's row, not on the credential's name", async () => {
+    const realFetch = globalThis.fetch;
+    const message = "value.name must not begin or end with whitespace";
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: message, field: "value.name" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    try {
+      render(
+        <ToastProvider>
+          <CredentialForm
+            mode="create"
+            initialName="partner"
+            initialKind="multi_field"
+            onSaved={() => {}}
+            onCancel={() => {}}
+          />
+        </ToastProvider>,
+      );
+      fireEvent.change(
+        screen.getAllByLabelText("Field name")[0] as HTMLElement,
+        {
+          target: { value: "name" },
+        },
+      );
+      fireEvent.change(screen.getAllByLabelText("Value")[0] as HTMLElement, {
+        target: { value: "long-enough-value" },
+      });
+      fireEvent.click(screen.getByText("Save"));
+      const shown = await screen.findByText(message);
+      expect(screen.getByTestId("operator-fields").contains(shown)).toBe(true);
     } finally {
       globalThis.fetch = realFetch;
     }

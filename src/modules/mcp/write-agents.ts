@@ -67,6 +67,7 @@ import {
   assertToolRelativeTemplateResolvable,
   assertToolSecretPlaceholdersFit,
   createToolDefinition,
+  DEFAULT_HTTP_METHOD,
   deleteToolDefinition,
   getToolDefinition,
   type ToolDefinitionCreate,
@@ -767,7 +768,11 @@ export async function toolCreate(
       // `{{secret}}` / `{{secret.<field>}}` against the credential's kind, as the apply refuses it.
       await assertToolSecretPlaceholdersFit(
         ctx,
-        { ...toolShapesOf(input), ...norm.shapes },
+        {
+          ...toolShapesOf(input),
+          ...norm.shapes,
+          method: input.method ?? DEFAULT_HTTP_METHOD,
+        },
         input.credentialRef,
         base,
       );
@@ -916,6 +921,7 @@ export async function toolUpdate(
       // The same condition the apply judges `{{secret}}` / `{{secret.<field>}}` under.
       if (
         built.patch.credentialRef !== undefined ||
+        parsed.method !== undefined ||
         parsed.urlTemplate !== undefined ||
         parsed.headers !== undefined ||
         parsed.query !== undefined ||
@@ -924,7 +930,11 @@ export async function toolUpdate(
       ) {
         await assertToolSecretPlaceholdersFit(
           ctx,
-          { ...toolShapesOf(current), ...norm.shapes },
+          {
+            ...toolShapesOf(current),
+            ...norm.shapes,
+            method: parsed.method ?? current.method,
+          },
           built.patch.credentialRef !== undefined
             ? built.patch.credentialRef
             : current.credentialRef,

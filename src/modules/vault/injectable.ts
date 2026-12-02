@@ -5,7 +5,7 @@ import { readVaultRefId } from "@/modules/vault/service";
 import { ensureFreshGoogleAccessToken } from "./google-oauth";
 import { ensureFreshMcpAccessToken } from "./mcp-oauth";
 import { secretTypeHasOperatorFields } from "./secret-types";
-import { tryResolveVaultEntry } from "./service";
+import { storedOperatorFields, tryResolveVaultEntry } from "./service";
 
 // Resolves a credential ref into what an outbound request injects. One resolver for every caller
 // that sends a vault secret to a third party (HTTP tools, MCP connections, the contact authorization
@@ -85,14 +85,5 @@ export async function resolveCredentialFields(
     { label: "vault credential read" },
   );
   if (!entry || !secretTypeHasOperatorFields(entry.kind)) return null;
-  const value = entry.secret;
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-  const out: Record<string, string> = Object.create(null);
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v !== "string") return null;
-    out[k] = v;
-  }
-  return out;
+  return storedOperatorFields(entry.secret);
 }

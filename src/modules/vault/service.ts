@@ -26,6 +26,7 @@ import {
   isManagedOAuthKind,
   isSecretTypeId,
   MAX_OPERATOR_FIELDS,
+  MIN_OPERATOR_FIELD_CHARS,
   PARAM_NAME_KIND_IDS,
   readsPlainKey,
   secretTypeFits,
@@ -714,7 +715,11 @@ function validateParamName(raw: string, kind: string): string {
 // key is shared, not sent, and `createHmac` uses it verbatim, so trimming ours would fail every
 // signature at the provider. The sentence names the field, because `AppError.field` is dropped by
 // the MCP writer and the console's save-error path.
-function assertNoSurroundingWhitespace(value: string, field?: string): void {
+function assertNoSurroundingWhitespace(
+  value: string,
+  field?: string,
+  path: string | undefined = field,
+): void {
   if (value === value.trim()) return;
   if (field !== undefined) {
     throw new AppError(
@@ -722,7 +727,7 @@ function assertNoSurroundingWhitespace(value: string, field?: string): void {
       400,
       "errors.vaultFieldWhitespace",
       { field },
-      field,
+      path,
     );
   }
   throw new AppError(
@@ -825,13 +830,16 @@ function validateOperatorFields(value: unknown): void {
     );
   }
   for (const [key, v] of entries) {
+    // Refused under `value.<field>`: a field may be named `name` or `baseUrl`, and the form must
+    // not hold that refusal against the credential's own name or base URL.
+    const path = `value.${key}`;
     if (!SECRET_FIELD_NAME_RE.test(key)) {
       throw new AppError(
         `field name "${key}" may use only letters, digits and "_" (up to 64), since a tool reads it by that name (secret.<field>)`,
         400,
         "errors.vaultFieldName",
         { field: key },
-        key,
+        path,
       );
     }
     if (typeof v !== "string" || v.length === 0) {
@@ -840,11 +848,38 @@ function validateOperatorFields(value: unknown): void {
         400,
         "errors.vaultFieldRequired",
         { field: key },
-        key,
+        path,
       );
     }
-    assertNoSurroundingWhitespace(v, key);
+    assertNoSurroundingWhitespace(v, key, path);
+    // A value is scrubbed out of every response by its literal spelling, and a short one would
+    // match ordinary text (a word, a year, an id) and still be guessable. Refused instead.
+    if (v.length < MIN_OPERATOR_FIELD_CHARS) {
+      throw new AppError(
+        `value.${key} must be at least ${MIN_OPERATOR_FIELD_CHARS} characters long`,
+        400,
+        "errors.vaultFieldTooShort",
+        { field: key, min: MIN_OPERATOR_FIELD_CHARS },
+        path,
+      );
+    }
   }
+}
+
+// The stored map of a `multi_field` entry, or null when it is not one: every field a string. One
+// reading for the names the console lists, the tool write checks and the values a call sends.
+export function storedOperatorFields(
+  value: unknown,
+): Record<string, string> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const out: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== "string") return null;
+    out[k] = v;
+  }
+  return out;
 }
 
 // The field NAMES of a `multi_field` entry (never a value), for the console's tool editor and the
@@ -862,10 +897,8 @@ function operatorFieldNames(
   } catch {
     return null;
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-  return Object.keys(value);
+  const fields = storedOperatorFields(value);
+  return fields ? Object.keys(fields) : null;
 }
 
 export async function listVaultNames(db: ScopedDb): Promise<string[]> {

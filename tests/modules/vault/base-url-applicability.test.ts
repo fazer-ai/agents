@@ -89,7 +89,7 @@ const refusal = async (run: () => Promise<unknown>): Promise<AppError> => {
 const validValue = (kind: string): string | Record<string, string> => {
   if (secretTypeIsManagedBlob(kind)) return {};
   // Operator-defined fields: any name a placeholder can carry.
-  if (secretTypeHasOperatorFields(kind)) return { api_token: "abc123" };
+  if (secretTypeHasOperatorFields(kind)) return { api_token: "abc123TOKEN" };
   const fields = getSecretTypeFields(kind);
   if (fields) return Object.fromEntries(fields.map((f) => [f.key, "abc123"]));
   return "abc123TOKEN";

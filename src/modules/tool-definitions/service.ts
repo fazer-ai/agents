@@ -592,16 +592,19 @@ export async function assertSecretPlaceholdersFit(
   shapes: Parameters<typeof renderedVariableNames>[0],
   credentialRef: string | null | undefined,
 ): Promise<void> {
-  if (!credentialRef) return;
+  if (!credentialRef) {
+    assertNoSecretFieldsUnattached(shapes);
+    return;
+  }
   const facts = await readVaultRefFacts(db, credentialRef);
   if (!facts) return;
   assertSecretPlaceholdersFitKind(facts.kind, facts.baseUrl, shapes);
-  // A multi-field entry whose value does not decrypt has no fields to check against, and every call
-  // with it fails. Refused rather than passed as "no fields known": a blob that fails to decrypt is
-  // an error, never an absence.
+  // A multi-field entry whose value does not decrypt, or decrypts to something other than a map of
+  // text fields, has no fields to check against, and every call with it fails. Refused rather than
+  // passed as "no fields known": an unreadable value is an error, never an absence.
   if (secretTypeHasOperatorFields(facts.kind) && facts.fieldNames === null) {
     throw new AppError(
-      "the attached multi-field credential cannot be read: its stored value does not decrypt. Fill it again in the vault",
+      "the attached multi-field credential cannot be read: its stored value does not decrypt, or is not a map of text fields. Fill it again in the vault",
       400,
       "errors.vaultFieldsUnreadable",
     );
@@ -635,6 +638,21 @@ export function assertSecretPlaceholdersFitKind(
       { kind: kind ?? "generic" },
     );
   }
+}
+
+// A `{{secret.<field>}}` with no credential attached renders empty on every call. Refused like a
+// field on a credential that has none. A bare `{{secret}}` without a credential keeps its old
+// behavior (it renders empty) and is not refused here.
+export function assertNoSecretFieldsUnattached(
+  shapes: Parameters<typeof renderedVariableNames>[0],
+): void {
+  if (![...secretPlaceholderNames(shapes, null)].some((n) => n !== SECRET_VAR))
+    return;
+  throw new AppError(
+    "{{secret.<field>}} reads one field of a multi-field credential, and this tool has no credential attached",
+    400,
+    "errors.toolSecretFieldWithoutCredential",
+  );
 }
 
 // The `{{secret}}` family a tool renders, the credential's base URL included when the template is
@@ -783,7 +801,11 @@ export async function createToolDefinition(
       (shapes.urlTemplate ?? data.urlTemplate) as string,
       credentialRef,
     );
-    await assertSecretPlaceholdersFit(db, shapes, credentialRef);
+    await assertSecretPlaceholdersFit(
+      db,
+      { ...shapes, method: data.method ?? DEFAULT_HTTP_METHOD },
+      credentialRef,
+    );
     const conversationRefIntegrationId =
       await resolveConversationRefIntegration(
         db,
@@ -918,6 +940,7 @@ export async function updateToolDefinition(
     // The EFFECTIVE templates and credential, judged when the patch names either, like the pair above.
     if (
       data.credentialRef !== undefined ||
+      data.method !== undefined ||
       data.urlTemplate !== undefined ||
       data.headers !== undefined ||
       data.query !== undefined ||
@@ -927,6 +950,7 @@ export async function updateToolDefinition(
       await assertSecretPlaceholdersFit(
         db,
         {
+          method: data.method ?? current.method,
           urlTemplate: shapes.urlTemplate ?? current.urlTemplate,
           headers: shapes.headers ?? current.headers,
           query: shapes.query ?? current.query,

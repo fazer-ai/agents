@@ -497,6 +497,9 @@ export function secretTypeHasOperatorFields(
 // The most fields one `multi_field` credential holds. A bound, not a design: a gateway plus an API
 // needs three, and the form renders one row per field.
 export const MAX_OPERATOR_FIELDS = 20;
+// The shortest value a `multi_field` field holds: responses are scrubbed of each value by its
+// literal spelling, which is only safe for a value no ordinary text spells by accident.
+export const MIN_OPERATOR_FIELD_CHARS = 8;
 
 export function getSecretTypeFields(
   id: string | null | undefined,

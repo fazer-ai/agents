@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { exportAgent } from "@/modules/agents/transfer";
+import { encryptJson } from "@/api/lib/crypto";
+import { AppError } from "@/lib/errors";
+import { exportAgent, importAgent } from "@/modules/agents/transfer";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { toolCreate, toolUpdate } from "@/modules/mcp/write-agents";
 import { createToolDefinition } from "@/modules/tool-definitions/service";
@@ -144,11 +146,14 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     const bad: unknown[] = [
       {},
       "a-plain-string",
-      { "has-dash": "x" },
-      { "has.dot": "x" },
+      { "has-dash": "long-enough-value" },
+      { "has.dot": "long-enough-value" },
       { ok: "" },
       { ok: " padded " },
-      Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`f${i}`, "v"])),
+      { ok: "short1" },
+      Object.fromEntries(
+        Array.from({ length: 21 }, (_, i) => [`f${i}`, "long-enough-value"]),
+      ),
     ];
     for (const value of bad) {
       await expect(
@@ -492,6 +497,29 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect(r.raw).toContain("visible");
   });
 
+  test("the editor's raw view, cut at its own cap, does not end on the start of a value", async () => {
+    // The raw view keeps 100,000 characters, so this body ends five characters into the value.
+    const body = `${"x".repeat(100_000 - 5)}${FIELDS.api_token}tail`;
+    const r = await runToolTest(
+      ctx(),
+      {
+        definition: {
+          method: "GET",
+          urlTemplate: `https://${PUBLIC}/v1/thing`,
+          allowedHosts: [PUBLIC],
+          headers: { Authorization: "Bearer {{secret.api_token}}" },
+          credentialRef: multiRef,
+        },
+      },
+      appDb,
+      {
+        fetchImpl: (async () => new Response(body)) as unknown as typeof fetch,
+      },
+    );
+    expect(r.rawClipped).toBe(true);
+    expect(r.raw.endsWith("x‹redacted›")).toBe(true);
+  });
+
   test("the agent export carries the reference and the templates, never a field value", async () => {
     const tool = await createToolDefinition(
       ctx(),
@@ -531,5 +559,189 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect(bundle).toContain("{{secret.cf_client_id}}");
     expect(bundle).toContain("Bearer {{secret.api_token}}");
     for (const v of Object.values(FIELDS)) expect(bundle).not.toContain(v);
+  });
+
+  test("a short field value is refused under its own path, so a field named `name` is never the credential's name", async () => {
+    const err = await createVaultEntry(
+      ctx(),
+      {
+        name: `short-${n++}`,
+        value: { name: "seven77" },
+        kind: "multi_field",
+      },
+      undefined,
+      undefined,
+      appDb,
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AppError);
+    expect((err as AppError).field).toBe("value.name");
+    expect((err as AppError).message).toContain("at least 8");
+  });
+
+  test("a stored map with a non-string value lists no fields, resolves to none and refuses the tool write", async () => {
+    const odd = await createVaultEntry(
+      ctx(),
+      { name: `odd-${n++}`, value: FIELDS, kind: "multi_field" },
+      undefined,
+      undefined,
+      appDb,
+    );
+    await su?.vaultEntry.update({
+      where: { id: BigInt(odd.id) },
+      data: { secret: encryptJson({ api_token: FIELDS.api_token, pin: 5 }) },
+    });
+    const info = (await listVaultEntryInfos(ctx(), appDb)).find(
+      (i) => `vault:${i.id}` === odd.ref,
+    );
+    expect(info?.fieldNames).toBeNull();
+    expect(await resolveCredentialFields(appDb, tenantId, odd.ref)).toBeNull();
+    const r = await create({
+      credential_ref: odd.ref,
+      headers: { "X-A": "{{secret.api_token}}" },
+      dry_run: false,
+    });
+    expect(r.ok).toBe(false);
+    expect(errorOf(r)).toContain("cannot be read");
+  });
+
+  test("{{secret.<field>}} with no credential attached is refused, and a bare {{secret}} keeps its old behavior", async () => {
+    const field = await create({
+      headers: { "X-A": "{{secret.api_token}}" },
+      dry_run: false,
+    });
+    expect(field.ok).toBe(false);
+    expect(errorOf(field)).toContain("no credential attached");
+    const bare = await create({
+      headers: { "X-A": "{{secret}}" },
+      dry_run: false,
+    });
+    expect(bare.ok).toBe(true);
+    // Detaching the credential from a tool that reads a field is refused the same way.
+    const saved = await createToolDefinition(
+      ctx(),
+      {
+        name: `detach_${n++}`,
+        label: "detach",
+        method: "GET",
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        headers: { "X-A": "{{secret.api_token}}" },
+        credentialRef: multiRef,
+      },
+      appDb,
+    );
+    const detached = await toolUpdate(
+      principal(),
+      {
+        tool_id: String(saved.id),
+        credential_ref: null,
+        dry_run: false,
+      } as Parameters<typeof toolUpdate>[1],
+      { base: appDb },
+    );
+    expect(detached.ok).toBe(false);
+    expect(errorOf(detached)).toContain("no credential attached");
+  });
+
+  test("the editor's test run refuses {{secret.<field>}} with no credential before sending", async () => {
+    let calls = 0;
+    const never = (async () => {
+      calls += 1;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    await expect(
+      runToolTest(
+        ctx(),
+        {
+          definition: {
+            method: "GET",
+            urlTemplate: `https://${PUBLIC}/v1/thing`,
+            allowedHosts: [PUBLIC],
+            headers: { "X-A": "{{secret.api_token}}" },
+          },
+        },
+        appDb,
+        { fetchImpl: never },
+      ),
+    ).rejects.toThrow(/no credential attached/);
+    expect(calls).toBe(0);
+  });
+
+  test("a body the method never sends is not judged, until the method sends it", async () => {
+    const saved = await createToolDefinition(
+      ctx(),
+      {
+        name: `getbody_${n++}`,
+        label: "getbody",
+        method: "GET",
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        headers: { "X-A": "{{secret.api_token}}" },
+        body: { mode: "raw", raw: '{"t":"{{secret}}"}' },
+        credentialRef: multiRef,
+      },
+      appDb,
+    );
+    const toPost = await toolUpdate(
+      principal(),
+      {
+        tool_id: String(saved.id),
+        method: "POST",
+        dry_run: false,
+      } as Parameters<typeof toolUpdate>[1],
+      { base: appDb },
+    );
+    expect(toPost.ok).toBe(false);
+    expect(errorOf(toPost)).toContain("several fields");
+  });
+
+  test("the agent import skips a tool whose placeholders the matched credential cannot serve, and says so", async () => {
+    const bundle = {
+      version: 1,
+      kind: "fazer-ai.agent",
+      agent: {
+        name: `Imported-${n++}`,
+        systemPrompt: "p",
+        modelConfig: {},
+        settings: {},
+        transferWithSummary: false,
+        businessHours: null,
+        followUpHours: null,
+        tools: [],
+        credentials: [{ name: "single", kind: "generic" }],
+      },
+      components: {
+        mcpServers: [],
+        integrations: [],
+        knowledgeBases: [],
+        httpTools: [
+          {
+            name: `imported_field_${n++}`,
+            label: "Imported",
+            description: null,
+            method: "GET",
+            urlTemplate: `https://${PUBLIC}/v1/thing`,
+            allowedHosts: [PUBLIC],
+            headers: { "X-A": "{{secret.api_token}}" },
+            inputSchema: {},
+            outputSchema: {},
+            body: {},
+            credentialRef: "single",
+            riskTier: "medium",
+            ackEnabled: false,
+          },
+        ],
+      },
+    };
+    const before = await su?.toolDefinition.count({ where: { tenantId } });
+    const r = await importAgent(
+      ctx(),
+      bundle as unknown as Parameters<typeof importAgent>[1],
+      appDb,
+    );
+    expect(r.warnings.map((w) => w.code)).toContain("httpToolSecretUnusable");
+    expect(await su?.toolDefinition.count({ where: { tenantId } })).toBe(
+      before,
+    );
   });
 });

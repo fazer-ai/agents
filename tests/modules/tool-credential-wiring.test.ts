@@ -9,7 +9,10 @@ import { buildHttpTool, type HttpToolDef } from "@/graph/tools/http";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { toolCreate, toolUpdate } from "@/modules/mcp/write-agents";
 import { unusedCredentialWarning } from "@/modules/tool-definitions/credential-wiring";
-import type { ToolShapePatch } from "@/modules/tool-definitions/normalize";
+import {
+  renderedVariableNames,
+  type ToolShapePatch,
+} from "@/modules/tool-definitions/normalize";
 import { SECRET_TYPE_IDS } from "@/modules/vault/secret-types";
 import {
   createVaultEntry,
@@ -1919,5 +1922,62 @@ describe.skipIf(!dbUp)("tool_create / tool_update say so", () => {
     );
     expect(r.ok).toBe(true);
     expect(wiringWarning(r)).toHaveLength(0);
+  });
+});
+
+describe("a lone {{secret.<field>}} kv row and an AI field of the same name", () => {
+  test("the vault wins, as at runtime, so the multi-field credential is not reported unused", () => {
+    expect(
+      unusedCredentialWarning(
+        { kind: "multi_field", paramName: null, baseUrl: null },
+        "POST",
+        {
+          urlTemplate: `https://${PUBLIC}/v1/thing`,
+          headers: {},
+          inputSchema: { "secret.api_token": { type: "string" } },
+          body: {
+            mode: "kv",
+            rows: [{ key: "token", value: "{{secret.api_token}}" }],
+          },
+        },
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("what a tool renders, read the way the runtime reads it", () => {
+  test("a value that cannot be stringified is skipped, not thrown", () => {
+    const hostile = { toString: 5 };
+    expect(() =>
+      renderedVariableNames({
+        headers: { "X-Bad": hostile, "X-Ok": "{{secret.api_token}}" },
+      }),
+    ).not.toThrow();
+    expect([
+      ...renderedVariableNames({
+        headers: { "X-Bad": hostile, "X-Ok": "{{secret.api_token}}" },
+      }),
+    ]).toEqual(["secret.api_token"]);
+  });
+
+  test("a legacy array-shaped map is walked by its entries", () => {
+    expect(
+      renderedVariableNames({ headers: ["{{secret}}"] }).has("secret"),
+    ).toBe(true);
+    expect(
+      renderedVariableNames({ query: ["{{secret.api_token}}"] }).has(
+        "secret.api_token",
+      ),
+    ).toBe(true);
+  });
+
+  test("a body is read only for a method that sends one", () => {
+    const body = { mode: "raw", raw: '{"t":"{{secret}}"}' };
+    expect(renderedVariableNames({ method: "GET", body }).has("secret")).toBe(
+      false,
+    );
+    expect(renderedVariableNames({ method: "post", body }).has("secret")).toBe(
+      true,
+    );
   });
 });

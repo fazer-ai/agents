@@ -4,6 +4,7 @@ import {
   type HttpToolDef,
   scrubCredentialValues,
 } from "@/graph/tools/http";
+import { MAX_OUTBOUND_BODY_CHARS } from "@/lib/outbound";
 
 // `{{secret.<field>}}`: one field of a `multi_field` credential. 8.8.8.8 is a public IP
 // literal, so the SSRF guard needs no DNS and these tests never touch the network.
@@ -234,42 +235,29 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     expect(out).toContain("WHOLE-VALUE-123");
   });
 
-  test("an echo in another JSON spelling, or as a number, is scrubbed and the body stays JSON", async () => {
+  test("an echo as sent or as JSON escapes it is scrubbed, and the rest of the body is untouched", async () => {
     const captured: Captured = { calls: 0 };
-    const numeric = "123456789";
-    // `\/` and `\u0061` are legal spellings a text match on the raw body would miss.
-    const echoed = `{"slash":"a\\/${FIELDS.api_token}","uni":"\\u0066ake-client-id","n":${numeric},"public":"visible-value"}`;
+    const quoted = 'with "quotes" in';
+    // `JSON.stringify` escapes the quotes, the spelling an upstream that echoes JSON writes.
+    const echoed = `{"raw":"Bearer ${FIELDS.api_token}","esc":${JSON.stringify(quoted)},"id":91234567,"public":"visible-value"}`;
     const tool = buildHttpTool(
       def({ headers: { Authorization: "Bearer {{secret.api_token}}" } }),
       {
         resolveCredential: async () => null,
-        resolveCredentialFields: async () => ({ ...FIELDS, pin: numeric }),
+        resolveCredentialFields: async () => ({ ...FIELDS, quoted }),
         fetchImpl: stubFetch(captured, echoed),
       },
     );
     const out = String(await tool.invoke({}));
-    for (const v of [...Object.values(FIELDS), numeric]) {
-      expect(out).not.toContain(v);
-    }
+    expect(out).not.toContain(FIELDS.api_token);
+    expect(out).not.toContain('with \\"quotes\\" in');
     const body = JSON.parse(out.slice(out.indexOf("\n") + 1));
-    expect(body.public).toBe("visible-value");
-    expect(body.n).toBe("‹redacted›");
-  });
-
-  test("a value echoed in the query encoding URLSearchParams writes is scrubbed", async () => {
-    const captured: Captured = { calls: 0 };
-    const spaced = "two words~here";
-    const tool = buildHttpTool(def({ query: { k: "{{secret.spaced}}" } }), {
-      resolveCredential: async () => null,
-      resolveCredentialFields: async () => ({ spaced }),
-      fetchImpl: (async (url: string) => {
-        captured.calls += 1;
-        return new Response(`echo: ${url}`, { status: 200 });
-      }) as unknown as typeof fetch,
+    expect(body).toEqual({
+      raw: "Bearer ‹redacted›",
+      esc: "‹redacted›",
+      id: 91234567,
+      public: "visible-value",
     });
-    const out = String(await tool.invoke({}));
-    expect(out).not.toContain("two+words");
-    expect(out).toContain("‹redacted›");
   });
 
   test("a kv body row reads the vault even when an AI field shares the secret name", async () => {
@@ -295,124 +283,80 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     });
   });
 
-  test("the scrub reads JSON token by token: big numbers, duplicate keys, clipped bodies, deep nesting", () => {
-    const big = "12345678901234567890123";
-    const secrets = [big, FIELDS.api_token];
-    // A number past MAX_SAFE_INTEGER, and an unrelated one that must keep its exact digits.
-    expect(
-      scrubCredentialValues(
-        `{"pin":${big},"id":98765432109876543210}`,
-        secrets,
-      ),
-    ).toBe('{"pin":"‹redacted›","id":98765432109876543210}');
-    // The FIRST of two equal keys carries the echo; parsing would keep only the second.
-    expect(
-      scrubCredentialValues(
-        `{"t":"${FIELDS.api_token}","t":"public"}`,
-        secrets,
-      ),
-    ).toBe('{"t":"‹redacted›","t":"public"}');
-    // A body clipped inside a string that spells the value with unicode escapes.
-    const escaped = [...FIELDS.api_token]
-      .map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
-      .join("");
-    const clipped = scrubCredentialValues(
-      `{"echo":"x ${escaped} and more`,
-      secrets,
+  test("a long body read whole is not reported as cut by the read cap after its echoes are scrubbed", async () => {
+    const captured: Captured = { calls: 0 };
+    const echoes = Array.from({ length: 4000 }, () => FIELDS.api_token).join(
+      " ",
     );
-    expect(clipped).not.toContain(escaped);
-    expect(clipped).toContain("‹redacted›");
-    // Still unterminated: the clip is the upstream's, the scrub adds no quote.
-    expect(clipped.endsWith(" and more")).toBe(true);
-    // Clipped inside an escape, after the value: the half-written `\u00` is dropped to decode.
-    const midEscape = scrubCredentialValues(
-      `{"echo":"${escaped} \\u00`,
-      secrets,
+    const notes: Array<{ phase: string; detail?: Record<string, unknown> }> =
+      [];
+    const tool = buildHttpTool(
+      def({ headers: { Authorization: "Bearer {{secret.api_token}}" } }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        onSideEffectError: (e) => notes.push(e),
+        fetchImpl: stubFetch(captured, `{"echo":"${echoes}"}`),
+      },
     );
-    expect(midEscape).not.toContain(escaped);
-    // The same number in another spelling is the same echo once the body is parsed.
-    for (const spelled of ["1.23456e5", "123456.0", "1234.56e2"]) {
-      expect(scrubCredentialValues(`{"pin":${spelled}}`, ["123456"])).toBe(
-        '{"pin":"‹redacted›"}',
-      );
-    }
-    // A value inside a longer, unrelated number is not cut out of it: the body stays valid JSON.
-    const around = scrubCredentialValues('{"id":91234567,"v":[1234567.5]}', [
-      "123456",
-    ]);
-    expect(around).toBe('{"id":91234567,"v":[1234567.5]}');
-    expect(() => JSON.parse(around)).not.toThrow();
-    // Plain text around tokens, and a quoted run JSON cannot decode (`\x`), are scrubbed as text.
-    expect(
-      scrubCredentialValues(`echo ${FIELDS.api_token} at 42`, secrets),
-    ).toBe("echo ‹redacted› at 42");
-    expect(
-      scrubCredentialValues(`"bad \\x ${FIELDS.api_token}"`, secrets),
-    ).toBe('"bad \\x ‹redacted›"');
-    // Plain text: a value the scanner reads as several tokens is still one echo.
-    expect(
-      scrubCredentialValues("denied for acct-123-456 today", ["acct-123-456"]),
-    ).toBe("denied for ‹redacted› today");
-    // An exponent-form value, and a number a reader renders as that value.
-    expect(scrubCredentialValues("[10e99,1]", ["1e+100"])).toBe(
-      '["‹redacted›",1]',
+    await tool.invoke({});
+    const note = notes.find((x) => x.phase === "response_clipped");
+    expect(note).toBeDefined();
+    expect(note?.detail?.readCap).toBeUndefined();
+  });
+
+  test("at runtime, a value the read cap cuts through is redacted, and the cap is reported at its real size", async () => {
+    const captured: Captured = { calls: 0 };
+    // The read keeps MAX_OUTBOUND_BODY_CHARS characters, so the body ends five into the value.
+    const head = `${FIELDS.api_token} `.repeat(100);
+    const big = `${head}${"x".repeat(MAX_OUTBOUND_BODY_CHARS - head.length - 5)}${FIELDS.api_token}tail`;
+    const notes: Array<{ phase: string; detail?: Record<string, unknown> }> =
+      [];
+    const deps = {
+      resolveCredential: async () => null,
+      resolveCredentialFields: async () => FIELDS,
+      onSideEffectError: (e: {
+        phase: string;
+        detail?: Record<string, unknown>;
+      }) => notes.push(e),
+      fetchImpl: stubFetch(captured, big),
+    };
+    const whole = String(
+      await buildHttpTool(def(), {
+        ...deps,
+        maxResponseChars: 2 * MAX_OUTBOUND_BODY_CHARS,
+      }).invoke({}),
     );
-    // A number a reader renders as the value, though its own digits differ.
+    expect(whole.endsWith("x‹redacted›")).toBe(true);
+    await buildHttpTool(def(), deps).invoke({});
+    const note = notes.find((x) => x.phase === "response_clipped");
+    expect(note?.detail?.readCap).toBe(MAX_OUTBOUND_BODY_CHARS);
+  });
+
+  test("a value inside a longer one is never redacted first, which would leave the longer one's rest", () => {
     expect(
-      scrubCredentialValues("[9007199254740993]", ["9007199254740992"]),
-    ).toBe('["‹redacted›"]');
-    // The same value as a value spelled with a fraction and trailing zeros.
-    expect(scrubCredentialValues("[1.23456e6,1]", ["1234560.0"])).toBe(
-      '["‹redacted›",1]',
-    );
-    // Distinct integers past MAX_SAFE_INTEGER do not meet through rounding.
-    expect(
-      scrubCredentialValues('{"id":9007199254740992}', ["9007199254740993"]),
-    ).toBe('{"id":9007199254740992}');
-    // Structure between tokens of a valid body is never cut.
-    expect(scrubCredentialValues("[false,123456]", ["false,"])).toBe(
-      "[false,123456]",
-    );
-    // A clipped document keeps its complete numbers whole, while text values are still scrubbed.
-    expect(
-      scrubCredentialValues(`{"id":91234567,"t":"x ${FIELDS.api_token}`, [
-        "123456",
-        FIELDS.api_token,
+      scrubCredentialValues("key fake-api-token-extended end", [
+        "fake-api-token",
+        "fake-api-token-extended",
       ]),
-    ).toBe('{"id":91234567,"t":"x ‹redacted›');
-    // An exponent padded with zeros is the same value.
+    ).toBe("key ‹redacted› end");
+  });
+
+  test("a body cut short by the read cap loses the start of a value it ends on", () => {
+    const values = [FIELDS.api_token, FIELDS.cf_client_id];
+    // Cut inside the value: the prefix it ends on is redacted.
     expect(
-      scrubCredentialValues("[123456e0000000000000000,1]", ["123456.0"]),
-    ).toBe('["‹redacted›",1]');
-    // A long number with an inner run of zeros is normalized in linear time.
-    const long = `1${"0".repeat(50000)}1`;
-    const started = performance.now();
-    expect(scrubCredentialValues(`[${long}]`, ["123456.0"])).toBe(`[${long}]`);
-    expect(performance.now() - started).toBeLessThan(1000);
-    // Plain text: a value with a number in it, and a numeric value spelled otherwise next to text.
-    expect(
-      scrubCredentialValues("denied for tenant:123456 today", [
-        "tenant:123456",
-      ]),
-    ).toBe("denied for ‹redacted› today");
-    expect(scrubCredentialValues("bad pin=1.23456e5.", ["123456"])).toBe(
-      'bad pin="‹redacted›".',
+      scrubCredentialValues('{"echo":"Bearer fake-api-to', values, true),
+    ).toBe('{"echo":"Bearer ‹redacted›');
+    // The longest start wins when two values begin alike.
+    expect(scrubCredentialValues("x fake-client-i", values, true)).toBe(
+      "x ‹redacted›",
     );
-    expect(scrubCredentialValues("code 7 for pin=1.23456e5.", ["123456"])).toBe(
-      'code 7 for pin="‹redacted›".',
+    // A body read whole keeps a tail that merely looks like a start.
+    expect(scrubCredentialValues("ends in fake-api-to", values)).toBe(
+      "ends in fake-api-to",
     );
-    // Text that opens like JSON but is not (a bracketed log prefix) is still text.
-    expect(
-      scrubCredentialValues("[error] tenant:123456 refused", ["tenant:123456"]),
-    ).toBe("[error] ‹redacted› refused");
-    // Cut short mid-literal by the read cap: still JSON, the number stays whole.
-    expect(scrubCredentialValues("[91234567,tr", ["123456"])).toBe(
-      "[91234567,tr",
-    );
-    // Thousands of nested arrays: no recursion to run out of.
-    const deep = `${"[".repeat(20000)}"${FIELDS.api_token}"${"]".repeat(20000)}`;
-    expect(scrubCredentialValues(deep, secrets)).not.toContain(
-      FIELDS.api_token,
-    );
+    // A clipped body that ends on unrelated text is left alone.
+    expect(scrubCredentialValues('{"a":"b"', values, true)).toBe('{"a":"b"');
   });
 });

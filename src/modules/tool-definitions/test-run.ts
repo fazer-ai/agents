@@ -43,6 +43,7 @@ import {
 import { readResponseTemplateResult } from "./response-template";
 import {
   assertMaxResponseChars,
+  assertNoSecretFieldsUnattached,
   assertSecretPlaceholdersFitKind,
   DEFAULT_HTTP_METHOD,
   readHttpMethod,
@@ -189,18 +190,20 @@ export async function runToolTest(
   // The save's rule for `{{secret}}` / `{{secret.<field>}}` against the credential's kind, asked
   // before anything goes out: a placeholder the save refuses renders empty, and a test run would
   // send that request to the real endpoint.
+  const testShapes = {
+    ...normalizeToolShapes({
+      urlTemplate: d.urlTemplate,
+      headers: d.headers,
+      query: d.query,
+      body: d.body,
+      inputSchema: d.inputSchema,
+    }).shapes,
+    method,
+  };
   if (meta) {
-    assertSecretPlaceholdersFitKind(
-      meta.kind,
-      meta.baseUrl,
-      normalizeToolShapes({
-        urlTemplate: d.urlTemplate,
-        headers: d.headers,
-        query: d.query,
-        body: d.body,
-        inputSchema: d.inputSchema,
-      }).shapes,
-    );
+    assertSecretPlaceholdersFitKind(meta.kind, meta.baseUrl, testShapes);
+  } else if (!credentialRef) {
+    assertNoSecretFieldsUnattached(testShapes);
   }
 
   const def: HttpToolDef = {
@@ -342,7 +345,11 @@ export async function runToolTest(
   return {
     status: captured.status,
     durationMs,
-    raw: scrubCredentialValues(rawBody.text, fieldValues),
+    raw: scrubCredentialValues(
+      rawBody.text,
+      fieldValues,
+      rawBody.chars > rawBody.text.length,
+    ),
     rawChars: rawBody.chars,
     rawClipped: rawBody.chars > MAX_RAW_CHARS,
     modelText,

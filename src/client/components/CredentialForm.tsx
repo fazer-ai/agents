@@ -48,6 +48,9 @@ import {
 
 // The most fields one `multi_field` credential holds (the server's MAX_OPERATOR_FIELDS).
 const MAX_OPERATOR_FIELDS = 20;
+// The shortest value a `multi_field` field holds (the server's MIN_OPERATOR_FIELD_CHARS).
+const MIN_OPERATOR_FIELD_CHARS = 8;
+const operatorFieldPath = (field: string): string => `value.${field}`;
 
 // One row of a `multi_field` credential: the name a tool reads it by, and the secret.
 interface OperatorFieldRow {
@@ -279,6 +282,15 @@ export function CredentialForm({
     opRows.length > 0 &&
     opRows.length <= MAX_OPERATOR_FIELDS &&
     opNames.every((n, i) => !!n && opNameError(i) === undefined);
+  const opValueError = (i: number): string | undefined => {
+    const v = opRows[i]?.value ?? "";
+    if (v === "" || v.length >= MIN_OPERATOR_FIELD_CHARS) return undefined;
+    return t(
+      "vault.operatorFieldValueTooShort",
+      "At least {{min}} characters, so tool responses can be cleaned of it.",
+      { min: MIN_OPERATOR_FIELD_CHARS },
+    );
+  };
   const opAllFilled = opRows.every((r) => r.value !== "");
   const opAnyFilled = opRows.some((r) => r.value !== "");
   const opNamesChanged =
@@ -297,7 +309,7 @@ export function CredentialForm({
     ...(isManagedBlob || langfusePaste
       ? []
       : isOperator
-        ? opNames.filter(Boolean)
+        ? opNames.filter(Boolean).map(operatorFieldPath)
         : hasFields
           ? (fields ?? []).map((f) => f.key)
           : ["value"]),
@@ -336,7 +348,9 @@ export function CredentialForm({
     !baseUrlMissing &&
     !baseUrlInvalid &&
     !partialFields &&
-    (!isOperator || opNamesValid) &&
+    (!isOperator ||
+      (opNamesValid &&
+        opRows.every((_, i) => opValueError(i) === undefined))) &&
     (mustProvideValue
       ? hasNewValue
       : isUpdate
@@ -388,6 +402,14 @@ export function CredentialForm({
 
   function buildOperatorValue(): Record<string, string> {
     return Object.fromEntries(opRows.map((r) => [r.key.trim(), r.value]));
+  }
+
+  // The operator fields under the paths the server refuses them by (`value.<field>`), so a field
+  // named `name` or `baseUrl` never collides with the credential's own inputs.
+  function operatorSnapshot(): Record<string, string> {
+    return Object.fromEntries(
+      opRows.map((r) => [operatorFieldPath(r.key.trim()), r.value]),
+    );
   }
 
   // Effective base URL for test calls: the persisted one (typed by the user in this form).
@@ -534,7 +556,7 @@ export function CredentialForm({
   // The inner inputs of a multi-field secret, by the names the server refuses them under.
   const fieldSnapshot = () =>
     isOperator
-      ? buildOperatorValue()
+      ? operatorSnapshot()
       : Object.fromEntries(
           (fields ?? []).map((f) => [f.key, fieldValues[f.key] ?? ""]),
         );
@@ -548,7 +570,7 @@ export function CredentialForm({
     baseUrl: baseUrl.trim() || null,
     paramName: paramName.trim() || undefined,
     ...(isOperator
-      ? buildOperatorValue()
+      ? operatorSnapshot()
       : Object.fromEntries(
           (fields ?? []).map((f) => [f.key, fieldValues[f.key] ?? ""]),
         )),
@@ -1137,7 +1159,10 @@ export function CredentialForm({
                 <FormField
                   className="flex-1"
                   label={t("vault.operatorFieldValue", "Value")}
-                  error={refusal.at(opNames[i] ?? "", row.value)}
+                  error={
+                    opValueError(i) ??
+                    refusal.at(operatorFieldPath(opNames[i] ?? ""), row.value)
+                  }
                 >
                   <Input
                     type="password"

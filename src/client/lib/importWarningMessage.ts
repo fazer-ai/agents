@@ -132,6 +132,12 @@ export function importWarningMessage(
         'Tool "{{name}}" asks for the HTTP method {{method}}, which is not one this platform sends, so the tool was not imported. The rest of the agent was.',
         p,
       );
+    case "httpToolSecretUnusable":
+      return t(
+        "editor.importWarning.httpToolSecretUnusable",
+        'Tool "{{name}}" reads its credential in a way the credential it was matched to cannot serve (a single secret from a credential with several fields, or a field from one without fields), so the tool was not imported. The rest of the agent was.',
+        p,
+      );
     case "httpToolUrlTemplateUnusable":
       return t(
         "editor.importWarning.httpToolUrlTemplateUnusable",

@@ -341,7 +341,13 @@ function bodyTemplates(body: unknown, ai: AiFields): string[] {
       // Two independent questions. WHAT IT SENDS: a lone placeholder naming a declared AI field
       // is filled by the model, never the vault, so it does not count as using the credential. WHETHER
       // IT OVERWRITES: only an OPTIONAL one may be omitted and leave the earlier row's value.
-      const lone = rowValue.match(LONE_PLACEHOLDER)?.[1];
+      // A lone `{{secret.<field>}}` always reads the vault (the runtime gives it precedence over an
+      // AI field of the same name), so it is never the model's.
+      const matched = rowValue.match(LONE_PLACEHOLDER)?.[1];
+      const lone =
+        matched !== undefined && secretFieldOf(matched) === null
+          ? matched
+          : undefined;
       const loneAi = lone !== undefined && ai.names.has(lone);
       const mayBeOmitted = lone !== undefined && ai.optional.has(lone);
       const carried = loneAi ? "" : rowValue;

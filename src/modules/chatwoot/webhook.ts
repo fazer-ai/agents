@@ -552,19 +552,20 @@ async function responderSiblingRemembers(
 
 // A late update whose transcript the cleaner drops brings no words, and folded in it would write the
 // unheard-audio marker under the message id, which a real transcription arriving later then finds
-// taken. Whatever else the update carries (an image read, a document, a pin) is still folded in.
+// taken. Skipped only when the message renders to exactly what a bare voice note with that transcript
+// renders: anything the renderer adds beside it (an image read, a document, a pin) is still folded in.
 function lateTranscriptionHasNothing(
   n: NormalizedChatwootEvent,
   lateTranscription: string | null,
 ): boolean {
   if (lateTranscription === null || cleanTranscription(lateTranscription))
     return false;
-  const rest = incomingRenderable(n);
-  return !renderInboundMessage({
-    ...rest,
+  const bare = renderInboundMessage({
     text: "",
-    attachmentTypes: rest.attachmentTypes.filter((t) => t !== "audio"),
-  }).trim();
+    transcribedText: lateTranscription,
+    attachmentTypes: ["audio"],
+  });
+  return renderInboundMessage(incomingRenderable(n)).trim() === bare.trim();
 }
 
 // Whether a turn already covered this message, asked of the ledger instead of inferred from who owns

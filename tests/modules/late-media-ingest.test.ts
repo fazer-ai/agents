@@ -1012,6 +1012,28 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
     expect(mine).toHaveLength(0);
   });
 
+  // A file the audio branch does not render is not something the update brings either.
+  test("a video beside a subtitle-credit transcript folds nothing in", async () => {
+    const n = lateAudio(6093, {
+      transcribed: true,
+      transcript: "Legendas pela comunidade Amara.org",
+      extra: {
+        id: 7093,
+        file_type: "video",
+        data_url: "https://chat.late.example/clip.mp4",
+      },
+    });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+
+    await deliver(n);
+
+    const jobs = await ingestJobs();
+    const mine = jobs.filter(
+      (j) => (j.payload as Record<string, unknown>).messageId === 6093,
+    );
+    expect(mine).toHaveLength(0);
+  });
+
   // What else the update carries still reaches memory: only the dropped transcript is no words.
   test("a pin beside a subtitle-credit transcript is still folded in", async () => {
     const n = lateAudio(6091, {

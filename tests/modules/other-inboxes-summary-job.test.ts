@@ -45,8 +45,6 @@ if (appUrl && suUrl) {
 const suDb = su as PrismaClient;
 
 const INBOX_B = 202;
-// The inbox of the turn that found a summary owed, which is never one of the inboxes it reads.
-const ASKING_INBOX = 909;
 const CONV = 40;
 const NOW = Date.UTC(2026, 9, 10, 15, 0, 0);
 
@@ -96,7 +94,7 @@ function chatwoot(messages: RawMessage[], liveInboxId = INBOX_B) {
   } as unknown as ChatwootClient;
 }
 
-function job(extra: Record<string, unknown> = {}): ClaimedJob {
+function job(): ClaimedJob {
   return {
     id: jobId,
     tenantId,
@@ -106,7 +104,6 @@ function job(extra: Record<string, unknown> = {}): ClaimedJob {
       conversationId: CONV,
       chatwootInboxId: INBOX_B,
       agentId: String(agentId),
-      ...extra,
     },
     attempts: 0,
     claimSeq: 1,
@@ -543,16 +540,12 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     });
     try {
       const model = new UsageReportingModel(["RESUMO-NOVA-CAIXA"]);
-      const result = await runOtherInboxSummary(
-        job({ requestedFromInboxId: ASKING_INBOX }),
-        suDb,
-        {
-          now: () => NOW,
-          loadClient: async () =>
-            chatwoot([...messages, pairedPhoneReply(5)], INBOX_B + 7),
-          makeModel: () => model,
-        },
-      );
+      const result = await runOtherInboxSummary(job(), suDb, {
+        now: () => NOW,
+        loadClient: async () =>
+          chatwoot([...messages, pairedPhoneReply(5)], INBOX_B + 7),
+        makeModel: () => model,
+      });
       expect(result).toEqual({ outcome: "done" });
       expect(model.calls).toHaveLength(1);
       // Under the email inbox's provider the reply from the paired phone would read as the agent's.
@@ -594,15 +587,11 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     });
     try {
       const model = new UsageReportingModel(["RESUMO"]);
-      const result = await runOtherInboxSummary(
-        job({ requestedFromInboxId: ASKING_INBOX }),
-        suDb,
-        {
-          now: () => NOW,
-          loadClient: async () => chatwoot(messages, INBOX_B + 9),
-          makeModel: () => model,
-        },
-      );
+      const result = await runOtherInboxSummary(job(), suDb, {
+        now: () => NOW,
+        loadClient: async () => chatwoot(messages, INBOX_B + 9),
+        makeModel: () => model,
+      });
       expect(result).toEqual({ outcome: "done" });
       expect(model.calls).toHaveLength(1);
       expect(
@@ -611,40 +600,6 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     } finally {
       await setAgent(on());
       await suDb.conversation.delete({ where: { id: conv.id } });
-    }
-  });
-
-  // Moved into the inbox of the turn that asked, the conversation is that turn's own and the block
-  // leaves it out, so a summary of it would be billed for nothing. A payload that predates the
-  // requesting inbox cannot tell, and is not read on a move either.
-  test.each([
-    [
-      "into the inbox of the turn that asked",
-      { requestedFromInboxId: ASKING_INBOX },
-    ],
-    ["armed before the asking inbox was carried", {}],
-  ])("a conversation moved %s is not summarized", async (_label, extra) => {
-    await setAgent({
-      otherInboxes: {
-        enabled: true,
-        inboxes: [
-          { instanceId: Number(instanceId), inboxId: INBOX_B },
-          { instanceId: Number(instanceId), inboxId: ASKING_INBOX },
-        ],
-      },
-    });
-    try {
-      const model = new UsageReportingModel(["RESUMO"]);
-      const result = await runOtherInboxSummary(job(extra), suDb, {
-        now: () => NOW,
-        loadClient: async () => chatwoot(messages, ASKING_INBOX),
-        makeModel: () => model,
-      });
-      expect(result).toEqual({ outcome: "done" });
-      expect(model.calls).toHaveLength(0);
-      expect(await suDb.llmUsage.count({ where: { tenantId } })).toBe(0);
-    } finally {
-      await setAgent(on());
     }
   });
 
@@ -800,7 +755,6 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
         chatwootInboxId: INBOX_B,
         agentId,
         resetAtMessageId,
-        requestedFromInboxId: ASKING_INBOX,
         runAt,
         base: suDb,
       });
@@ -1159,8 +1113,8 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
-    // The arm carries the inbox of the turn that asked, which is what lets the job read a
-    // conversation that moved to another picked inbox: a payload without it is not read on a move.
+    // What an arm stores is what the job runs on: a conversation that moved to another picked
+    // inbox after the arm is still summarized from that payload.
     test("an armed summary of a conversation moved to another picked inbox is read", async () => {
       await setAgent({
         otherInboxes: {

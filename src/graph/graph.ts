@@ -105,6 +105,8 @@ import {
 } from "./tools/sensitive";
 import { unansweredInputs } from "./unanswered-inputs";
 
+// The node that marks history a sensitive tool names before the first model round (buildAgentGraph).
+export const SENSITIVE_HISTORY_NODE = "sensitive_history";
 // The second provider as the graph needs it: the built model plus the two labels that name it on
 // the usage row and the flow trail. Built and bounded by `prepare.buildModelAndGraph`; the node only
 // ever calls it.
@@ -1848,35 +1850,6 @@ export function buildAgentGraph({
     // The thread as the checkpoint holds it, before the repair below takes out a dangling call whose
     // name may be the only sign that a reply beside it quotes a sensitive tool's arguments.
     onThreadRead?.(state.messages);
-    // A step or a result the checkpoint holds unmarked that a tool marked sensitive NOW names (a call
-    // made before the operator switched the flag on) is written back with the mark, first in the
-    // update, and through the failure path when the node throws: a later turn may no longer have the
-    // name (renamed, grant removed) and would read it as plain history. Marked COPIES: the message as
-    // the checkpoint holds it is what a write after a failure compares against.
-    const unmarked =
-      sensitiveNames.size === 0
-        ? []
-        : state.messages.filter(
-            (m) =>
-              m.additional_kwargs?.[SENSITIVE_KWARG] !== true &&
-              typeof m.id === "string" &&
-              (m.getType() === "ai"
-                ? stepCallsSensitiveTool(m, sensitiveNames)
-                : m.getType() === "tool" &&
-                  sensitiveNames.has(String((m as ToolMessage).name))),
-          );
-    const remarked = unmarked.map((m) =>
-      markedSensitive(
-        Object.assign(
-          Object.create(Object.getPrototypeOf(m)),
-          m,
-        ) as BaseMessage,
-      ),
-    );
-    const withRemarked = <U extends { messages: BaseMessage[] }>(u: U): U =>
-      remarked.length === 0
-        ? u
-        : { ...u, messages: [...remarked, ...u.messages] };
     try {
       // Before anything reads the history, so the budget, the window and the provider all see the
       // repaired one. The replacements go FIRST in the update: the body can replace the same message
@@ -1890,7 +1863,7 @@ export function buildAgentGraph({
         sensitiveNames,
       );
       if (repair.replacements.length === 0 && gone.size === 0)
-        return withRemarked(await agentNodeBody(state));
+        return await agentNodeBody(state);
       const update = await agentNodeBody({
         ...state,
         messages: repair.messages,
@@ -1902,39 +1875,29 @@ export function buildAgentGraph({
           directives: residue.directives,
           duplicates: residue.duplicates,
         });
-      return withRemarked({
+      return {
         messages: [
           ...residue.ids.map((id) => new RemoveMessage({ id })),
           ...repair.replacements,
           ...update.messages,
         ],
-      });
+      };
     } catch (err) {
       // Each rebuilt on the message as the CHECKPOINT holds it, the state this node was given, not
       // the dangling-call repaired copy the body read: nothing of the repair was written, and a
       // result for a dropped call may land before the caller writes. So only the text goes, and the
       // next node repairs a call still unanswered when it reads.
-      const remarkedIds = new Set(unmarked.map((m) => m.id));
-      const replacements = [
-        ...unmarked.map((original, i) => ({
-          original,
-          replacement: remarked[i] as BaseMessage,
-        })),
-        ...unwritten().flatMap((replacement) => {
-          const original = state.messages.find((m) => m.id === replacement.id);
-          if (!original || typeof original.id !== "string") return [];
-          const copy = textlessCopy(original as AIMessage, original.id);
-          const kept = isJsonHeld(replacement) ? markedJsonHeld(copy) : copy;
-          return [
-            {
-              original,
-              replacement: remarkedIds.has(original.id)
-                ? markedSensitive(kept)
-                : kept,
-            },
-          ];
-        }),
-      ];
+      const replacements = unwritten().flatMap((replacement) => {
+        const original = state.messages.find((m) => m.id === replacement.id);
+        if (!original || typeof original.id !== "string") return [];
+        const copy = textlessCopy(original as AIMessage, original.id);
+        return [
+          {
+            original,
+            replacement: isJsonHeld(replacement) ? markedJsonHeld(copy) : copy,
+          },
+        ];
+      });
       if (replacements.length > 0) onUnwrittenReplacements?.(replacements);
       if (jobSignal?.aborted && jobSignal.reason instanceof Error) {
         throw jobSignal.reason;
@@ -2177,9 +2140,38 @@ export function buildAgentGraph({
       return out;
     };
 
-  const builder = new StateGraph(MessagesAnnotation)
-    .addNode("agent", markingSensitiveCalls(agentNode))
-    .addEdge(START, "agent");
+  // A step or a result the thread holds unmarked that a tool marked sensitive NOW names (a call made
+  // before the operator switched the flag on) is written back with the mark, by a node of its own
+  // ahead of the first model round: its checkpoint is written before the model is asked, so the
+  // marks survive a round that fails, on every path that runs the graph. A later turn may no longer
+  // have the name (renamed, grant removed) and would read the call as plain history. Only on a graph
+  // that binds a sensitive tool.
+  const markSensitiveHistory = async (
+    state: typeof MessagesAnnotation.State,
+  ) => ({
+    messages: state.messages
+      .filter(
+        (m) =>
+          m.additional_kwargs?.[SENSITIVE_KWARG] !== true &&
+          typeof m.id === "string" &&
+          (m.getType() === "ai"
+            ? stepCallsSensitiveTool(m, sensitiveNames)
+            : m.getType() === "tool" &&
+              sensitiveNames.has(String((m as ToolMessage).name))),
+      )
+      .map(markedSensitive),
+  });
+
+  const builder = new StateGraph(MessagesAnnotation).addNode(
+    "agent",
+    markingSensitiveCalls(agentNode),
+  );
+  if (sensitiveNames.size > 0)
+    builder
+      .addNode(SENSITIVE_HISTORY_NODE, markSensitiveHistory)
+      .addEdge(START, SENSITIVE_HISTORY_NODE)
+      .addEdge(SENSITIVE_HISTORY_NODE, "agent");
+  else builder.addEdge(START, "agent");
 
   if (hasTools) {
     builder

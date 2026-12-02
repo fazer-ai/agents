@@ -21,7 +21,6 @@ import {
 } from "@/graph/graph";
 import { CALLED_OFF_TOOL_RESULT } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
-import { writeUnwrittenReplacements } from "@/graph/refused-turn";
 import {
   SKIP_REPLY_ACK,
   SKIP_REPLY_MARK,
@@ -2613,7 +2612,8 @@ describe("agentNode history ceiling", () => {
   });
 
   // The bug it catches: a replay whose model call failed never wrote the marks it found, so once the
-  // grant was gone the next turn read the call and result as plain history.
+  // grant was gone the next turn read the call and result as plain history. The marks are a step of
+  // their own, checkpointed before the model is asked, so nobody has to write them afterwards.
   test("the marks found on an earlier call are written even when the model call fails", async () => {
     const model = {
       async invoke(): Promise<AIMessage> {
@@ -2649,10 +2649,6 @@ describe("agentNode history ceiling", () => {
         new AIMessage({ id: "f-reply", content: "pronto" }),
       ],
     });
-    const unwritten: Array<{
-      original: BaseMessage;
-      replacement: BaseMessage;
-    }> = [];
     await expect(
       buildAgentGraph({
         primary: { provider: "openai", model: "test-model" },
@@ -2661,16 +2657,8 @@ describe("agentNode history ceiling", () => {
         checkpointer: saver,
         tools: [lookup],
         maxToolCalls: 10,
-        onUnwrittenReplacements: (r) => {
-          unwritten.push(...r);
-        },
       }).invoke({ messages: [new HumanMessage("e agora?")] }, config),
     ).rejects.toThrow();
-    await writeUnwrittenReplacements({
-      checkpointer: saver,
-      graphThreadId: "remark-on-failure",
-      drafts: unwritten,
-    });
     const after = (
       (await buildThreadStateGraph(saver).getState(config)).values as {
         messages: BaseMessage[];

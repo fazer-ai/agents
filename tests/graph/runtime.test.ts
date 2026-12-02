@@ -9880,6 +9880,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           select: { id: true },
         });
         let owedAtModelTime = -1;
+        let ingestedAtModelTime: number[] = [];
         const model = {
           invoke: async () => {
             owedAtModelTime = await suDb.schedulerJob.count({
@@ -9889,6 +9890,19 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
                 dedupeKey: { contains: graphThreadId },
               },
             });
+            ingestedAtModelTime =
+              (
+                await suDb.agentThread.findUnique({
+                  where: {
+                    tenantId_chatwootInstanceId_contactInboxId: {
+                      tenantId,
+                      chatwootInstanceId: instanceId,
+                      contactInboxId,
+                    },
+                  },
+                  select: { recentSyncedMessageIds: true },
+                })
+              )?.recentSyncedMessageIds ?? [];
             return new AIMessage(REACTED);
           },
           bindTools: () => model,
@@ -9922,9 +9936,10 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             2,
           ),
         );
-        expect({ outcome, owedAtModelTime }).toEqual({
+        expect({ outcome, owedAtModelTime, ingestedAtModelTime }).toEqual({
           outcome: "posted",
           owedAtModelTime: 0,
+          ingestedAtModelTime: [1],
         });
       });
 
@@ -10040,6 +10055,148 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           sent: [REACTED],
         });
       }, 10_000);
+
+      // A burst claimed by a turn that also handed the conversation to a person reads as taken over,
+      // as it does with no setup ahead of the reads, and the setup it skips stays skipped.
+      test("a claimed burst of a conversation a person took stands down unread, without the setup", async () => {
+        const convId = 19289;
+        const contactInboxId = 19289;
+        await seedConversation(convId, "User", 5, "open");
+        const { id } = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        await suDb.conversation.update({
+          where: { id },
+          data: { contactInboxId },
+        });
+        await claimReplyBurst({
+          tenantId,
+          conversationDbId: id,
+          toMessageId: 1,
+          maxHandledAllowed: 0,
+          messageIds: [1],
+          initiatedBy: "automatic",
+          base: appDb,
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let discoveries = 0;
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            make,
+            async () => {
+              discoveries++;
+            },
+            contactInboxId,
+          ),
+        );
+        expect({
+          outcome,
+          discoveries,
+          rounds: counts.rounds,
+          sent,
+          reads,
+        }).toEqual({
+          outcome: "taken-over-unread",
+          discoveries: 0,
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
+
+      // The read that skips the setup reports nothing: the loss is reported once, by the read that
+      // stands the turn down.
+      test("a burst claimed before the setup reports its loss once", async () => {
+        const convId = 19290;
+        const contactInboxId = 19290;
+        await seedConversation(convId, null);
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        await suDb.conversation.update({
+          where: { id: conv.id },
+          data: { contactInboxId, replyClaimFloorMessageId: 0 },
+        });
+        await suDb.messageReplyClaim.create({
+          data: {
+            tenantId,
+            conversationId: conv.id,
+            messageId: 2,
+            reason: "CLAIMED",
+          },
+        });
+        const threadId = `${tenantId}:${instanceId}:${convId}`;
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        const loaded = await runScopedOn(
+          appDb,
+          { tenantId, userId: null, role: "TENANT_ADMIN" },
+          (db) =>
+            loadAgentConfig(db, {
+              tenantId,
+              instanceId,
+              conversationId: convId,
+              agentId: agent.id,
+              threadId,
+            }),
+        );
+        if (!loaded) throw new Error("the agent did not load");
+        expect(loaded.contactInboxId).toBe(contactInboxId);
+        const { counts, make } = reactingModels();
+        const { client, reads } = setupChannel([1, 2]);
+        const lost: string[] = [];
+        let answeredElsewhere = 0;
+        const outcome = await runLoadedTurn({
+          loaded,
+          authContext: null,
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          agentBotId: 9,
+          threadId,
+          text: "mensagem 1\nmensagem 2",
+          readMessageIds: [1, 2],
+          inputMessageIds: [1, 2],
+          base: appDb,
+          stillWanted: null,
+          claimReply: {
+            conversationDbId: conv.id,
+            toMessageId: 2,
+            messageIds: [1, 2],
+            initiatedBy: "automatic",
+            maxHandledAllowed: null,
+            onLost: (reason) => lost.push(reason),
+            onAnsweredElsewhere: () => {
+              answeredElsewhere++;
+            },
+          },
+          deps: {
+            makeModel: make,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+          },
+        });
+        expect({
+          outcome,
+          lost,
+          answeredElsewhere,
+          rounds: counts.rounds,
+          reads,
+        }).toEqual({
+          outcome: "superseded",
+          lost: ["partial"],
+          answeredElsewhere: 1,
+          rounds: 0,
+          reads: [],
+        });
+      });
 
       test("a person taking the conversation during the setup stands the direct turn down unread", async () => {
         const convId = 19283;

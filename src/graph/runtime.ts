@@ -985,6 +985,7 @@ export async function runLoadedTurn(
   // Reported as the claim at the send reports it. The claim itself stays at the send.
   const claimLostBeforeInvoke = async (
     wordsHeld: (ids: readonly number[]) => Promise<boolean>,
+    opts: { report?: boolean } = {},
   ): Promise<boolean> => {
     const { loss, decided, dispensedIds } = await peek();
     if (loss === null || decided === "none") return false;
@@ -996,6 +997,8 @@ export async function runLoadedTurn(
     if (dispensedIds.length > 0 && !(await wordsHeld(dispensedIds))) {
       return false;
     }
+    // NOTE: A read made only to skip work reports nothing: the read that stands the turn down does.
+    if (opts.report === false) return true;
     target.onLost?.(loss);
     target.onAnsweredElsewhere?.();
     logger.info(
@@ -1024,6 +1027,7 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
   claimAlreadyLost?: () => Promise<boolean>;
   claimLostBeforeInvoke?: (
     wordsHeld: (ids: readonly number[]) => Promise<boolean>,
+    opts?: { report?: boolean },
   ) => Promise<boolean>;
   noteHistoryRead?: (history: readonly BaseMessage[]) => void;
 };
@@ -1371,11 +1375,6 @@ async function runTurnBody(
   // the second answer said nothing too.
   let silenceRetried = false;
   let silenceRetryOutcome: SilenceRetryOutcome | null = null;
-  const standingNotices = await approvalNoticesForTurn(
-    tenantId,
-    { conversationId: loaded.conversationDbId, threadId },
-    base,
-  );
   // Whether the fallback model wrote this turn's reply, for the external check's request.
   let fallbackAnswered = false;
   // The model that answered once the fallback took the turn, for the stage's closing line.
@@ -1426,7 +1425,10 @@ async function runTurnBody(
   });
   // What the agent node decided to take out of the thread before a failure threw its update away.
   let unwrittenReplacements: UnwrittenReplacement[] = [];
-  const loadGraph = (tools: StructuredToolInterface[]) =>
+  const loadGraph = (
+    tools: StructuredToolInterface[],
+    standingNotices: Awaited<ReturnType<typeof approvalNoticesForTurn>>,
+  ) =>
     buildModelAndGraph(loaded, tools, {
       // A write after a completed transfer is still reviewed: the graph goes on, and the ownership
       // fence admits a call once this very turn handed the conversation over. Only the reply, which
@@ -1546,7 +1548,14 @@ async function runTurnBody(
   };
   const buildInvoke = async () => {
     const tools = await loadTools();
-    const graph = await loadGraph(tools);
+    // Read after the discovery, which can be slow, so a document a person sent meanwhile is not
+    // announced as still waiting.
+    const standingNotices = await approvalNoticesForTurn(
+      tenantId,
+      { conversationId: loaded.conversationDbId, threadId },
+      base,
+    );
+    const graph = await loadGraph(tools, standingNotices);
     const toolLogger = new ToolFlowLogger(flow, {
       logValues: loaded.logToolValues,
       tools,
@@ -2110,13 +2119,13 @@ async function runTurnBody(
       const owner = { tenantId, instanceId, contactInboxId, graphThreadId };
       // One deadline across every attempt, armed before the first wait, so a turn that loses
       // the acquiring race does not get a fresh budget.
-      const turnWaitUntil = params.waitForThreadTurn
-        ? turnWaitDeadline()
-        : null;
+      let turnWaitUntil = params.waitForThreadTurn ? turnWaitDeadline() : null;
       // Serialized by the process-local queue, not a transaction-scoped advisory lock: the
       // section spans the checkpointer's separate pool, and a Prisma transaction held across it
       // drains the main pool. Reads and the write are short transactions of their own.
       let closedConversationId: number | null = null;
+      // Whether the claim read ahead of the setup found the burst lost, so the setup is skipped.
+      let lostBeforeSetUp = false;
       // Per-thread marker (AgentThread keyed by contact-inbox), so a multi-channel contact never gets
       // a divider from activity on another channel.
       const key = {
@@ -2151,9 +2160,10 @@ async function runTurnBody(
         // so this turn would load the undone answer or silence token as history.
         if (turnWaitUntil !== null)
           await waitForTurnToClear(owner, base, turnWaitUntil);
-        // NOTE: A burst already claimed elsewhere stands down before the setup, which asks every MCP
-        // server for its tools; the read inside the section, after the setup, is the one that decides.
-        if (!setUp) {
+        // NOTE: A burst already claimed elsewhere skips the setup, which asks every MCP server for its
+        // tools. The reads inside the section decide and report, the ownership check first, as when
+        // no setup ran ahead of them.
+        if (!setUp && !lostBeforeSetUp) {
           // A dispensed member whose words are still a queued ingestion reads as held once the queue
           // is drained, so the drain runs here only when the words are missing.
           const heldOnceDrained = async (ids: readonly number[]) => {
@@ -2161,11 +2171,19 @@ async function runTurnBody(
             await drainPendingIngest(tenantId, graphThreadId, base);
             return heldInThread(ids);
           };
-          if (await params.claimLostBeforeInvoke?.(heldOnceDrained)) {
-            claimedElsewhere = true;
-            break;
+          if (
+            await params.claimLostBeforeInvoke?.(heldOnceDrained, {
+              report: false,
+            })
+          ) {
+            lostBeforeSetUp = true;
+          } else {
+            // The setup is not a wait for the thread, so it does not spend the wait's budget.
+            const setUpStarted = Date.now();
+            await setUpInvoke();
+            if (turnWaitUntil !== null)
+              turnWaitUntil += Date.now() - setUpStarted;
           }
-          await setUpInvoke();
         }
         // NOTE: After the wait and the setup: draining before either reads a thread already stale.
         await drainPendingIngest(tenantId, graphThreadId, base);
@@ -3572,8 +3590,8 @@ async function runTurnBody(
             : {}),
         },
       });
-    await invokeSetup.acknowledged;
     status.finished(deliveredBalloons);
+    await invokeSetup.acknowledged;
     // NOTE: A throw below replaces the pending rollback as the outcome, so the caller would see the
     // failure with the refused reply still in the thread. Its own failure is not the turn's.
     if ((handoffFailed || turnLimitHandoffFailed) && queuedRollback)

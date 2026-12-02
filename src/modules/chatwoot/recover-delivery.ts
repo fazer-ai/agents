@@ -1362,7 +1362,8 @@ async function runRecovery(params: {
     reservation.release();
   }
   // "skipped" means the claim matched nothing: another recovery took the row between the read above
-  // and the CAS. The winner is running it, so this pass has nothing left to do and nothing to retry.
+  // and the CAS, and the winner is running it, or a turn whose send could not be confirmed decided the
+  // row while this one read Chatwoot. Either way this pass has nothing left to do and nothing to retry.
   if (outcome !== "processed") return "superseded";
 
   // The turn ran and left this message UNSETTLED unless its outcome is in `TURN_SETTLED`, a
@@ -2038,6 +2039,33 @@ const DECIDING_OUTCOMES = [
   "unconfirmed",
 ];
 
+// The lock every line that decides a row is written under, which a replay's claim of the row takes too.
+export function decisionLockKey(deliveryRowId: bigint): string {
+  return `delivery-unanswered:${deliveryRowId}`;
+}
+
+// Whether a replay that left the row PROCESSED has said so: only that line tells the operator nothing
+// revisits the row, so an earlier line deciding it does not stand in for this one.
+async function leftProcessedSaid(
+  db: Pick<PrismaClient, "executionLog">,
+  deliveryRowId: bigint,
+): Promise<boolean> {
+  return (
+    (await db.executionLog.findFirst({
+      where: {
+        stage: "delivery",
+        AND: [
+          { detail: { path: ["leftProcessed"], equals: true } },
+          {
+            detail: { path: ["deliveryRowId"], equals: String(deliveryRowId) },
+          },
+        ],
+      },
+      select: { id: true },
+    })) !== null
+  );
+}
+
 export async function rowDecided(
   db: Pick<PrismaClient, "executionLog">,
   deliveryRowId: bigint,
@@ -2104,13 +2132,13 @@ export async function announceUnanswered(
     // own outcome.
     const reply = owesAReply(row);
     // Decided already: a re-run, or the dead-letter hook after the job's own end. Asked here as well
-    // as under the lock below only to spare the Chatwoot read; the lock is what makes it once.
-    if (
-      await runScopedOn(base, sysCtx(tenantId), (db) =>
-        rowDecided(db, deliveryRowId),
-      )
-    )
-      return;
+    // as under the lock below only to spare the Chatwoot read; the lock is what makes it once. A row
+    // left PROCESSED asks only whether that was said.
+    const said = (db: Pick<PrismaClient, "executionLog">) =>
+      opts.leftProcessed
+        ? leftProcessedSaid(db, deliveryRowId)
+        : rowDecided(db, deliveryRowId);
+    if (await runScopedOn(base, sysCtx(tenantId), said)) return;
     // Asked before the line, of the conversation and not the row (`supersededLive`). Where it
     // moved on, the line is `info` with `outcome: "superseded"`, which pages nobody: both outcomes
     // below describe a conversation that is still waiting on this message, and this one is not.
@@ -2199,27 +2227,24 @@ export async function announceUnanswered(
           );
           if (still?.status !== (opts.leftProcessed ? "PROCESSED" : "DEAD"))
             return { path: "job", deadLettered: false };
-          // Decided since the check above: a turn whose send could not be confirmed wrote its line
-          // while this one read the conversation, and a hand-over now asks for a second answer.
+          const fence = await readDirectFence({
+            tenantId,
+            instanceId: row.chatwootInstanceId,
+            chatwootConversationId: conversationId,
+            triggerId: row.inboundMessageId,
+            base,
+            deps: opts.makeClient ? { makeClient: opts.makeClient } : undefined,
+          });
+          // Decided since the check above, asked after the last Chatwoot read: a turn whose send could
+          // not be confirmed wrote its line while this one read the conversation, and a hand-over now
+          // asks for a second answer.
           if (
             await runScopedOn(base, sysCtx(tenantId), (db) =>
               rowDecided(db, deliveryRowId),
             )
           )
             return { path: "job", deadLettered: false };
-          return {
-            path: "direct",
-            fence: await readDirectFence({
-              tenantId,
-              instanceId: row.chatwootInstanceId,
-              chatwootConversationId: conversationId,
-              triggerId: row.inboundMessageId,
-              base,
-              deps: opts.makeClient
-                ? { makeClient: opts.makeClient }
-                : undefined,
-            }),
-          };
+          return { path: "direct", fence };
         },
         aboutMessageId: row.inboundMessageId,
         // For a conversation the mirror never learned, and only a route the receiver recorded as the
@@ -2255,6 +2280,7 @@ export async function announceUnanswered(
           deliveryRowId: String(deliveryRowId),
           messageId: row.inboundMessageId,
           conversationId: row.conversationId,
+          ...(opts.leftProcessed ? { leftProcessed: true } : {}),
         },
         errorMessage:
           supersededBy !== null
@@ -2271,8 +2297,8 @@ export async function announceUnanswered(
         // Once per ledger row (not `deliveryId`: Chatwoot's id is unique per instance only), checked
         // and written under one lock: a late attempt and the dead-letter hook can race for it.
         once: {
-          lockKey: `delivery-unanswered:${deliveryRowId}`,
-          already: (db) => rowDecided(db, deliveryRowId),
+          lockKey: decisionLockKey(deliveryRowId),
+          already: said,
         },
       },
     );

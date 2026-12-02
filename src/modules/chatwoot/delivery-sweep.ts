@@ -24,6 +24,7 @@ import { parseLiveConversation, TURN_BEARING_EVENT } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
 import {
   armDeliveryRecoveryOn,
+  decisionLockKey,
   isRecoverableStrand,
   rowDecided,
 } from "./recover-delivery";
@@ -435,11 +436,11 @@ async function decideUnconfirmed(
 }
 
 // A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD
-// without passing through PROCESSED, which nothing revisits, and its line is written first, while the
-// row is still PROCESSING: a worker that exits between the two leaves a row the sweep reports again
-// and whose next recovery finds the decision, where the other order leaves a DEAD row an attempt
-// replays. The line is best-effort; the status write is not, and a failure reaches the recovery,
-// which puts the row back itself.
+// without passing through PROCESSED, which nothing revisits, and only once its line is stored, while
+// the row is still PROCESSING: a worker that exits between the two leaves a row the sweep reports
+// again and whose next recovery finds the decision, where the other order leaves a DEAD row an attempt
+// replays. A line that cannot be stored throws with the row still PROCESSING, and the recovery puts
+// it back and writes the line itself when its job ends.
 export async function returnUnconfirmedReplay(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
 ): Promise<void> {
@@ -450,16 +451,10 @@ export async function returnUnconfirmedReplay(
     }),
   );
   if (row === null) return;
-  try {
-    await writeUnconfirmedLine(params, row);
-  } catch (err) {
-    logger.warn(
-      { err },
-      "chatwoot: could not say that delivery %s on conversation %s waits on a send that could not be confirmed",
-      row.deliveryId,
-      String(row.conversationId),
+  if (!(await writeUnconfirmedLine(params, row)))
+    throw new Error(
+      `chatwoot: could not store that delivery ${row.deliveryId} waits on a send that could not be confirmed; left PROCESSING`,
     );
-  }
   await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
     db.chatwootWebhookDelivery.updateMany({
       where: { id: params.deliveryRowId, status: "PROCESSING" },
@@ -486,16 +481,17 @@ const UNCONFIRMED_ROW = {
   routeAgentBotId: true,
 } as const;
 
+// Whether the row is decided once this returns: the line was stored, or one already decided it.
 async function writeUnconfirmedLine(
   params: Omit<UnconfirmedScope, "conversationId">,
   row: Prisma.ChatwootWebhookDeliveryGetPayload<{
     select: typeof UNCONFIRMED_ROW;
   }>,
-): Promise<void> {
+): Promise<boolean> {
   const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
     () => null,
   );
-  await writeFlowEvent(
+  const written = await writeFlowEvent(
     {
       tenantId: params.tenantId,
       turnId: crypto.randomUUID(),
@@ -518,15 +514,16 @@ async function writeUnconfirmedLine(
         conversationId: row.conversationId,
       },
       errorMessage:
-        "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. The delivery stays DEAD.",
+        "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again.",
     },
     {
       once: {
-        lockKey: `delivery-unanswered:${row.id}`,
+        lockKey: decisionLockKey(row.id),
         already: (db) => rowDecided(db, row.id),
       },
     },
   );
+  return written.delivered || written.skipped === true;
 }
 
 interface StrandedRow {

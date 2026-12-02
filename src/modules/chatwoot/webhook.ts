@@ -257,7 +257,12 @@ import {
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
+import {
+  armDeliveryRecoveryOn,
+  decisionLockKey,
+  isRecoverableStrand,
+  rowDecided,
+} from "./recover-delivery";
 import {
   cleanTranscription,
   renderAttendantMessage,
@@ -4888,27 +4893,39 @@ async function processDelivery(
       `chatwoot: the binding moved between this delivery's receipt (generation ${receiptGeneration}) and its route resolution (generation ${resolvedGeneration}), which now resolves no runtime (conv=${n.conversationId === null ? "?" : String(n.conversationId)}, bot=${params.agentBotId}); leaving the delivery for the sweep rather than settling it against a world it never arrived in`,
     );
   }
-  const claimed = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.updateMany({
-      where: { id: params.deliveryRowId, status: claimFrom },
-      data: {
-        status: "PROCESSING",
-        claimedAt: new Date(),
-        // NOTE: Whose claim this is, so a death of this process is settled when its lease lapses rather
-        // than after the stranded sweep's window. Null while this process has no fresh
-        // lease, which keeps that window.
-        claimedBy: claimingProcessId(),
-        // NOTE: The body the ack stored leaves with the first attempt that claims the row: from here a
-        // death is the sweep's, which rebuilds from Chatwoot, so nothing reads it again.
-        payload: null,
-        // NOTE: The route's role, stated by the claim itself (see the note above the resolution).
-        routeObserved: observer !== null,
-        // NOTE: ...and what it does with an unanswered message, in the same statement: the observer beside
-        // it stands down on this, and the responder's mode may have been flipped since.
-        routeRemembers: claimedRemembers,
-        ...(claimFrom === "DEAD" ? { attempts: { increment: 1 } } : {}),
-      },
-    }),
+  const claimed = await runScopedOn(
+    base,
+    sysCtx(params.tenantId),
+    async (db) => {
+      // NOTE: A replay's claim takes the lock the row's deciding lines are written under: a turn whose
+      // send could not be confirmed can decide the row while the recovery reads Chatwoot, and a replay
+      // would answer twice if that send landed.
+      if (claimFrom === "DEAD") {
+        await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${decisionLockKey(params.deliveryRowId)}, 0))`;
+        if (await rowDecided(db, params.deliveryRowId, ["unconfirmed"]))
+          return { count: 0 };
+      }
+      return db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId, status: claimFrom },
+        data: {
+          status: "PROCESSING",
+          claimedAt: new Date(),
+          // NOTE: Whose claim this is, so a death of this process is settled when its lease lapses rather
+          // than after the stranded sweep's window. Null while this process has no fresh
+          // lease, which keeps that window.
+          claimedBy: claimingProcessId(),
+          // NOTE: The body the ack stored leaves with the first attempt that claims the row: from here a
+          // death is the sweep's, which rebuilds from Chatwoot, so nothing reads it again.
+          payload: null,
+          // NOTE: The route's role, stated by the claim itself (see the note above the resolution).
+          routeObserved: observer !== null,
+          // NOTE: ...and what it does with an unanswered message, in the same statement: the observer beside
+          // it stands down on this, and the responder's mode may have been flipped since.
+          routeRemembers: claimedRemembers,
+          ...(claimFrom === "DEAD" ? { attempts: { increment: 1 } } : {}),
+        },
+      });
+    },
   );
   if (claimed.count === 0) return "skipped";
 

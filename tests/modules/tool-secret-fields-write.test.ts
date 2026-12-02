@@ -765,42 +765,34 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect((err as AppError).message).toContain("db down");
   });
 
-  test("a stored tool's older reference spelling still runs, as every reader resolves it", async () => {
-    let sent: Record<string, string> = {};
-    const echo = (async (_url: string, init: RequestInit) => {
-      sent = init.headers as Record<string, string>;
+  test("the editor's test run takes a reference only in the spelling the save accepts, before sending", async () => {
+    let calls = 0;
+    const never = (async () => {
+      calls += 1;
       return new Response("{}");
     }) as unknown as typeof fetch;
-    await runToolTest(
-      ctx(),
-      {
-        definition: {
-          method: "GET",
-          urlTemplate: `https://${PUBLIC}/v1/thing`,
-          allowedHosts: [PUBLIC],
-          headers: { Authorization: "Bearer {{secret}}" },
-          credentialRef: genericRef.replace("vault:", "vault: "),
-        },
-      },
-      appDb,
-      { fetchImpl: echo },
-    );
-    expect(sent.Authorization).toBe("Bearer abc123TOKEN");
-    await runToolTest(
-      ctx(),
-      {
-        definition: {
-          method: "GET",
-          urlTemplate: `https://${PUBLIC}/v1/thing`,
-          allowedHosts: [PUBLIC],
-          headers: { Authorization: "Bearer {{secret.api_token}}" },
-          credentialRef: multiRef.replace("vault:", "vault: "),
-        },
-      },
-      appDb,
-      { fetchImpl: echo },
-    );
-    expect(sent.Authorization).toBe(`Bearer ${FIELDS.api_token}`);
+    for (const ref of [
+      multiRef.replace("vault:", "vault: "),
+      multiRef.replace("vault:", "vault:+"),
+    ]) {
+      await expect(
+        runToolTest(
+          ctx(),
+          {
+            definition: {
+              method: "POST",
+              urlTemplate: `https://${PUBLIC}/v1/thing`,
+              allowedHosts: [PUBLIC],
+              headers: { Authorization: "Bearer {{secret.api_token}}" },
+              credentialRef: ref,
+            },
+          },
+          appDb,
+          { fetchImpl: never },
+        ),
+      ).rejects.toThrow(/not a vault reference/);
+    }
+    expect(calls).toBe(0);
   });
 
   test("the missing-field warning reads the body only when the method sends it", async () => {

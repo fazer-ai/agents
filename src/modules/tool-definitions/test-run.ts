@@ -172,19 +172,17 @@ export async function runToolTest(
     );
   }
 
-  // A stored tool (the fetch-back) may hold an older spelling every reader accepts (`vault: 7`); the
-  // run reads the canonical one throughout, as the turn does. A reference no reader parses is refused
-  // without echoing it, since an old column can hold arbitrary text, and it would otherwise send the
-  // request with empty fields to the real endpoint.
-  const givenRef = d.credentialRef || null;
-  const refId = givenRef ? readVaultRefId(givenRef) : null;
-  if (givenRef && refId === null) {
+  // A reference no reader parses is refused without echoing it: a stored column can hold arbitrary
+  // text, and the request would otherwise go out with empty fields. A parsed one is checked as given,
+  // by the save's own rule, so the editor cannot send what the save refuses; a stored tool's older
+  // spelling is made canonical by its caller (`runFetchBack`).
+  const credentialRef = d.credentialRef || null;
+  if (credentialRef && readVaultRefId(credentialRef) === null) {
     throw new AppError(
       "credentialRef is not a vault reference (expected vault:<id>)",
       400,
     );
   }
-  const credentialRef = refId === null ? null : formatVaultRef(refId);
   // The credential's metadata, read where the turn reads it, so a typed credential
   // auto-injects as in production. Wrapped because it runs before the try around `invoke`, and a
   // store failure must still carry its reason.

@@ -845,6 +845,34 @@ describe.skipIf(!dbUp)("a thin notification answered by a consult-back", () => {
     expect(await call).toMatchObject({ ok: false });
   });
 
+  test("a lookup tool stored with an older reference spelling still authenticates", async () => {
+    payments.set("1077", {
+      code: 200,
+      body: { id: "1077", status: "approved" },
+    });
+    await suDb.toolDefinition.update({
+      where: { id: toolId },
+      data: { credentialRef: secretRef.replace("vault:", "vault: ") },
+    });
+    try {
+      const out = await runFetchBack({
+        base: appDb,
+        tenantId,
+        toolId,
+        idArg: "payment_id",
+        resourceId: "1077",
+        deps: { fetchImpl },
+      });
+      expect(out).toMatchObject({ ok: true, status: 200 });
+      expect(seen.at(-1)?.auth).toBe(`Bearer ${TOKEN}`);
+    } finally {
+      await suDb.toolDefinition.update({
+        where: { id: toolId },
+        data: { credentialRef: secretRef },
+      });
+    }
+  });
+
   test("a lookup past the delivery's deadline leaves the claim for the sweep and records nothing", async () => {
     const ref = await mint(131);
     payments.set("1031", {

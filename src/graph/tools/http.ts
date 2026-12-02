@@ -385,11 +385,11 @@ const LONE_PLACEHOLDER = new RegExp(
 const SCRUBBED = "‹redacted›";
 
 // Removes each field value of a multi-field credential from a response body before the model, the
-// flow log or the trace reads it: the union of every occurrence of each spelling the request could
-// carry it in, located on the body as it arrived (plus the start of a value the read cap cut), then
-// each JSON string written with escapes, decoded and redacted the same way. A value echoed as a JSON
-// number becomes a JSON string, so the body still parses. Spellings, limits and the reasons are in
-// docs/integrations.md (`multi_field` section).
+// flow log or the trace reads it. First each JSON string written with escapes, on the body as it
+// arrived, is decoded, redacted and re-encoded; then the union of every occurrence of each spelling
+// the request could carry it in (plus the start of a value the read cap cut). A value echoed as a
+// JSON number becomes a JSON string, so the body still parses. Spellings, limits and the reasons are
+// in docs/integrations.md (`multi_field` section).
 export function scrubCredentialValues(
   text: string,
   values: readonly string[],
@@ -397,8 +397,7 @@ export function scrubCredentialValues(
 ): string {
   const forms = credentialSpellings(values);
   if (forms.length === 0) return text;
-  const literal = redactSpellings(text, forms, clipped, true);
-  return rewriteEscapedStrings(literal, (token, terminated) => {
+  const decodedPass = rewriteEscapedStrings(text, (token, terminated) => {
     const body = terminated ? token : withoutSplitEscape(token);
     let decoded: unknown;
     try {
@@ -417,6 +416,7 @@ export function scrubCredentialValues(
     const encoded = JSON.stringify(redacted);
     return terminated ? encoded : encoded.slice(0, -1);
   });
+  return redactSpellings(decodedPass, forms, clipped, true);
 }
 
 // Every spelling a value can travel in. Each encoding is computed on its own: `encodeURIComponent`
@@ -453,59 +453,93 @@ function credentialSpellings(values: readonly string[]): string[] {
 }
 
 // Redacts the union of every occurrence of every form, plus the start of a form the text ends on
-// when it was cut. All positions are measured on the text as given, before anything is replaced. A
-// whole range that is a JSON number in value position becomes a JSON string when `jsonNumbers`.
+// when it was cut, all measured on the text as given. Coverage is kept as the farthest end reached
+// from each start, so memory follows the text's length, not the number of overlapping matches. With
+// `jsonNumbers`, a range that is a whole JSON number token outside any string becomes a JSON string.
 function redactSpellings(
   t: string,
   forms: readonly string[],
   clipped: boolean,
   jsonNumbers: boolean,
 ): string {
-  const ranges: Array<[number, number]> = [];
+  const reach = new Int32Array(t.length + 1);
+  let any = false;
   for (const f of forms) {
     for (let i = t.indexOf(f); i !== -1; i = t.indexOf(f, i + 1)) {
-      ranges.push([i, i + f.length]);
+      if (i + f.length > (reach[i] as number)) reach[i] = i + f.length;
+      any = true;
     }
   }
   const cut = clipped ? clippedValueStart(t, forms) : 0;
-  if (cut > 0) ranges.push([t.length - cut, t.length]);
-  if (ranges.length === 0) return t;
-  ranges.sort((a, b) => a[0] - b[0]);
+  if (cut > 0) {
+    reach[t.length - cut] = t.length;
+    any = true;
+  }
+  if (!any) return t;
+  const inString = jsonNumbers ? stringMask(t) : null;
   let out = "";
   let at = 0;
-  let open = ranges[0] as [number, number];
-  const flush = ([s, e]: [number, number]) => {
-    out += t.slice(at, s);
+  for (let i = 0; i < t.length; i++) {
+    let end = reach[i] as number;
+    if (end <= i) continue;
+    for (let k = i + 1; k < end; k++) {
+      if ((reach[k] as number) > end) end = reach[k] as number;
+    }
+    out += t.slice(at, i);
     out +=
-      jsonNumbers && e < t.length && isJsonNumberValue(t, s, e)
+      inString &&
+      !(cut > 0 && end === t.length) &&
+      isJsonNumberToken(t, inString, i, end)
         ? `"${SCRUBBED}"`
         : SCRUBBED;
-    at = e;
-  };
-  for (const r of ranges) {
-    if (r[0] <= open[1]) open = [open[0], Math.max(open[1], r[1])];
-    else {
-      flush(open);
-      open = r;
-    }
+    at = end;
+    i = end - 1;
   }
-  flush(open);
   return out + t.slice(at);
 }
 
-// Digits sitting where a JSON value goes: after `:`, `[` or `,` and before `,`, `}` or `]` (spaces
-// between allowed). The whole number, not a run inside a longer one.
-function isJsonNumberValue(t: string, s: number, e: number): boolean {
-  if (!/^\d+$/.test(t.slice(s, e))) return false;
+// Marks each position inside a JSON string (between a quote and the next quote no backslash
+// escapes), in one forward pass.
+function stringMask(t: string): Uint8Array {
+  const mask = new Uint8Array(t.length);
+  let inside = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (inside) {
+      mask[i] = 1;
+      if (c === "\\") {
+        if (i + 1 < t.length) mask[i + 1] = 1;
+        i += 1;
+      } else if (c === '"') inside = false;
+    } else if (c === '"') {
+      mask[i] = 1;
+      inside = true;
+    }
+  }
+  return mask;
+}
+
+// A whole JSON number token outside any string, in value position: preceded by the start of the
+// text, `:`, `[` or `,` and followed by its end, `,`, `}` or `]` (spaces between allowed).
+function isJsonNumberToken(
+  t: string,
+  inString: Uint8Array,
+  s: number,
+  e: number,
+): boolean {
+  if (
+    inString[s] ||
+    !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(t.slice(s, e))
+  ) {
+    return false;
+  }
   let p = s - 1;
   while (p >= 0 && /\s/.test(t[p] as string)) p--;
   let n = e;
   while (n < t.length && /\s/.test(t[n] as string)) n++;
   return (
-    p >= 0 &&
-    ":[,".includes(t[p] as string) &&
-    n < t.length &&
-    ",}]".includes(t[n] as string)
+    (p < 0 || ":[,".includes(t[p] as string)) &&
+    (n >= t.length || ",}]".includes(t[n] as string))
   );
 }
 

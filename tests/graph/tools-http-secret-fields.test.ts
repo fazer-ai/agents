@@ -340,6 +340,12 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
         "fake-api-token-extended",
       ]),
     ).toBe("key ‹redacted› end");
+    expect(
+      scrubCredentialValues("key fake-api-token-extended end", [
+        "fake-api-token-extended",
+        "fake-api-token",
+      ]),
+    ).toBe("key ‹redacted› end");
   });
 
   test("a value echoed in the URL encodings the request carried it in is scrubbed", async () => {
@@ -462,18 +468,42 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     ).toBe('{"e":"pre ‹redacted› ');
   });
 
-  test("a value echoed as a JSON number keeps the body valid JSON", () => {
-    const out = scrubCredentialValues('{"pin": 12345678 ,"name":"x"}', [
-      "12345678",
-    ]);
-    expect(JSON.parse(out)).toEqual({ pin: "‹redacted›", name: "x" });
-  });
-
   test("escaped strings are scanned once, however many escaped quotes an unterminated one holds", () => {
     const body = `"${'\\"'.repeat(200000)}`;
     const started = performance.now();
     scrubCredentialValues(body, ["fake-api-token"], true);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  test("a JSON string is decoded as it arrived, before a raw match could split one of its escapes", () => {
+    const out = scrubCredentialValues(
+      '{"e":"\\/abcdefgh-1 and x\\/yzabcdef"}',
+      ["/abcdefgh-1", "x/yzabcdef"],
+    );
+    expect(JSON.parse(out)).toEqual({ e: "‹redacted› and ‹redacted›" });
+  });
+
+  test("only a whole JSON number token outside a string becomes a JSON string", () => {
+    const out = scrubCredentialValues(
+      '{"s":"ids:12345678,done","n": -1234567.5}',
+      ["12345678", "-1234567.5"],
+    );
+    expect(JSON.parse(out)).toEqual({
+      s: "ids:‹redacted›,done",
+      n: "‹redacted›",
+    });
+    expect(JSON.parse(scrubCredentialValues("12345678", ["12345678"]))).toBe(
+      "‹redacted›",
+    );
+  });
+
+  test("overlapping matches of many values over a long repetitive body stay bounded", () => {
+    const values = Array.from({ length: 20 }, (_, i) => "a".repeat(8 + i));
+    const started = performance.now();
+    expect(scrubCredentialValues("a".repeat(1_000_000), values)).toBe(
+      "‹redacted›",
+    );
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 
   test("a body cut short by the read cap loses the start of a value it ends on", () => {

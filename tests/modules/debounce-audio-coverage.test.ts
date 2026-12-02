@@ -13,9 +13,9 @@ import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
 // The flush records, per message, whether its turn had the customer's words, and the late
-// transcription reads that record to decide whether to fold the words in afterwards. For a voice
-// note the words are what the model read for it: the transcription, or the text that stood in for it,
-// after the cleaner. Asked of the turn's input, never of whether a transcription field is set.
+// transcription reads that record to decide whether to fold the words in afterwards. A voice note is
+// covered by its transcript after the cleaner the renderer applies: a caption with no transcript yet
+// stays open for the speech still to come, and a transcript the cleaner drops is no words.
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 let dbUp = false;
@@ -45,6 +45,7 @@ let inboxDbId = 0n;
 
 const REPLY = "Entendi o seu áudio.";
 const SPOKEN = "quero remarcar a consulta de amanhã";
+const CAPTION = "ouve isso";
 const AMARA = "Legendas pela comunidade Amara.org";
 
 // What the model was handed, so a test can say whether it heard the words or the marker.
@@ -61,13 +62,13 @@ class CaptureModel {
   }
 }
 
-// A voice note whose words came as text and no transcription (2), one whose only transcription is
-// the credit line the cleaner drops (3), and a plain text message (4) as the control.
+// A voice note with a caption and no transcript yet (2), one whose only transcript is the credit line
+// the cleaner drops (3), a plain text message (4) and a transcribed voice note (5).
 const PAGE = {
   payload: [
     {
       id: 2,
-      content: SPOKEN,
+      content: CAPTION,
       message_type: 0,
       private: false,
       attachments: [{ id: 102, file_type: "audio" }],
@@ -87,6 +88,15 @@ const PAGE = {
       message_type: 0,
       private: false,
       attachments: [],
+    },
+    {
+      id: 5,
+      content: "",
+      message_type: 0,
+      private: false,
+      attachments: [
+        { id: 105, file_type: "audio", meta: { transcribed_text: SPOKEN } },
+      ],
     },
   ],
 };
@@ -234,15 +244,15 @@ describe.skipIf(!dbUp)("debounce flush: the coverage of a voice note", () => {
     await appDb.$disconnect();
   });
 
-  test("each message is covered exactly when the model read words for it", async () => {
+  test("each voice note is covered exactly when its cleaned transcript has words", async () => {
     clearMediaAnnotations();
     await seedConversation(911);
-    const spokenAsText = await seedDelivery(911, 2);
+    const captionOnly = await seedDelivery(911, 2);
     const creditOnly = await seedDelivery(911, 3);
     const text = await seedDelivery(911, 4);
+    const transcribed = await seedDelivery(911, 5);
     const { out, seen } = await flush(911);
     expect(out).toEqual({ outcome: "done" });
-    // What the model read: the text stood in for the first note, the second had nothing audible.
     expect(seen[0]).toContain(
       `<mensagem-de-audio>${SPOKEN}</mensagem-de-audio>`,
     );
@@ -254,11 +264,18 @@ describe.skipIf(!dbUp)("debounce flush: the coverage of a voice note", () => {
           select: { turnCovered: true },
         })
       ).turnCovered;
-    // The credit line is not words: that note is recorded as NOT covered, for a late transcription to fill.
+    // The caption and the credit line are not the speech: both notes are recorded as NOT covered, for
+    // a late transcription to fill.
     expect({
-      spokenAsText: await covered(spokenAsText),
+      captionOnly: await covered(captionOnly),
       creditOnly: await covered(creditOnly),
       text: await covered(text),
-    }).toEqual({ spokenAsText: true, creditOnly: false, text: true });
+      transcribed: await covered(transcribed),
+    }).toEqual({
+      captionOnly: false,
+      creditOnly: false,
+      text: true,
+      transcribed: true,
+    });
   });
 });

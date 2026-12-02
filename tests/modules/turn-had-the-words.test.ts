@@ -20,15 +20,14 @@ import { seedChatwootInstance } from "../utils/chatwoot";
 // The one question the late-media gate asks of a turn: did its input carry the customer's WORDS, or
 // only the placeholder a voice note is until STT writes back.
 describe("turnHadTheWords", () => {
-  const voice = (transcribedText: string | null | undefined, text = "") => ({
+  const voice = (transcribedText: string | null | undefined) => ({
     attachmentTypes: ["audio"],
-    text,
     transcribedText,
   });
 
   test("a message with no audio is the message itself", () => {
     expect(
-      turnHadTheWords({ attachmentTypes: [], text: "", transcribedText: null }),
+      turnHadTheWords({ attachmentTypes: [], transcribedText: null }),
     ).toBe(true);
   });
 
@@ -41,8 +40,13 @@ describe("turnHadTheWords", () => {
   test("audio still waiting on STT does not", () => {
     expect(turnHadTheWords(voice(null))).toBe(false);
     expect(turnHadTheWords(voice(undefined))).toBe(false);
-    // An empty transcription is not words either, and it is what the renderer reads.
-    expect(turnHadTheWords(voice("", "ouve isso"))).toBe(false);
+    expect(turnHadTheWords(voice(""))).toBe(false);
+  });
+
+  test("a transcript the cleaner drops is not words", () => {
+    expect(turnHadTheWords(voice("Legendas pela comunidade Amara.org"))).toBe(
+      false,
+    );
   });
 });
 
@@ -69,30 +73,38 @@ function incoming(message: Record<string, unknown>) {
   return n;
 }
 
-// The words of a voice note are what the model READ for it, so the question is asked of the turn's
-// input as the renderer builds it: the transcription when there is one, else the text that stands in
-// for it, after the cleaner drops what is not speech.
-describe("a voice note's coverage follows the words the model read", () => {
+// A voice note is covered by its TRANSCRIPT, after the same cleaner the renderer applies. Text that
+// came with the note is a caption the model may have read, but the speech can still arrive on a late
+// update, and a note claimed on its caption would drop that speech.
+describe("a voice note is covered by its cleaned transcript", () => {
   const audio = { id: 7, file_type: "audio" };
-  const SHAPES: Array<[string, Record<string, unknown>]> = [
-    ["text only", { content: "qual o horário?" }],
-    ["audio, no words yet", { content: null, attachments: [audio] }],
+  const SHAPES: Array<[string, Record<string, unknown>, boolean]> = [
+    ["text only", { content: "qual o horário?" }, true],
+    ["audio, no words yet", { content: null, attachments: [audio] }, false],
     [
-      "audio, words only in content",
-      { content: "quero remarcar", attachments: [audio] },
+      "audio, a caption and no transcript yet",
+      { content: "ouve isso", attachments: [audio] },
+      false,
     ],
-    ["audio, whitespace content", { content: "   ", attachments: [audio] }],
     [
       "audio, transcribed",
       { content: "", transcribedText: "alô", attachments: [audio] },
+      true,
+    ],
+    [
+      "audio, transcribed beside a caption",
+      { content: "ouve isso", transcribedText: "alô", attachments: [audio] },
+      true,
     ],
     [
       "audio, a transcript the cleaner drops",
       { content: "", transcribedText: AMARA, attachments: [audio] },
+      false,
     ],
     [
       "audio, a dropped transcript beside a caption",
       { content: "ouve isso", transcribedText: AMARA, attachments: [audio] },
+      false,
     ],
   ];
 
@@ -105,29 +117,21 @@ describe("a voice note's coverage follows the words the model read", () => {
     return n;
   }
 
-  test("words only in the content cover the note", () => {
-    expect(
-      messageHadTheWords(
-        shaped({ content: "quero remarcar", attachments: [audio] }),
-      ),
-    ).toBe(true);
+  test.each(SHAPES)("%s", (_label, message, covered) => {
+    expect(messageHadTheWords(shaped(message))).toBe(covered);
   });
 
-  test("a transcript the cleaner drops does not", () => {
-    expect(
-      messageHadTheWords(
-        shaped({ content: "", transcribedText: AMARA, attachments: [audio] }),
-      ),
-    ).toBe(false);
-  });
-
-  test.each(SHAPES)("agrees with the renderer: %s", (_label, message) => {
-    const n = shaped(message);
-    const rendered = renderInboundMessage(incomingRenderable(n));
-    const heard =
-      !rendered.includes("<mensagem de áudio não audível") &&
-      rendered.trim() !== "";
-    expect(messageHadTheWords(n)).toBe(heard);
+  // The renderer reads the same cleaned transcript: a note left uncovered for a dropped transcript is
+  // one the model heard as unheard audio.
+  test("a dropped transcript renders as unheard audio", () => {
+    const n = shaped({
+      content: "",
+      transcribedText: AMARA,
+      attachments: [audio],
+    });
+    expect(renderInboundMessage(incomingRenderable(n))).toContain(
+      "não audível",
+    );
   });
 });
 
@@ -295,6 +299,7 @@ describe.skipIf(!dbUp)("the direct turn claims only the words it had", () => {
     });
     // Controle positivo da montagem: o turno direto rodou de fato.
     expect(outcome as string | null).not.toBeNull();
+    expect(String(outcome)).not.toStartWith("error:");
     const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
       where: { id: delivery.id },
       select: { turnCovered: true },
@@ -306,13 +311,13 @@ describe.skipIf(!dbUp)("the direct turn claims only the words it had", () => {
     expect(await directTurn(1, { content: "qual o horário?" })).toBe(true);
   });
 
-  test("a voice note whose words came as text is claimed", async () => {
+  test("a voice note with a caption and no transcript yet is not claimed", async () => {
     expect(
       await directTurn(3, {
-        content: "quero remarcar a consulta",
+        content: "ouve isso",
         attachments: [{ id: 9, file_type: "audio" }],
       }),
-    ).toBe(true);
+    ).not.toBe(true);
   });
 
   test("a voice note whose only transcript is a credit line is not claimed", async () => {
@@ -328,7 +333,7 @@ describe.skipIf(!dbUp)("the direct turn claims only the words it had", () => {
           },
         ],
       }),
-    ).not.toBe(true);
+    ).toBe(false);
   });
 
   test("a voice note whose url has not landed is not claimed", async () => {

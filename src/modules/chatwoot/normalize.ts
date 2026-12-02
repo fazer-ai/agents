@@ -11,7 +11,6 @@ import {
 } from "./constants";
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
 import {
-  audioWords,
   cleanTranscription,
   type RenderableLocation,
   type RenderableMessage,
@@ -879,14 +878,17 @@ export function awaitsTranscription(n: NormalizedChatwootEvent): boolean {
 // Whether a turn on this message would have its WORDS, narrower than whether a turn ran over it. A
 // voice note is a placeholder until STT writes back, and a flush can invoke in that window
 // (docs/stt.md, "Known limits"); recording that turn as covered would suppress the ingest the
-// write-back arms. The words are the ones the renderer gives the model (`audioWords`), so a note whose
-// text stood in for the transcription is covered and one whose transcript the cleaner drops is not.
-// Audio is the FILE TYPE, never STT eligibility: an attachment whose url has not landed is still a
-// placeholder, and "could STT run" would claim its words.
+// write-back arms. Only the note's transcript, after the cleaner, counts: text that came with the note
+// may be a caption with the speech still to come (`awaitsTranscription`), and claiming it would lose
+// the speech, while leaving it open costs at most a duplicate line. Audio is the FILE TYPE, never STT
+// eligibility: an attachment whose url has not landed is still a placeholder.
 export function turnHadTheWords(
-  m: Pick<RenderableMessage, "attachmentTypes" | "text" | "transcribedText">,
+  m: Pick<RenderableMessage, "attachmentTypes" | "transcribedText">,
 ): boolean {
-  return !m.attachmentTypes.includes("audio") || audioWords(m) !== "";
+  return (
+    !m.attachmentTypes.includes("audio") ||
+    cleanTranscription(m.transcribedText ?? "") !== ""
+  );
 }
 
 // The question above for one webhook message, asked of what the agent would read for it.

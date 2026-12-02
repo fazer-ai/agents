@@ -124,7 +124,11 @@ export type RecoveryOutcome =
   | "unreachable"
   // The row cannot be recovered, ever, and stays DEAD. Its message remains in the operator's
   // worklist, which is the honest place for it.
-  | "unrecoverable";
+  | "unrecoverable"
+  // The replayed turn sent something Chatwoot refused and could not be asked about, so it may have
+  // landed. The row stays DEAD and the conversation carries the badge that says so: not retried (it
+  // would answer twice) and not announced as unanswered (the team would answer twice).
+  | "unconfirmed";
 
 export interface RecoverStrandedDeliveryParams {
   tenantId: bigint;
@@ -1238,6 +1242,7 @@ async function runRecovery(params: {
       // NOTE: the role the delivery arrived with, so the replay does not re-derive it from bindings
       // that have moved since.
       routeObserved: observerRouteBotId !== null,
+      routeAgentBotId: row.routeAgentBotId,
       // NOTE: the world the message arrived in, from the row rather than re-read: the replay resolves
       // the route against the binding as it stands now, and this lets that resolution say whether it
       // describes the same world.
@@ -1380,9 +1385,8 @@ async function runRecovery(params: {
     // could not answer) and the memory-only case (an inbox unbound or switched off) are conditions
     // an operator repairs, so they back off toward the dead-letter line. Every SETTLED non-answer is
     // nothing a retry improves, so the job completes and the row stays DEAD on the operator's page.
-    return (turnThrew && !turnUnconfirmed) || memoryUnsettled
-      ? "unreachable"
-      : "superseded";
+    if (turnUnconfirmed) return "unconfirmed";
+    return turnThrew || memoryUnsettled ? "unreachable" : "superseded";
   }
 
   // The line that closes the loss, written HERE: `retireCoveredDeliveries` corrects only rows
@@ -1700,9 +1704,11 @@ export async function runRecoveryJob(
   // A retrying outcome decides it too when the scheduler already gave up on this claim: a last
   // attempt past its deadline is dead-lettered while the row is still PROCESSING, so the dead-letter
   // hook found nothing to announce, and nothing runs after this.
+  // An unconfirmed send is the exception: the loss is not decided, and the badge says so.
   if (
-    (outcome !== "deferred" && outcome !== "unreachable") ||
-    (await schedulerGaveUp(job, base))
+    outcome !== "unconfirmed" &&
+    ((outcome !== "deferred" && outcome !== "unreachable") ||
+      (await schedulerGaveUp(job, base)))
   ) {
     await announceUnanswered(job.tenantId, deliveryRowId, base, {
       makeClient: deps?.makeClient,

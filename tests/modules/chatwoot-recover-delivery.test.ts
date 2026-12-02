@@ -34,6 +34,7 @@ import * as tenancy from "@/lib/tenancy";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
 import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
@@ -297,6 +298,10 @@ function pageWith(
     byUser?: boolean;
     // The channel refused it: Chatwoot keeps the row with the provider's error.
     refused?: string;
+    // Posted by this platform under a user sender (a case opening, say), marked as such.
+    platformSent?: boolean;
+    // A public outgoing reply from the agent bot with this Chatwoot id.
+    byBot?: number;
   }>,
   // `null` drops the key, which is what a Chatwoot that does not render it looks like from here.
   inboxId: number | null = CHATWOOT_INBOX_ID,
@@ -305,17 +310,25 @@ function pageWith(
     payload: msgs.map((m) => ({
       id: m.id,
       content: m.content,
-      message_type: m.byUser ? 1 : 0,
+      message_type: m.byUser || m.byBot !== undefined ? 1 : 0,
       private: false,
       ...(inboxId !== null ? { inbox_id: inboxId } : {}),
       // Epoch SECONDS, as the REST read gives it.
       created_at: m.createdAt ?? SENT_AT,
-      sender: m.byUser
-        ? { id: 41, name: "Ana", type: "user" }
-        : { id: 77, name: "Cliente", type: "contact" },
+      sender:
+        m.byBot !== undefined
+          ? { id: m.byBot, name: "Bot", type: "agent_bot" }
+          : m.byUser
+            ? { id: 41, name: "Ana", type: "user" }
+            : { id: 77, name: "Cliente", type: "contact" },
       attachments: [],
-      ...(m.refused
-        ? { content_attributes: { external_error: m.refused } }
+      ...(m.refused || m.platformSent
+        ? {
+            content_attributes: {
+              ...(m.refused ? { external_error: m.refused } : {}),
+              ...(m.platformSent ? { [CHATWOOT_PLATFORM_SENT_KEY]: true } : {}),
+            },
+          }
         : {}),
     })),
   };
@@ -2221,7 +2234,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       },
     });
 
-    expect(outcome).toBe("superseded");
+    expect(outcome).toBe("unconfirmed");
     expect(stub.sent).toEqual([]);
     expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
     const conv = await suDb.conversation.findFirstOrThrow({
@@ -2273,7 +2286,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
     expect(transferred).toBe(true);
     expect(stub.sent).toEqual([]);
-    expect(outcome).toBe("superseded");
+    expect(outcome).toBe("unconfirmed");
     expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
   });
 
@@ -2328,6 +2341,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   test.each([
     ["a person answered", 9011, true, false, "PROCESSED"],
     ["a person's reply the channel refused", 9015, "refused", false, "DEAD"],
+    ["the platform posted as a user", 9018, "platform", false, "DEAD"],
+    [
+      "the bot the delivery arrived on replied",
+      9019,
+      "route-bot",
+      false,
+      "DEAD",
+    ],
     [
       "a person answered and the open-message read fails",
       9014,
@@ -2363,9 +2384,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         base: appDb,
       });
       expect(claim.won).toBe(true);
+      // After a rebind, the responder's route a delivery arrived on is a bot other than the inbox's
+      // persona, and its acknowledgement is not an answer from somebody else.
+      const routeBot = AGENT_BOT_ID + 7;
       const rowId = await seedDeadDelivery({
         conversationId: convId,
         inboundMessageId: messageId,
+        ...(personReplied === "route-bot"
+          ? { routeAgentBotId: routeBot, routeObserved: false }
+          : {}),
       });
       const answered = [
         { id: messageId, content: "tem alguém?" },
@@ -2374,10 +2401,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               {
                 id: messageId + 1,
                 content: "oi, sou a Ana do suporte",
-                byUser: true,
+                ...(personReplied === "route-bot"
+                  ? { byBot: routeBot }
+                  : { byUser: true }),
                 ...(personReplied === "refused"
                   ? { refused: "Message failed to send" }
                   : {}),
+                ...(personReplied === "platform" ? { platformSent: true } : {}),
               },
             ]
           : []),
@@ -6925,6 +6955,55 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toBe("unanswered");
       expect(lines[0]?.errorMessage).toContain("unanswered");
       expect(lines[0]?.conversationId).not.toBeNull();
+    });
+
+    // The job ends there too: the loss is not decided, so it neither retries a send that may have
+    // landed nor says the customer went unanswered, which could hand the conversation to the team for
+    // a second answer.
+    test("a recovery job whose reply cannot be confirmed ends without saying the message went unanswered", async () => {
+      const convId = 9020;
+      const messageId = 9520;
+      await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        attempts: MAX_RECOVERY_ATTEMPTS - 1,
+      });
+      const { deliveryId } =
+        await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+          where: { id: rowId },
+          select: { deliveryId: true },
+        });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+
+      const result = await runRecoveryJob(
+        jobFor({ deliveryRowId: String(rowId) }),
+        appDb,
+        {
+          makeClient: stub.makeClient,
+          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+          checkpointer: new MemorySaver(),
+          sleep: async () => {},
+        },
+      );
+
+      expect(result.outcome).toBe("done");
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      // flowlog-scope: tenant-wide. The line names its delivery, whose id is this test's alone.
+      const lines = await flowLogRows(suDb, {
+        orderBy: { id: "asc" },
+        where: {
+          tenantId,
+          stage: "delivery",
+          detail: { path: ["deliveryId"], equals: deliveryId },
+        },
+        select: { level: true },
+      });
+      expect(lines).toEqual([]);
     });
 
     // A delivery that owed only the agent's memory (a transcription write-back, an observer's route)

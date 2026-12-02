@@ -3523,6 +3523,9 @@ async function runTurnBody(
 }
 
 export interface RunAgentTurnParams {
+  // The bot the delivery arrived on, when a recovery replays it and another bot may answer now. Its
+  // messages are ours, not a person's answer (a slow tool's acknowledgement it sent before it died).
+  routeAgentBotId?: number | null;
   // See `RunLoadedTurnParams.onFoldedIn`; forwarded verbatim.
   onFoldedIn?: () => void | Promise<void>;
   // See `RunLoadedTurnParams.onToolStart`; forwarded verbatim.
@@ -3766,6 +3769,21 @@ export async function runAgentTurn(
         }
       : undefined;
 
+  // What on the page counts as a person's answer to a message whose claim a turn already took: not a
+  // reply the channel refused (it reached nobody), not a message the platform posted as a user (a
+  // case opening, say), and not one from the bot this delivery arrived on or the one answering it,
+  // which after a rebind are not the loaded persona.
+  const answersAsAPerson = (
+    m: ReturnType<typeof parseChatwootMessages>[number],
+  ): boolean =>
+    !m.externalError &&
+    !m.platformSent &&
+    !(
+      m.senderType === "agent_bot" &&
+      (m.senderId === agentBotId ||
+        (params.routeAgentBotId != null &&
+          m.senderId === params.routeAgentBotId))
+    );
   // Set when the turn stood down before its model on a reply claim already taken.
   const claimStandDown = { onClaim: false };
   const ran = await runLoadedTurn({
@@ -3848,11 +3866,8 @@ export async function runAgentTurn(
     claimStandDown.onClaim &&
     readPage !== undefined &&
     (await readPage().then(
-      // NOTE: A reply the channel refused is on the page and reached nobody, so it is not evidence
-      // that this message was answered.
       (page) =>
-        page !== null &&
-        answeredByOtherOn(page.filter((m) => !m.externalError)),
+        page !== null && answeredByOtherOn(page.filter(answersAsAPerson)),
     ))
       ? "answered-elsewhere"
       : ran;

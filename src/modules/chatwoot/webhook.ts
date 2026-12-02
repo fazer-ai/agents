@@ -1724,6 +1724,9 @@ export interface ProcessChatwootParams {
   // callers pass the ROW's value; a reading now belongs to this attempt). Undefined or null means the
   // row cannot say (sparse payload, unmirrored inbox, failed read, older build), never generation zero.
   receiptBindingGeneration?: number | null;
+  // The bot this delivery arrived on, passed by a recovery that may answer as another bot now: that
+  // bot's own messages on the page are not a person's answer (`RunAgentTurnParams.routeAgentBotId`).
+  routeAgentBotId?: number | null;
   // What the DIRECT turn did, opt-in so the `"processed" | "skipped"` contract with every caller stays
   // unchanged. The recovery needs it: `"processed"` is about the ROW, but a recovery exists to ANSWER,
   // and closing a loss on a turn that answered nobody (the model threw, or a newer message won
@@ -6067,6 +6070,7 @@ async function processDelivery(
             });
           };
           const outcome = await runAgentTurn({
+            routeAgentBotId: params.routeAgentBotId ?? null,
             onFoldedIn,
             onToolStart: () => {
               toolStarted = true;

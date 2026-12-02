@@ -141,33 +141,45 @@ export async function armOtherInboxSummary(p: {
     // new boundary, and one made under the new boundary is not lost to a run of the old. Arms of one
     // conversation take turns on an advisory lock, which holds with or without a job row or a mirror
     // row to lock. The boundary is read under a share lock on the mirror row, which the reset's
-    // boundary write waits for, so the reset cannot land between this read and the enqueue.
+    // boundary write waits for, so the reset cannot land between this read and the enqueue. The
+    // mirror's inbox decides between arms read in different inboxes, when it has one.
     serializeOn: `other-inbox-summary:${p.tenantId}:${dedupeKey}`,
     stillWanted: async (db) => {
       const conv = await db.$queryRaw<
-        { reset_at_message_id: number | null }[]
-      >`SELECT reset_at_message_id FROM conversations
-         WHERE tenant_id = ${p.tenantId} AND chatwoot_instance_id = ${p.instanceId}
-           AND chatwoot_conversation_id = ${p.conversationId}
-         FOR SHARE`;
+        {
+          reset_at_message_id: number | null;
+          chatwoot_inbox_id: number | null;
+        }[]
+      >`SELECT c.reset_at_message_id, i.chatwoot_inbox_id
+          FROM conversations c LEFT JOIN inboxes i ON i.id = c.inbox_id
+         WHERE c.tenant_id = ${p.tenantId} AND c.chatwoot_instance_id = ${p.instanceId}
+           AND c.chatwoot_conversation_id = ${p.conversationId}
+         FOR SHARE OF c`;
       if ((conv[0]?.reset_at_message_id ?? null) !== p.resetAtMessageId) {
         return false;
       }
+      const liveInbox = conv[0]?.chatwoot_inbox_id ?? null;
+      // Read while the conversation was in an inbox it has since left.
+      if (liveInbox !== null && liveInbox !== p.chatwootInboxId) return false;
       const row = await db.schedulerJob.findFirst({
         where: { tenantId: p.tenantId, kind: "OTHER_INBOX_SUMMARY", dedupeKey },
         select: { id: true, payload: true },
       });
       const armed = row ? armedBoundary(row.payload) : undefined;
-      if (row === null || armed === undefined || armed === p.resetAtMessageId) {
-        return true;
-      }
+      if (row === null || armed === undefined) return true;
       // A job armed under a newer boundary, possible only with no mirror row to read: kept.
       if (boundaryOrder(armed) > boundaryOrder(p.resetAtMessageId)) {
         return false;
       }
-      // A job of an older boundary is taken over in any state: pending, claimed, or retired by the
-      // reset while its handler still runs. Such a run discards what it reads, so the claim token
-      // moves, its outcome is not written, and this arm's run follows it.
+      const leftInbox =
+        liveInbox !== null &&
+        (row.payload as { chatwootInboxId?: unknown }).chatwootInboxId !==
+          liveInbox;
+      if (armed === p.resetAtMessageId && !leftInbox) return true;
+      // A job of an older boundary, or armed for an inbox the conversation left, is taken over in
+      // any state: pending, claimed, or retired by the reset while its handler still runs. Such a run
+      // discards what it reads, so the claim token moves, its outcome is not written, and this arm's
+      // run follows it.
       await db.schedulerJob.updateMany({
         where: { id: row.id },
         data: {

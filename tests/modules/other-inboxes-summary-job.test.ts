@@ -1008,6 +1008,85 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    // The mirror says which inbox the conversation is in, which decides between arms read in two.
+    describe("arms read in different inboxes", () => {
+      const OTHER = INBOX_B + 7;
+      const armIn = (chatwootInboxId: number, runAt = new Date()) =>
+        armOtherInboxSummary({
+          tenantId,
+          instanceId,
+          conversationId: CONV,
+          chatwootInboxId,
+          agentId,
+          resetAtMessageId: null,
+          runAt,
+          base: suDb,
+        });
+      const inboxOfRow = async () =>
+        ((await armedRow()).payload as { chatwootInboxId?: unknown })
+          .chatwootInboxId;
+      // The conversation was in OTHER when the first arm read it, and is in B now.
+      async function armedInTheInboxItLeft(
+        status: "PENDING" | "CLAIMED",
+      ): Promise<void> {
+        const other = await suDb.inbox.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootInboxId: OTHER,
+            name: "Outra",
+          },
+        });
+        try {
+          await withConversation(async (convId) => {
+            const b = await suDb.conversation.findUniqueOrThrow({
+              where: { id: convId },
+              select: { inboxId: true },
+            });
+            await suDb.conversation.update({
+              where: { id: convId },
+              data: { inboxId: other.id },
+            });
+            await armIn(OTHER, new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS));
+            await suDb.schedulerJob.updateMany({
+              where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+              data: { status, claimSeq: 7 },
+            });
+            await suDb.conversation.update({
+              where: { id: convId },
+              data: { inboxId: b.inboxId },
+            });
+            // An arm still reading the inbox the conversation left is refused.
+            await armIn(OTHER);
+            expect(await inboxOfRow()).toBe(OTHER);
+            await armIn(INBOX_B);
+            const row = await armedRow();
+            expect({
+              inbox: await inboxOfRow(),
+              status: row.status,
+              claimSeq: row.claimSeq,
+              due: row.runAt.getTime() <= Date.now(),
+            }).toEqual({
+              inbox: INBOX_B,
+              status: "PENDING",
+              claimSeq: 8,
+              due: true,
+            });
+          });
+        } finally {
+          await suDb.inbox.delete({ where: { id: other.id } });
+        }
+      }
+
+      test("a later run armed for the inbox the conversation left is taken over", async () => {
+        await armedInTheInboxItLeft("PENDING");
+      });
+
+      test("a claimed run armed for the inbox the conversation left is taken over", async () => {
+        await armedInTheInboxItLeft("CLAIMED");
+      });
+    });
+
     // A later run armed before the boundary was carried would run unchecked across a reset: replaced.
     test.each([
       [

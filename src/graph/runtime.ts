@@ -2531,28 +2531,19 @@ async function runTurnBody(
           ).values as { messages?: BaseMessage[] } | undefined
         )?.messages;
       // The stand-down point before the setup, which asks every MCP server for its tools, and
-      // again after it, before the hand-back note and the read receipt and owed summaries below. The
-      // reads go in the order `fallbackStandDown` decides on: the withdrawal, the ownership when the run
-      // is still wanted, the thread ahead of the claim when the turn would go on past the setup (so
-      // nothing awaits between the claim and the receipt), then the claim, whose dispensal reads the
-      // thread only when it needs the words.
+      // again after it, before the hand-back note and the read receipt and owed summaries below, with
+      // `fallbackStandDown` deciding from the reads. Past the setup they go: the withdrawal, the
+      // ownership while the run is still wanted, the thread ahead of the claim when the turn would go
+      // on (so nothing awaits between the claim and the receipt), then the claim. Before the setup the
+      // claim goes first, so a withdrawal or takeover read last is the freshest the setup starts on,
+      // and is read again when they stand the turn down. A claim's dispensal reads the thread only when
+      // it needs the words.
       const fallbackStandDownPoint = async (
         pastSetUp: boolean,
       ): Promise<
         | { verdict: "go-on"; channel: BaseMessage[] | undefined }
         | { verdict: "superseded" | "stale" | "taken-over-unread" }
       > => {
-        const withdrawn =
-          params.stillWanted !== null &&
-          params.stillWanted !== undefined &&
-          !(await params.stillWanted({ strict: false }));
-        const posse =
-          !withdrawn &&
-          params.waitedBeforeInvoke === true &&
-          params.recheckOwnershipAfterWait !== false
-            ? await ownershipAfterWait()
-            : ({ ours: true } as const);
-        const takenOver = !posse.ours;
         let channel: BaseMessage[] | undefined;
         let readFailure: { err: unknown } | null = null;
         let channelRead = false;
@@ -2567,14 +2558,31 @@ async function runTurnBody(
           }
           return channel;
         };
-        if (pastSetUp && !withdrawn && !takenOver) await readOnce();
-        const claimLost =
+        const readClaim = async () =>
           (await params.claimLostBeforeInvoke?.(async (ids) => {
             const words = await readOnce();
             return (
               readFailure === null && threadHoldsWords(words ?? [], [], ids)
             );
           })) ?? false;
+        let claimLost = !pastSetUp && (await readClaim());
+        const withdrawn =
+          !claimLost &&
+          params.stillWanted !== null &&
+          params.stillWanted !== undefined &&
+          !(await params.stillWanted({ strict: false }));
+        const posse =
+          !claimLost &&
+          !withdrawn &&
+          params.waitedBeforeInvoke === true &&
+          params.recheckOwnershipAfterWait !== false
+            ? await ownershipAfterWait()
+            : ({ ours: true } as const);
+        const takenOver = !posse.ours;
+        if (pastSetUp && !withdrawn && !takenOver) await readOnce();
+        if (!claimLost && (pastSetUp || withdrawn || takenOver)) {
+          claimLost = await readClaim();
+        }
         const verdict = fallbackStandDown({
           withdrawn,
           takenOver,

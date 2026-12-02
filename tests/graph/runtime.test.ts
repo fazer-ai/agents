@@ -10802,6 +10802,47 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           });
         });
 
+        // Before the setup the claim is read first, so a withdrawal or takeover that lands while it is
+        // read still stops the turn before it asks the MCP servers for their tools.
+        test.each([
+          ["a withdrawal", 19361, "stale"],
+          ["a takeover", 19362, "taken-over-unread"],
+        ] as const)(
+          "%s landing during the claim read ahead of the setup asks no MCP server",
+          async (_label, convId, outcome) => {
+            await seedConversation(convId, null);
+            const { conversationDbId } = await claimedElsewhere(convId);
+            // A dispensal of a message the thread does not hold: the claim reads the thread and goes on.
+            await dispenseMessagesFromReply({
+              tenantId,
+              conversationDbId,
+              messageIds: [1],
+              base: appDb,
+            });
+            let landed = false;
+            class LandsOnRead extends MemorySaver {
+              override async getTuple(
+                ...args: Parameters<MemorySaver["getTuple"]>
+              ): ReturnType<MemorySaver["getTuple"]> {
+                landed = true;
+                return super.getTuple(...args);
+              }
+            }
+            const result = await owingASummary(convId, () =>
+              flushTurn(convId, {
+                stillWanted: async () => !(outcome === "stale" && landed),
+                ownershipRead: async () =>
+                  outcome === "taken-over-unread" && landed
+                    ? { ours: false, closed: { outcome: "taken_over" } }
+                    : { ours: true },
+                claim: { conversationDbId },
+                checkpointer: new LandsOnRead(),
+              }),
+            );
+            expect(result).toEqual({ outcome, ...nothing });
+          },
+        );
+
         // The same duplicate, answered and withdrawn while this turn's setup ran.
         test("a redelivery answered and withdrawn during the setup settles as answered elsewhere", async () => {
           const convId = 19354;

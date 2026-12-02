@@ -4109,6 +4109,79 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     },
   );
 
+  // ...and when that write fails, the attempt throws to be retried rather than ending with the role
+  // lost: the anchored message is evidence no later reader reads again.
+  test("a role only the message proves, whose write fails, fails the attempt", async () => {
+    const convId = 9080;
+    const messageId = 9580;
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      routeAgentBotId: OBSERVER_BOT_ID,
+      routeObserved: null,
+    });
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: { sendUnconfirmedAt: new Date() },
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
+    });
+    const inboxless: Stub["makeClient"] = async (...args) =>
+      Object.assign(await stub.makeClient(...args), {
+        getConversation: async (id: number) => ({
+          id,
+          status: "pending",
+          meta: { assignee: null },
+        }),
+      });
+    const original = tenancy.runScopedOn;
+    const refusing = spyOn(tenancy, "runScopedOn").mockImplementation(((
+      b: never,
+      ctx: never,
+      fn: (db: unknown) => Promise<unknown>,
+    ) =>
+      original(b, ctx, (db) =>
+        fn(
+          new Proxy(db as object, {
+            get: (t, k) => {
+              const v = Reflect.get(t, k);
+              if (k !== "chatwootWebhookDelivery") return v;
+              return new Proxy(v as object, {
+                get: (d, m) => {
+                  const f = Reflect.get(d, m) as (...a: unknown[]) => unknown;
+                  if (m !== "updateMany") return f.bind(d);
+                  return async (args: {
+                    data?: { routeObserved?: boolean };
+                  }) => {
+                    if (args.data?.routeObserved === true)
+                      throw new Error("ledger write failed");
+                    return f.call(d, args);
+                  };
+                },
+              });
+            },
+          }),
+        ),
+      )) as typeof tenancy.runScopedOn);
+    let threw = false;
+    try {
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: { ...depsWith(stub), makeClient: inboxless },
+      });
+    } catch {
+      threw = true;
+    } finally {
+      refusing.mockRestore();
+    }
+    expect(threw).toBe(true);
+    expect(stub.sent).toEqual([]);
+    expect((await ledger(rowId)).status).toBe("DEAD");
+  });
+
   // The same evidence on a conversation with no mirror row, where the replay then stops before its
   // claim (no pairing to append under): the role the message proved is already on the row, so the
   // announcer says the observer's memory loss rather than nothing.
@@ -8258,9 +8331,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         ReturnType<typeof runRecoveryJob>
       >;
 
-      // NOTE: the turn's hook failed, so the recovery's own mark is the one.
+      // NOTE: the turn's hook failed, so the recovery's own mark is the one, and the job's check after
+      // it finds the row marked.
       expect(hooked).toBeGreaterThan(0);
-      expect(marks).toBe(1);
+      expect(marks).toBe(2);
       expect(result.outcome).toBe("done");
       expect(audited.seen).toEqual([
         { status: "PROCESSING", decided: false },
@@ -8311,27 +8385,88 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).mockImplementation(async () => {
         throw new Error("ledger write failed");
       });
+      let result: Awaited<ReturnType<typeof runRecoveryJob>>;
       try {
-        await runRecoveryJob(jobFor({ deliveryRowId: String(rowId) }), appDb, {
-          makeClient: stub.makeClient,
-          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
-          checkpointer: new MemorySaver(),
-          sleep: async () => {},
-        });
+        result = await runRecoveryJob(
+          jobFor({ deliveryRowId: String(rowId) }),
+          appDb,
+          {
+            makeClient: stub.makeClient,
+            makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+            checkpointer: new MemorySaver(),
+            sleep: async () => {},
+          },
+        );
       } finally {
         marking.mockRestore();
         hooking.mockRestore();
         returning.mockRestore();
       }
 
-      // NOTE: the turn's hook, then the recovery's own.
+      // NOTE: the turn's hook, then the recovery's own, then the job's.
       expect(hooked).toBeGreaterThan(0);
-      expect(marks).toBe(1);
+      expect(marks).toBe(2);
       expect(await ledger(rowId)).toEqual({
         status: "PROCESSING",
         attempts: 1,
       });
+      // NOTE: and the job does not end: it comes back to mark the row, never to replay it.
+      expect(result).toMatchObject({
+        outcome: "reschedule",
+        payloadPatch: { markOnly: true },
+      });
     });
+
+    // The mark-only attempt that follows: it marks the row where it is and ends, with no read and no
+    // turn, and comes back again while the mark still cannot be written.
+    test.each([
+      ["stored", 9078, true],
+      ["refused again", 9079, false],
+    ] as const)(
+      "a mark-only recovery attempt whose mark is %s never replays",
+      async (_label, convId, stores) => {
+        const conv = await seedConversation(convId);
+        const rowId = await seedDeadDelivery({
+          conversationId: convId,
+          inboundMessageId: convId + 500,
+          routeObserved: false,
+        });
+        const stub = stubChatwoot({
+          page: pageWith([{ id: convId + 500, content: "oi" }]),
+        });
+        const turns = { built: 0 };
+        const refusing = stores
+          ? null
+          : spyOn(
+              deliverySweepModule,
+              "decideUnconfirmedRow",
+            ).mockRejectedValue(new Error("ledger write failed"));
+        let result: Awaited<ReturnType<typeof runRecoveryJob>>;
+        try {
+          result = await runRecoveryJob(
+            jobFor({ deliveryRowId: String(rowId), markOnly: true }),
+            appDb,
+            depsWith(stub, turns),
+          );
+        } finally {
+          refusing?.mockRestore();
+        }
+        expect(turns.built).toBe(0);
+        expect(stub.sent).toEqual([]);
+        expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
+        expect(await marked(rowId)).toBe(stores);
+        expect(result).toMatchObject(
+          stores
+            ? { outcome: "done" }
+            : { outcome: "reschedule", payloadPatch: { markOnly: true } },
+        );
+        expect(
+          (await deliveryLines(conv.id)).map(
+            (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+          ),
+        ).toEqual(stores ? ["unconfirmed"] : []);
+      },
+    );
 
     // A handler stalled past the sweep closed the row by id before the replay's send was in doubt, so
     // the row is no longer the replay's. The recovery marks it for the operator and leaves that close

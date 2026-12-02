@@ -914,7 +914,7 @@ async function runRecovery(params: {
     roleRow = { ...row, routeObserved: true };
     replayPosts = owesAReply(roleRow);
     if (live.assigneeStated === true)
-      await stateObservedRole(params.tenantId, row, base);
+      await stateObservedRole(params.tenantId, row, base, { required: true });
   }
   // A decided row whose role no reading proved an observer's posts nothing: a reply could be the
   // second answer to a send that may have landed.
@@ -1800,6 +1800,34 @@ function deliveryRecoveryJob(
   };
 }
 
+// Marks the row of a replay whose send could not be confirmed (its line says so to the operator), in
+// whatever state the row is in. A mark that cannot be written now reschedules the job as mark-only, so
+// no later attempt replays the row.
+async function markUnconfirmedOrRetry(
+  tenantId: bigint,
+  deliveryRowId: bigint,
+  base: PrismaClient,
+): Promise<JobResult> {
+  try {
+    await decideUnconfirmedRow(
+      { tenantId, conversationRowId: null, deliveryRowId, base },
+      ["DEAD", "PROCESSING", "PROCESSED"],
+    );
+    return { outcome: "done" };
+  } catch (err) {
+    logger.error(
+      "chatwoot recovery: delivery row %s waits on a send that could not be confirmed and could not be marked so; retrying the mark only: %s",
+      String(deliveryRowId),
+      err instanceof Error ? err.message : String(err),
+    );
+    return {
+      outcome: "reschedule",
+      runAt: new Date(Date.now() + BUSY_RETRY_MS),
+      payloadPatch: { markOnly: true },
+    };
+  }
+}
+
 function readDeliveryRowId(payload: unknown): bigint | null {
   if (!isRecord(payload)) return null;
   const v = payload.deliveryRowId;
@@ -1833,6 +1861,10 @@ export async function runRecoveryJob(
     );
     return { outcome: "done" };
   }
+  // A replay that already sent something it could not confirm and could not mark its row: this
+  // attempt only marks it, and never replays.
+  if (isRecord(job.payload) && job.payload.markOnly === true)
+    return markUnconfirmedOrRetry(job.tenantId, deliveryRowId, base);
 
   let outcome: RecoveryOutcome;
   try {
@@ -1867,15 +1899,16 @@ export async function runRecoveryJob(
   // A retrying outcome decides it too when the scheduler already gave up on this claim: a last
   // attempt past its deadline is dead-lettered while the row is still PROCESSING, so the dead-letter
   // hook found nothing to announce, and nothing runs after this.
-  // An unconfirmed send is said as what it is: the reply may have landed, so the line asks the
-  // operator to check the conversation and nothing hands it over for a second answer.
+  // NOTE: an unconfirmed send ends the job only once the row carries the doubt, whose line asks the
+  // operator to check the conversation: a retry reads the row alone, and would replay an unmarked one.
+  if (outcome === "unconfirmed")
+    return markUnconfirmedOrRetry(job.tenantId, deliveryRowId, base);
   if (
     (outcome !== "deferred" && outcome !== "unreachable") ||
     (await schedulerGaveUp(job, base))
   ) {
     await announceUnanswered(job.tenantId, deliveryRowId, base, {
       makeClient: deps?.makeClient,
-      unconfirmed: outcome === "unconfirmed",
     });
   }
   // NOTE: the two retrying outcomes take DIFFERENT roads. BUSY reschedules, which CLEARS the failure
@@ -2162,6 +2195,9 @@ async function stateObservedRole(
   tenantId: bigint,
   row: { id: bigint; deliveryId: string },
   base: PrismaClient,
+  // Where the anchored message is the only evidence, which no later reader can read again: a write
+  // that fails throws, and the attempt is retried.
+  opts: { required?: boolean } = {},
 ): Promise<void> {
   await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.chatwootWebhookDelivery.updateMany({
@@ -2169,6 +2205,7 @@ async function stateObservedRole(
       data: { routeObserved: true },
     }),
   ).catch((err) => {
+    if (opts.required) throw err;
     logger.warn(
       { err },
       "chatwoot recovery: could not record the observer's role of %s",
@@ -2316,10 +2353,6 @@ export async function announceUnanswered(
     leftProcessed?: boolean;
     makeClient?: RuntimeDeps["makeClient"];
     readConversation?: boolean;
-    // The recovery's turn sent a reply it could not confirm and the row could not be marked: not a
-    // known loss and not an answer, so the line asks for a check, at `error` like every row left DEAD,
-    // and the conversation is not handed over for a second answer.
-    unconfirmed?: boolean;
   } = {},
 ): Promise<void> {
   try {
@@ -2354,7 +2387,6 @@ export async function announceUnanswered(
     // Marked by a send that could not be confirmed: nobody is known to be waiting, and the mark carries
     // its own line. A memory loss is told apart from it, since the mark says nothing about memory.
     if (reply && row.sendUnconfirmedAt !== null) return;
-    const unconfirmed = reply && opts.unconfirmed === true;
     // Decided already: a re-run, or the dead-letter hook after the job's own end. Asked here as well
     // as under the lock below only to spare the Chatwoot read; the lock is what makes it once. A row
     // left PROCESSED asks only whether that was said.
@@ -2388,11 +2420,9 @@ export async function announceUnanswered(
     const outcome =
       supersededBy !== null
         ? "superseded"
-        : unconfirmed
-          ? "unconfirmed"
-          : reply
-            ? "unanswered"
-            : "memory_unrecovered";
+        : reply
+          ? "unanswered"
+          : "memory_unrecovered";
     // An observer's delivery belongs to the observer, named by the bot route the receiver recorded; the
     // inbox names the responder. A route bot no persona carries any more names nobody.
     const observerBotId = routeObserved === true ? row.routeAgentBotId : null;
@@ -2513,13 +2543,11 @@ export async function announceUnanswered(
         errorMessage:
           supersededBy !== null
             ? undefined
-            : outcome === "unconfirmed"
-              ? `The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. ${opts.leftProcessed ? "Its recovery could not put the delivery back to DEAD, and nothing revisits it." : "The delivery stays DEAD."}`
-              : !reply
-                ? "The message never reached the agent's memory: its recovery ended without replaying it. Nobody was owed a reply."
-                : opts.leftProcessed
-                  ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
-                  : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
+            : !reply
+              ? "The message never reached the agent's memory: its recovery ended without replaying it. Nobody was owed a reply."
+              : opts.leftProcessed
+                ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
+                : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
       },
       {
         // Once per ledger row (not `deliveryId`: Chatwoot's id is unique per instance only), checked

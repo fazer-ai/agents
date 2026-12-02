@@ -9928,6 +9928,124 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         });
       });
 
+      // A message dispensed by id whose words are still a queued ingestion is held once the queue is
+      // drained, so its redelivery stands down before the setup too.
+      test("a redelivery of a dispensed message still queued for ingestion stands down before the setup", async () => {
+        const convId = 19288;
+        const contactInboxId = 19288;
+        const graphThreadId = contactInboxThreadId(
+          tenantId,
+          instanceId,
+          contactInboxId,
+        );
+        await dispenseOne(convId, "dispense", contactInboxId);
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        await armIngest({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          contactInboxId,
+          graphThreadId,
+          messageId: 1,
+          text: "mensagem 1",
+          role: "customer",
+          agentId: agent.id,
+          compactionEnabled: false,
+          base: appDb,
+        });
+        await suDb.$executeRawUnsafe(
+          `UPDATE scheduler_jobs SET run_at = now() + interval '1 hour'
+            WHERE tenant_id = ${tenantId} AND kind = 'INGEST_MESSAGE'`,
+        );
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let discoveries = 0;
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            make,
+            async () => {
+              discoveries++;
+            },
+            contactInboxId,
+          ),
+        );
+        expect({
+          outcome,
+          discoveries,
+          rounds: counts.rounds,
+          sent,
+          reads,
+        }).toEqual({
+          outcome: "superseded",
+          discoveries: 0,
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
+
+      // Nothing is awaited between the last claim read and the model but the gates themselves: the
+      // receipt goes out beside the turn, and a slow one does not hold the model back.
+      test("the model runs while the read receipt is still on its way", async () => {
+        const convId = 19287;
+        await seedConversation(convId, null);
+        const { client, sent } = setupChannel([1]);
+        let release = () => {};
+        let markStarted = () => {};
+        // The receipt's own reads come first, so the model may start before it: it waits for the
+        // request to leave, at most a second, and then asks whether it is still out.
+        const started = new Promise<void>((resolve) => {
+          markStarted = resolve;
+          setTimeout(resolve, 1_000);
+        });
+        const seen: {
+          receiptPending: boolean;
+          pendingAtModel: boolean | null;
+        } = { receiptPending: false, pendingAtModel: null };
+        (client as unknown as Record<string, unknown>).markRead = async () => {
+          seen.receiptPending = true;
+          markStarted();
+          await new Promise<void>((resolve) => {
+            release = resolve;
+            setTimeout(resolve, 2_000);
+          });
+          seen.receiptPending = false;
+          return {};
+        };
+        const model = {
+          invoke: async () => {
+            await started;
+            seen.pendingAtModel ??= seen.receiptPending;
+            release();
+            return new AIMessage(REACTED);
+          },
+          bindTools: () => model,
+        };
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: convId }),
+          base: appDb,
+          deps: {
+            makeModel: () => model as never,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+          },
+        });
+        expect({ outcome, ...seen, sent }).toEqual({
+          outcome: "posted",
+          pendingAtModel: true,
+          receiptPending: false,
+          sent: [REACTED],
+        });
+      });
+
       test("a person taking the conversation during the setup stands the direct turn down unread", async () => {
         const convId = 19283;
         const contactInboxId = 19283;

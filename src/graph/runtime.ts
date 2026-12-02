@@ -1533,7 +1533,10 @@ async function runTurnBody(
     turnDelivered,
   });
   // Logs each tool call under this turn's flow group, once `setUpInvoke` built the tools.
-  const invokeSetup: { toolLogger?: ToolFlowLogger } = {};
+  const invokeSetup: {
+    toolLogger?: ToolFlowLogger;
+    acknowledged?: Promise<void>;
+  } = {};
   // The tools and graph, built once and only by a turn the claim read ahead of the model let through:
   // building them asks every MCP server for its tools. See docs/graph.md, "The reply claim".
   let setUp: ReturnType<typeof buildInvoke> | null = null;
@@ -2151,6 +2154,9 @@ async function runTurnBody(
         // NOTE: A burst already claimed elsewhere stands down before the setup, which asks every MCP
         // server for its tools; the read inside the section, after the setup, is the one that decides.
         if (!setUp) {
+          // NOTE: Drained first: a dispensed member whose words are still a queued ingestion reads as
+          // held only once it is folded in.
+          await drainPendingIngest(tenantId, graphThreadId, base);
           if (await params.claimLostBeforeInvoke?.(heldInThread)) {
             claimedElsewhere = true;
             break;
@@ -2463,16 +2469,29 @@ async function runTurnBody(
     }
 
     const { graph, callbacks, toolLogger } = await setUpInvoke();
-    // NOTE: Past every stand-down ahead of the model, so a turn that stood down neither arms a billed
-    // summary nor sends a receipt for messages it leaves to another turn.
-    await Promise.all(owedSummaries.map((arm) => arm()));
-    await acknowledgeRead();
 
     // The per-conversation turn limit, before any model call: past it the other side is most likely
     // automated, so the turn hands the conversation to a person instead of answering. See
     // docs/graph.md, "Turn limit".
     const turnLimit = await turnLimitGate();
     if (turnLimit) return turnLimit;
+
+    // NOTE: Past every stand-down ahead of the model, so a turn that stood down neither arms a billed
+    // summary nor sends a receipt for messages it leaves to another turn. Not awaited here: a round
+    // trip between the last claim read and the model widens the window a duplicate runs its tools in.
+    // The `finally` awaits it.
+    invokeSetup.acknowledged = Promise.all([
+      ...owedSummaries.map((arm) => arm()),
+      acknowledgeRead(),
+    ]).then(
+      () => {},
+      (err: unknown) => {
+        logger.warn(
+          { err, conv: conversationId },
+          "turn: the read receipt or an owed summary failed",
+        );
+      },
+    );
 
     // Input guardrail, before the agent runs. A trip sends the template or a safe reply, or
     // stays silent; anything short of a trip proceeds, including a screening that could not run.
@@ -3549,6 +3568,7 @@ async function runTurnBody(
             : {}),
         },
       });
+    await invokeSetup.acknowledged;
     status.finished(deliveredBalloons);
     // NOTE: A throw below replaces the pending rollback as the outcome, so the caller would see the
     // failure with the refused reply still in the thread. Its own failure is not the turn's.

@@ -52,6 +52,7 @@ import {
   recoverStrandedDelivery,
   recoveryAgeCeilingMs,
   registerDeliveryRecoveryHandler,
+  rowDecided,
   runRecoveryJob,
 } from "@/modules/chatwoot/recover-delivery";
 import * as webhookModule from "@/modules/chatwoot/webhook";
@@ -2421,6 +2422,18 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         ...(client as unknown as Record<string, unknown>),
         toggleStatus: async () => ({}),
       } as unknown as ChatwootClient;
+      // Whether the row was decided before the replay's own settlement returns it, i.e. by the hook the
+      // runtime awaits before it releases the turn's claim.
+      const realReturn = deliverySweepModule.returnUnconfirmedReplay;
+      const atReturn: { decided: boolean | null } = { decided: null };
+      const returning = spyOn(
+        deliverySweepModule,
+        "returnUnconfirmedReplay",
+      ).mockImplementation(async (args) => {
+        if (atReturn.decided === null)
+          atReturn.decided = await rowDecided(suDb, rowId);
+        return realReturn(args);
+      });
       const { result: outcome, seen } = await statusesOf(rowId, () =>
         recoverStrandedDelivery({
           tenantId,
@@ -2439,8 +2452,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             sleep: async () => {},
           },
         }),
-      );
+      ).finally(() => returning.mockRestore());
 
+      expect(atReturn.decided).toBe(true);
       expect(outcome).toBe("unconfirmed");
       expect(seen).toEqual([
         { status: "PROCESSING", decided: false },
@@ -3656,63 +3670,72 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
 
-  // ...and where the live conversation cannot be read into a snapshot or an inbox, nothing proved the
-  // role either way: the recovery retries instead of ending on the decision.
-  test("a decided row that names its bot and no role, whose live conversation is unreadable, is retried rather than ended", async () => {
-    const convId = 9055;
-    const messageId = 9555;
-    const conv = await suDb.conversation.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootConversationId: convId,
-        status: "open",
-        assigneeType: "User",
-        assigneeId: 9,
-        inboxId: null,
-        threadId: threadOf(convId),
-        lastEventAt: new Date((SENT_AT - 600) * 1000),
-        contactInboxId: 71_000 + convId,
-      },
-      select: { id: true },
-    });
-    const rowId = await seedDeadDelivery({
-      conversationId: convId,
-      inboundMessageId: messageId,
-      routeAgentBotId: OBSERVER_BOT_ID,
-      routeObserved: null,
-    });
-    await suDb.executionLog.create({
-      data: {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        conversationId: conv.id,
-        stage: "delivery",
-        level: "error",
-        status: "error",
-        source: "inbox",
-        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-      },
-    });
-    const stub = stubChatwoot({
-      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
-    });
-    // A conversation read that answers, with nothing parseable in it.
-    const degraded: Stub["makeClient"] = async (...args) =>
-      Object.assign(await stub.makeClient(...args), {
-        getConversation: async () => ({}),
+  // ...and where the live conversation cannot be read into a snapshot, or names no inbox, nothing
+  // proved the role either way: the recovery retries instead of ending on the decision.
+  test.each([
+    ["nothing parseable", 9055, () => ({})],
+    [
+      "a snapshot that names no inbox",
+      9057,
+      (id: number) => ({ id, status: "pending", meta: { assignee: null } }),
+    ],
+  ] as const)(
+    "a decided row that names its bot and no role, whose live conversation is read with %s, is retried rather than ended",
+    async (_label, convId, answer) => {
+      const messageId = convId + 500;
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "open",
+          assigneeType: "User",
+          assigneeId: 9,
+          inboxId: null,
+          threadId: threadOf(convId),
+          lastEventAt: new Date((SENT_AT - 600) * 1000),
+          contactInboxId: 71_000 + convId,
+        },
+        select: { id: true },
       });
-    expect(
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: rowId,
-        base: appDb,
-        deps: { ...depsWith(stub), makeClient: degraded },
-      }),
-    ).toBe("unreachable");
-    expect(stub.sent).toEqual([]);
-    expect((await ledger(rowId)).status).toBe("DEAD");
-  });
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeAgentBotId: OBSERVER_BOT_ID,
+        routeObserved: null,
+      });
+      await suDb.executionLog.create({
+        data: {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          conversationId: conv.id,
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          source: "inbox",
+          detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+        },
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
+      });
+      // A conversation read that answers, without what the role needs.
+      const degraded: Stub["makeClient"] = async (...args) =>
+        Object.assign(await stub.makeClient(...args), {
+          getConversation: async (id: number) => answer(id),
+        });
+      expect(
+        await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: { ...depsWith(stub), makeClient: degraded },
+        }),
+      ).toBe("unreachable");
+      expect(stub.sent).toEqual([]);
+      expect((await ledger(rowId)).status).toBe("DEAD");
+    },
+  );
 
   test("a stranded delivery that names its bot and no role, on a conversation the mirror knows without an inbox, is replayed as the observer's after a newer message", async () => {
     // The role comes off the LIVE conversation's inbox, read before the checks only a reply owes.
@@ -7905,8 +7928,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         lossy.mockRestore();
       }
 
-      // NOTE: the delivery path's settlement and tx2, then the recovery's own.
-      expect(refused).toBe(3);
+      // NOTE: the turn's hook, the delivery path's settlement and tx2, then the recovery's own.
+      expect(refused).toBe(4);
       expect(await ledger(rowId)).toEqual({
         status: "PROCESSING",
         attempts: 1,

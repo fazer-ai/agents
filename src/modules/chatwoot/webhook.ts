@@ -92,6 +92,7 @@ import {
 } from "@/modules/chatwoot/annotations";
 import {
   type DeliverySettlement,
+  decideDoubtfulRows,
   decideUnconfirmedRow,
   recordTurnCoverage,
   retireCoveredDeliveries,
@@ -6175,13 +6176,23 @@ async function processDelivery(
               );
             });
           };
-          // A live delivery whose send could not be confirmed decides its own row as soon as the runtime
-          // reports it, before the turn releases its claim: a recovery claim of the row (after the
-          // sweep) asks for exactly this. tx2 still closes the row if it is this attempt's claim. Best-effort: tx2 and the
-          // failure path decide it again when the row has left the claim.
+          // A send that could not be confirmed decides this delivery's own row, and the DEAD rows of
+          // every message the reply covered, as soon as the runtime reports it, before the turn
+          // releases its claim: a worker that exits in the tail leaves them decided for the recoveries
+          // the sweep arms. tx2 still closes a live row if it is this attempt's claim, and a replay's
+          // row still goes back to DEAD through its settlement. Best-effort: tx2, the settlements and
+          // the failure path decide again where they find a row undecided.
           const decideOwnDoubt = async (): Promise<void> => {
-            if (answerDelivery !== "unconfirmed" || claimFrom !== "PENDING")
-              return;
+            if (answerDelivery !== "unconfirmed") return;
+            if (n.message?.id != null && n.conversationId !== null)
+              await decideDoubtfulRows({
+                tenantId: params.tenantId,
+                instanceId: params.instanceId,
+                conversationId: n.conversationId,
+                conversationRowId: mirror.conversationRowId,
+                messageIds: [n.message.id, ...alsoAnswered],
+                base,
+              });
             await decideUnconfirmedRow(
               {
                 tenantId: params.tenantId,

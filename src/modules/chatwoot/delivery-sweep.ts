@@ -174,6 +174,66 @@ export function settlementOf(
   return answer === "unconfirmed" ? "unconfirmed" : "consumed";
 }
 
+// The rows a settlement speaks for: one route's own row, or every reply-owing route's row of the
+// messages (see the notes inside).
+function coveredWhere(
+  params: CoveredMessages & { instanceId: bigint; conversationId: number },
+): Prisma.ChatwootWebhookDeliveryWhereInput {
+  // The account and the conversation fence every shape, including the single-row one: an id alone
+  // would be enough to find the row, and carrying the other two keeps every write on this path
+  // narrowed the same way, so a wrong id cannot reach across a tenant's other account.
+  const scope = {
+    chatwootInstanceId: params.instanceId,
+    conversationId: params.conversationId,
+  };
+  return params.deliveryRowId !== undefined
+    ? { ...scope, id: params.deliveryRowId }
+    : {
+        ...scope,
+        // NOTE: an observer's row is never another route's to close. The wide scope exists because a
+        // human, command or gate answers the message on any route that could have; the observer
+        // owes the memory instead, and a failed ingestion leaves its row for the sweep. Closed from
+        // here, the row turns terminal before the observer is done and the loss goes silent. The
+        // observer settles its own row, `this-delivery` scoped. An explicit list, not `not: true`:
+        // `NOT (col = true)` is NULL for a NULL row and would settle nothing.
+        OR: [{ routeObserved: null }, { routeObserved: false }],
+        // NOTE: nor a row that owes words rather than an answer (the transcribed `message_updated`):
+        // matched by the wide scope, the creation's settlement would close it before its ingestion
+        // is armed, hiding a later failure from the sweep. It settles its own row through the branch
+        // above. On older rows `inboundMessageId` was only written for creations, so this excludes
+        // nothing they held.
+        event: TURN_BEARING_EVENT,
+        inboundMessageId:
+          params.messageIds !== undefined
+            ? { in: params.messageIds }
+            : {
+                lte: params.upToMessageId,
+                ...(params.afterMessageId !== null
+                  ? { gt: params.afterMessageId }
+                  : {}),
+              },
+      };
+}
+
+// Decides, without closing anything, the DEAD rows of messages a turn's doubtful send covered. For
+// the turn's own hook, before it releases its claim: a worker that exits in the turn's tail leaves
+// those rows decided for their queued recoveries. The settlement after the turn still closes the live
+// ones. Best-effort, like the settlement's own decisions.
+export async function decideDoubtfulRows(params: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  conversationRowId: bigint | null;
+  messageIds: number[];
+  base: PrismaClient;
+}): Promise<void> {
+  if (params.messageIds.length === 0) return;
+  await decideUnconfirmed(
+    params,
+    coveredWhere({ ...params, covered: true, messageIds: params.messageIds }),
+  );
+}
+
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
 // and the sweep asks about that message; a per-conversation watermark cannot answer a per-message
 // question, so the turn states it directly. A re-fetched burst can hold messages whose own delivery
@@ -208,41 +268,7 @@ export async function retireCoveredDeliveries(
     base: PrismaClient;
   },
 ): Promise<number> {
-  // The account and the conversation fence every shape, including the single-row one: an id alone
-  // would be enough to find the row, and carrying the other two keeps every write on this path
-  // narrowed the same way, so a wrong id cannot reach across a tenant's other account.
-  const scope = {
-    chatwootInstanceId: params.instanceId,
-    conversationId: params.conversationId,
-  };
-  const where =
-    params.deliveryRowId !== undefined
-      ? { ...scope, id: params.deliveryRowId }
-      : {
-          ...scope,
-          // NOTE: an observer's row is never another route's to close. The wide scope exists because a
-          // human, command or gate answers the message on any route that could have; the observer
-          // owes the memory instead, and a failed ingestion leaves its row for the sweep. Closed from
-          // here, the row turns terminal before the observer is done and the loss goes silent. The
-          // observer settles its own row, `this-delivery` scoped. An explicit list, not `not: true`:
-          // `NOT (col = true)` is NULL for a NULL row and would settle nothing.
-          OR: [{ routeObserved: null }, { routeObserved: false }],
-          // NOTE: nor a row that owes words rather than an answer (the transcribed `message_updated`):
-          // matched by the wide scope, the creation's settlement would close it before its ingestion
-          // is armed, hiding a later failure from the sweep. It settles its own row through the branch
-          // above. On older rows `inboundMessageId` was only written for creations, so this excludes
-          // nothing they held.
-          event: TURN_BEARING_EVENT,
-          inboundMessageId:
-            params.messageIds !== undefined
-              ? { in: params.messageIds }
-              : {
-                  lte: params.upToMessageId,
-                  ...(params.afterMessageId !== null
-                    ? { gt: params.afterMessageId }
-                    : {}),
-                },
-        };
+  const where = coveredWhere(params);
 
   // Two writes, not a transaction for an answer (nor with the preceding watermark advance): every
   // window between them leaves a state that is wrong and visible, never a quiet loss, and the lines

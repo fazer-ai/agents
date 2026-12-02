@@ -39,6 +39,7 @@ import {
   transcriptionPending,
 } from "@/modules/chatwoot/annotations";
 import {
+  decideDoubtfulRows,
   recordTurnCoverage,
   retireCoveredDeliveries,
   settlementOf,
@@ -1151,8 +1152,19 @@ export async function coalesceAndRunTurn(
         });
       }
     },
-    onAnswerDelivery: (d) => {
+    // A doubtful send decides the burst's DEAD rows here, before the turn releases its claim: a worker
+    // that exits in the turn's tail leaves them decided for their queued recoveries.
+    onAnswerDelivery: async (d) => {
       answerDelivery = d;
+      if (d !== "unconfirmed") return;
+      await decideDoubtfulRows({
+        tenantId,
+        instanceId,
+        conversationId,
+        conversationRowId: convDbId,
+        messageIds: pending.map((m) => m.id),
+        base,
+      });
     },
     stillWanted: ctx.stillWanted,
     standDownIfThreadHeld: ctx.standDownIfThreadHeld,

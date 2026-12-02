@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import {
   AIMessage,
@@ -24,6 +24,8 @@ import {
   type ChatwootClient,
   ChatwootMissingTokenError,
 } from "@/modules/chatwoot/client";
+import * as sweepModule from "@/modules/chatwoot/delivery-sweep";
+import { rowDecided } from "@/modules/chatwoot/recover-delivery";
 import { reengageConversation } from "@/modules/conversations/reengage";
 import {
   flushDebounceJob,
@@ -5631,6 +5633,18 @@ describe.skipIf(!dbUp)("debounce", () => {
       },
       toggleTyping: async () => ({}),
     } as unknown as ChatwootClient;
+    // Whether the reported row was decided before the turn ended, by the hook the runtime awaits
+    // before it releases its claim, rather than by the flush's settlement after the throw.
+    const realRetire = sweepModule.retireCoveredDeliveries;
+    const atSettlement: { decided: boolean | null } = { decided: null };
+    const settling = spyOn(
+      sweepModule,
+      "retireCoveredDeliveries",
+    ).mockImplementation(async (args) => {
+      if (atSettlement.decided === null)
+        atSettlement.decided = await rowDecided(suDb, reported.id);
+      return realRetire(args);
+    });
     await flushDebounceJob({
       job: jobFor(convId),
       base: appDb,
@@ -5642,8 +5656,11 @@ describe.skipIf(!dbUp)("debounce", () => {
         makeClient: async () => client,
         checkpointer: new MemorySaver(),
       },
-    }).catch(() => null);
+    })
+      .catch(() => null)
+      .finally(() => settling.mockRestore());
 
+    expect(atSettlement.decided).toBe(true);
     expect(transferred).toBe(true);
     expect(refused).toBe(true);
     const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({

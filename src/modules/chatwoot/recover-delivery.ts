@@ -556,14 +556,12 @@ async function runRecovery(params: {
         replayPosts = owesAReply(roleRow);
       }
     }
-    // NOTE: not on a snapshot that did not parse: it named no inbox, so it proved nothing about the
-    // role, and the check below retries it as `unreachable`.
-    if (
-      params.decidedUnstated &&
-      roleRow.routeObserved !== true &&
-      live !== null
-    )
-      return "superseded";
+    // NOTE: only on a snapshot that parsed and named its inbox: without both, nothing proved the role
+    // either way, and the read is retried as `unreachable`.
+    if (params.decidedUnstated && roleRow.routeObserved !== true)
+      return live !== null && liveInboxId !== null
+        ? "superseded"
+        : "unreachable";
     // NOTE: the channel's ceiling, on the row's receipt: the mirror's inbox, or the channel the live
     // conversation names when the mirror has none. A refusal ends with the conversation handed to the
     // team, which works without a mirror row too (`announceFailedTurn` takes the route's persona).

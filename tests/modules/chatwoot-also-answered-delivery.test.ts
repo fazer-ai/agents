@@ -561,12 +561,17 @@ describe.skipIf(!dbUp)(
         // ...and when the turn released its durable claim, after which another worker can take the
         // thread while this one is still finishing.
         const realRelease = threadClaimModule.clearTurnOwning;
-        const atRelease: { decided: boolean | null } = { decided: null };
+        const atRelease: {
+          decided: boolean | null;
+          olderDecided: boolean | null;
+        } = { decided: null, olderDecided: null };
         const releasing = reclaimedEarly
           ? spyOn(threadClaimModule, "clearTurnOwning").mockImplementation(
               async (...args) => {
-                if (atRelease.decided === null)
+                if (atRelease.decided === null) {
                   atRelease.decided = await rowDecided(suDb, delivery.id);
+                  atRelease.olderDecided = await rowDecided(suDb, stranded.id);
+                }
                 return realRelease(...args);
               },
             )
@@ -636,6 +641,8 @@ describe.skipIf(!dbUp)(
         if (unstored) expect(refusedOwn).toBe(2);
         if (reclaimedEarly) {
           expect(atRelease.decided).toBe(true);
+          // NOTE: and the older message the reply also claimed, already reported lost.
+          expect(atRelease.olderDecided).toBe(true);
           expect(atSettlement.decided).toBe(true);
         }
         expect(sent).toEqual(

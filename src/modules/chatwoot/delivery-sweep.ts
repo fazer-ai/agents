@@ -374,8 +374,12 @@ export async function retireCoveredDeliveries(
               select: UNCONFIRMED_ROW,
             })
           : [];
+        // On an unconfirmed settlement, only the rows already marked: one that entered
+        // PROCESSING after the statement above is left to its own handler's close.
         const rest = await db.chatwootWebhookDelivery.updateMany({
-          where: closing,
+          where: unconfirmed
+            ? { ...closing, sendUnconfirmedAt: { not: null } }
+            : closing,
           data: { status: "PROCESSED", processedAt: new Date() },
         });
         return { count: marked.length + rest.count, newlyMarked: marked };

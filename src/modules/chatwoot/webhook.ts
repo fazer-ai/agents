@@ -4725,8 +4725,9 @@ export async function processChatwootDelivery(
           deliveryRowId: params.deliveryRowId,
           base: params.base ?? basePrisma,
         },
-        // NOTE: or DEAD, if the sweep reported it lost between the settlement and the throw.
-        ["PROCESSING", "DEAD"],
+        // NOTE: or DEAD, if the sweep reported it lost between the settlement and the throw, or
+        // PROCESSED, if a concurrent settlement closed it: marked, never reopened.
+        ["DEAD", "PROCESSING", "PROCESSED"],
       ).catch(() => "failed");
     }
     throw err;

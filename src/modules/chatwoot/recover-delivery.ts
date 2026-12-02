@@ -207,17 +207,12 @@ export async function recoverStrandedDelivery(
   // the same thing, and saying it here spends no network.
   if (row?.status !== "DEAD") return "superseded";
   // Decided already: marked by a turn whose send could not be confirmed (`sendUnconfirmedAt`, where a
-  // replay would answer twice if that send landed), or closed by a deciding line of its own recovery.
-  // A decided row is not replayed: it stays DEAD for the operator, and the job ends on the decision it
-  // already has. A replay that posts nothing (an observer's, one that owes memory only, a
-  // transcription) is the exception, since it still owes its ingestion, so a row that never stated its
-  // role is decided below, once the evidence states it.
-  const decided =
-    owesAReply(row) &&
-    (row.sendUnconfirmedAt !== null ||
-      (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-        rowDecided(db, row.id, DECIDING_OUTCOMES, row.receivedAt),
-      )));
+  // replay would answer twice if that send landed). Read off the row, never the flow log. A decided
+  // row is not replayed: it stays DEAD for the operator, and the job ends on the decision it already
+  // has. A replay that posts nothing (an observer's, one that owes memory only, a transcription) is
+  // the exception, since it still owes its ingestion, so a row that never stated its role is decided
+  // below, once the evidence states it.
+  const decided = owesAReply(row) && row.sendUnconfirmedAt !== null;
   if (decided && row.routeObserved === false) return "superseded";
 
   // NOTE: a row the sweep reported without ids is one an older build wrote, and there is nothing to
@@ -502,6 +497,9 @@ async function runRecovery(params: {
   let live: ReturnType<typeof parseLiveConversation> = null;
   let liveRaw: unknown = null;
   let canHandOverByRoute = false;
+  // A decided row whose role only the anchored message can still prove: it posts nothing either way,
+  // so the reads and refusals that only a reply owes stand aside until that evidence is asked.
+  let roleUnproven = false;
   let reconciled: Awaited<ReturnType<typeof reconcileMirrorFromLive>> | null =
     null;
   try {
@@ -598,6 +596,7 @@ async function runRecovery(params: {
       (live === null || liveInboxId !== null)
     )
       return live !== null ? "superseded" : "unreachable";
+    roleUnproven = params.decidedUnstated && roleRow.routeObserved !== true;
     // NOTE: the channel's ceiling, on the row's receipt: the mirror's inbox, or the channel the live
     // conversation names when the mirror has none. A refusal ends with the conversation handed to the
     // team, which works without a mirror row too (`announceFailedTurn` takes the route's persona).
@@ -644,12 +643,13 @@ async function runRecovery(params: {
     // `unreachable` and spend the budget over a page nothing reads. What the catch-up read found
     // counts too: a newer reaction the default page leaves out is still the customer writing again.
     // A read that came back FULL is refused below before it is trusted as coverage.
-    recent = replayPosts
-      ? mergeById(
-          parseChatwootMessages(await client.getMessages(conversationId)),
-          caughtUp,
-        )
-      : [];
+    recent =
+      replayPosts && !roleUnproven
+        ? mergeById(
+            parseChatwootMessages(await client.getMessages(conversationId)),
+            caughtUp,
+          )
+        : [];
   } catch (e) {
     // NOTE: the mirror's reconcile runs inside this block too, so a database with no free connection
     // lands here. That is not the account: it is waited out like a busy conversation, without
@@ -718,7 +718,7 @@ async function runRecovery(params: {
   // replay would answer: an observer's or a transcription replay owes the words reaching memory, and
   // an ingest job carries its own message only, so a newer message does not cover this one and
   // refusing it would lose the words for good.
-  if (replayPosts) {
+  if (replayPosts && !roleUnproven) {
     // NOTE: a FULL catch-up read (a hundred messages at or past this one) stops short of the newest
     // page and cannot say what sits in the gap: merged as coverage it would hide a newer message
     // there, discarded it would hide the newer reactions it carried. Either way the message is a
@@ -913,6 +913,8 @@ async function runRecovery(params: {
     // the observer's, posts nothing, and settles on its append like any other observer's replay.
     roleRow = { ...row, routeObserved: true };
     replayPosts = owesAReply(roleRow);
+    if (live.assigneeStated === true)
+      await stateObservedRole(params.tenantId, row, base);
   }
   // A decided row whose role no reading proved an observer's posts nothing: a reply could be the
   // second answer to a send that may have landed.

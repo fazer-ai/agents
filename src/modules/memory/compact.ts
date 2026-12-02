@@ -414,12 +414,16 @@ export async function runCompaction(
       select: { summary: true },
     }),
   );
-  // Whether the folded stretch holds a sensitive tool's call or result (its mark, or a name the agent
-  // flags now). The transcript flattens it into plain text the summarizer reads and may quote, which
-  // no longer carries the mark, so the trace is sent without content and the head that replaces the
-  // stretch carries the mark on (docs/logs.md, "Sensitive tools win over the switch").
-  const sensitiveNames = sensitiveToolNamesOf(cfg);
-  const closedSensitive = carriesSensitiveTool(cut.closed, sensitiveNames);
+  // Whether the folded stretch, or the head it rewrites, holds a sensitive tool's call or result (its
+  // mark, or a name the agent flags now). The head stays out of the transcript, but a reply in the
+  // stretch can quote what a marked head held. The transcript flattens it into plain text the
+  // summarizer reads and may quote, which no longer carries the mark, so the trace is sent without
+  // content and the head that replaces the stretch carries the mark on (docs/logs.md, "Sensitive tools
+  // win over the switch").
+  const stretchSensitive = carriesSensitiveTool(
+    [...(cut.head ? [cut.head] : []), ...cut.closed],
+    sensitiveToolNamesOf(cfg),
+  );
   let summary: string;
   if (existing) {
     summary = existing.summary;
@@ -449,7 +453,7 @@ export async function runCompaction(
         billedModel: mc,
         source: "inbox",
         base,
-        ...(closedSensitive ? { redactAll: true } : {}),
+        ...(stretchSensitive ? { redactAll: true } : {}),
       }),
       cfg.maxHistoryTokens,
       {
@@ -557,13 +561,11 @@ export async function runCompaction(
     // hand-back decision reads its evidence, so an empty head is kept when that stamp needs a carrier
     // (see renderEmptyMemoryHead).
     const owedHandback = owesHandbackNote(consumed);
-    // The summaries may repeat a sensitive result the consumed stretch held, so the head keeps the
-    // mark. Asked of the consumed prefix, an older head included, so it propagates across repeated
-    // compactions as the hand-back stamp does.
+    // The summaries may repeat a sensitive result the stretch or the older head held, so the head
+    // keeps the mark, across repeated compactions as the hand-back stamp does. `consumed` is that same
+    // head and stretch, checked by id against the thread just read.
     const headFor = <M extends BaseMessage>(m: M): M =>
-      closedSensitive || carriesSensitiveTool(consumed, sensitiveNames)
-        ? markedSensitive(m)
-        : m;
+      stretchSensitive ? markedSensitive(m) : m;
     const head =
       renderMemoryHead(rows, cfg.timezone) ??
       (owedHandback ? renderEmptyMemoryHead() : null);

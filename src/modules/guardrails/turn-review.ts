@@ -39,6 +39,7 @@ import {
 import {
   guardrailMayLogValues,
   reviewErrorText,
+  sensitiveFailureCause,
 } from "@/graph/tools/sensitive";
 import {
   extractTokenUsage,
@@ -552,6 +553,10 @@ export interface TurnReviewGateParams {
   // The agent's sensitive tools: a step that is, or a turn that carries, one of their
   // calls or results logs no rationale, whatever `logValues` says.
   sensitiveTools?: ReadonlySet<string>;
+  // Whether the turn has read a sensitive call or result anywhere in its thread (sensitive.ts,
+  // TurnValueLog): the review reads a window the history ceiling cut, and a reply in it can quote a
+  // result whose call fell outside it. Then nothing is logged with values, as above.
+  sensitiveRead?: () => boolean;
   announce?: GuardrailAnnounce;
   clock: { now: Date; timezone: string };
   makeModel?: typeof createChatModel;
@@ -1021,7 +1026,9 @@ export function buildTurnReviewGate(
         step,
         "analysis_failed",
         timed,
-        reviewErrorText(verdict.error, p.sensitiveTools, turn, step),
+        p.sensitiveRead?.() && verdict.error !== undefined
+          ? sensitiveFailureCause(verdict.error)
+          : reviewErrorText(verdict.error, p.sensitiveTools, turn, step),
       );
     if (!verdict.violated) {
       emitFlowEvent(p.flow, {
@@ -1040,7 +1047,8 @@ export function buildTurnReviewGate(
       { rationale },
       {
         ...timed,
-        ...(guardrailMayLogValues(
+        ...(!p.sensitiveRead?.() &&
+        guardrailMayLogValues(
           p.logValues,
           p.sensitiveTools,
           turn,

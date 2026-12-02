@@ -313,6 +313,10 @@ export interface GuardrailGateParams {
   // The thread the agent answers from, as it stood BEFORE this turn, for the input direction's context
   // window. Read only when the window is on and a screening runs; absent screens the message alone.
   inputContext?: () => Promise<readonly BaseMessage[]>;
+  // The part of that thread the window is cut from (the open attendance, on the inbox). Sensitivity is
+  // read from the WHOLE thread first: a reply in the window can quote a result that only an earlier
+  // attendance or the memory head carries the mark of. Absent, the window is cut from all of it.
+  contextScope?: (thread: readonly BaseMessage[]) => readonly BaseMessage[];
   makeModel?: typeof createChatModel;
   // Overrides the ledger sink. Tests inject; production takes the default, which writes the row.
   persistUsage?: UsagePersist;
@@ -653,7 +657,10 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
         thread,
         p.sensitiveTools ?? new Set<string>(),
       );
-      return guardrailContext(thread, limit);
+      return guardrailContext(
+        p.contextScope ? p.contextScope(thread) : thread,
+        limit,
+      );
     } catch (err) {
       logger.warn(
         { err },

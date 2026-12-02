@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { HumanMessage, ToolMessage } from "@langchain/core/messages";
+import {
+  AIMessage,
+  type BaseMessage,
+  HumanMessage,
+  ToolMessage,
+} from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { markedSensitive } from "@/graph/tools/sensitive";
@@ -300,6 +305,44 @@ describe.skipIf(!dbUp)("an observed screening", () => {
       logValues: true,
       inputContext: async () => [new HumanMessage("oi"), result],
     })("input", CUSTOMER);
+    const got = (await lines(f.turnId))[0]?.detail ?? {};
+    expect(got.rationale).toBeUndefined();
+    expect(got.rationaleChars).toBe(RATIONALE.length);
+  });
+
+  // The bug it catches: the window is cut to the open attendance before sensitivity is read, so a reply
+  // in it quoting a result that only an earlier attendance marks is logged with the rationale whole.
+  test("the whole thread decides sensitivity before the window is cut to the open attendance", async () => {
+    const f = flow();
+    const earlier = markedSensitive(
+      new ToolMessage({
+        content: "found MARCADOR-CLIENTE-1640",
+        tool_call_id: "c1",
+        name: "consultar_cadastro",
+      }),
+    );
+    const quoting = new AIMessage("seu cadastro: MARCADOR-CLIENTE-1640");
+    let windowed: readonly BaseMessage[] = [];
+    await buildGuardrailGate({
+      langfuseCfg: null,
+      cfg: cfg({
+        input: {
+          ...cfg().input,
+          contextMessages: 4,
+        },
+      }),
+      apiKey: "k",
+      flow: f,
+      makeModel: trippingChat,
+      logValues: true,
+      inputContext: async () => [new HumanMessage("oi"), earlier, quoting],
+      // The open attendance is only the quoting reply: the marked result sits before it.
+      contextScope: (thread) => {
+        windowed = thread.slice(-1);
+        return windowed;
+      },
+    })("input", CUSTOMER);
+    expect(windowed).toEqual([quoting]);
     const got = (await lines(f.turnId))[0]?.detail ?? {};
     expect(got.rationale).toBeUndefined();
     expect(got.rationaleChars).toBe(RATIONALE.length);

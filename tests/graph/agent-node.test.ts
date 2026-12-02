@@ -2434,6 +2434,27 @@ describe("agentNode history ceiling", () => {
     expect(trims[0]?.tokens).toBeGreaterThan(0);
   });
 
+  // The bug it catches: the turn's value log reading only the window, so a reply in it quoting a
+  // result whose marked call the ceiling dropped is logged as one that read nothing sensitive.
+  test("with a ceiling, the thread hook still hands the whole thread to the turn", async () => {
+    const model = new RecordingModel();
+    const threads: number[] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      maxHistoryTokens: 2_000,
+      onThreadRead: (thread) => threads.push(thread.length),
+    });
+    await graph.invoke(
+      { messages: seed() },
+      { configurable: { thread_id: "ceiling-thread-hook" } },
+    );
+    expect(model.seen[0]?.length).toBeLessThan(17);
+    expect(threads).toEqual([16]);
+  });
+
   test("a ceiling the thread already fits under changes nothing and stays silent", async () => {
     const model = new RecordingModel();
     const trims: unknown[] = [];

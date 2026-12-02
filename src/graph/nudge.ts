@@ -2057,6 +2057,7 @@ async function runAgentNudgeBody(
         }),
       // The proactive turn runs on the SAME thread as the reactive one, so it is subject to the same
       // ceiling and has to leave the same trace. INFO for the reason given in runtime.ts.
+      onThreadRead: (thread) => turnValues.read(thread),
       onHistoryTrim: ({ kept, dropped, tokens }) =>
         emitFlowEvent(flow, {
           stage: "generate",

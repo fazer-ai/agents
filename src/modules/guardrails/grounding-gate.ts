@@ -13,6 +13,7 @@ import {
 import {
   guardrailMayLogValues,
   reviewErrorText,
+  sensitiveFailureCause,
 } from "@/graph/tools/sensitive";
 import {
   extractTokenUsage,
@@ -77,6 +78,10 @@ export interface GroundingGateParams {
   // The agent's sensitive tools: a review of a turn that carries one of their calls or
   // results logs no claim or evidence, whatever `logValues` says.
   sensitiveTools?: ReadonlySet<string>;
+  // Whether the turn has read a sensitive call or result anywhere in its thread (sensitive.ts,
+  // TurnValueLog): the review reads a window the history ceiling cut, and a reply in it can quote a
+  // result whose call fell outside it. Then nothing is logged with values, as above.
+  sensitiveRead?: () => boolean;
   announce?: GuardrailAnnounce;
   // The instant the turn's prompt was rendered and the agent's timezone, the same clock the agent's
   // own date variables read, so the reviewer computes "today" and "tomorrow" as the agent did.
@@ -325,7 +330,9 @@ export function buildGroundingGate(
       await couldNotReview(
         "analysis_failed",
         timed,
-        reviewErrorText(verdict.error, p.sensitiveTools, turn, history),
+        p.sensitiveRead?.() && verdict.error !== undefined
+          ? sensitiveFailureCause(verdict.error)
+          : reviewErrorText(verdict.error, p.sensitiveTools, turn, history),
       );
       return null;
     }
@@ -411,6 +418,7 @@ export function buildGroundingGate(
     claims: readonly GroundingClaim[],
     turn: readonly BaseMessage[],
   ) =>
+    !p.sensitiveRead?.() &&
     guardrailMayLogValues(p.logValues, p.sensitiveTools, turn)
       ? {
           claims: claims.slice(0, LOGGED_CLAIMS_MAX).map((c) => ({

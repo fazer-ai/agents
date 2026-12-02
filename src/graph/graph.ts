@@ -184,6 +184,10 @@ export interface BuildAgentGraphParams {
   // Fired on every model round with the history that round reads, after the ceiling: what the
   // reply that round writes was generated from.
   onHistoryRead?: (history: readonly BaseMessage[]) => void;
+  // Fired on every model round with the WHOLE thread, before the ceiling cuts it: whether a reply the
+  // round reads quotes a sensitive result is decided from what the thread holds, not from the window
+  // (sensitive.ts, TurnValueLog).
+  onThreadRead?: (thread: readonly BaseMessage[]) => void;
   // Fired on the round that took unanswered tool calls out of the history (see
   // `repairDanglingToolCalls`), with how many. Once per repair: the repaired message is written back
   // to the thread, so no later round or turn finds the same calls again.
@@ -943,6 +947,7 @@ export function buildAgentGraph({
   historyDates,
   onHistoryTrim,
   onHistoryRead,
+  onThreadRead,
   onDanglingToolCalls,
   onUnansweredInputs,
   onContradictedHandoff,
@@ -1120,6 +1125,7 @@ export function buildAgentGraph({
     // any that leaked into the history (a nudge persisted as a SystemMessage). Google rejects a second
     // one ("System messages are only permitted as the first passed message"). The one exception is
     // sent, never persisted, and only where it is accepted: see `LATE_SYSTEM_MESSAGE`.
+    onThreadRead?.(state.messages);
     const full = state.messages.filter(
       (m) => m.getType() !== "system" && !isEmptyAssistantTurn(m, destinations),
     );

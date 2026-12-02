@@ -317,7 +317,7 @@ describe.skipIf(!dbUp)("memory compaction of a sensitive stretch", () => {
     expect(carriesSensitiveTool(after, new Set())).toBe(true);
   });
 
-  test("the head keeps the mark through a later compaction of a plain attendance", async () => {
+  test("a later stretch quoting a marked head is traced without content and keeps the mark", async () => {
     const saver = new MemorySaver();
     const contactInboxId = 6102;
     const threadId = contactInboxThreadId(tenantId, instanceId, contactInboxId);
@@ -329,14 +329,15 @@ describe.skipIf(!dbUp)("memory compaction of a sensitive stretch", () => {
     );
     await compact(saver, contactInboxId, 811);
     posted = [];
-    // The second attendance closes on a third one, with no sensitive call of its own.
+    // The second attendance closes on a third one, with no sensitive call of its own: its reply
+    // quotes what only the marked head holds.
     const graph = buildThreadStateGraph(saver);
     for (const m of [
       new HumanMessage({
-        content: "qual o horário?",
+        content: "qual era meu cadastro?",
         additional_kwargs: conversationStamp(812),
       }),
-      new AIMessage("Das 8h às 18h."),
+      new AIMessage(`Era ${RESULT_PRIVATE}. ${OPEN_TEXT}`),
       conversationDividerMessage(813, "oi de novo"),
     ]) {
       await graph.updateState(
@@ -345,7 +346,11 @@ describe.skipIf(!dbUp)("memory compaction of a sensitive stretch", () => {
         THREAD_STATE_NODE,
       );
     }
-    await compact(saver, contactInboxId, 812);
+    const exported = await compact(saver, contactInboxId, 812);
+    // The second summarizer read a reply quoting the head, with no mark in the stretch it folds.
+    expect(posted.length).toBeGreaterThan(0);
+    expect(exported).not.toContain(RESULT_PRIVATE);
+    expect(exported).not.toContain(OPEN_TEXT);
 
     const after = await readThread(saver, threadId);
     expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);

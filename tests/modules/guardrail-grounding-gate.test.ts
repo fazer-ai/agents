@@ -354,6 +354,25 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
     expect(JSON.stringify(line)).not.toContain("16h");
   });
 
+  // The bug it catches: the review reads the window the history ceiling cut, so a reply quoting a
+  // result whose marked call fell outside it had its claims logged whole with logToolValues on.
+  test("with logToolValues on, a turn that read a sensitive result outside the window logs the count, not the claims", async () => {
+    const f = flow();
+    await buildGroundingGate({
+      langfuseCfg: null,
+      clock: CLOCK,
+      cfg: cfg("observe"),
+      reviewer: RUNS,
+      flow: f,
+      makeModel: reviewer(VIOLATED).make,
+      logValues: true,
+      sensitiveRead: () => true,
+    })?.review(turn());
+    const [line] = await lines(f.turnId);
+    expect(line?.claimCount).toBe(1);
+    expect(JSON.stringify(line)).not.toContain("16h");
+  });
+
   test("revise answers with a note naming the claim", async () => {
     const gate = buildGroundingGate({
       langfuseCfg: null,

@@ -468,6 +468,8 @@ async function buildPlaygroundGraph(params: {
     dropped: number;
     tokens: number;
   }) => void;
+  // See BuildAgentGraphParams.onThreadRead.
+  onThreadRead?: (thread: readonly BaseMessage[]) => void;
   // This build is for a simulated FOLLOW-UP, whose config was widened with the silence channel. Only
   // that path may take the protocol tool back out when it turns out to be the whole toolset — on a
   // reactive turn an agent granted `skip_reply` and nothing else is the operator's own choice, and
@@ -585,6 +587,7 @@ async function buildPlaygroundGraph(params: {
     onModelFallbackFailed: params.onModelFallbackFailed,
     onModelFallbackUnavailable: params.onModelFallbackUnavailable,
     onHistoryTrim: params.onHistoryTrim,
+    onThreadRead: params.onThreadRead,
     reviewReply: params.reviewReply,
     revisionPlan: params.revisionPlan,
     onReplyRevised: params.onReplyRevised,
@@ -1036,6 +1039,7 @@ async function runPlaygroundTurnOnce(
         flow,
         logValues: loadedConfig.logToolValues,
         sensitiveTools: sensitiveToolNamesOf(loadedConfig),
+        sensitiveRead: () => turnValues.sensitive(),
         announce: (r) => {
           gTrace.push(traceGuardrail(r));
         },
@@ -1056,6 +1060,7 @@ async function runPlaygroundTurnOnce(
         flow,
         logValues: loadedConfig.logToolValues,
         sensitiveTools: sensitiveToolNamesOf(loadedConfig),
+        sensitiveRead: () => turnValues.sensitive(),
         announce: (r) => {
           gTrace.push(traceGuardrail(r));
         },
@@ -1131,6 +1136,7 @@ async function runPlaygroundTurnOnce(
           model,
           detail: { fallbackUnavailable: reason },
         }),
+      onThreadRead: (thread) => turnValues.read(thread),
       onHistoryTrim: ({ kept, dropped, tokens }) =>
         emitFlowEvent(flow, {
           stage: "generate",
@@ -1697,6 +1703,7 @@ async function runPlaygroundFollowupOnce(
           model,
           detail: { fallbackUnavailable: reason },
         }),
+      onThreadRead: (thread) => followupValues.read(thread),
       onHistoryTrim: ({ kept, dropped, tokens }) =>
         emitFlowEvent(flow, {
           stage: "generate",

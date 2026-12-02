@@ -2564,6 +2564,8 @@ export interface GraphBuildDeps {
   }) => void;
   // See BuildAgentGraphParams.onHistoryRead.
   onHistoryRead?: (history: readonly BaseMessage[]) => void;
+  // See BuildAgentGraphParams.onThreadRead.
+  onThreadRead?: (thread: readonly BaseMessage[]) => void;
   // See BuildAgentGraphParams.clientToolNames.
   clientToolNames?: ReadonlySet<string>;
   // Fired when a round took tool calls no result ever answered out of the thread. See
@@ -2781,6 +2783,7 @@ export async function buildModelAndGraph(
     historyDates: cfg.historyDates ? { timezone: cfg.timezone } : null,
     onHistoryTrim: deps.onHistoryTrim,
     onHistoryRead: deps.onHistoryRead,
+    onThreadRead: deps.onThreadRead,
     onDanglingToolCalls: deps.onDanglingToolCalls,
     onUnansweredInputs: deps.onUnansweredInputs,
     onContradictedHandoff: deps.onContradictedHandoff,

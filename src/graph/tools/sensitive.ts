@@ -372,7 +372,8 @@ export class TurnValueLog {
   calledBy(fn: () => readonly { name: string }[]): void {
     this.called = fn;
   }
-  // The turn's messages once its invoke returned: the thread, history included.
+  // The turn's whole thread, history included: as each model round reads it (before the history
+  // ceiling cuts the window, `onThreadRead`) and once the invoke returned.
   read(messages: readonly unknown[]): void {
     this.messages = messages;
   }

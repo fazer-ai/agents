@@ -1400,6 +1400,7 @@ async function runTurnBody(
     flow,
     logValues: loaded.logToolValues,
     sensitiveTools,
+    sensitiveRead: () => turnValues.sensitive(),
     announce: async (r) => {
       turnErrors.guardrail(r);
       await chatwootNoteSink(client, conversationId)(r);
@@ -1424,6 +1425,7 @@ async function runTurnBody(
     flow,
     logValues: loaded.logToolValues,
     sensitiveTools,
+    sensitiveRead: () => turnValues.sensitive(),
     announce: async (r) => {
       turnReviewNotes.push(r);
     },
@@ -1496,6 +1498,7 @@ async function runTurnBody(
       stillWanted: stillWantedFence,
       ...telemetry,
       onHistoryRead: params.noteHistoryRead,
+      onThreadRead: (thread) => turnValues.read(thread),
       // NOTE: To the graph's model call and tool boundary, never to `graph.invoke` (see
       // BuildAgentGraphParams.signal).
       signal: params.signal,
@@ -1604,16 +1607,15 @@ async function runTurnBody(
     // NOTE: Read when the input screening runs, before this turn's invoke writes the burst into the
     // thread, so the window holds only what came before it.
     inputContext: async () =>
-      openAttendance(
+      (
         (
-          (
-            await buildThreadStateGraph(
-              params.deps?.checkpointer ?? (await getCheckpointer()),
-            ).getState({ configurable: { thread_id: graphThreadId } })
-          ).values as { messages?: BaseMessage[] } | undefined
-        )?.messages ?? [],
-        conversationId,
-      ),
+          await buildThreadStateGraph(
+            params.deps?.checkpointer ?? (await getCheckpointer()),
+          ).getState({ configurable: { thread_id: graphThreadId } })
+        ).values as { messages?: BaseMessage[] } | undefined
+      )?.messages ?? [],
+    // The window is the open attendance's; the whole thread decides whether it is traced with content.
+    contextScope: (thread) => openAttendance(thread, conversationId),
     makeModel: params.deps?.makeModel,
     // NOTE: The same usage sink as the turn's own callbacks.
     persistUsage: params.deps?.persistUsage,

@@ -829,6 +829,45 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    test("an arm with no boundary still re-arms a due run armed with none", async () => {
+      await withConversation(async () => {
+        await arm(null, new Date(Date.now() - 1000));
+        const now = new Date();
+        await arm(null, now);
+        expect((await armedRow()).runAt.getTime()).toBe(now.getTime());
+      });
+    });
+
+    test("an arm leaves a job armed before the boundary was carried, and its retry state, in place", async () => {
+      await withConversation(async () => {
+        const backoff = new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS);
+        await arm(null, backoff);
+        const legacy = await armedRow();
+        const { resetAtMessageId: _, ...payload } = legacy.payload as Record<
+          string,
+          string | number
+        >;
+        await suDb.schedulerJob.update({
+          where: { id: legacy.id },
+          data: { payload, attempts: 2, lastError: "transient" },
+        });
+        await arm(null, new Date());
+        await arm(4, new Date());
+        const row = await armedRow();
+        expect({
+          payload: row.payload,
+          runAt: row.runAt.getTime(),
+          attempts: row.attempts,
+          lastError: row.lastError,
+        }).toEqual({
+          payload,
+          runAt: backoff.getTime(),
+          attempts: 2,
+          lastError: "transient",
+        });
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

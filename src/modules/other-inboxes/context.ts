@@ -132,13 +132,11 @@ export async function armOtherInboxSummary(p: {
       agentId: String(p.agentId),
       resetAtMessageId: p.resetAtMessageId,
     },
-    // A later run is replaced only by an arm under a newer boundary, since the job would refuse one
-    // armed under an older one. An arm read before a `/reset` that a later run was armed after
-    // leaves that run where it is and enqueues nothing.
-    leaveLaterRun: (row) =>
-      !boundaryIsNewer(p.resetAtMessageId, armedBoundary(row.payload)),
-    // The same rule for a pending run already due, read under the key's row lock: an arm under an
-    // older boundary than its own enqueues nothing.
+    // A later run armed under the same boundary stays where the minimum interval put it. One under
+    // an older boundary is replaced; an arm under an older boundary than the run's never gets here.
+    leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
+    // Any pending run, due or not, read under the key's row lock: an arm under an older boundary
+    // than the run's, or over a run armed before the boundary was carried, enqueues nothing.
     stillWanted: async (db) => {
       const pending = await db.schedulerJob.findFirst({
         where: {
@@ -149,26 +147,26 @@ export async function armOtherInboxSummary(p: {
         },
         select: { payload: true },
       });
-      if (!pending) return true;
-      const armed = armedBoundary(pending.payload);
       return (
-        armed === p.resetAtMessageId ||
-        boundaryIsNewer(p.resetAtMessageId, armed)
+        !pending ||
+        armMayReplace(p.resetAtMessageId, armedBoundary(pending.payload))
       );
     },
     base: p.base,
   });
 }
 
-// Whether an arm's boundary is newer than the one a pending job was armed under. No boundary is the
-// oldest, and boundaries compare by message id. A job with no valid boundary is always replaced.
-function boundaryIsNewer(
+// Whether an arm may re-arm a pending job: its boundary is the job's or newer. No boundary is the
+// oldest, and boundaries compare by message id. A job armed before the boundary was carried is never
+// re-armed, as main leaves a later one, so its run time and retry state stay; it runs unchecked, as
+// before.
+function armMayReplace(
   arm: number | null,
   job: number | null | undefined,
 ): boolean {
-  if (job === undefined) return true;
-  if (arm === null) return false;
-  return job === null || arm > job;
+  if (job === undefined) return false;
+  if (arm === null) return job === null;
+  return job === null || arm >= job;
 }
 
 // The boundary a summary job's payload was armed under: `undefined` for a payload armed before the

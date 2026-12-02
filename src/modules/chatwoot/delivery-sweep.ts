@@ -225,13 +225,47 @@ export async function decideDoubtfulRows(params: {
   conversationId: number;
   conversationRowId: bigint | null;
   messageIds: number[];
+  // The caller's own row, which it decides itself.
+  exceptRowId?: bigint;
   base: PrismaClient;
 }): Promise<void> {
   if (params.messageIds.length === 0) return;
-  await decideUnconfirmed(
-    params,
-    coveredWhere({ ...params, covered: true, messageIds: params.messageIds }),
-  );
+  const where = coveredWhere({
+    ...params,
+    covered: true,
+    messageIds: params.messageIds,
+  });
+  try {
+    // The PROCESSING rows too (a delivery stranded mid-turn, which the sweep will report): only the
+    // ones whose role says responder, as the settlement's own close asks. Decided, not closed.
+    const rows = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.findMany({
+        where: {
+          ...where,
+          ...(params.exceptRowId !== undefined
+            ? { NOT: { id: params.exceptRowId } }
+            : {}),
+          AND: [
+            ...OWES_A_REPLY.AND,
+            {
+              OR: [
+                { status: { in: ["DEAD"] } },
+                { status: { in: ["PROCESSING"] }, routeObserved: false },
+              ],
+            },
+          ],
+        },
+        select: UNCONFIRMED_ROW,
+      }),
+    );
+    for (const row of rows) await writeUnconfirmedLine(params, row);
+  } catch (err) {
+    logger.warn(
+      { err },
+      "chatwoot: could not say that the deliveries of conversation %d wait on a send that could not be confirmed",
+      params.conversationId,
+    );
+  }
 }
 
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message

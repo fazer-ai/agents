@@ -6191,6 +6191,7 @@ async function processDelivery(
                 conversationId: n.conversationId,
                 conversationRowId: mirror.conversationRowId,
                 messageIds: [n.message.id, ...alsoAnswered],
+                exceptRowId: params.deliveryRowId,
                 base,
               });
             await decideUnconfirmedRow(

@@ -5616,6 +5616,23 @@ describe.skipIf(!dbUp)("debounce", () => {
       },
       select: { id: true },
     });
+    // Another delivery of the same message, stranded mid-turn on a responder's route: the sweep will
+    // report it, so it is decided too.
+    const stranded = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `flush-unconfirmed-throw-processing-${process.pid}`,
+        event: "message_created",
+        status: "PROCESSING",
+        routeObserved: false,
+        receivedAt: new Date(Date.now() - 120_000),
+        claimedAt: new Date(Date.now() - 110_000),
+        conversationId: convId,
+        inboundMessageId: 1,
+      },
+      select: { id: true },
+    });
     let refused = false;
     let transferred = false;
     const client = {
@@ -5636,13 +5653,18 @@ describe.skipIf(!dbUp)("debounce", () => {
     // Whether the reported row was decided before the turn ended, by the hook the runtime awaits
     // before it releases its claim, rather than by the flush's settlement after the throw.
     const realRetire = sweepModule.retireCoveredDeliveries;
-    const atSettlement: { decided: boolean | null } = { decided: null };
+    const atSettlement: {
+      decided: boolean | null;
+      strandedDecided: boolean | null;
+    } = { decided: null, strandedDecided: null };
     const settling = spyOn(
       sweepModule,
       "retireCoveredDeliveries",
     ).mockImplementation(async (args) => {
-      if (atSettlement.decided === null)
+      if (atSettlement.decided === null) {
         atSettlement.decided = await rowDecided(suDb, reported.id);
+        atSettlement.strandedDecided = await rowDecided(suDb, stranded.id);
+      }
       return realRetire(args);
     });
     await flushDebounceJob({
@@ -5661,6 +5683,7 @@ describe.skipIf(!dbUp)("debounce", () => {
       .finally(() => settling.mockRestore());
 
     expect(atSettlement.decided).toBe(true);
+    expect(atSettlement.strandedDecided).toBe(true);
     expect(transferred).toBe(true);
     expect(refused).toBe(true);
     const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
@@ -5676,10 +5699,12 @@ describe.skipIf(!dbUp)("debounce", () => {
     });
     expect(
       lines.map((l) => (l.detail as { outcome?: string } | null)?.outcome),
-    ).toEqual(["unconfirmed"]);
+    ).toEqual(["unconfirmed", "unconfirmed"]);
 
     await clearFlowLog(suDb, { conversationId: convRow });
-    await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });
+    await suDb.chatwootWebhookDelivery.deleteMany({
+      where: { id: { in: [reported.id, stranded.id] } },
+    });
   });
 
   test("a flush leaves a stranded row on ANOTHER conversation alone", async () => {

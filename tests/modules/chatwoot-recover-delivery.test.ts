@@ -4053,6 +4053,48 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
 
+  // With no mirror row, a snapshot that names the observed inbox but not who holds the conversation
+  // proves nothing about the route's bot: the recovery retries, and no role is written for a retry or
+  // the announcer to trust.
+  test("a stranded delivery with no role and no mirror row, whose live read does not say who holds it, writes no role", async () => {
+    const convId = 9071;
+    const messageId = 9571;
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      routeAgentBotId: OBSERVER_BOT_ID,
+      routeObserved: null,
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
+    });
+    const ownerless: Stub["makeClient"] = async (...args) =>
+      Object.assign(await stub.makeClient(...args), {
+        getConversation: async (id: number) => ({
+          id,
+          status: "pending",
+          inbox_id: OBSERVED_INBOX,
+        }),
+      });
+    expect(
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: { ...depsWith(stub), makeClient: ownerless },
+      }),
+    ).toBe("unreachable");
+    expect(stub.sent).toEqual([]);
+    expect(
+      (
+        await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+          where: { id: rowId },
+          select: { routeObserved: true },
+        })
+      ).routeObserved,
+    ).toBeNull();
+  });
+
   test("a stranded delivery that names its bot and no role, on a conversation the live read says that bot holds, is not replayed as an observer's", async () => {
     // The mirror says a person holds it; the live snapshot, which the recovery reconciles, says the
     // route's own bot does. Either reading is enough to refuse the observer's role.

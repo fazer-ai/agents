@@ -563,12 +563,14 @@ async function runRecovery(params: {
         replayPosts = owesAReply(roleRow);
       }
     }
-    // NOTE: the inferred role is written on the row only once a parsed snapshot agrees: no reading
-    // (the mirror, the live conversation, the reconciled mirror) says the route's bot holds it.
+    // NOTE: the inferred role is written on the row only once a parsed snapshot that states who holds
+    // the conversation agrees: no reading (the mirror, the live conversation, the reconciled mirror)
+    // says the route's bot holds it.
     if (
       row.routeObserved === null &&
       roleRow.routeObserved === true &&
       live !== null &&
+      live.assigneeStated === true &&
       ![conv, live, reconciled?.state].some(
         (h) =>
           h?.assigneeType === "AgentBot" &&

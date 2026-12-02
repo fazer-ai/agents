@@ -409,5 +409,18 @@ describe.skipIf(!dbUp)("the sensitive switch, stored and read back", () => {
         })
       )?.sensitive,
     ).toBe(false);
+    // A reuse of a row that is sensitive too is an ordinary reuse.
+    await suDb.toolDefinition.updateMany({
+      where: { tenantId: otherTenant, name: "tr_http_on" },
+      data: { sensitive: true },
+    });
+    await suDb.codeToolDefinition.updateMany({
+      where: { tenantId: otherTenant, name: "tr_code_on" },
+      data: { sensitive: true },
+    });
+    const third = await importAgent(ctxFor(otherTenant), payload, appDb);
+    expect(
+      third.warnings.filter((w) => w.code.endsWith("ReusedNotSensitive")),
+    ).toEqual([]);
   });
 });

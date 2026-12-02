@@ -790,6 +790,54 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    // The reset's boundary write and an arm's boundary read cannot interleave, even before the first
+    // job row exists: an arm that reaches its read while the write is uncommitted waits for it, and
+    // then reads the new boundary.
+    test("an arm racing an uncommitted boundary write waits for it and enqueues nothing", async () => {
+      await withConversation(async (convId) => {
+        let commit = () => {};
+        const committed = new Promise<void>((resolve) => {
+          commit = resolve;
+        });
+        let writeHeld = () => {};
+        const held = new Promise<void>((resolve) => {
+          writeHeld = resolve;
+        });
+        const reset = suDb.$transaction(
+          async (tx) => {
+            await tx.$executeRaw`UPDATE conversations SET reset_at_message_id = 4 WHERE id = ${convId}`;
+            writeHeld();
+            await committed;
+          },
+          { timeout: 20_000 },
+        );
+        await held;
+        let settled = false;
+        const stale = arm(null).finally(() => {
+          settled = true;
+        });
+        await until(
+          "the arm to wait on the boundary write, or to finish",
+          async () =>
+            settled ||
+            (
+              await suDb.$queryRaw<{ n: bigint }[]>`
+                SELECT count(*) AS n FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                   AND query LIKE '%FOR SHARE%'`
+            )[0]?.n === 1n,
+        );
+        commit();
+        await reset;
+        await stale;
+        expect(
+          await suDb.schedulerJob.count({
+            where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          }),
+        ).toBe(0);
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

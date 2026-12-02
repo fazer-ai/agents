@@ -133,21 +133,19 @@ export async function armOtherInboxSummary(p: {
       resetAtMessageId: p.resetAtMessageId,
     },
     leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
-    // Under the job's row lock: an arm whose read predates a `/reset` neither revives the job nor
-    // replaces one armed under the new boundary. The boundary only moves forward, so an arm made
-    // under it has committed before this reads it.
+    // An arm whose read predates a `/reset` neither revives the job nor replaces one armed under the
+    // new boundary. The boundary is read under a share lock on the conversation row, which the
+    // reset's boundary write waits for, so the reset cannot land between this read and the enqueue,
+    // with or without a job row to lock. An arm made under the new boundary read it after that write
+    // committed, and so after any older arm's enqueue.
     stillWanted: async (db) => {
-      const conv = await db.conversation.findUnique({
-        where: {
-          tenantId_chatwootInstanceId_chatwootConversationId: {
-            tenantId: p.tenantId,
-            chatwootInstanceId: p.instanceId,
-            chatwootConversationId: p.conversationId,
-          },
-        },
-        select: { resetAtMessageId: true },
-      });
-      return (conv?.resetAtMessageId ?? null) === p.resetAtMessageId;
+      const conv = await db.$queryRaw<
+        { reset_at_message_id: number | null }[]
+      >`SELECT reset_at_message_id FROM conversations
+         WHERE tenant_id = ${p.tenantId} AND chatwoot_instance_id = ${p.instanceId}
+           AND chatwoot_conversation_id = ${p.conversationId}
+         FOR SHARE`;
+      return (conv[0]?.reset_at_message_id ?? null) === p.resetAtMessageId;
     },
     base: p.base,
   });

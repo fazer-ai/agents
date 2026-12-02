@@ -2674,6 +2674,45 @@ describe("agentNode history ceiling", () => {
     ).toHaveLength(1);
   });
 
+  // The bug it catches: a marking step with nothing to mark still wrote `messages: []`, which counts
+  // as a write of the channel, so every turn of an agent with a sensitive tool stored the whole
+  // thread again.
+  test("a history with nothing to mark is not written again", async () => {
+    const model = {
+      async invoke(): Promise<AIMessage> {
+        throw new Error("provider down");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    const config = { configurable: { thread_id: "remark-nothing" } };
+    await expect(
+      buildAgentGraph({
+        primary: { provider: "openai", model: "test-model" },
+        model: model as unknown as BaseChatModel,
+        systemPrompt: "PROMPT",
+        checkpointer: saver,
+        tools: [lookup],
+        maxToolCalls: 10,
+      }).invoke({ messages: [new HumanMessage("oi")] }, config),
+    ).rejects.toThrow();
+    const versions: unknown[] = [];
+    for await (const t of saver.list(config))
+      versions.push(t.checkpoint.channel_versions.messages);
+    // Newest first: after the marking step, then the input.
+    expect(versions.length).toBeGreaterThanOrEqual(2);
+    expect(versions[0]).toEqual(versions[1]);
+  });
+
   test("a ceiling the thread already fits under changes nothing and stays silent", async () => {
     const model = new RecordingModel();
     const trims: unknown[] = [];

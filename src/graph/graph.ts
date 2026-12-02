@@ -2148,8 +2148,8 @@ export function buildAgentGraph({
   // that binds a sensitive tool.
   const markSensitiveHistory = async (
     state: typeof MessagesAnnotation.State,
-  ) => ({
-    messages: state.messages
+  ) => {
+    const marked = state.messages
       .filter(
         (m) =>
           m.additional_kwargs?.[SENSITIVE_KWARG] !== true &&
@@ -2159,13 +2159,24 @@ export function buildAgentGraph({
             : m.getType() === "tool" &&
               sensitiveNames.has(String((m as ToolMessage).name))),
       )
-      .map(markedSensitive),
-  });
+      .map(markedSensitive);
+    // Nothing to mark is no update at all: an empty `messages` still counts as a write of the
+    // channel, and the checkpointer would store the whole thread again on every turn.
+    return marked.length > 0 ? { messages: marked } : {};
+  };
 
   const builder = new StateGraph(MessagesAnnotation).addNode(
     "agent",
     markingSensitiveCalls(agentNode),
   );
+  // A resumed client-tool turn re-enters at `client_tools`, not at START, so it goes back through
+  // the marking node too: a tool switched to sensitive while the turn waited for the browser has
+  // its earlier calls marked before the model reads them.
+  // NOTE: the cast is only for the builder's node-name type, which the conditional `addNode` above
+  // does not widen; the node exists whenever the name is chosen.
+  const afterClientTools = (
+    sensitiveNames.size > 0 ? SENSITIVE_HISTORY_NODE : "agent"
+  ) as "agent";
   if (sensitiveNames.size > 0)
     builder
       .addNode(SENSITIVE_HISTORY_NODE, markSensitiveHistory)
@@ -2328,7 +2339,7 @@ export function buildAgentGraph({
       // NOTE: built on every graph so the edges type-check, and unreachable without client tools:
       // with an empty set no call is ever pending for it.
       .addNode("client_tools", clientToolsNode(clientNames))
-      .addEdge("client_tools", "agent")
+      .addEdge("client_tools", afterClientTools)
       // toolsCondition routes to "tools" when the last AIMessage has tool calls, else to END.
       .addConditionalEdges("agent", toolsCondition)
       .addConditionalEdges(
@@ -2347,7 +2358,7 @@ export function buildAgentGraph({
     // to, `getState` drops it, and a turn still waiting for the browser reads as abandoned.
     builder
       .addNode("client_tools", clientToolsNode(clientNames))
-      .addEdge("client_tools", "agent")
+      .addEdge("client_tools", afterClientTools)
       .addConditionalEdges(
         "agent",
         (state: typeof MessagesAnnotation.State) =>

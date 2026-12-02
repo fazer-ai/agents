@@ -4,7 +4,7 @@
 // that turn is over, whatever it ended as, so the recovery does not replay a message already answered.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { HumanMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -19,6 +19,7 @@ import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
+import { outboundUrl } from "../utils/outbound";
 import {
   HandoffThenReplyModel,
   HandoffThenThrowModel,
@@ -52,10 +53,70 @@ const OUR_BOT = 9;
 const REPLY = "Claro, vamos agendar.";
 const CLOSING = "Vou te encaminhar para o time.";
 
+const ACK = "Só um momento!";
+
 let tenantId = 0n;
 let instanceId = 0n;
+let agentId = 0n;
 let deliverySeq = 0;
 const realFetch = globalThis.fetch;
+
+// A slow HTTP tool whose acknowledgement goes out before it runs, granted to the agent for one test.
+async function grantSlowTool(): Promise<{ revoke: () => Promise<void> }> {
+  const tool = await suDb.toolDefinition.create({
+    data: {
+      tenantId,
+      name: "consulta_lenta",
+      label: "Consulta lenta",
+      method: "GET",
+      urlTemplate: outboundUrl("/v1/slow"),
+      allowedHosts: [new URL(outboundUrl()).hostname],
+      ackEnabled: true,
+      ackMessage: ACK,
+    },
+  });
+  const selection = await suDb.agentToolSelection.create({
+    data: {
+      tenantId,
+      agentId,
+      source: "HTTP",
+      toolDefinitionId: tool.id,
+      enabledTools: [],
+      knowledgeBaseIds: [],
+    },
+  });
+  return {
+    revoke: async () => {
+      await suDb.agentToolSelection.delete({ where: { id: selection.id } });
+      await suDb.toolDefinition.delete({ where: { id: tool.id } });
+    },
+  };
+}
+
+// Calls the slow tool, with its holding message, and then replies.
+function ackThenReply() {
+  let rounds = 0;
+  return {
+    invoke: async () => new AIMessage(REPLY),
+    bindTools: () => ({
+      invoke: async () => {
+        rounds += 1;
+        if (rounds === 1)
+          return new AIMessage({
+            content: "",
+            tool_calls: [
+              {
+                name: "consulta_lenta",
+                args: { __wait_message: ACK },
+                id: "call_slow",
+              },
+            ],
+          });
+        return new AIMessage(REPLY);
+      },
+    }),
+  };
+}
 
 describe.skipIf(!dbUp)(
   "a delivery the direct reply also answered (issue #1902)",
@@ -88,6 +149,7 @@ describe.skipIf(!dbUp)(
         },
         select: { id: true },
       });
+      agentId = agent.id;
       await suDb.chatwootAgentBot.create({
         data: {
           tenantId,
@@ -162,6 +224,32 @@ describe.skipIf(!dbUp)(
       // NOTE: The claim was won and the send then failed: nothing reached the customer, so the
       // correction says the message was consumed, not answered.
       ["a reply whose send fails", 9604, "reply-unsent", "DEAD", "error"],
+      // NOTE: A slow tool's acknowledgement went out and the reply then failed: the holding message is
+      // not the answer, so the correction says consumed.
+      [
+        "an acknowledgement before a reply whose send fails",
+        9605,
+        "ack-unsent",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: The send was refused and the reconciliation read failed, so the reply may or may not be
+      // with the customer: the row stays where the loss list has it, with no correction either way.
+      [
+        "a reply whose send cannot be confirmed",
+        9606,
+        "reply-unconfirmed",
+        "DEAD",
+        "posted-partial",
+      ],
+      // NOTE: The same doubt on a transfer's closing line.
+      [
+        "a transfer whose closing line cannot be confirmed",
+        9607,
+        "transfer-unconfirmed",
+        "DEAD",
+        "taken-over",
+      ],
     ] as const)(
       "the older message's open delivery is settled once %s claimed it",
       async (_label, convId, model, strandedStatus, expected) => {
@@ -209,20 +297,35 @@ describe.skipIf(!dbUp)(
         });
 
         const sent: string[] = [];
+        const unconfirmed =
+          model === "reply-unconfirmed" || model === "transfer-unconfirmed";
+        let sendRefused = false;
         const client = {
-          getMessages: async () => ({
-            payload: [
-              { id: 1, content: "oi", message_type: 0, private: false },
-              {
-                id: 2,
-                content: "queria agendar",
-                message_type: 0,
-                private: false,
-              },
-            ],
-          }),
+          getMessages: async () => {
+            if (sendRefused && unconfirmed)
+              throw new Error("chatwoot unavailable");
+            return {
+              payload: [
+                { id: 1, content: "oi", message_type: 0, private: false },
+                {
+                  id: 2,
+                  content: "queria agendar",
+                  message_type: 0,
+                  private: false,
+                },
+              ],
+            };
+          },
           sendMessage: async (_c: number, content: string) => {
-            if (model === "reply-unsent") throw new Error("send failed");
+            if (
+              model === "reply-unsent" ||
+              model === "reply-unconfirmed" ||
+              (model === "ack-unsent" && content === REPLY) ||
+              (model === "transfer-unconfirmed" && content === CLOSING)
+            ) {
+              sendRefused = true;
+              throw new Error("send failed");
+            }
             sent.push(content);
             return {};
           },
@@ -269,6 +372,7 @@ describe.skipIf(!dbUp)(
           select: { id: true },
         });
         const seen: { outcome: string | null } = { outcome: null };
+        const slowTool = model === "ack-unsent" ? await grantSlowTool() : null;
         await processChatwootDelivery({
           tenantId,
           instanceId,
@@ -281,28 +385,36 @@ describe.skipIf(!dbUp)(
           },
           deps: {
             makeModel: () =>
-              model === "reply" || model === "reply-unsent"
+              model === "reply" ||
+              model === "reply-unsent" ||
+              model === "reply-unconfirmed"
                 ? new FakeListChatModel({ responses: [REPLY] })
-                : model === "transfer"
-                  ? (new HandoffThenReplyModel(
-                      "Vou te encaminhar!",
-                      CLOSING,
-                    ) as unknown as BaseChatModel)
-                  : (new HandoffThenThrowModel(
-                      CLOSING,
-                    ) as unknown as BaseChatModel),
+                : model === "ack-unsent"
+                  ? (ackThenReply() as unknown as BaseChatModel)
+                  : model === "transfer" || model === "transfer-unconfirmed"
+                    ? (new HandoffThenReplyModel(
+                        "Vou te encaminhar!",
+                        CLOSING,
+                      ) as unknown as BaseChatModel)
+                    : (new HandoffThenThrowModel(
+                        CLOSING,
+                      ) as unknown as BaseChatModel),
             makeClient: async () => client,
             checkpointer,
           },
+        }).finally(async () => {
+          if (slowTool) await slowTool.revoke();
         });
 
         expect(seen.outcome).toBe(expected);
         expect(sent).toEqual(
           model === "reply"
             ? [REPLY]
-            : model === "reply-unsent"
+            : model === "reply-unsent" || unconfirmed
               ? []
-              : [CLOSING],
+              : model === "ack-unsent"
+                ? [ACK]
+                : [CLOSING],
         );
         const conv = await suDb.conversation.findFirstOrThrow({
           where: { tenantId, chatwootConversationId: convId },
@@ -321,7 +433,7 @@ describe.skipIf(!dbUp)(
           where: { id: stranded.id },
           select: { status: true },
         });
-        expect(row.status).toBe("PROCESSED");
+        expect(row.status).toBe(unconfirmed ? "DEAD" : "PROCESSED");
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },
           select: { detail: true },
@@ -335,8 +447,12 @@ describe.skipIf(!dbUp)(
             .filter((d) => d.conversationId === convId)
             .map((d) => d.outcome),
         ).toEqual(
-          strandedStatus === "DEAD"
-            ? [model === "reply-unsent" ? "consumed_late" : "answered_late"]
+          strandedStatus === "DEAD" && !unconfirmed
+            ? [
+                model === "reply-unsent" || model === "ack-unsent"
+                  ? "consumed_late"
+                  : "answered_late",
+              ]
             : [],
         );
       },

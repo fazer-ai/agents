@@ -21,6 +21,7 @@ import {
   runLoadedTurn,
 } from "@/graph/runtime";
 import { readTurnClaim } from "@/graph/thread-claim";
+import type { AnswerDelivery } from "@/graph/tools/native";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
@@ -1125,6 +1126,9 @@ export async function coalesceAndRunTurn(
   // straddles `graph.invoke` both ways). Recorded as coverage there, not settled: a send failing after
   // the invoke would skip the settlement, and closing a row mid-turn hides it from the sweep.
   let foldedIn = false;
+  // Whether an answer reached the customer, reported on the way out of the turn: a posted burst whose
+  // send could not be confirmed settles without claiming it was answered.
+  let answerDelivery: AnswerDelivery | null = null;
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) =>
@@ -1151,6 +1155,9 @@ export async function coalesceAndRunTurn(
           base,
         });
       }
+    },
+    onAnswerDelivery: (d) => {
+      answerDelivery = d;
     },
     stillWanted: ctx.stillWanted,
     standDownIfThreadHeld: ctx.standDownIfThreadHeld,
@@ -1235,11 +1242,14 @@ export async function coalesceAndRunTurn(
         // burst deliberately — an empty reply, a guardrail going silent, a human taking over
         // mid-turn — and calling those answered would be the lie the parameter exists to prevent.
         // `posted-partial` counts as answered for the same reason: part of the reply reached the
-        // customer, so the burst was not merely consumed.
+        // customer, so the burst was not merely consumed. Unless nothing was confirmed and the send
+        // may have landed: then neither word is true.
         settlement:
-          outcome === "posted" || outcome === "posted-partial"
-            ? "answered"
-            : "consumed",
+          outcome !== "posted" && outcome !== "posted-partial"
+            ? "consumed"
+            : answerDelivery === "unconfirmed"
+              ? "unconfirmed"
+              : "answered",
         // NOTE: Independent of the settlement: a burst answered with nothing is in memory like a
         // posted one. Reported by the runtime, since the outcome word straddles the invoke.
         covered: foldedIn,

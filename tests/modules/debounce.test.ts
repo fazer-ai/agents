@@ -5440,6 +5440,70 @@ describe.skipIf(!dbUp)("debounce", () => {
     await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });
   });
 
+  // The same row, under a send Chatwoot refused and whose reconciliation read then failed: the reply
+  // may or may not be with the customer, so neither `answered_late` nor `consumed_late` is true. The
+  // row stays on the loss list, and the conversation carries the doubt as its error badge.
+  test("a flush whose send cannot be confirmed leaves a row already reported as a loss alone", async () => {
+    const convId = 8841;
+    await seedConversation(convId);
+    const reported = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `flush-unconfirmed-dead-${process.pid}`,
+        event: "message_created",
+        status: "DEAD",
+        processedAt: new Date(Date.now() - 60_000),
+        receivedAt: new Date(Date.now() - 120_000),
+        conversationId: convId,
+        inboundMessageId: 1,
+      },
+      select: { id: true },
+    });
+    let refused = false;
+    const client = {
+      getMessages: async () => {
+        if (refused) throw new Error("chatwoot unavailable");
+        return page([{ id: 1, content: "oi" }]);
+      },
+      sendMessage: async () => {
+        refused = true;
+        throw new Error("send failed");
+      },
+      toggleTyping: async () => ({}),
+    } as unknown as ChatwootClient;
+    await flushDebounceJob({
+      job: jobFor(convId),
+      base: appDb,
+      deps: {
+        makeModel: fakeModel,
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+      },
+    });
+
+    expect(refused).toBe(true);
+    const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+      where: { id: reported.id },
+      select: { status: true },
+    });
+    expect(row.status).toBe("DEAD");
+    const conv = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true, lastError: true },
+    });
+    expect(conv.lastError).toContain("não foi possível confirmar");
+    const lines = await flowLogRows(suDb, {
+      where: { tenantId, conversationId: conv.id, stage: "delivery" },
+      select: { detail: true },
+      orderBy: { id: "asc" },
+    });
+    expect(lines).toEqual([]);
+
+    await clearFlowLog(suDb, { conversationId: conv.id });
+    await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });
+  });
+
   test("a flush leaves a stranded row on ANOTHER conversation alone", async () => {
     // The retirement is scoped by conversation as well as by message id, and a Chatwoot message id
     // is unique per account rather than per conversation — but the ids in a test fixture are not, and

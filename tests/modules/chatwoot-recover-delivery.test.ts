@@ -48,6 +48,7 @@ import {
   runRecoveryJob,
 } from "@/modules/chatwoot/recover-delivery";
 import * as webhookModule from "@/modules/chatwoot/webhook";
+import { claimReplyBurst } from "@/modules/debounce/watermark";
 import { JOB_DEATH_LEVEL } from "@/modules/scheduler/lanes";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import {
@@ -2222,6 +2223,67 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // NOTE: ...and the row is closed instead of going back to the lost list.
     expect(await ledger(rowId)).toEqual({ status: "PROCESSED", attempts: 1 });
   });
+
+  // The same person's reply, on a delivery whose first attempt took the reply claim before it died.
+  // The replay stands down on that claim before its model, and the claim alone does not say the reply
+  // went out: the reply a person wrote is what settles the row, and without it the row stays DEAD.
+  test.each([
+    ["a person answered", true, "PROCESSED"],
+    ["nobody answered", false, "DEAD"],
+  ] as const)(
+    "a delivery whose first attempt took the claim settles when %s",
+    async (_label, personReplied, expected) => {
+      const convId = personReplied ? 9011 : 9012;
+      const messageId = convId + 500;
+      const conv = await seedConversation(convId);
+      await suDb.conversation.update({
+        where: { id: conv.id },
+        data: { replyClaimFloorMessageId: 0 },
+      });
+      const claim = await claimReplyBurst({
+        tenantId,
+        conversationDbId: conv.id,
+        toMessageId: messageId,
+        maxHandledAllowed: messageId - 1,
+        messageIds: [messageId],
+        initiatedBy: "automatic",
+        base: appDb,
+      });
+      expect(claim.won).toBe(true);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([
+          { id: messageId, content: "tem alguém?" },
+          ...(personReplied
+            ? [
+                {
+                  id: messageId + 1,
+                  content: "oi, sou a Ana do suporte",
+                  byUser: true,
+                },
+              ]
+            : []),
+        ]),
+      });
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: {
+          makeClient: stub.makeClient,
+          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+          checkpointer: new MemorySaver(),
+          sleep: async () => {},
+        },
+      });
+
+      expect(stub.sent).toEqual([]);
+      expect((await ledger(rowId)).status).toBe(expected);
+    },
+  );
 
   // A TURN STOPPED BEFORE THE INVOKE SETTLES THE ROW, BECAUSE THE INGESTION HAS THE MESSAGE.
   // `taken-over-unread`: nothing read the message, and the ingestion the receiver arms in the SAME

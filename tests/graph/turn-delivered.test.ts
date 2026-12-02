@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  answerDeliveryOf,
   type HandoffTurnState,
   type TurnState,
   turnDeliveredToCustomer,
@@ -161,5 +162,40 @@ describe("o que chegou ao cliente, quando o turno acabou", () => {
     expect(
       turnReachedTheCustomer({ ...nada, spokeOutsideTheReply: true }),
     ).toBe(true);
+  });
+});
+
+// O QUE LIQUIDA UMA MENSAGEM ANTIGA COMO RESPONDIDA, que é mais estreito que a pergunta acima: o aviso
+// de ferramenta lenta chegou ao cliente e não respondeu nada. E um envio recusado cuja releitura
+// falhou pode ter chegado, então ele não é nem resposta nem silêncio.
+describe("se uma resposta chegou ao cliente", () => {
+  const nada = { balloons: null, attachment: false, sendUnconfirmed: false };
+
+  test.each([
+    ["nada saiu", nada, null],
+    [
+      "só o aviso de ferramenta lenta",
+      { ...nada, spokeOutsideTheReply: true },
+      null,
+    ],
+    ["um balão", { ...nada, balloons: 1 }, "delivered"],
+    ["um anexo da fila", { ...nada, attachment: true }, "delivered"],
+    [
+      "um arquivo que a ferramenta entregou",
+      { ...nada, answeredOutsideTheReply: true },
+      "delivered",
+    ],
+    [
+      "um envio sem confirmação",
+      { ...nada, sendUnconfirmed: true },
+      "unconfirmed",
+    ],
+    [
+      "um envio sem confirmação e um anexo entregue",
+      { ...nada, sendUnconfirmed: true, attachment: true },
+      "delivered",
+    ],
+  ] as const)("%s", (_label, sent, expected) => {
+    expect(answerDeliveryOf(sent)).toBe(expected);
   });
 });

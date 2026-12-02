@@ -151,6 +151,13 @@ export async function recordTurnCoverage(params: {
   });
 }
 
+// How a turn's messages ended for the customer, said by the caller (`retireCoveredDeliveries`).
+// "unconfirmed" settles a live row like the trigger's own (the turn ran and the conversation carries
+// the doubt as its error badge) but corrects no DEAD row: `answered_late` would say an answer landed
+// and `consumed_late` that none was owed, and the loss already reported stays the operator's to
+// check.
+export type DeliverySettlement = "answered" | "consumed" | "unconfirmed";
+
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
 // and the sweep asks about that message; a per-conversation watermark cannot answer a per-message
 // question, so the turn states it directly. A re-fetched burst can hold messages whose own delivery
@@ -175,8 +182,9 @@ export async function retireCoveredDeliveries(
     // caller knows. "answered" is a reply that posted; "consumed" is every deliberate silence — a gate
     // that took the message, a model that produced nothing, a human who took the conversation
     // mid-turn. Assuming the first would tell an operator their customer was answered when nobody
-    // replied, which is the same class of lie this whole sweep exists to remove.
-    settlement: "answered" | "consumed";
+    // replied, which is the same class of lie this whole sweep exists to remove. "unconfirmed" is a
+    // refused send whose reconciliation read failed, which may have landed: see `DeliverySettlement`.
+    settlement: DeliverySettlement;
     base: PrismaClient;
   },
 ): Promise<number> {
@@ -260,6 +268,18 @@ export async function retireCoveredDeliveries(
       where,
       base: params.base,
     });
+  }
+
+  if (params.settlement === "unconfirmed") {
+    if (count > 0) {
+      logger.info(
+        "chatwoot: a turn whose send could not be confirmed settled %d stranded deliver%s on conversation %d; the ones already reported lost stay DEAD",
+        count,
+        count === 1 ? "y" : "ies",
+        params.conversationId,
+      );
+    }
+    return count;
   }
 
   // And the rows that need a closing line, the ones that were DEAD. One UPDATE naming DEAD in

@@ -192,6 +192,70 @@ describe.skipIf(!dbUp)(
 
     // NOTE: The muted transport refuses a customer-facing message by design, so there is no ack to
     // record, and claiming one would report a delivery the observation runner never made.
+    // The ack says an answer is coming; it is not the answer. Settling an older message as answered
+    // reads the narrower record, which a file a tool delivered writes and the ack does not.
+    test("the ack does not record an answer, and a file a toolpack delivered does", async () => {
+      expect(
+        (await comTurnState(true)) as { answeredOutsideTheReply?: boolean },
+      ).not.toHaveProperty("answeredOutsideTheReply");
+      registerToolpack({
+        catalogType: "TEST_SENT_FILE_PACK",
+        toolSpecs: [{ name: "pack_send_file", schema: z.object({}) }],
+        build: (_sel, packCtx) => [
+          tool(
+            async () => {
+              packCtx.chatwoot?.onSent?.();
+              return "sent";
+            },
+            {
+              name: "pack_send_file",
+              description: "delivers one file",
+              schema: z.object({}),
+            },
+          ),
+        ],
+      });
+      const cfg = config() as unknown as Record<string, unknown>;
+      cfg.httpToolDefs = [];
+      cfg.integrationSelections = [
+        {
+          instanceId: 1n,
+          catalogType: "TEST_SENT_FILE_PACK",
+          config: {},
+          credentialRef: null,
+          enabledTools: ["pack_send_file"],
+        },
+      ];
+      const turnState = {
+        resolveRequested: false,
+        pendingAttachments: [],
+        imagesInFlight: 0,
+        documentsInFlight: 0,
+        attachmentsSeq: 0,
+      };
+      const tools = await buildToolset(
+        cfg as unknown as AgentConfig,
+        {
+          tenantId: 1n,
+          instanceId: 1n,
+          base: appDb,
+          client: {} as unknown as ChatwootClient,
+          conversationId: 79,
+          threadId: `t-file-${process.pid}`,
+          stillWanted: async () => true,
+          turnState,
+        },
+        { buildNativeTools: () => [] },
+      );
+      const send = tools.find((t) => t.name === "pack_send_file");
+      if (!send) throw new Error("the toolpack tool was not built");
+      await send.invoke({});
+      expect(turnState).toMatchObject({
+        spokeOutsideTheReply: true,
+        answeredOutsideTheReply: true,
+      });
+    });
+
     test("a muted turn sends no ack and records none", async () => {
       expect(
         (await comTurnState(true, true)).spokeOutsideTheReply,

@@ -24,6 +24,7 @@ import {
 import { loadAgentConfig } from "@/graph/prepare";
 import { type RuntimeDeps, runAgentTurn } from "@/graph/runtime";
 import { threadBusyForResetOn, turnOwnsThread } from "@/graph/thread-claim";
+import type { AnswerDelivery } from "@/graph/tools/native";
 import {
   AppError,
   ServiceUnavailableError,
@@ -6033,13 +6034,14 @@ async function processDelivery(
           // The older messages this reply's claim also wrote (a turn that folded one in and then
           // failed leaves its delivery open), settled once the turn is over.
           let alsoAnswered: number[] = [];
-          let reachedCustomer = false;
+          let answerDelivery: AnswerDelivery | null = null;
           // A duplicate: the turn stood down before its model on another turn's reply claim.
           let answeredElsewhere = false;
           // Whatever the turn ended as, a throw included: the claim that wrote them is taken one
           // statement before a send and never given back, so nothing will answer them again. Answered
-          // when something the turn sent reached the customer (a transfer can send its closing line and
-          // still end as taken over), consumed otherwise. Best-effort, never masking the turn's error.
+          // when an answer the turn sent reached the customer (a transfer can send its closing line and
+          // still end as taken over), unconfirmed when a refused send may have landed, consumed
+          // otherwise. Best-effort, never masking the turn's error.
           const settleAlsoAnswered = async (): Promise<void> => {
             if (alsoAnswered.length === 0 || n.conversationId === null) return;
             await retireCoveredDeliveries({
@@ -6047,7 +6049,10 @@ async function processDelivery(
               instanceId: params.instanceId,
               conversationId: n.conversationId,
               conversationRowId: mirror.conversationRowId,
-              settlement: reachedCustomer ? "answered" : "consumed",
+              settlement:
+                answerDelivery === "delivered"
+                  ? "answered"
+                  : (answerDelivery ?? "consumed"),
               covered: true,
               messageIds: alsoAnswered,
               base,
@@ -6070,8 +6075,8 @@ async function processDelivery(
             onAnsweredElsewhere: () => {
               answeredElsewhere = true;
             },
-            onReachedCustomer: () => {
-              reachedCustomer = true;
+            onAnswerDelivery: (d) => {
+              answerDelivery = d;
             },
             ...(params.reservation ? { reservation: params.reservation } : {}),
             tenantId: params.tenantId,

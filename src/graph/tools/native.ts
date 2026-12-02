@@ -196,6 +196,10 @@ export interface TurnState {
   // `declinedToSpeak` is: the shape is spelled out by hand at several call sites, and absent means
   // exactly what it says — nobody recorded an ack.
   spokeOutsideTheReply?: boolean;
+  // The part of the above that answers the customer: a tool that delivered what they asked for (a
+  // Drive file), as opposed to an acknowledgement, which only says an answer is coming. Settling an
+  // older message as answered reads this, and the turn limit reads the field above.
+  answeredOutsideTheReply?: boolean;
 }
 
 // Isolated from TurnState on purpose: reactive turns and proactive nudges share handoff delivery,
@@ -402,6 +406,27 @@ export function turnReachedTheCustomer(sent: {
     sent.attachment ||
     sent.spokeOutsideTheReply === true
   );
+}
+
+// WHETHER AN ANSWER REACHED THE CUSTOMER, which is narrower than the above: what settles an older
+// message as answered. A slow-tool acknowledgement reached the customer and answered nothing. A refused
+// send whose reconciliation read failed is `unconfirmed`, since it may have landed. Null: nothing went
+// out, or only an acknowledgement.
+export type AnswerDelivery = "delivered" | "unconfirmed";
+
+export function answerDeliveryOf(sent: {
+  balloons: number | null;
+  attachment: boolean;
+  answeredOutsideTheReply?: boolean;
+  sendUnconfirmed: boolean;
+}): AnswerDelivery | null {
+  if (
+    sent.balloons != null ||
+    sent.attachment ||
+    sent.answeredOutsideTheReply === true
+  )
+    return "delivered";
+  return sent.sendUnconfirmed ? "unconfirmed" : null;
 }
 
 // WHETHER THIS TURN PUT SOMETHING IN FRONT OF THE CUSTOMER, asked of the turn's own state rather than

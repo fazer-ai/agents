@@ -99,6 +99,7 @@ import { isSchemaRefusal } from "./tools/refusal-log";
 import {
   carriesSensitiveTool,
   markedSensitive,
+  SENSITIVE_KWARG,
   sensitiveToolNames,
   stepCallsSensitiveTool,
 } from "./tools/sensitive";
@@ -1847,6 +1848,27 @@ export function buildAgentGraph({
     // The thread as the checkpoint holds it, before the repair below takes out a dangling call whose
     // name may be the only sign that a reply beside it quotes a sensitive tool's arguments.
     onThreadRead?.(state.messages);
+    // A step or a result the checkpoint holds unmarked that a tool marked sensitive NOW names (a call
+    // made before the operator switched the flag on) is written back with the mark, first in the
+    // update: a later turn may no longer have the name (renamed, grant removed) and would read it as
+    // plain history.
+    const remarked =
+      sensitiveNames.size === 0
+        ? []
+        : state.messages.filter(
+            (m) =>
+              m.additional_kwargs?.[SENSITIVE_KWARG] !== true &&
+              typeof m.id === "string" &&
+              (m.getType() === "ai"
+                ? stepCallsSensitiveTool(m, sensitiveNames)
+                : m.getType() === "tool" &&
+                  sensitiveNames.has(String((m as ToolMessage).name))),
+          );
+    for (const m of remarked) markedSensitive(m);
+    const withRemarked = <U extends { messages: BaseMessage[] }>(u: U): U =>
+      remarked.length === 0
+        ? u
+        : { ...u, messages: [...remarked, ...u.messages] };
     try {
       // Before anything reads the history, so the budget, the window and the provider all see the
       // repaired one. The replacements go FIRST in the update: the body can replace the same message
@@ -1860,7 +1882,7 @@ export function buildAgentGraph({
         sensitiveNames,
       );
       if (repair.replacements.length === 0 && gone.size === 0)
-        return await agentNodeBody(state);
+        return withRemarked(await agentNodeBody(state));
       const update = await agentNodeBody({
         ...state,
         messages: repair.messages,
@@ -1872,13 +1894,13 @@ export function buildAgentGraph({
           directives: residue.directives,
           duplicates: residue.duplicates,
         });
-      return {
+      return withRemarked({
         messages: [
           ...residue.ids.map((id) => new RemoveMessage({ id })),
           ...repair.replacements,
           ...update.messages,
         ],
-      };
+      });
     } catch (err) {
       // Each rebuilt on the message as the CHECKPOINT holds it, the state this node was given, not
       // the dangling-call repaired copy the body read: nothing of the repair was written, and a

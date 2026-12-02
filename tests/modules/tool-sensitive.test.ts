@@ -382,5 +382,32 @@ describe.skipIf(!dbUp)("the sensitive switch, stored and read back", () => {
       tr_code_on: true,
       tr_code_off: false,
     });
+
+    // The bug it catches: an import binding the agent to an existing tool that records what the
+    // bundle marked sensitive, reported as an ordinary reuse. The shared rows are left as they are.
+    await suDb.toolDefinition.updateMany({
+      where: { tenantId: otherTenant, name: "tr_http_on" },
+      data: { sensitive: false },
+    });
+    await suDb.codeToolDefinition.updateMany({
+      where: { tenantId: otherTenant, name: "tr_code_on" },
+      data: { sensitive: false },
+    });
+    const again = await importAgent(ctxFor(otherTenant), payload, appDb);
+    const downgrades = again.warnings
+      .filter((w) => w.code.endsWith("ReusedNotSensitive"))
+      .map((w) => [w.code, w.params?.name]);
+    expect(downgrades).toEqual([
+      ["httpToolReusedNotSensitive", "tr_http_on"],
+      ["codeToolReusedNotSensitive", "tr_code_on"],
+    ]);
+    expect(
+      (
+        await suDb.toolDefinition.findFirst({
+          where: { tenantId: otherTenant, name: "tr_http_on" },
+          select: { sensitive: true },
+        })
+      )?.sensitive,
+    ).toBe(false);
   });
 });

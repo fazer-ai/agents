@@ -2545,6 +2545,72 @@ describe("agentNode history ceiling", () => {
     expect(step?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
   });
 
+  // The bug it catches: a call made before the flag was switched on recognized by name only in the
+  // turn's memory, so once the tool was renamed or its grant removed the next turn exported it.
+  test("an earlier unmarked call and result to a tool now sensitive are written back marked", async () => {
+    const model = {
+      async invoke() {
+        return new AIMessage("ok");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    const config = { configurable: { thread_id: "remark-history" } };
+    await buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: saver,
+      tools: [lookup],
+      maxToolCalls: 10,
+    }).invoke(
+      {
+        messages: [
+          new HumanMessage("oi"),
+          new AIMessage({
+            id: "old-step",
+            content: "",
+            tool_calls: [{ name: "consultar_cadastro", args: {}, id: "o1" }],
+          }),
+          new ToolMessage({
+            id: "old-result",
+            content: "ARG-PRIVADO-77",
+            tool_call_id: "o1",
+            name: "consultar_cadastro",
+          }),
+          new AIMessage({ id: "old-reply", content: "pronto" }),
+          new HumanMessage("e agora?"),
+        ],
+      },
+      config,
+    );
+    const cp = await saver.get(config);
+    const byId = new Map(
+      (
+        (cp?.channel_values as { messages?: BaseMessage[] } | undefined)
+          ?.messages ?? []
+      ).map((m) => [m.id, m]),
+    );
+    expect(byId.get("old-step")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(
+      true,
+    );
+    expect(byId.get("old-result")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(
+      true,
+    );
+    expect(
+      byId.get("old-reply")?.additional_kwargs?.[SENSITIVE_KWARG],
+    ).toBeUndefined();
+  });
+
   test("a ceiling the thread already fits under changes nothing and stays silent", async () => {
     const model = new RecordingModel();
     const trims: unknown[] = [];

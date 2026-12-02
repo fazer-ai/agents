@@ -426,6 +426,30 @@ type ExportedBusinessHours = z.infer<typeof exportedBusinessHoursSchema>;
 // A structured import warning: a stable `code` the editor localizes, optional interpolation `params`,
 // and an optional deep-link `target` so the banner can offer a "review/resolve" action (mirrors the
 // config-health panel). The backend stays i18n-agnostic; all message text lives in the client locale.
+// Whether the row a reuse binds the agent to records what the bundle marked sensitive: the import never
+// changes a shared tool, so a source tool whose values were kept out of the flow log and Langfuse would
+// have them recorded here. Said as its own warning, naming the downgrade (docs/logs.md, "Sensitive
+// tools win over the switch").
+async function reusedNotSensitive(
+  db: ScopedDb,
+  name: string,
+  kind: "http" | "code",
+): Promise<boolean> {
+  const match = await toolUnderModelName(db, name, kind);
+  if (match.kind !== "one") return false;
+  const row =
+    kind === "http"
+      ? await db.toolDefinition.findUnique({
+          where: { id: match.id },
+          select: { sensitive: true },
+        })
+      : await db.codeToolDefinition.findUnique({
+          where: { id: match.id },
+          select: { sensitive: true },
+        });
+  return row !== null && !row.sensitive;
+}
+
 export type ImportWarningTarget =
   | { kind: "vault" }
   // An agent-level credential field (model/stt/tts/vision/guardrails): deep-links to the exact editor
@@ -2280,6 +2304,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "tool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "http")))
+        warnings.push({
+          code: "httpToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "tool", name },
+        });
       continue;
     }
     // The import writes straight to the DB, so it canonicalizes authoring shapes too (a bundle
@@ -2408,6 +2438,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "tool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "http")))
+        warnings.push({
+          code: "httpToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "tool", name },
+        });
       continue;
     }
     landed();
@@ -2492,6 +2528,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "codeTool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "code")))
+        warnings.push({
+          code: "codeToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "codeTool", name },
+        });
       continue;
     }
     // The import writes straight to the DB (not via the service), so the schema is
@@ -2555,6 +2597,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "codeTool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "code")))
+        warnings.push({
+          code: "codeToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "codeTool", name },
+        });
       continue;
     }
     landed();

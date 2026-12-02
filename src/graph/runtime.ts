@@ -2546,8 +2546,9 @@ async function runTurnBody(
       const early = await standDownBeforeInvoke();
       if (early) return early;
       await setUpInvoke();
+      // Read before the claim and returned after it, so a duplicate whose run was withdrawn during
+      // the setup still settles as answered elsewhere.
       const afterSetUp = await standDownBeforeInvoke();
-      if (afterSetUp) return afterSetUp;
       const channelNow = await readChannel();
       if (
         await params.claimLostBeforeInvoke?.(async (ids) =>
@@ -2556,6 +2557,7 @@ async function runTurnBody(
       ) {
         return "superseded";
       }
+      if (afterSetUp) return afterSetUp;
       if (owesHandbackNote(channelNow ?? []) && (await botOwnsItNow())) {
         await fallbackGraph.updateState(
           { configurable: { thread_id: graphThreadId } },

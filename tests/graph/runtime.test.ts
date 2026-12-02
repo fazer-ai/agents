@@ -10610,6 +10610,36 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           });
         });
 
+        // The same duplicate, answered and withdrawn while this turn's setup ran.
+        test("a redelivery answered and withdrawn during the setup settles as answered elsewhere", async () => {
+          const convId = 19354;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let wanted = true;
+          let answeredElsewhere = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                await claim();
+                wanted = false;
+              },
+              claim: {
+                conversationDbId,
+                onAnsweredElsewhere: () => {
+                  answeredElsewhere++;
+                },
+              },
+            }),
+          );
+          expect({ ...result, answeredElsewhere }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            discoveries: 1,
+            answeredElsewhere: 1,
+          });
+        });
+
         // The claim read past the setup comes after the withdrawal and ownership reads there, so a
         // reply that claims the burst while they run is still seen before the receipt and summaries.
         test("a burst claimed while the reads past the setup run leaves no receipt and no summary", async () => {

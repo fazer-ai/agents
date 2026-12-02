@@ -197,50 +197,22 @@ export async function runOtherInboxSummary(
     p.instanceId,
   );
   // The inbox the conversation is in NOW, asked before any message is read: the payload's is the one
-  // it was armed under, and the selection was checked against that one above. Moved to another picked
-  // inbox, it is read under that inbox's provider, which decides how its outgoing rows are attributed,
-  // so a job armed in either inbox serves the conversation. Moved anywhere else, it is not read.
+  // it was armed under, and the selection was checked against that one above.
   const live = (await client.getConversation(p.conversationId)) as {
     inbox_id?: unknown;
   } | null;
-  const liveInboxId = Number(live?.inbox_id);
-  let { provider, inboxDbId } = loaded;
-  // The agent's own inbox is the cost's fallback only where the conversation is still in the inbox it
-  // was armed under: moved, the mirror's inbox can be the one it left.
-  let billedFallback = cfg.inboxDbId;
-  if (liveInboxId !== p.chatwootInboxId) {
-    // Read wherever it moved within the picked inboxes, the inbox of the turn that asked included:
-    // the summary is stored per conversation, not per reader, and serves every later turn outside
-    // the inbox the conversation is in, of this agent or another, so who asked does not decide it.
-    if (
-      !selectedInboxIds(cfg.otherInboxesConfig, Number(p.instanceId)).has(
-        liveInboxId,
-      )
-    ) {
-      return { outcome: "done" };
-    }
-    const moved = await runScopedOn(base, sysCtx(tenantId), (db) =>
-      db.inbox.findUnique({
-        where: {
-          tenantId_chatwootInstanceId_chatwootInboxId: {
-            tenantId,
-            chatwootInstanceId: p.instanceId,
-            chatwootInboxId: liveInboxId,
-          },
-        },
-        select: { id: true, provider: true },
-      }),
-    );
-    provider = moved?.provider ?? null;
-    inboxDbId = moved?.id ?? null;
-    billedFallback = null;
+  // Moved anywhere, even to another picked inbox, it is not read here: the provider that decides how
+  // its outgoing rows are attributed was loaded for the armed inbox, and the next turn arms it again
+  // under the inbox it is in now.
+  if (Number(live?.inbox_id) !== p.chatwootInboxId) {
+    return { outcome: "done" };
   }
   const read = await readOtherConversation({
     client,
     tenantId,
     instanceId: p.instanceId,
     conversationId: p.conversationId,
-    provider,
+    provider: loaded.provider,
     stopAfterChars: null,
     timezone: cfg.timezone,
     resetAtMessageId: loaded.resetAtMessageId,
@@ -303,10 +275,10 @@ export async function runOtherInboxSummary(
     // The agent's history budget bounds what this model is handed, as it does for compaction.
     fitTranscript(read.renderWithin, cfg.maxHistoryTokens),
     OTHER_INBOX_SUMMARY_MAX,
-    // The inbox comes from the inbox row it is read under, not the conversation mirror: a conversation
-    // only people handle has no mirror, and its summary's cost still belongs to that inbox.
+    // The inbox comes from the payload's inbox row, not the conversation mirror: a conversation only
+    // people handle has no mirror, and its summary's cost still belongs to that inbox on the dashboard.
     buildCallbacks(
-      { ...cfg, inboxDbId: inboxDbId ?? billedFallback },
+      { ...cfg, inboxDbId: loaded.inboxDbId ?? cfg.inboxDbId },
       {
         tenantId,
         threadId: chatwootThreadId(tenantId, p.instanceId, p.conversationId),

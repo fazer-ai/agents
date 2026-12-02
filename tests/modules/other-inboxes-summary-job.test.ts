@@ -61,15 +61,6 @@ const incoming = (id: number, content: string): RawMessage => ({
   private: false,
   sender: { type: "contact", id: 1 },
 });
-// A reply typed on the paired phone: no Chatwoot sender, named by the session.
-const pairedPhoneReply = (id: number): RawMessage => ({
-  id,
-  content: "RESPOSTA-DO-CELULAR",
-  message_type: 1,
-  private: false,
-  sender: null,
-  content_attributes: { external_sender_name: "WhatsApp" },
-});
 const note = (id: number, content: string): RawMessage => ({
   id,
   content,
@@ -515,10 +506,7 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     }
   });
 
-  // A job armed in the inbox the conversation left serves it in the picked inbox it is in now, read
-  // under that inbox's provider and billed to it: a turn that found the summary owed there may have
-  // lost its arm to this job.
-  test("a conversation moved to another picked inbox is read under the inbox it is in now", async () => {
+  test("a conversation moved to another picked inbox is not read under the old inbox's provider", async () => {
     await setAgent({
       otherInboxes: {
         enabled: true,
@@ -528,78 +516,30 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
         ],
       },
     });
-    const moved = await suDb.inbox.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootInboxId: INBOX_B + 7,
-        name: "WhatsApp",
-        channelType: "Channel::Whatsapp",
-        provider: "baileys",
-      },
-    });
+    const model = new UsageReportingModel(["R"]);
+    const client = chatwoot(messages, INBOX_B + 7);
+    let readMessages = false;
     try {
-      const model = new UsageReportingModel(["RESUMO-NOVA-CAIXA"]);
       const result = await runOtherInboxSummary(job(), suDb, {
         now: () => NOW,
         loadClient: async () =>
-          chatwoot([...messages, pairedPhoneReply(5)], INBOX_B + 7),
+          ({
+            ...client,
+            getConversation: client.getConversation,
+            getMessages: async (
+              ...a: Parameters<typeof client.getMessages>
+            ) => {
+              readMessages = true;
+              return client.getMessages(...a);
+            },
+          }) as unknown as ChatwootClient,
         makeModel: () => model,
       });
       expect(result).toEqual({ outcome: "done" });
-      expect(model.calls).toHaveLength(1);
-      // Under the email inbox's provider the reply from the paired phone would read as the agent's.
-      expect(JSON.stringify(model.calls[0])).toContain("Atendente (pessoa)");
-      expect(
-        (await suDb.llmUsage.findFirstOrThrow({ where: { tenantId } })).inboxId,
-      ).toBe(moved.id);
+      expect(readMessages).toBe(false);
+      expect(model.calls).toHaveLength(0);
     } finally {
       await setAgent(on());
-      await suDb.inbox.delete({ where: { id: moved.id } });
-    }
-  });
-
-  // Moved to a picked inbox the tenant has no row for yet, the cost is left unattributed rather than
-  // billed to the inbox the mirror still names, which is the one the conversation left.
-  test("a conversation moved to an inbox with no row is not billed to the inbox it left", async () => {
-    await setAgent({
-      otherInboxes: {
-        enabled: true,
-        inboxes: [
-          { instanceId: Number(instanceId), inboxId: INBOX_B },
-          { instanceId: Number(instanceId), inboxId: INBOX_B + 9 },
-        ],
-      },
-    });
-    const left = await suDb.inbox.findFirstOrThrow({
-      where: { tenantId, chatwootInboxId: INBOX_B },
-    });
-    const conv = await suDb.conversation.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        inboxId: left.id,
-        chatwootConversationId: CONV,
-        status: "open",
-        threadId: `${tenantId}:${instanceId}:${CONV}`,
-        lastEventAt: new Date(),
-      },
-    });
-    try {
-      const model = new UsageReportingModel(["RESUMO"]);
-      const result = await runOtherInboxSummary(job(), suDb, {
-        now: () => NOW,
-        loadClient: async () => chatwoot(messages, INBOX_B + 9),
-        makeModel: () => model,
-      });
-      expect(result).toEqual({ outcome: "done" });
-      expect(model.calls).toHaveLength(1);
-      expect(
-        (await suDb.llmUsage.findFirstOrThrow({ where: { tenantId } })).inboxId,
-      ).toBeNull();
-    } finally {
-      await setAgent(on());
-      await suDb.conversation.delete({ where: { id: conv.id } });
     }
   });
 
@@ -1111,40 +1051,6 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
           due: true,
         });
       });
-    });
-
-    // What an arm stores is what the job runs on: a conversation that moved to another picked
-    // inbox after the arm is still summarized from that payload.
-    test("an armed summary of a conversation moved to another picked inbox is read", async () => {
-      await setAgent({
-        otherInboxes: {
-          enabled: true,
-          inboxes: [
-            { instanceId: Number(instanceId), inboxId: INBOX_B },
-            { instanceId: Number(instanceId), inboxId: INBOX_B + 7 },
-          ],
-        },
-      });
-      try {
-        await arm(null);
-        const row = await armedRow();
-        const model = new UsageReportingModel(["RESUMO-ARMADO"]);
-        const result = await runOtherInboxSummary(
-          { ...job(), payload: row.payload as Record<string, unknown> },
-          suDb,
-          {
-            now: () => NOW,
-            loadClient: async () => chatwoot(messages, INBOX_B + 7),
-            makeModel: () => model,
-          },
-        );
-        expect({ result, calls: model.calls.length }).toEqual({
-          result: { outcome: "done" },
-          calls: 1,
-        });
-      } finally {
-        await setAgent(on());
-      }
     });
 
     test("a payload whose boundary is not one fails as invalid", async () => {

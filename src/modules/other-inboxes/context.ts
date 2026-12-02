@@ -142,7 +142,8 @@ export async function armOtherInboxSummary(p: {
     // conversation take turns on an advisory lock, which holds with or without a job row or a mirror
     // row to lock. The boundary is read under a share lock on the mirror row, which the reset's
     // boundary write waits for, so the reset cannot land between this read and the enqueue. The
-    // inbox is not compared: the job reads the conversation in whichever picked inbox it is in now.
+    // inbox is not compared, as before: a run armed in the inbox the conversation left skips it, and
+    // the next turn arms it again under the inbox it is in now.
     serializeOn: `other-inbox-summary:${p.tenantId}:${dedupeKey}`,
     stillWanted: async (db) => {
       const conv = await db.$queryRaw<

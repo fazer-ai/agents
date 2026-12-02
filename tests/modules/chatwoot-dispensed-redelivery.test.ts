@@ -110,6 +110,9 @@ describe.skipIf(!dbUp)(
     afterAll(async () => {
       globalThis.fetch = realFetch;
       if (!dbUp) return;
+      await (await getCheckpointer()).deleteThread(
+        contactInboxThreadId(tenantId, instanceId, CONTACT_INBOX),
+      );
       for (const table of [
         "execution_logs",
         "scheduler_jobs",

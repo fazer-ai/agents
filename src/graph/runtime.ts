@@ -841,6 +841,24 @@ async function deliverPendingAttachments(
   return { sent, failed, calledOff: stopped, lostClaim };
 }
 
+// Whether the thread holds the words of every one of these messages: an input a turn read (its
+// message-ids stamp), an append of ingestion (`ingest:<id>`), or an id ingestion recorded as folded in,
+// which outlives the append's compaction.
+function threadHoldsWords(
+  messages: readonly BaseMessage[],
+  ingested: readonly number[],
+  ids: readonly number[],
+): boolean {
+  const held = new Set<number>(ingested);
+  for (const m of messages) {
+    for (const id of stampedMessageIds(m)) held.add(id);
+    const appended =
+      typeof m.id === "string" ? /^ingest:(\d+)$/.exec(m.id) : null;
+    if (appended?.[1] !== undefined) held.add(Number(appended[1]));
+  }
+  return ids.every((id) => held.has(id));
+}
+
 function describeClaimLoss(reason: ReplyClaimLoss): string {
   return reason === "handled"
     ? "the burst was already handled"
@@ -952,16 +970,23 @@ export async function runLoadedTurn(
   };
   // Before the model: a burst whose messages carry the rows the claim at the send refuses on (another
   // turn's reply claim, or a dispensal written by id, say by the ownership gate while a person held the
-  // conversation) stands down here, so its model and tools never run. Not a loss from the mark or a
-  // dispensal range alone, which does not prove the messages are in the thread: that turn still reads
-  // them in before losing at the send. Reported as the claim at the send reports it. The claim itself
-  // stays at the send, where two racing turns meet.
-  const claimLostBeforeInvoke = async (): Promise<boolean> => {
-    const { loss, decided } = await peek();
+  // conversation) stands down here, so its model and tools never run. A dispensal does not say the
+  // message was read, so its members must already be in the thread (`wordsHeld`). Not a loss from the
+  // mark or a dispensal range alone: that turn still reads its messages in before losing at the send.
+  // Reported as the claim at the send reports it. The claim itself stays at the send.
+  const claimLostBeforeInvoke = async (
+    wordsHeld: (ids: readonly number[]) => Promise<boolean>,
+  ): Promise<boolean> => {
+    const { loss, decided, dispensedIds } = await peek();
     if (loss === null || decided === "none") return false;
-    // NOTE: With part of the burst still open, only a caller told of the loss comes back for it (the
-    // flush reschedules): without one the turn reads it in and loses at the send.
-    if (decided === "some" && !target.onLost) return false;
+    // NOTE: With part of the burst still open, only a loss the caller retries comes back for it (the
+    // flush reschedules on `partial`): otherwise the turn reads it in and loses at the send.
+    if (decided === "some" && (loss !== "partial" || !target.onLost)) {
+      return false;
+    }
+    if (dispensedIds.length > 0 && !(await wordsHeld(dispensedIds))) {
+      return false;
+    }
     target.onLost?.(loss);
     target.onAnsweredElsewhere?.();
     logger.info(
@@ -988,7 +1013,9 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
   claimBeforeSend?: () => Promise<boolean>;
   claimForTransfer?: () => Promise<boolean>;
   claimAlreadyLost?: () => Promise<boolean>;
-  claimLostBeforeInvoke?: () => Promise<boolean>;
+  claimLostBeforeInvoke?: (
+    wordsHeld: (ids: readonly number[]) => Promise<boolean>,
+  ) => Promise<boolean>;
   noteHistoryRead?: (history: readonly BaseMessage[]) => void;
 };
 
@@ -2150,11 +2177,30 @@ async function runTurnBody(
                 return null;
               }
             }
+            const heldInThread = async (ids: readonly number[]) => {
+              const [state, row] = await Promise.all([
+                dividerGraph.getState({
+                  configurable: { thread_id: graphThreadId },
+                }),
+                runScopedOn(base, sysCtx(tenantId), (db) =>
+                  db.agentThread.findUnique({
+                    where: key,
+                    select: { recentSyncedMessageIds: true },
+                  }),
+                ),
+              ]);
+              return threadHoldsWords(
+                (state.values as { messages?: BaseMessage[] } | undefined)
+                  ?.messages ?? [],
+                row?.recentSyncedMessageIds ?? [],
+                ids,
+              );
+            };
             // NOTE: After the wait, where the turn this one waited for has claimed by now, and before
             // the attendance writes below: a duplicate of a message another conversation's turn answered
             // must not move this thread back to that conversation. Also before the turn limit, the input
             // guardrail and the invoke, which can all act or call a model.
-            if (await params.claimLostBeforeInvoke?.()) {
+            if (await params.claimLostBeforeInvoke?.(heldInThread)) {
               claimedElsewhere = true;
               return null;
             }
@@ -2337,7 +2383,13 @@ async function runTurnBody(
       )?.messages;
       // NOTE: The same read as inside the section above, before the hand-back note. Nothing waits on
       // this thread, so it catches only a reply that already claimed.
-      if (await params.claimLostBeforeInvoke?.()) return "superseded";
+      if (
+        await params.claimLostBeforeInvoke?.(async (ids) =>
+          threadHoldsWords(channelNow ?? [], [], ids),
+        )
+      ) {
+        return "superseded";
+      }
       if (owesHandbackNote(channelNow ?? []) && (await botOwnsItNow())) {
         await fallbackGraph.updateState(
           { configurable: { thread_id: graphThreadId } },

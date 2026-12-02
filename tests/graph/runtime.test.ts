@@ -8717,6 +8717,46 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         deps: { makeModel, makeClient: async () => client, checkpointer },
       });
 
+    // Message 1 closed by id as the ownership gate closes it: through the mark while no claim opened
+    // the per-message era, or as a standalone dispensal once it is open.
+    async function dispenseOne(
+      convId: number,
+      writer: "advance" | "dispense",
+      contactInboxId?: number,
+    ) {
+      await seedConversation(convId, null);
+      const { id } = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      if (contactInboxId !== undefined) {
+        await suDb.conversation.update({
+          where: { id },
+          data: { contactInboxId },
+        });
+      }
+      if (writer === "advance") {
+        await advanceHandledWatermark({
+          tenantId,
+          conversationDbId: id,
+          toMessageId: 1,
+          dispensed: { kind: "messages", messageIds: [1] },
+          base: appDb,
+        });
+        return;
+      }
+      await suDb.conversation.update({
+        where: { id },
+        data: { replyClaimFloorMessageId: 0 },
+      });
+      await dispenseMessagesFromReply({
+        tenantId,
+        conversationDbId: id,
+        messageIds: [1],
+        base: appDb,
+      });
+    }
+
     test("a redelivery of a message whose reply went out runs no model and no tool", async () => {
       await seedConversation(19121, null);
       const checkpointer = new MemorySaver();
@@ -8898,46 +8938,57 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     });
 
     // A message a gate closed by id (the ownership gate while a person held the conversation, which
-    // also writes the mark when no claim opened the per-message era yet) is refused at the send, so
-    // its redelivery stands down before the model, with or without that era.
+    // also writes the mark when no claim opened the per-message era yet) is refused at the send. Its
+    // redelivery stands down before the model when the thread already holds its words: appended by
+    // the gate's ingestion, read by a turn that ended silent, or recorded as folded in by ingestion
+    // after compaction took the append out of the thread.
     test.each([
-      ["the per-message era not open yet", 19211, "advance"],
-      ["the per-message era open", 19212, "dispense"],
+      ["the per-message era not open yet", 19211, "advance", "appended"],
+      ["the per-message era open", 19212, "dispense", "appended"],
+      ["a turn read it", 19215, "dispense", "read"],
+      ["ingestion folded it in", 19216, "dispense", "folded"],
     ] as const)(
       "a redelivery of a message a gate dispensed runs no model and no tool, %s (issue #1921)",
-      async (_label, convId, writer) => {
-        await seedConversation(convId, null);
-        const { id } = await suDb.conversation.findFirstOrThrow({
-          where: { tenantId, chatwootConversationId: convId },
-          select: { id: true },
-        });
-        if (writer === "advance") {
-          await advanceHandledWatermark({
-            tenantId,
-            conversationDbId: id,
-            toMessageId: 1,
-            dispensed: { kind: "messages", messageIds: [1] },
-            base: appDb,
+      async (_label, convId, writer, held) => {
+        const contactInboxId = held === "folded" ? convId : undefined;
+        await dispenseOne(convId, writer, contactInboxId);
+        const checkpointer = new MemorySaver();
+        if (held === "folded") {
+          await suDb.agentThread.create({
+            data: {
+              tenantId,
+              chatwootInstanceId: instanceId,
+              contactInboxId: convId,
+              threadId: contactInboxThreadId(tenantId, instanceId, convId),
+              recentSyncedMessageIds: [1],
+            },
           });
         } else {
-          await suDb.conversation.update({
-            where: { id },
-            data: { replyClaimFloorMessageId: 0 },
-          });
-          await dispenseMessagesFromReply({
-            tenantId,
-            conversationDbId: id,
-            messageIds: [1],
-            base: appDb,
-          });
+          await buildThreadStateGraph(checkpointer).updateState(
+            {
+              configurable: {
+                thread_id: `${tenantId}:${instanceId}:${convId}`,
+              },
+            },
+            {
+              messages: [
+                held === "appended"
+                  ? new HumanMessage({ id: "ingest:1", content: "mensagem 1" })
+                  : new HumanMessage({
+                      id: "turn:1",
+                      content: "mensagem 1",
+                      additional_kwargs: messageIdsStamp([1]),
+                    }),
+              ],
+            },
+          );
         }
-        const checkpointer = new MemorySaver();
         const { counts, make } = reactingModels();
         const ids = [1];
         const { client, sent, reactions } = channel(ids);
-        expect(await deliver(convId, 1, client, make, checkpointer)).toBe(
-          "superseded",
-        );
+        expect(
+          await deliver(convId, 1, client, make, checkpointer, contactInboxId),
+        ).toBe("superseded");
         expect({ rounds: counts.rounds, reactions, sent }).toEqual({
           rounds: 0,
           reactions: [],
@@ -8945,9 +8996,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         });
         // Control: the customer's next message is still answered.
         ids.push(2);
-        expect(await deliver(convId, 2, client, make, checkpointer)).toBe(
-          "posted",
-        );
+        expect(
+          await deliver(convId, 2, client, make, checkpointer, contactInboxId),
+        ).toBe("posted");
         expect({ rounds: counts.rounds, reactions, sent }).toEqual({
           rounds: 2,
           reactions: [2],
@@ -8955,6 +9006,31 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         });
       },
     );
+
+    // A dispensal does not say the message was read: when the thread does not hold its words, the
+    // redelivery still reads it in before the claim refuses it at the send.
+    test("a redelivery of a dispensed message the thread does not hold is still read in (issue #1921)", async () => {
+      const convId = 19213;
+      await dispenseOne(convId, "dispense");
+      const checkpointer = new MemorySaver();
+      const { counts, make } = reactingModels();
+      const { client, sent } = channel([1]);
+      expect(await deliver(convId, 1, client, make, checkpointer)).toBe(
+        "superseded",
+      );
+      expect(sent).toEqual([]);
+      expect(counts.rounds).toBeGreaterThan(0);
+      const state = await buildThreadStateGraph(checkpointer).getState({
+        configurable: { thread_id: `${tenantId}:${instanceId}:${convId}` },
+      });
+      const thread =
+        (state.values as { messages?: BaseMessage[] }).messages ?? [];
+      expect(
+        thread.some(
+          (m) => m.getType() === "human" && String(m.content) === "mensagem 1",
+        ),
+      ).toBe(true);
+    });
 
     // The contact's thread moved on to a newer conversation: a redelivery of a message the older
     // conversation's reply answered stands down before the attendance writes, so the thread stays on

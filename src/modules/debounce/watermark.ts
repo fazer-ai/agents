@@ -399,10 +399,10 @@ export async function claimReplyBurst(params: {
 // report (null: it would win), `decided` how much of the burst the per-message rows its insert collides
 // with cover (`all`, `some` with every other member still open, `none`). A `CLAIMED` row was taken after
 // its turn read the message; a `DISPENSED` one was written by id by whatever decided not to answer it,
-// and counts only for an automatic caller, since the operator's click overturns it. The handled mark and
-// a dispensal range cover a span (a later turn can move the mark past an undelivered message), so they
-// never count. Only a loss is decisive: claims only accumulate, and the real claim still settles a race.
-// A read that fails is inconclusive.
+// and counts only for an automatic caller, since the operator's click overturns it. It does not say the
+// thread holds the message, so `dispensedIds` names the members only such a row decides. The handled
+// mark and a dispensal range cover a span, so they never count. Only a loss is decisive: claims only
+// accumulate, and the real claim still settles a race. A read that fails is inconclusive.
 export async function peekReplyClaim(params: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -414,7 +414,8 @@ export async function peekReplyClaim(params: {
 }): Promise<ReplyClaimPeek> {
   const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);
   const lowest = ids[0];
-  if (lowest === undefined) return { loss: "claimed", decided: "none" };
+  if (lowest === undefined)
+    return { loss: "claimed", decided: "none", dispensedIds: [] };
   const overturnsSilence = params.initiatedBy !== "automatic";
   return runScopedOn(
     params.base ?? basePrisma,
@@ -451,7 +452,8 @@ export async function peekReplyClaim(params: {
        CROSS JOIN unnest(${ids}::int[]) AS m
        WHERE c."id" = ${params.conversationDbId}`;
       const row = each[0];
-      if (row === undefined) return { loss: "claimed", decided: "none" };
+      if (row === undefined)
+        return { loss: "claimed", decided: "none", dispensedIds: [] };
       // The row the claim's insert collides with, the same predicate as its `ON CONFLICT`.
       const rowRefuses = (m: (typeof each)[number]): boolean =>
         overturnsSilence ? m.replied : m.held;
@@ -462,18 +464,26 @@ export async function peekReplyClaim(params: {
         : each.some(rowRefuses) && each.every((m) => rowRefuses(m) || open(m))
           ? "some"
           : "none";
+      const dispensedIds = each
+        .filter((m) => rowRefuses(m) && !m.replied)
+        .map((m) => m.id);
       const refusal = scalarClaimRefusal(row, params, lowest);
-      if (refusal) return { loss: refusal, decided };
+      if (refusal) return { loss: refusal, decided, dispensedIds };
       const dispensed = each.filter((m) => m.ranged).length;
       if (!overturnsSilence && dispensed > 0) {
         return {
           loss: dispensed === ids.length ? "dispensed" : "partial",
           decided,
+          dispensedIds,
         };
       }
       const taken = each.filter(rowRefuses).length;
-      if (taken === 0) return { loss: null, decided: "none" };
-      return { loss: taken === ids.length ? "claimed" : "partial", decided };
+      if (taken === 0) return { loss: null, decided: "none", dispensedIds: [] };
+      return {
+        loss: taken === ids.length ? "claimed" : "partial",
+        decided,
+        dispensedIds,
+      };
     },
   ).catch((err): ReplyClaimPeek => {
     logger.warn(
@@ -481,7 +491,7 @@ export async function peekReplyClaim(params: {
       "reply claim peek failed (conv=%s); the claim decides",
       String(params.conversationDbId),
     );
-    return { loss: null, decided: "none" };
+    return { loss: null, decided: "none", dispensedIds: [] };
   });
 }
 
@@ -723,6 +733,7 @@ export type ReplyClaimLoss = Extract<
 export type ReplyClaimPeek = {
   loss: ReplyClaimLoss | null;
   decided: "all" | "some" | "none";
+  dispensedIds: number[];
 };
 
 // The rollback signal for the all-or-nothing insert above. A thrown error is what aborts the

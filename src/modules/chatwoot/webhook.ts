@@ -1741,7 +1741,7 @@ export interface ProcessChatwootParams {
   // write back for a reason a later run of the same payload would not meet.
   onMirrored?: (whole: boolean) => void;
   // A delivery recovery's reservation on the conversation's thread keys, handed to the direct turn
-  // (`RunAgentTurnParams.reservation`). The caller still releases it when no turn ran.
+  // (`RunAgentTurnParams.reservation`). The caller releases it once this returns.
   reservation?: TurnReservation;
   base?: PrismaClient;
   // Injectable runtime deps (tests): fake model/client/checkpointer + the contact-auth fetch.

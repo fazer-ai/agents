@@ -1217,9 +1217,9 @@ async function runRecovery(params: {
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
   // reaches no ingestion branch, and the delivery still comes back `"processed"`.
   let ingestOutcome: string | null = null;
-  // Held across the handoff, not merely probed, so the fence's answer stays true until the turn
-  // holds its own claims; the turn gives it back with them, and the `finally` on every path where no
-  // turn took it, since an unbalanced mark defers every reader of the key until restart. BOTH keys:
+  // Held across the handoff and the turn, not merely probed, so the fence's answer stays true until
+  // the replay recorded its outcome; released in the `finally`, since an unbalanced mark defers
+  // every reader of the key until restart. BOTH keys:
   // the conversation key keeps `followUpHandler` and a second recovery off, and the GRAPH key keeps
   // `/reset` (`threadBusyForResetOn`) from clearing a memory this turn then restores. RESERVATIONS,
   // not invokes: counted as one, `markTurnOwning` would skip the attendance divider on a new
@@ -1254,8 +1254,8 @@ async function runRecovery(params: {
       // a handler stalled half an hour BEFORE its turn (every await there has its own deadline, so
       // the process is pathological), overlapping as two live deliveries can.
       claimFrom: "DEAD",
-      // NOTE: handed to the direct turn, which gives it back with its own claims: the turn's
-      // end-of-turn rewrites of the channel stand down on a reservation still held.
+      // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
+      // as another invoke; every other reader still does.
       reservation,
       onIngest: (o) => {
         ingestOutcome = o;

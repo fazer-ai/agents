@@ -416,9 +416,9 @@ export interface RunLoadedTurnParams {
   // Called once, on the way out of the turn (a throw included), when something it sent reached the
   // customer: a reply balloon, a transfer's closing line, an attachment.
   onReachedCustomer?: () => void;
-  // A reservation the caller holds on this turn's thread keys (a delivery recovery's), given back
-  // with the turn's own claims so the rewrites of the channel at the end of the turn do not read it
-  // as another invoke (`TurnReservation` in ./inflight.ts).
+  // A reservation the caller holds on this turn's thread keys (a delivery recovery's), handed to
+  // the rewrites of the channel at the end of the turn so they do not read it as another invoke
+  // (`TurnReservation` in ./inflight.ts). The caller releases it.
   reservation?: TurnReservation;
   // What the authorization endpoint said about this contact on the check that let THIS turn happen,
   // or null when the gate is off (or this path has no verdict of its own). Required, not optional:
@@ -2634,6 +2634,7 @@ async function runTurnBody(
           ? recoveredDraftOf(result.messages as BaseMessage[])
           : null,
         after: claimsReleased,
+        reservation: params.reservation,
         // NOTE: Run once the claims are released, when a turn on another replica may start, so it
         // takes the durable write claim like the other rewrites after them.
         owner: graphOwner,
@@ -3256,9 +3257,6 @@ async function runTurnBody(
     throw err;
   } finally {
     clearTurnInFlight(threadId);
-    // NOTE: With the turn's own in-flight mark: the queued rollback and the rewrites below stand down
-    // on `isTurnInFlight`, which counts the caller's reservation.
-    params.reservation?.release();
     // NOTE: With no durable claim there is nothing left to release, and a next turn on this thread
     // waits on neither the queue nor a claim, so the rollback must not wait on the delivery record.
     if (!graphOwner) releaseRollback();
@@ -3316,6 +3314,7 @@ async function runTurnBody(
           : null,
         owner: graphOwner,
         base,
+        reservation: params.reservation,
         logPrefix: "turn",
       });
       if (plan?.action === "remove")
@@ -3334,6 +3333,7 @@ async function runTurnBody(
         drafts: unwrittenReplacements,
         owner: graphOwner,
         base,
+        reservation: params.reservation,
       }).catch((err) => {
         logger.warn(
           { err, conversationId: String(conversationId) },
@@ -3359,6 +3359,7 @@ async function runTurnBody(
           // replica waits; null without a contact inbox (process-local check only, ./thread-claim.ts).
           owner: graphOwner,
           base,
+          reservation: params.reservation,
         });
         if (plan?.action === "remove") {
           logger.info(

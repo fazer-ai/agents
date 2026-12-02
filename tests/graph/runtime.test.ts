@@ -13230,6 +13230,69 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       ).toEqual([["human", "oi"]]);
     });
 
+    // The template that went out takes the draft's place in the thread even when the caller holds a
+    // reservation for this turn, as a delivery recovery does: the write leaves that one out.
+    test("output 'template': the template takes the draft's place while the caller holds a reservation", async () => {
+      await setGuardrails({
+        enabled: true,
+        provider: "openai",
+        model: GUARD_MODEL,
+        credentialRef: gVaultRef,
+        input: { enabled: false },
+        output: {
+          enabled: true,
+          action: "template",
+          templateMessage: "TEMPLATE-ENVIADO",
+          checks: {
+            toxicity: true,
+            unsafeContent: false,
+            competitorMentions: false,
+            promptAdherence: false,
+          },
+        },
+      });
+      await seedConv(93171);
+      const reservation = inflight.reserveTurn(
+        `${gTenantId}:${gInstanceId}:93171`,
+      );
+      const checkpointer = new MemorySaver();
+      const sent: Array<[number, string]> = [];
+      const verdict = JSON.stringify({
+        violated: true,
+        categories: ["toxicity"],
+        rationale: "reply",
+      });
+      try {
+        await runAgentTurn({
+          tenantId: gTenantId,
+          instanceId: gInstanceId,
+          agentBotId: G_BOT,
+          event: incoming({ conversationId: 93171, inboxId: G_INBOX }),
+          base: appDb,
+          reservation,
+          deps: {
+            makeModel: (cfg: ResolvedModelConfig): BaseChatModel =>
+              cfg.model === GUARD_MODEL
+                ? guardrailModel(async () => ({ content: verdict }))
+                : new FakeListChatModel({ responses: ["RASCUNHO-BLOQUEADO"] }),
+            makeClient: guardStub(sent, []),
+            checkpointer,
+          },
+        });
+      } finally {
+        reservation.release();
+      }
+      expect(sent).toEqual([[93171, "TEMPLATE-ENVIADO"]]);
+      const thread = await threadChannel(checkpointer, 93171, {
+        tenantId: gTenantId,
+        instanceId: gInstanceId,
+      });
+      expect(thread).toEqual([
+        ["human", "oi"],
+        ["ai", "TEMPLATE-ENVIADO"],
+      ]);
+    });
+
     // NOTE: On the INPUT direction the analyzed text is the CUSTOMER's own message, so `generated`
     // has nothing to repair and the model composes from an empty desk (`runGuardrail` passes no
     // system prompt or customer message for input): it writes in the customer's voice, names banned
@@ -14426,8 +14489,12 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
               },
             }),
           ).rejects.toThrow("provider error");
-          // The caller's own release, as the recovery's `finally` runs it: a no-op once the turn gave
-          // it back, and the thread is read with no hold left either way.
+          // The reservation is still the caller's once the turn is over: every other reader of the
+          // thread defers until the caller releases it, as the recovery's `finally` does.
+          if (reservation)
+            expect(
+              inflight.isTurnInFlight(`${gTenantId}:${gInstanceId}:${convId}`),
+            ).toBe(true);
           reservation?.release();
           expect(
             inflight.isTurnInFlight(`${gTenantId}:${gInstanceId}:${convId}`),

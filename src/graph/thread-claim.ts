@@ -7,6 +7,7 @@ import {
   isTurnInFlight,
   isTurnRunning,
   markTurnInFlight,
+  type TurnReservation,
 } from "./inflight";
 
 // The DURABLE half of ./inflight.ts, for the thread key that has a row (`agent_threads`) to hang on.
@@ -560,8 +561,10 @@ function renewingWrite(
 export async function claimIngestWrite(
   owner: ThreadOwner,
   base: PrismaClient,
+  // The reservation held for the asking turn itself (`isTurnInFlight`).
+  own?: TurnReservation,
 ): Promise<IngestWriteClaim> {
-  if (isTurnInFlight(owner.graphThreadId))
+  if (isTurnInFlight(owner.graphThreadId, own))
     return { state: "busy", token: null };
   const token = crypto.randomUUID();
   const updated = await runScopedOn(

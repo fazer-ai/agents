@@ -37,13 +37,14 @@ export function clearTurnReserved(threadId: string): void {
   else reserved.delete(threadId);
 }
 
-// A reservation the reserving caller hands to the turn it reserves for. The turn gives it back
-// with its own claims, before rewriting the channel at its end (a refused or failed turn's cleanup,
-// what was sent in the draft's place, the silence token's rollback): each rewrite stands down on
-// `isTurnInFlight`, and a reservation still held there is the turn's own, read as another invoke.
-// Releasing twice is a no-op, so the caller's `finally` still balances it when no turn ran.
+// A reservation the reserving caller hands to the turn it reserves for. It stays held until the
+// caller releases it, and the turn's own rewrites of the channel at its end (a refused or failed
+// turn's cleanup, what was sent in the draft's place, the silence token's rollback) pass it to
+// `isTurnInFlight`, which then does not count it: it is that very turn, not another invoke. Every
+// other reader still sees it. Releasing twice is a no-op.
 export interface TurnReservation {
   release(): void;
+  holds(threadId: string): boolean;
 }
 
 export function reserveTurn(...threadIds: string[]): TurnReservation {
@@ -55,6 +56,7 @@ export function reserveTurn(...threadIds: string[]): TurnReservation {
       held = false;
       for (const id of threadIds) clearTurnReserved(id);
     },
+    holds: (threadId) => held && threadIds.includes(threadId),
   };
 }
 
@@ -88,9 +90,15 @@ export function isFlushHeld(threadId: string): boolean {
 }
 
 // Either kind of hold: an invoke that is reading the thread, or a reservation for one that is about
-// to. This is the answer every writer wants.
-export function isTurnInFlight(threadId: string): boolean {
-  return (inFlight.get(threadId) ?? 0) > 0 || (reserved.get(threadId) ?? 0) > 0;
+// to. This is the answer every writer wants. `own` is the reservation held for the asking turn
+// itself, left out of the count.
+export function isTurnInFlight(
+  threadId: string,
+  own?: TurnReservation,
+): boolean {
+  const reservations =
+    (reserved.get(threadId) ?? 0) - (own?.holds(threadId) ? 1 : 0);
+  return (inFlight.get(threadId) ?? 0) > 0 || reservations > 0;
 }
 
 // INVOKES ONLY. One caller wants this and it is not a writer: see the note on `reserved` above.

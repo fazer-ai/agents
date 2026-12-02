@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test";
 import {
+  clearTurnInFlight,
   clearTurnReserved,
   isTurnInFlight,
   isTurnRunning,
+  markTurnInFlight,
   markTurnReserved,
   reserveTurn,
 } from "@/graph/inflight";
 
-// A reservation handed from the reserving caller to the turn is released by whichever of the two
-// gets there first, and the second release must not take a hold that belongs to someone else.
+// A reservation the reserving caller hands to the turn: the turn's own rewrites leave it out of the
+// count, every other reader sees it, and a second release must not take someone else's hold.
 
 test("a reservation released twice gives back only its own hold", () => {
   const key = "tenant:1:ci:reservation";
@@ -31,7 +33,31 @@ test("a reservation released twice gives back only its own hold", () => {
 test("a reservation holds every key it names until it is released", () => {
   const keys = ["tenant:1:conv:9", "tenant:1:ci:9"];
   const reservation = reserveTurn(...keys);
-  expect(keys.map(isTurnInFlight)).toEqual([true, true]);
+  expect(keys.map((k) => isTurnInFlight(k))).toEqual([true, true]);
   reservation.release();
-  expect(keys.map(isTurnInFlight)).toEqual([false, false]);
+  expect(keys.map((k) => isTurnInFlight(k))).toEqual([false, false]);
+});
+
+test("the turn a reservation is held for does not count it, and still counts any other hold", () => {
+  const key = "tenant:1:ci:own";
+  const own = reserveTurn(key);
+  try {
+    expect(isTurnInFlight(key)).toBe(true);
+    expect(isTurnInFlight(key, own)).toBe(false);
+    // Another caller's reservation, and an invoke, are still another turn.
+    markTurnReserved(key);
+    expect(isTurnInFlight(key, own)).toBe(true);
+    clearTurnReserved(key);
+    markTurnInFlight(key);
+    expect(isTurnInFlight(key, own)).toBe(true);
+    clearTurnInFlight(key);
+    // A reservation released is no longer subtracted from someone else's.
+    own.release();
+    markTurnReserved(key);
+    expect(isTurnInFlight(key, own)).toBe(true);
+    clearTurnReserved(key);
+  } finally {
+    own.release();
+  }
+  expect(isTurnInFlight(key)).toBe(false);
 });

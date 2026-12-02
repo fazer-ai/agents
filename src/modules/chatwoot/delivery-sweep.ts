@@ -201,6 +201,9 @@ export async function retireCoveredDeliveries(
     // replied, which is the same class of lie this whole sweep exists to remove. "unconfirmed" is a
     // refused send whose reconciliation read failed, which may have landed: see `DeliverySettlement`.
     settlement: DeliverySettlement;
+    // A row this call must not close: a replay's own, claimed back from DEAD, which goes back there
+    // instead (`returnUnconfirmedReplay`).
+    keepRowId?: bigint;
     base: PrismaClient;
   },
 ): Promise<number> {
@@ -264,6 +267,9 @@ export async function retireCoveredDeliveries(
           // leave a handled delivery for the sweep to report and replay.
           ...(params.deliveryRowId === undefined
             ? { routeObserved: false }
+            : {}),
+          ...(params.keepRowId !== undefined
+            ? { NOT: { id: params.keepRowId } }
             : {}),
           status: "PROCESSING",
         },
@@ -408,67 +414,17 @@ export async function retireCoveredDeliveries(
 // This line decides the row first (`rowDecided`), under the same lock as that one, and asks the
 // operator to check instead. Best-effort: a line that cannot be written leaves the row as it was.
 async function decideUnconfirmed(
-  params: {
-    tenantId: bigint;
-    conversationId: number;
-    conversationRowId: bigint | null;
-    base: PrismaClient;
-  },
+  params: UnconfirmedScope,
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
 ): Promise<void> {
   try {
     const dead = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.findMany({
         where: { ...where, status: "DEAD" },
-        select: {
-          id: true,
-          deliveryId: true,
-          event: true,
-          inboundMessageId: true,
-          chatwootInstanceId: true,
-          conversationId: true,
-          routeObserved: true,
-          routeAgentBotId: true,
-        },
+        select: UNCONFIRMED_ROW,
       }),
     );
-    for (const row of dead) {
-      const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
-        () => null,
-      );
-      await writeFlowEvent(
-        {
-          tenantId: params.tenantId,
-          turnId: crypto.randomUUID(),
-          source: "inbox",
-          conversationId: params.conversationRowId,
-          agentId: mirror?.lineAgentId ?? null,
-          inboxId: mirror?.inboxId ?? null,
-          base: params.base,
-        },
-        {
-          stage: "delivery",
-          level: "error",
-          status: "error",
-          detail: {
-            outcome: "unconfirmed",
-            deliveryEvent: row.event,
-            deliveryId: row.deliveryId,
-            deliveryRowId: String(row.id),
-            messageId: row.inboundMessageId,
-            conversationId: params.conversationId,
-          },
-          errorMessage:
-            "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. The delivery stays DEAD.",
-        },
-        {
-          once: {
-            lockKey: `delivery-unanswered:${row.id}`,
-            already: (db) => rowDecided(db, row.id),
-          },
-        },
-      );
-    }
+    for (const row of dead) await writeUnconfirmedLine(params, row);
   } catch (err) {
     logger.warn(
       { err },
@@ -476,6 +432,101 @@ async function decideUnconfirmed(
       params.conversationId,
     );
   }
+}
+
+// A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD
+// without passing through PROCESSED, which nothing revisits, and its line is written first, while the
+// row is still PROCESSING: a worker that exits between the two leaves a row the sweep reports again
+// and whose next recovery finds the decision, where the other order leaves a DEAD row an attempt
+// replays. The line is best-effort; the status write is not, and a failure reaches the recovery,
+// which puts the row back itself.
+export async function returnUnconfirmedReplay(
+  params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
+): Promise<void> {
+  const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.findFirst({
+      where: { id: params.deliveryRowId, status: "PROCESSING" },
+      select: UNCONFIRMED_ROW,
+    }),
+  );
+  if (row === null) return;
+  try {
+    await writeUnconfirmedLine(params, row);
+  } catch (err) {
+    logger.warn(
+      { err },
+      "chatwoot: could not say that delivery %s on conversation %s waits on a send that could not be confirmed",
+      row.deliveryId,
+      String(row.conversationId),
+    );
+  }
+  await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateMany({
+      where: { id: params.deliveryRowId, status: "PROCESSING" },
+      data: { status: "DEAD" },
+    }),
+  );
+}
+
+interface UnconfirmedScope {
+  tenantId: bigint;
+  conversationId: number;
+  conversationRowId: bigint | null;
+  base: PrismaClient;
+}
+
+const UNCONFIRMED_ROW = {
+  id: true,
+  deliveryId: true,
+  event: true,
+  inboundMessageId: true,
+  chatwootInstanceId: true,
+  conversationId: true,
+  routeObserved: true,
+  routeAgentBotId: true,
+} as const;
+
+async function writeUnconfirmedLine(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  row: Prisma.ChatwootWebhookDeliveryGetPayload<{
+    select: typeof UNCONFIRMED_ROW;
+  }>,
+): Promise<void> {
+  const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
+    () => null,
+  );
+  await writeFlowEvent(
+    {
+      tenantId: params.tenantId,
+      turnId: crypto.randomUUID(),
+      source: "inbox",
+      conversationId: params.conversationRowId,
+      agentId: mirror?.lineAgentId ?? null,
+      inboxId: mirror?.inboxId ?? null,
+      base: params.base,
+    },
+    {
+      stage: "delivery",
+      level: "error",
+      status: "error",
+      detail: {
+        outcome: "unconfirmed",
+        deliveryEvent: row.event,
+        deliveryId: row.deliveryId,
+        deliveryRowId: String(row.id),
+        messageId: row.inboundMessageId,
+        conversationId: row.conversationId,
+      },
+      errorMessage:
+        "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. The delivery stays DEAD.",
+    },
+    {
+      once: {
+        lockKey: `delivery-unanswered:${row.id}`,
+        already: (db) => rowDecided(db, row.id),
+      },
+    },
+  );
 }
 
 interface StrandedRow {

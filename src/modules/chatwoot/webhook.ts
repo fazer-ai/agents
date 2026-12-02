@@ -94,6 +94,7 @@ import {
   type DeliverySettlement,
   recordTurnCoverage,
   retireCoveredDeliveries,
+  returnUnconfirmedReplay,
   settlementOf,
 } from "@/modules/chatwoot/delivery-sweep";
 import {
@@ -5827,6 +5828,23 @@ async function processDelivery(
   ): Promise<void> => {
     // NOTE: Narrows for the call below; every caller is already inside a branch with a conversation.
     if (n.conversationId === null) return;
+    // A replay's own row is claimed from DEAD, and closing it with the rest would take it off the
+    // worklist until its recovery puts it back. A failure here leaves it PROCESSING for tx2 to retry.
+    const replayInDoubt = claimFrom === "DEAD" && settlement === "unconfirmed";
+    if (replayInDoubt) {
+      await returnUnconfirmedReplay({
+        tenantId: params.tenantId,
+        conversationRowId: mirror.conversationRowId,
+        deliveryRowId: params.deliveryRowId,
+        base,
+      }).catch((e) => {
+        logger.warn(
+          "chatwoot: could not put the replayed delivery back to DEAD (conv=%s): %s",
+          convLabel,
+          errMsg(e),
+        );
+      });
+    }
     try {
       await retireCoveredDeliveries({
         tenantId: params.tenantId,
@@ -5834,6 +5852,7 @@ async function processDelivery(
         conversationId: n.conversationId,
         conversationRowId: mirror.conversationRowId,
         settlement,
+        ...(replayInDoubt ? { keepRowId: params.deliveryRowId } : {}),
         // NOTE: `covered` rides the wide scope only: a single-row settlement speaks for this route, not the
         // message (the union in ../chatwoot/delivery-sweep.ts enforces it).
         ...(scope === "this-delivery"
@@ -6130,6 +6149,11 @@ async function processDelivery(
                 answer: answerDelivery,
               });
               await settleAlsoAnswered();
+              // A send it could not confirm went out before the throw (a transfer's closing line on
+              // the failure path): the trigger's rows say so too, so one the sweep already reported
+              // lost is decided rather than answered again by its queued recovery.
+              if (answerDelivery === "unconfirmed" && n.message?.id != null)
+                await settleDelivery(n.message.id, "unconfirmed", turnFoldedIn);
               throw err;
             },
           );
@@ -7039,7 +7063,16 @@ async function processDelivery(
   // claim. By ID with no CAS on purpose: a turn outliving the sweep's threshold finds its row DEAD,
   // and winning here leaves it true. See docs/chatwoot.md, "Webhook receiver" (the two windows left open).
   // A send that could not be confirmed is the exception: a row the sweep turned DEAD meanwhile stays
-  // on the loss list, so only a row still PROCESSING is closed.
+  // on the loss list, so only a row still PROCESSING is closed, and a replay's row goes back to DEAD.
+  if (turnSendUnconfirmed && claimFrom === "DEAD") {
+    await returnUnconfirmedReplay({
+      tenantId: params.tenantId,
+      conversationRowId: mirror.conversationRowId,
+      deliveryRowId: params.deliveryRowId,
+      base,
+    });
+    return "processed";
+  }
   await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
     if (turnSendUnconfirmed) {
       await db.chatwootWebhookDelivery.updateMany({

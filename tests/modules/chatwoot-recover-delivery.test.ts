@@ -36,6 +36,7 @@ import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
+import { retireCoveredDeliveries } from "@/modules/chatwoot/delivery-sweep";
 import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
@@ -2290,6 +2291,93 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(outcome).toBe("unconfirmed");
     expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
   });
+
+  // THE REPLAY'S ROW NEVER PASSES THROUGH PROCESSED. Nothing revisits that state, so a worker that
+  // exits between the delivery path closing the row and the recovery putting it back would drop it
+  // from the worklist for good. Every status the row takes is recorded by a trigger, and the row is
+  // decided before it leaves PROCESSING.
+  test.each([
+    ["a reply", 9028, "reply"],
+    ["a transfer line sent before a throw", 9029, "transfer-throws"],
+  ] as const)(
+    "%s whose send cannot be confirmed puts the replay's row back without closing it",
+    async (_name, convId, model) => {
+      const messageId = convId + 500;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "quero falar com alguém" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const client = await stub.makeClient({} as never);
+      const withTransfer = {
+        ...(client as unknown as Record<string, unknown>),
+        toggleStatus: async () => ({}),
+      } as unknown as ChatwootClient;
+      const audit = `audit_${process.pid}_${convId}`;
+      await suDb.$executeRawUnsafe(
+        `CREATE TABLE ${audit} (seq bigserial, status text, decided boolean)`,
+      );
+      await suDb.$executeRawUnsafe(`
+        CREATE FUNCTION ${audit}() RETURNS trigger SECURITY DEFINER AS $$
+        BEGIN
+          INSERT INTO ${audit} (status, decided) SELECT NEW.status::text, EXISTS (
+            SELECT 1 FROM execution_logs WHERE stage = 'delivery'
+              AND detail->>'outcome' = 'unconfirmed' AND detail->>'deliveryRowId' = '${rowId}');
+          RETURN NULL;
+        END $$ LANGUAGE plpgsql`);
+      await suDb.$executeRawUnsafe(
+        `CREATE TRIGGER ${audit} AFTER UPDATE OF status ON chatwoot_webhook_deliveries FOR EACH ROW WHEN (NEW.id = ${rowId} AND OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION ${audit}()`,
+      );
+      let outcome: string;
+      let seen: { status: string; decided: boolean }[];
+      try {
+        outcome = await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: {
+            makeClient:
+              model === "reply" ? stub.makeClient : async () => withTransfer,
+            makeModel: () =>
+              model === "reply"
+                ? new FakeListChatModel({ responses: ["Olá!"] })
+                : (new HandoffThenThrowModel(
+                    "Vou te encaminhar para o time.",
+                  ) as unknown as BaseChatModel),
+            checkpointer: new MemorySaver(),
+            sleep: async () => {},
+          },
+        });
+        seen = await suDb.$queryRawUnsafe(
+          `SELECT status, decided FROM ${audit} ORDER BY seq`,
+        );
+      } finally {
+        await suDb.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS ${audit} ON chatwoot_webhook_deliveries`,
+        );
+        await suDb.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${audit}()`);
+        await suDb.$executeRawUnsafe(`DROP TABLE IF EXISTS ${audit}`);
+      }
+
+      expect(outcome).toBe("unconfirmed");
+      expect(seen).toEqual([
+        { status: "PROCESSING", decided: false },
+        { status: "DEAD", decided: true },
+      ]);
+      expect(
+        (await deliveryLines(conv.id)).map((l) => [
+          l.level,
+          (l.detail as Record<string, unknown> | null)?.outcome,
+        ]),
+      ).toEqual([["error", "unconfirmed"]]);
+    },
+  );
 
   // A REPLY A PERSON ALREADY WROTE SETTLES THE ROW. The recovered turn rereads the page, finds the
   // agent's reply above the stranded message, and stops: `answered-elsewhere` is `taken-over` without
@@ -6967,15 +7055,21 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ["reply", 9020, "reply"],
       ["transfer line before a throw", 9021, "transfer"],
       ["transfer line before a throw and a failed tail", 9022, "tail"],
-      ["reply and a failed final write", 9023, "final-write"],
-      ["reply on a row that cannot be put back", 9024, "left-processed"],
-      // The first write back, from PROCESSING, fails as well: that says nothing about where the row
-      // is, so the one from PROCESSED is still tried.
+      // The delivery path's own writes of the row back to DEAD fail, and the recovery puts it back.
       [
-        "reply and a failed final write whose first write back fails",
-        9025,
-        "final-write-first-restore",
+        "reply whose delivery path cannot write the row back",
+        9023,
+        "final-write",
       ],
+      // A stalled original handler closed the row by id meanwhile, and nothing can put it back.
+      [
+        "reply on a row a stalled handler closed that cannot be put back",
+        9024,
+        "left-processed",
+      ],
+      // Every write back to DEAD fails: the row stays PROCESSING, which the sweep revisits, and the
+      // line written before those writes is what its next recovery finds.
+      ["reply whose every write back fails", 9025, "final-write-first-restore"],
     ] as const)(
       "a recovery job whose %s cannot be confirmed asks for a check instead of saying the message went unanswered",
       async (_label, convId, variant) => {
@@ -7008,27 +7102,37 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
                 "unreadable",
               )
             : null;
-        // One ledger write fails. `final-write`: the delivery path's last one, which marks the row
-        // PROCESSED after the turn already settled it, so the row is PROCESSED, which nothing
-        // revisits. `left-processed`: every write that would put the row back to DEAD from there.
+        // Ledger writes of the row fail. `final-write`: the delivery path's two writes back to DEAD
+        // (its settlement and tx2). `final-write-first-restore`: those and the recovery's three.
+        // `left-processed`: the row is closed by id as the delivery path writes it back, and every
+        // write from PROCESSED fails.
         type LedgerWrite = {
           where: { id?: unknown; status?: unknown };
           data: { status?: unknown };
         };
-        const fails = (method: PropertyKey, args: LedgerWrite): boolean =>
-          args.where.id === rowId &&
-          (((variant === "final-write" ||
-            variant === "final-write-first-restore") &&
-            (method === "update" || method === "updateMany") &&
-            args.data.status === "PROCESSED") ||
-            (variant === "final-write-first-restore" &&
-              method === "updateMany" &&
-              args.where.status === "PROCESSING" &&
-              args.data.status === "DEAD") ||
-            (variant === "left-processed" &&
-              method === "updateMany" &&
-              args.where.status === "PROCESSED" &&
-              args.data.status === "DEAD"));
+        let backFromProcessing = 0;
+        const fails = async (
+          method: PropertyKey,
+          args: LedgerWrite,
+        ): Promise<boolean> => {
+          if (args.where.id !== rowId || method !== "updateMany") return false;
+          if (args.data.status !== "DEAD") return false;
+          if (args.where.status === "PROCESSING") {
+            backFromProcessing += 1;
+            if (variant === "left-processed" && backFromProcessing === 1)
+              await suDb.chatwootWebhookDelivery.update({
+                where: { id: rowId },
+                data: { status: "PROCESSED", processedAt: new Date() },
+              });
+            return (
+              variant === "final-write-first-restore" ||
+              (variant === "final-write" && backFromProcessing <= 2)
+            );
+          }
+          return (
+            variant === "left-processed" && args.where.status === "PROCESSED"
+          );
+        };
         let failedWrites = 0;
         const original = tenancy.runScopedOn;
         const bound = <T extends object>(o: T, k: PropertyKey) => {
@@ -7055,7 +7159,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
                                 m !== "update" && m !== "updateMany"
                                   ? bound(d, m)
                                   : async (args: LedgerWrite) => {
-                                      if (fails(m, args)) {
+                                      if (await fails(m, args)) {
                                         failedWrites += 1;
                                         throw new Error("ledger write failed");
                                       }
@@ -7098,17 +7202,22 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         }
         // NOTE: the tail really threw; without this each case is an earlier one again.
         if (variant === "tail") expect(observeReads).toBeGreaterThan(0);
-        if (variant === "final-write") expect(failedWrites).toBe(1);
-        // NOTE: the final write, then the three attempts from PROCESSING.
+        if (variant === "final-write") expect(failedWrites).toBe(2);
+        // NOTE: the delivery path's two, then the recovery's three from PROCESSING.
         if (variant === "final-write-first-restore")
-          expect(failedWrites).toBe(4);
+          expect(failedWrites).toBe(5);
         // NOTE: all three attempts to put it back.
         if (variant === "left-processed") expect(failedWrites).toBe(3);
 
         expect(result.outcome).toBe("done");
         expect(stub.sent).toEqual([]);
         expect(await ledger(rowId)).toEqual({
-          status: variant === "left-processed" ? "PROCESSED" : "DEAD",
+          status:
+            variant === "left-processed"
+              ? "PROCESSED"
+              : variant === "final-write-first-restore"
+                ? "PROCESSING"
+                : "DEAD",
           attempts: 1,
         });
         // NOTE: no hand-over note.
@@ -7148,6 +7257,107 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         expect(after).toHaveLength(1);
       },
     );
+
+    // A live turn whose send could not be confirmed decided this row while its recovery was queued.
+    // Replayed, the recovery could answer twice if that send landed, so it does not replay at all.
+    test("a queued recovery of a row an unconfirmed send decided does not replay it", async () => {
+      const convId = 9026;
+      const messageId = 9526;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      await retireCoveredDeliveries({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        conversationRowId: conv.id,
+        settlement: "unconfirmed",
+        messageIds: [messageId],
+        covered: true,
+        base: appDb,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      });
+      const turns = { built: 0 };
+
+      const result = await runRecoveryJob(
+        jobFor({ deliveryRowId: String(rowId) }),
+        appDb,
+        depsWith(stub, turns),
+      );
+
+      expect(result.outcome).toBe("done");
+      expect(turns.built).toBe(0);
+      expect(stub.sent).toEqual([]);
+      expect(stub.notes).toEqual([]);
+      expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
+      expect(
+        (await deliveryLines(conv.id)).map((l) => [
+          l.level,
+          (l.detail as Record<string, unknown> | null)?.outcome,
+        ]),
+      ).toEqual([["error", "unconfirmed"]]);
+    });
+
+    // The same decision landing while an announcer is already past its first look: the announcer
+    // reads the conversation, the settlement writes its line meanwhile, and the hand-over, which
+    // would ask the team for a second answer, is not made.
+    test("an announcer that reads the conversation while an unconfirmed send decides the row hands nothing over", async () => {
+      const convId = 9027;
+      const messageId = 9527;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        attempts: MAX_RECOVERY_ATTEMPTS,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      });
+      const client = await stub.makeClient({} as never);
+      let decided = false;
+      const racing = {
+        ...(client as unknown as Record<string, unknown>),
+        getConversation: async (id: number) => {
+          if (!decided) {
+            decided = true;
+            await retireCoveredDeliveries({
+              tenantId,
+              instanceId,
+              conversationId: convId,
+              conversationRowId: conv.id,
+              settlement: "unconfirmed",
+              messageIds: [messageId],
+              covered: true,
+              base: appDb,
+            });
+          }
+          return (
+            client as unknown as {
+              getConversation: (i: number) => Promise<unknown>;
+            }
+          ).getConversation(id);
+        },
+      } as unknown as ChatwootClient;
+
+      await announceUnanswered(tenantId, rowId, appDb, {
+        makeClient: async () => racing,
+      });
+
+      expect(decided).toBe(true);
+      expect(stub.notes).toEqual([]);
+      expect(
+        (await deliveryLines(conv.id)).map((l) => [
+          l.level,
+          (l.detail as Record<string, unknown> | null)?.outcome,
+        ]),
+      ).toEqual([["error", "unconfirmed"]]);
+    });
 
     // A delivery that owed only the agent's memory (a transcription write-back, an observer's route)
     // leaves nobody unanswered when its recovery gives up: the line says the words never reached the

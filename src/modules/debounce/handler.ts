@@ -1194,6 +1194,30 @@ export async function coalesceAndRunTurn(
       initiatedBy: ctx.initiatedBy,
       ...(ctx.onClaimLost ? { onLost: ctx.onClaimLost } : {}),
     },
+  }).catch(async (e: unknown) => {
+    // A send it could not confirm went out before the throw (a transfer's closing line on the failure
+    // path): the burst's rows say so, so one the sweep already reported lost is decided rather than
+    // answered again by its queued recovery. Best-effort, never masking the turn's error.
+    if (answerDelivery === "unconfirmed") {
+      await retireCoveredDeliveries({
+        tenantId,
+        instanceId,
+        conversationId,
+        conversationRowId: convDbId,
+        settlement: "unconfirmed",
+        covered: foldedIn,
+        messageIds: pending.map((m) => m.id),
+        base,
+      }).catch((re) => {
+        logger.warn(
+          "%s: could not settle the burst after a send it could not confirm (conv=%s): %s",
+          ctx.label,
+          String(conversationId),
+          err(re),
+        );
+      });
+    }
+    throw e;
   });
   // NOTE: Every outcome not excluded here consumed the burst (answered or deliberately dropped), so
   // the watermark advances and the next flush cannot re-answer it. The list is by EXCLUSION: a new

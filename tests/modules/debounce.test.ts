@@ -64,6 +64,7 @@ import {
   EmptyThenReplyModel,
   FailingModel,
   guardrailModel,
+  HandoffThenThrowModel,
   PromptCapturingModel,
   ResolveThenReplyModel,
   SendImageThenReplyModel,
@@ -5590,6 +5591,77 @@ describe.skipIf(!dbUp)("debounce", () => {
     ).toEqual(["unconfirmed"]);
 
     await clearFlowLog(suDb, { conversationId: conv.id });
+    await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });
+  });
+
+  // The same doubt on a transfer's closing line, sent on the way out of a turn whose next model call
+  // threw: the throw leaves the flush, and the burst's row already reported lost is decided on the
+  // way, so its queued recovery does not hand the conversation over for a second answer.
+  test("a flush that throws after a transfer line it cannot confirm decides a row already reported as a loss", async () => {
+    const convId = 8842;
+    await seedConversation(convId);
+    const reported = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `flush-unconfirmed-throw-dead-${process.pid}`,
+        event: "message_created",
+        status: "DEAD",
+        processedAt: new Date(Date.now() - 60_000),
+        receivedAt: new Date(Date.now() - 120_000),
+        conversationId: convId,
+        inboundMessageId: 1,
+      },
+      select: { id: true },
+    });
+    let refused = false;
+    let transferred = false;
+    const client = {
+      getMessages: async () => {
+        if (refused) throw new Error("chatwoot unavailable");
+        return page([{ id: 1, content: "quero falar com alguém" }]);
+      },
+      sendMessage: async () => {
+        refused = true;
+        throw new Error("send failed");
+      },
+      toggleStatus: async () => {
+        transferred = true;
+        return {};
+      },
+      toggleTyping: async () => ({}),
+    } as unknown as ChatwootClient;
+    await flushDebounceJob({
+      job: jobFor(convId),
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new HandoffThenThrowModel(
+            "Vou te encaminhar para o time.",
+          ) as unknown as BaseChatModel,
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+      },
+    }).catch(() => null);
+
+    expect(transferred).toBe(true);
+    expect(refused).toBe(true);
+    const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+      where: { id: reported.id },
+      select: { status: true },
+    });
+    expect(row.status).toBe("DEAD");
+    const convRow = await convRowId(convId);
+    const lines = await flowLogRows(suDb, {
+      where: { tenantId, conversationId: convRow, stage: "delivery" },
+      select: { detail: true },
+      orderBy: { id: "asc" },
+    });
+    expect(
+      lines.map((l) => (l.detail as { outcome?: string } | null)?.outcome),
+    ).toEqual(["unconfirmed"]);
+
+    await clearFlowLog(suDb, { conversationId: convRow });
     await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });
   });
 

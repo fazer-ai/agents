@@ -38,6 +38,7 @@ import {
   registerDeadLetterHandler,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
+import { decideReplay } from "./delivery-sweep";
 import { agentBotChatwootId, loadChatwootClient } from "./instance";
 import { maxIncomingId, parseChatwootMessages } from "./messages";
 import {
@@ -203,15 +204,15 @@ export async function recoverStrandedDelivery(
   // Gone, or already taken back by something else. Not a failure: the claim below would have said
   // the same thing, and saying it here spends no network.
   if (row?.status !== "DEAD") return "superseded";
-  // A turn whose send could not be confirmed already decided this row (`decideUnconfirmed` in
-  // ./delivery-sweep.ts). A replay would answer twice if that send landed, so the row stays DEAD for
-  // the operator to check, and the job ends on the decision it already has.
+  // Decided already, most often by a turn whose send could not be confirmed (`decideUnconfirmed` in
+  // ./delivery-sweep.ts), where a replay would answer twice if that send landed. A decided row is not
+  // replayed: it stays DEAD for the operator, and the job ends on the decision it already has.
   if (
     await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-      rowDecided(db, row.id, ["unconfirmed"]),
+      rowDecided(db, row.id),
     )
   )
-    return "unconfirmed";
+    return "superseded";
 
   // NOTE: a row the sweep reported without ids is one an older build wrote, and there is nothing to
   // rebuild a body from. It stays DEAD and stays in the worklist. Re-asked here rather than trusted
@@ -334,6 +335,32 @@ export async function putRowBack(params: {
     lastErr instanceof Error ? lastErr.message : String(lastErr),
   );
   return "failed";
+}
+
+// A replay whose send could not be confirmed makes its row claimable again only once the row is decided,
+// so a retried job ends on the decision instead of replaying a send that may have landed. A line that
+// cannot be stored leaves the row where it is, said at `error`.
+async function decidedBeforePutBack(
+  tenantId: bigint,
+  row: LoadedRow,
+  conversationRowId: bigint | undefined,
+  base: PrismaClient,
+): Promise<boolean> {
+  const decided = await decideReplay(
+    {
+      tenantId,
+      conversationRowId: conversationRowId ?? null,
+      deliveryRowId: row.id,
+      base,
+    },
+    "any",
+  ).catch(() => "failed" as const);
+  if (decided !== "failed") return true;
+  logger.error(
+    "chatwoot recovery: %s waits on a send that could not be confirmed and that could not be written down; left where the delivery path put it, for an operator",
+    row.deliveryId,
+  );
+  return false;
 }
 
 async function runRecovery(params: {
@@ -1294,6 +1321,8 @@ async function runRecovery(params: {
     // would answer twice if that send landed, so the row goes back to DEAD from wherever the tail
     // left it (PROCESSING, or PROCESSED when only a later write failed) and the job ends.
     if (turnUnconfirmed) {
+      if (!(await decidedBeforePutBack(params.tenantId, row, conv?.id, base)))
+        return "unconfirmed";
       let put = await putRowBack({
         base,
         tenantId: params.tenantId,
@@ -1389,6 +1418,11 @@ async function runRecovery(params: {
     // created: whether the row exists says nothing, and the delivery goes back to DEAD.
     (replayPosts && turnOutcome === null && ingestOutcome === "no-thread");
   if (turnThrew || turnUnsettled || memoryUnsettled) {
+    if (
+      turnUnconfirmed &&
+      !(await decidedBeforePutBack(params.tenantId, row, conv?.id, base))
+    )
+      return "unconfirmed";
     // The row goes BACK to DEAD, the same repair as for a throw: it left the worklist at the
     // claim and the customer is still owed. The attempt stays spent, so `MAX_RECOVERY_ATTEMPTS`
     // bounds the retrying. From PROCESSED, the state nothing revisits (the sweep reads PENDING and
@@ -2069,7 +2103,6 @@ async function leftProcessedSaid(
 export async function rowDecided(
   db: Pick<PrismaClient, "executionLog">,
   deliveryRowId: bigint,
-  outcomes: readonly string[] = DECIDING_OUTCOMES,
 ): Promise<boolean> {
   return (
     (await db.executionLog.findFirst({
@@ -2077,7 +2110,7 @@ export async function rowDecided(
         stage: "delivery",
         AND: [
           {
-            OR: outcomes.map((o) => ({
+            OR: DECIDING_OUTCOMES.map((o) => ({
               detail: { path: ["outcome"], equals: o },
             })),
           },

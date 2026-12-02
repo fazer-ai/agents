@@ -4902,8 +4902,7 @@ async function processDelivery(
       // would answer twice if that send landed.
       if (claimFrom === "DEAD") {
         await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${decisionLockKey(params.deliveryRowId)}, 0))`;
-        if (await rowDecided(db, params.deliveryRowId, ["unconfirmed"]))
-          return { count: 0 };
+        if (await rowDecided(db, params.deliveryRowId)) return { count: 0 };
       }
       return db.chatwootWebhookDelivery.updateMany({
         where: { id: params.deliveryRowId, status: claimFrom },

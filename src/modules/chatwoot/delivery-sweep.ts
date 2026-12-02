@@ -444,16 +444,11 @@ async function decideUnconfirmed(
 export async function returnUnconfirmedReplay(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
 ): Promise<void> {
-  const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.findFirst({
-      where: { id: params.deliveryRowId, status: "PROCESSING" },
-      select: UNCONFIRMED_ROW,
-    }),
-  );
-  if (row === null) return;
-  if (!(await writeUnconfirmedLine(params, row)))
+  const decided = await decideReplay(params, "PROCESSING");
+  if (decided === "absent") return;
+  if (decided === "failed")
     throw new Error(
-      `chatwoot: could not store that delivery ${row.deliveryId} waits on a send that could not be confirmed; left PROCESSING`,
+      `chatwoot: could not store that delivery row ${params.deliveryRowId} waits on a send that could not be confirmed; left PROCESSING`,
     );
   await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
     db.chatwootWebhookDelivery.updateMany({
@@ -461,6 +456,26 @@ export async function returnUnconfirmedReplay(
       data: { status: "DEAD" },
     }),
   );
+}
+
+// The decision a replay's row needs before anything makes it claimable again, written whatever the row's
+// state (the recovery's own put-back asks for it from PROCESSING and from PROCESSED). "absent" is a row
+// not in `status`, which this leaves alone.
+export async function decideReplay(
+  params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
+  status: "PROCESSING" | "PROCESSED" | "any",
+): Promise<"decided" | "failed" | "absent"> {
+  const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.findFirst({
+      where: {
+        id: params.deliveryRowId,
+        ...(status === "any" ? {} : { status }),
+      },
+      select: UNCONFIRMED_ROW,
+    }),
+  );
+  if (row === null) return "absent";
+  return (await writeUnconfirmedLine(params, row)) ? "decided" : "failed";
 }
 
 interface UnconfirmedScope {

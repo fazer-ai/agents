@@ -7503,7 +7503,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       const waited = await Promise.race([
         until("the claim waiting on the decision's lock", async () => {
           const rows = await suDb.$queryRaw<{ n: bigint }[]>`
-            SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`;
+            SELECT count(*) AS n
+              FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
+             WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+               AND l.classid::bigint = ((h.k >> 32) & 4294967295)
+               AND l.objid::bigint = (h.k & 4294967295)`;
           return Number(rows[0]?.n ?? 0) > 0;
         }).then(() => true),
         recovery.then(() => false),
@@ -7516,6 +7521,131 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(result.outcome).toBe("done");
       expect(turns.built).toBe(0);
       expect(stub.sent).toEqual([]);
+      expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
+    });
+
+    // The delivery path could not store the decision, so it left the row PROCESSING and threw. The
+    // recovery's own put-back makes the row claimable again only after writing the decision itself.
+    test("a replay whose decision the delivery path could not store is decided before the recovery puts it back", async () => {
+      const convId = 9034;
+      const messageId = 9534;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const real = flowlogModule.writeFlowEvent;
+      let refused = 0;
+      const lossy = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
+        async (ctx, ev, opts) => {
+          const outcome = (ev.detail as Record<string, unknown> | undefined)
+            ?.outcome;
+          if (outcome === "unconfirmed" && refused < 2) {
+            refused += 1;
+            return { delivered: false };
+          }
+          return real(ctx, ev, opts);
+        },
+      );
+      const audit = `audit_${process.pid}_${convId}`;
+      await suDb.$executeRawUnsafe(
+        `CREATE TABLE ${audit} (seq bigserial, status text, decided boolean)`,
+      );
+      await suDb.$executeRawUnsafe(`
+        CREATE FUNCTION ${audit}() RETURNS trigger SECURITY DEFINER AS $$
+        BEGIN
+          INSERT INTO ${audit} (status, decided) SELECT NEW.status::text, EXISTS (
+            SELECT 1 FROM execution_logs WHERE stage = 'delivery'
+              AND detail->>'outcome' = 'unconfirmed' AND detail->>'deliveryRowId' = '${rowId}');
+          RETURN NULL;
+        END $$ LANGUAGE plpgsql`);
+      await suDb.$executeRawUnsafe(
+        `CREATE TRIGGER ${audit} AFTER UPDATE OF status ON chatwoot_webhook_deliveries FOR EACH ROW WHEN (NEW.id = ${rowId} AND OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION ${audit}()`,
+      );
+      let result: Awaited<ReturnType<typeof runRecoveryJob>>;
+      let seen: { status: string; decided: boolean }[];
+      try {
+        result = await runRecoveryJob(
+          jobFor({ deliveryRowId: String(rowId) }),
+          appDb,
+          {
+            makeClient: stub.makeClient,
+            makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+            checkpointer: new MemorySaver(),
+            sleep: async () => {},
+          },
+        );
+        seen = await suDb.$queryRawUnsafe(
+          `SELECT status, decided FROM ${audit} ORDER BY seq`,
+        );
+      } finally {
+        lossy.mockRestore();
+        await suDb.$executeRawUnsafe(
+          `DROP TRIGGER IF EXISTS ${audit} ON chatwoot_webhook_deliveries`,
+        );
+        await suDb.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${audit}()`);
+        await suDb.$executeRawUnsafe(`DROP TABLE IF EXISTS ${audit}`);
+      }
+
+      expect(refused).toBe(2);
+      expect(result.outcome).toBe("done");
+      expect(seen).toEqual([
+        { status: "PROCESSING", decided: false },
+        { status: "DEAD", decided: true },
+      ]);
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
+    });
+
+    // A row another line already decided (an announcer's) needs no second one: the replay's row goes
+    // back to DEAD on that decision, and no later recovery replays it.
+    test("a replay's row already decided by another line goes back to DEAD and is not replayed again", async () => {
+      const convId = 9035;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: 9535,
+        status: "PROCESSING",
+        routeObserved: false,
+      });
+      await suDb.executionLog.create({
+        data: {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          conversationId: conv.id,
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          source: "inbox",
+          detail: { outcome: "unanswered", deliveryRowId: String(rowId) },
+        },
+      });
+      await returnUnconfirmedReplay({
+        tenantId,
+        conversationRowId: conv.id,
+        deliveryRowId: rowId,
+        base: appDb,
+      });
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      const stub = stubChatwoot({
+        page: pageWith([{ id: 9535, content: "oi, alguém aí?" }]),
+      });
+      const turns = { built: 0 };
+      await runRecoveryJob(
+        jobFor({ deliveryRowId: String(rowId) }),
+        appDb,
+        depsWith(stub, turns),
+      );
+      expect(turns.built).toBe(0);
       expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
     });
 

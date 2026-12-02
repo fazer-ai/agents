@@ -55,6 +55,9 @@ export interface OtherInboxesDeps {
     instanceId: bigint,
   ) => Promise<ChatwootClient>;
   arm?: typeof armOtherInboxSummary;
+  // Takes each summary the block finds owed instead of arming it, for a caller that may still stand
+  // down before using the block. Run, it arms as the read would have.
+  defer?: (arm: () => Promise<void>) => void;
 }
 
 // The listing a turn is already waiting on, per key: two turns of the same contact at once (messages
@@ -356,7 +359,7 @@ export async function withOtherInboxesContext(
   }
 
   const arm = deps.arm ?? armOtherInboxSummary;
-  const armOnce = async (
+  const armNow = async (
     conversationId: number,
     chatwootInboxId: number,
     runAt: Date,
@@ -383,6 +386,14 @@ export async function withOtherInboxesContext(
         conversationId,
       );
     }
+  };
+  const armOnce = async (
+    conversationId: number,
+    chatwootInboxId: number,
+    runAt: Date,
+  ) => {
+    if (!deps.defer) return armNow(conversationId, chatwootInboxId, runAt);
+    deps.defer(() => armNow(conversationId, chatwootInboxId, runAt));
   };
 
   const entries = await Promise.all(

@@ -82,6 +82,8 @@ import {
 import { GuardrailHandoffFailedError } from "@/modules/guardrails/handoff";
 import { readGuardrailHealth } from "@/modules/guardrails/health";
 import { selectClosedPrefix } from "@/modules/memory/cut";
+import { resetOtherInboxesCaches } from "@/modules/other-inboxes/context";
+import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
 import { SPOKEN_NOTICE_DEFAULT } from "@/modules/tts/settings-shared";
 import * as turnLimitService from "@/modules/turn-limit/service";
 import { verifyOutboundSignature } from "@/modules/webhooks/outbound/signing";
@@ -9562,6 +9564,203 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       });
       expect(await run(undefined, 1)).toBe("superseded");
       expect(counts.rounds).toBeGreaterThan(rounds);
+    });
+
+    // The turn's setup acts too: a read receipt the customer sees, an MCP server asked for its tools,
+    // a billed summary armed for the other-inbox block. None of it is undone by standing down, so a
+    // redelivery that stands down before the model does none of it.
+    describe("the setup a stood-down turn would not use (issue #1928)", () => {
+      const OTHER_CONV = 19289;
+      const OTHER_INBOX = 98;
+      // The conversation page answers every conversation but the other inbox's, whose transcript is
+      // past the block's full-transcript bound, so the block owes it a summary.
+      function setupChannel(ids: number[]) {
+        const base = channel(ids);
+        const reads: number[][] = [];
+        const client = {
+          ...(base.client as unknown as Record<string, unknown>),
+          getMessages: async (convId: number) =>
+            convId === OTHER_CONV
+              ? {
+                  payload: [
+                    {
+                      id: 501,
+                      content: "x".repeat(700),
+                      message_type: 0,
+                      private: false,
+                      created_at: Math.floor(Date.now() / 1000) - 60,
+                    },
+                  ],
+                }
+              : (
+                  base.client as unknown as {
+                    getMessages: () => Promise<unknown>;
+                  }
+                ).getMessages(),
+          markRead: async (_c: number, ids: number[]) => {
+            reads.push([...ids]);
+            return {};
+          },
+          listContactConversationsByActivity: async () => [
+            {
+              id: OTHER_CONV,
+              inboxId: OTHER_INBOX,
+              status: "open",
+              lastActivityAt: new Date(Date.now() - 60_000),
+            },
+          ],
+          getConversation: async () => ({ inbox_id: OTHER_INBOX }),
+        } as unknown as ChatwootClient;
+        return { client, sent: base.sent, reads };
+      }
+      const summaryJobs = async () =>
+        suDb.schedulerJob.count({
+          where: {
+            tenantId,
+            kind: "OTHER_INBOX_SUMMARY",
+            dedupeKey: summaryDedupeKey(instanceId, OTHER_CONV),
+          },
+        });
+
+      test("a redelivery of an answered message reads no receipt, asks no MCP server and arms no summary", async () => {
+        const convId = 19281;
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true, settings: true },
+        });
+        const contact = await suDb.contact.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootContactId: 19281,
+          },
+        });
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactId: contact.id },
+        });
+        const mcpConn = await suDb.mcpServerConnection.create({
+          data: {
+            tenantId,
+            name: `mcp-1928-${process.pid}`,
+            transport: "streamableHttp",
+            url: "https://mcp.example.com/mcp",
+          },
+        });
+        const selection = await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agent.id,
+            source: "MCP",
+            mcpServerConnectionId: mcpConn.id,
+            enabledTools: ["consultar"],
+            knowledgeBaseIds: [],
+          },
+        });
+        await suDb.agent.update({
+          where: { id: agent.id },
+          data: {
+            settings: {
+              ...(agent.settings as object),
+              otherInboxes: {
+                enabled: true,
+                inboxes: [
+                  { instanceId: Number(instanceId), inboxId: OTHER_INBOX },
+                ],
+                fullTranscriptMaxChars: 500,
+              },
+            },
+          },
+        });
+        let discoveries = 0;
+        const mcp = {
+          connect: async () => {
+            discoveries++;
+            return [];
+          },
+        };
+        const { counts, make } = reactingModels();
+        const ids = [1];
+        const { client, sent, reads } = setupChannel(ids);
+        const checkpointer = new MemorySaver();
+        const run = (messageId: number) =>
+          runAgentTurn({
+            tenantId,
+            instanceId,
+            agentBotId: 9,
+            event: incoming({
+              conversationId: convId,
+              message: {
+                id: messageId,
+                content: `mensagem ${messageId}`,
+                messageType: "incoming",
+                private: false,
+              },
+            }),
+            base: appDb,
+            deps: {
+              makeModel: make,
+              makeClient: async () => client,
+              checkpointer,
+              mcp,
+            },
+          });
+        const state = async () => ({
+          rounds: counts.rounds,
+          sent: [...sent],
+          reads: reads.map((r) => [...r]),
+          discoveries,
+          summaryJobs: await summaryJobs(),
+        });
+        try {
+          resetOtherInboxesCaches();
+          expect(await run(1)).toBe("posted");
+          expect(await state()).toEqual({
+            rounds: 2,
+            sent: [REACTED],
+            reads: [[1]],
+            discoveries: 1,
+            summaryJobs: 1,
+          });
+          // The armed summary is not what the redelivery is asked about: dropped, with the in-process
+          // memory of having armed it, so a redelivery that armed would show.
+          await suDb.schedulerJob.deleteMany({
+            where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          });
+          resetOtherInboxesCaches();
+          expect(await run(1)).toBe("superseded");
+          expect(await state()).toEqual({
+            rounds: 2,
+            sent: [REACTED],
+            reads: [[1]],
+            discoveries: 1,
+            summaryJobs: 0,
+          });
+          // Control: a message nobody answered still gets all three.
+          resetOtherInboxesCaches();
+          ids.push(2);
+          expect(await run(2)).toBe("posted");
+          expect(await state()).toEqual({
+            rounds: 4,
+            sent: [REACTED, REACTED],
+            reads: [[1], [2]],
+            discoveries: 2,
+            summaryJobs: 1,
+          });
+        } finally {
+          resetOtherInboxesCaches();
+          await suDb.schedulerJob.deleteMany({
+            where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          });
+          await suDb.agent.update({
+            where: { id: agent.id },
+            data: { settings: agent.settings as object },
+          });
+          await suDb.agentToolSelection.delete({ where: { id: selection.id } });
+          await suDb.mcpServerConnection.delete({ where: { id: mcpConn.id } });
+        }
+      });
     });
   });
 

@@ -410,6 +410,12 @@ export async function retireCoveredDeliveries(
   return total;
 }
 
+// Not a row that owes memory only: its replay posts nothing, so it cannot answer twice, and a decision
+// would stop the ingestion it still owes.
+const OWES_A_REPLY = {
+  AND: [{ OR: [{ owesMemoryOnly: null }, { owesMemoryOnly: false }] }],
+};
+
 // The rows a turn whose send could not be confirmed leaves DEAD. A recovery is queued for each, and
 // replayed it stands down on the reply claim this turn took and finds no other reply, so on its own it
 // would say the message went unanswered and hand the conversation to the team for a second answer.
@@ -422,7 +428,7 @@ async function decideUnconfirmed(
   try {
     const dead = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.findMany({
-        where: { ...where, status: "DEAD" },
+        where: { ...where, ...OWES_A_REPLY, status: "DEAD" },
         select: UNCONFIRMED_ROW,
       }),
     );
@@ -469,13 +475,15 @@ export async function returnUnconfirmedReplay(
 // PROCESSED). "absent" is a row not in `status`, which this leaves alone.
 export async function decideUnconfirmedRow(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
-  status: "PROCESSING" | "PROCESSED" | "any",
+  status: "PROCESSING" | "any" | ("PROCESSING" | "DEAD")[],
 ): Promise<"decided" | "failed" | "absent"> {
   const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
     db.chatwootWebhookDelivery.findFirst({
       where: {
         id: params.deliveryRowId,
-        ...(status === "any" ? {} : { status }),
+        ...(status === "any"
+          ? {}
+          : { status: Array.isArray(status) ? { in: status } : status }),
       },
       select: UNCONFIRMED_ROW,
     }),

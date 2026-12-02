@@ -269,6 +269,14 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "error",
       ],
+      // NOTE: ...and the sweep reports that row lost between the settlement and the throw.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, a sweep and a failed observer read",
+        9612,
+        "transfer-unconfirmed-unread-swept",
+        "DEAD",
+        "error",
+      ],
       // NOTE: The same doubt on a transfer's closing line.
       [
         "a transfer whose closing line cannot be confirmed",
@@ -324,7 +332,8 @@ describe.skipIf(!dbUp)(
         });
 
         const sent: string[] = [];
-        const unread = model === "transfer-unconfirmed-unread";
+        const swept = model === "transfer-unconfirmed-unread-swept";
+        const unread = model === "transfer-unconfirmed-unread" || swept;
         const unconfirmed =
           model === "reply-unconfirmed" ||
           model === "transfer-unconfirmed" ||
@@ -446,8 +455,15 @@ describe.skipIf(!dbUp)(
         const seen: { outcome: string | null } = { outcome: null };
         const slowTool = model === "ack-unsent" ? await grantSlowTool() : null;
         const observes = unread
-          ? spyOn(speaksModule, "agentObservesNow").mockResolvedValue(
-              "unreadable",
+          ? spyOn(speaksModule, "agentObservesNow").mockImplementation(
+              async () => {
+                if (swept)
+                  await suDb.chatwootWebhookDelivery.update({
+                    where: { id: delivery.id },
+                    data: { status: "DEAD" },
+                  });
+                return "unreadable";
+              },
             )
           : null;
         let threw = false;
@@ -542,7 +558,7 @@ describe.skipIf(!dbUp)(
                 select: { status: true },
               })
             ).status,
-          ).toBe(unread ? "PROCESSING" : "DEAD");
+          ).toBe(unread && !swept ? "PROCESSING" : "DEAD");
         }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },

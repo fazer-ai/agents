@@ -7914,6 +7914,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         conversationId: convId,
         inboundMessageId: messageId,
       });
+      // Another route's delivery of the same message, already reported lost.
+      const sibling = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
       const stub = stubChatwoot({
         page: pageWith([{ id: messageId, content: "quero falar com alguém" }]),
         failSendFrom: 1,
@@ -7953,11 +7959,42 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(observeReads).toBeGreaterThan(0);
       expect(outcome).toBe("unconfirmed");
       expect((await ledger(rowId)).status).toBe("DEAD");
+      expect((await ledger(sibling)).status).toBe("DEAD");
       expect(
-        (await deliveryLines(conv.id)).map(
-          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-        ),
-      ).toEqual(["unconfirmed"]);
+        (await deliveryLines(conv.id))
+          .map((l) => l.detail as Record<string, unknown> | null)
+          .map((d) => `${d?.outcome}:${d?.deliveryRowId}`)
+          .sort(),
+      ).toEqual([`unconfirmed:${rowId}`, `unconfirmed:${sibling}`].sort());
+    });
+
+    // A row that owes memory only replays nothing a customer sees, so a doubtful send does not decide
+    // it: the decision would stop the ingestion it still owes.
+    test("an unconfirmed settlement leaves a row that owes memory only undecided", async () => {
+      const convId = 9043;
+      const messageId = 9543;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { owesMemoryOnly: true },
+      });
+      await retireCoveredDeliveries({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        conversationRowId: conv.id,
+        settlement: "unconfirmed",
+        messageIds: [messageId],
+        covered: true,
+        base: appDb,
+      });
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      expect(await deliveryLines(conv.id)).toEqual([]);
     });
 
     // A row another line already decided (an announcer's) needs no second one: the replay's row goes

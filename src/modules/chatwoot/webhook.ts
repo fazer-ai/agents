@@ -4725,7 +4725,8 @@ export async function processChatwootDelivery(
           deliveryRowId: params.deliveryRowId,
           base: params.base ?? basePrisma,
         },
-        "PROCESSING",
+        // NOTE: or DEAD, if the sweep reported it lost between the settlement and the throw.
+        ["PROCESSING", "DEAD"],
       ).catch(() => "failed");
     }
     throw err;
@@ -5878,15 +5879,14 @@ async function processDelivery(
   ): Promise<void> => {
     // NOTE: Narrows for the call below; every caller is already inside a branch with a conversation.
     if (n.conversationId === null) return;
+    // Once this handler's send is in doubt, every later settlement of it says so, an observer's tail
+    // settling the message as consumed included: remembering the message says nothing about whether
+    // the send landed, so no row of it is corrected.
+    const inDoubt = turnSendUnconfirmed || settlement === "unconfirmed";
     // A replay's own row is claimed from DEAD, and closing it with the rest would take it off the
     // worklist until its recovery puts it back. A failure here leaves it PROCESSING for tx2 to retry.
-    const replayInDoubt = claimFrom === "DEAD" && settlement === "unconfirmed";
-    // ...and once it is in doubt, no later settlement of this handler (an observer's tail) may
-    // correct it: remembering the message says nothing about whether the send landed.
-    const keepOwn =
-      replayInDoubt ||
-      keepOwnRow ||
-      (claimFrom === "DEAD" && turnSendUnconfirmed);
+    const replayInDoubt = claimFrom === "DEAD" && inDoubt;
+    const keepOwn = replayInDoubt || keepOwnRow;
     if (keepOwn && scope === "this-delivery") return;
     if (replayInDoubt) {
       await returnUnconfirmedReplay({
@@ -5912,7 +5912,7 @@ async function processDelivery(
         instanceId: params.instanceId,
         conversationId: n.conversationId,
         conversationRowId: mirror.conversationRowId,
-        settlement,
+        settlement: inDoubt ? "unconfirmed" : settlement,
         ...(keepOwn ? { keepRowId: params.deliveryRowId } : {}),
         // NOTE: `covered` rides the wide scope only: a single-row settlement speaks for this route, not the
         // message (the union in ../chatwoot/delivery-sweep.ts enforces it).

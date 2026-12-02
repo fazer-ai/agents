@@ -1263,14 +1263,14 @@ async function runRecovery(params: {
         ingestOutcome = o;
       },
       onDirectTurn: (r) => {
+        // NOTE: A turn can throw after a send it could not confirm (a transfer's closing line on the
+        // failure path), and then a retry would answer twice if that send landed.
+        turnUnconfirmed = r.answer === "unconfirmed";
         if (r.kind === "error") turnThrew = true;
         // NOTE: recorded, not judged. `TURN_SETTLED` below is what decides, and it is a POSITIVE list
         // for a reason this hook cannot enforce on its own: an outcome nobody has considered yet
         // must not close a loss by defaulting into the good half.
-        else {
-          turnOutcome = r.outcome;
-          turnUnconfirmed = r.answer === "unconfirmed";
-        }
+        else turnOutcome = r.outcome;
       },
       base,
       deps: params.deps,
@@ -1380,7 +1380,9 @@ async function runRecovery(params: {
     // could not answer) and the memory-only case (an inbox unbound or switched off) are conditions
     // an operator repairs, so they back off toward the dead-letter line. Every SETTLED non-answer is
     // nothing a retry improves, so the job completes and the row stays DEAD on the operator's page.
-    return turnThrew || memoryUnsettled ? "unreachable" : "superseded";
+    return (turnThrew && !turnUnconfirmed) || memoryUnsettled
+      ? "unreachable"
+      : "superseded";
   }
 
   // The line that closes the loss, written HERE: `retireCoveredDeliveries` corrects only rows

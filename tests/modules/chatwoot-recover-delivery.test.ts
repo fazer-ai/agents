@@ -60,6 +60,7 @@ import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
 import { burnSchedulerJobId } from "../utils/scheduler";
+import { HandoffThenThrowModel } from "../utils/scripted-models";
 
 // Answering the customer whose delivery a process death stranded: the sweep leaves the ledger row
 // DEAD and the message unanswered, and this file pins the recovery all the way to a reply reaching
@@ -2228,6 +2229,52 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       select: { lastError: true },
     });
     expect(conv.lastError).toContain("não foi possível confirmar");
+  });
+
+  // The same doubt on a transfer's closing line, sent on the way out of a turn whose next model call
+  // threw: the throw alone is retried, but a retry here would send the line twice if it landed.
+  test("a transfer line that cannot be confirmed before a throw leaves the row on the list without a retry", async () => {
+    const convId = 9017;
+    const messageId = 9517;
+    await seedConversation(convId);
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "quero falar com alguém" }]),
+      failSendFrom: 1,
+      failReadAfterRefusedSend: true,
+    });
+    const client = await stub.makeClient({} as never);
+    let transferred = false;
+    const withTransfer = {
+      ...(client as unknown as Record<string, unknown>),
+      toggleStatus: async () => {
+        transferred = true;
+        return {};
+      },
+    } as unknown as ChatwootClient;
+
+    const outcome = await recoverStrandedDelivery({
+      tenantId,
+      deliveryRowId: rowId,
+      base: appDb,
+      deps: {
+        makeClient: async () => withTransfer,
+        makeModel: () =>
+          new HandoffThenThrowModel(
+            "Vou te encaminhar para o time.",
+          ) as unknown as BaseChatModel,
+        checkpointer: new MemorySaver(),
+        sleep: async () => {},
+      },
+    });
+
+    expect(transferred).toBe(true);
+    expect(stub.sent).toEqual([]);
+    expect(outcome).toBe("superseded");
+    expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
   });
 
   // A REPLY A PERSON ALREADY WROTE SETTLES THE ROW. The recovered turn rereads the page, finds the

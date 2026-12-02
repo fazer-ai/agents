@@ -1734,7 +1734,7 @@ export interface ProcessChatwootParams {
   onDirectTurn?: (
     r:
       | { kind: "outcome"; outcome: string; answer: AnswerDelivery | null }
-      | { kind: "error"; error: unknown },
+      | { kind: "error"; error: unknown; answer: AnswerDelivery | null },
   ) => void;
   // What continuous ingestion answered, for a caller whose work IS the ingestion; opt-in like
   // `onDirectTurn`. Called only where ingestion ran, so "decided" differs from "no route asked" (an
@@ -6099,7 +6099,11 @@ async function processDelivery(
               return o;
             },
             async (err: unknown) => {
-              params.onDirectTurn?.({ kind: "error", error: err });
+              params.onDirectTurn?.({
+                kind: "error",
+                error: err,
+                answer: answerDelivery,
+              });
               await settleAlsoAnswered();
               throw err;
             },

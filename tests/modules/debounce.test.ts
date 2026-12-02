@@ -5583,7 +5583,11 @@ describe.skipIf(!dbUp)("debounce", () => {
       select: { detail: true },
       orderBy: { id: "asc" },
     });
-    expect(lines).toEqual([]);
+    // NOTE: no correction, and the line that decides the row so its queued recovery does not say
+    // later that it went unanswered.
+    expect(
+      lines.map((l) => (l.detail as { outcome?: string } | null)?.outcome),
+    ).toEqual(["unconfirmed"]);
 
     await clearFlowLog(suDb, { conversationId: conv.id });
     await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });

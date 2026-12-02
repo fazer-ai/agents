@@ -5806,6 +5806,10 @@ async function processDelivery(
     }
   }
 
+  // Whether the direct turn reported a send it could not confirm. Read by tx2 below, which must not
+  // close a row the sweep reported lost while the turn ran: nothing says the customer was answered.
+  let turnSendUnconfirmed = false;
+
   // Say on the LEDGER that this delivery settled its message (something ran over it, or a gate
   // decided nothing would) at the moment it is decided: by tx2 a process death would leave the row
   // PROCESSING for a sealed message, and the sweep would page about it. Called from each deciding
@@ -6099,6 +6103,7 @@ async function processDelivery(
             },
             onAnswerDelivery: (d) => {
               answerDelivery = d;
+              turnSendUnconfirmed = d === "unconfirmed";
             },
             ...(params.reservation ? { reservation: params.reservation } : {}),
             tenantId: params.tenantId,
@@ -7033,11 +7038,20 @@ async function processDelivery(
   // function with `claimFrom: "DEAD"` (./recover-delivery.ts), so the payload is not kept past the
   // claim. By ID with no CAS on purpose: a turn outliving the sweep's threshold finds its row DEAD,
   // and winning here leaves it true. See docs/chatwoot.md, "Webhook receiver" (the two windows left open).
-  await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.update({
+  // A send that could not be confirmed is the exception: a row the sweep turned DEAD meanwhile stays
+  // on the loss list, so only a row still PROCESSING is closed.
+  await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
+    if (turnSendUnconfirmed) {
+      await db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId, status: "PROCESSING" },
+        data: { status: "PROCESSED", processedAt: new Date() },
+      });
+      return;
+    }
+    await db.chatwootWebhookDelivery.update({
       where: { id: params.deliveryRowId },
       data: { status: "PROCESSED", processedAt: new Date() },
-    }),
-  );
+    });
+  });
   return "processed";
 }

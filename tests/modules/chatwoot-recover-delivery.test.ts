@@ -6969,6 +6969,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ["transfer line before a throw and a failed tail", 9022, "tail"],
       ["reply and a failed final write", 9023, "final-write"],
       ["reply on a row that cannot be put back", 9024, "left-processed"],
+      // The first write back, from PROCESSING, fails as well: that says nothing about where the row
+      // is, so the one from PROCESSED is still tried.
+      [
+        "reply and a failed final write whose first write back fails",
+        9025,
+        "final-write-first-restore",
+      ],
     ] as const)(
       "a recovery job whose %s cannot be confirmed asks for a check instead of saying the message went unanswered",
       async (_label, convId, variant) => {
@@ -7010,9 +7017,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         };
         const fails = (method: PropertyKey, args: LedgerWrite): boolean =>
           args.where.id === rowId &&
-          ((variant === "final-write" &&
-            method === "update" &&
+          (((variant === "final-write" ||
+            variant === "final-write-first-restore") &&
+            (method === "update" || method === "updateMany") &&
             args.data.status === "PROCESSED") ||
+            (variant === "final-write-first-restore" &&
+              method === "updateMany" &&
+              args.where.status === "PROCESSING" &&
+              args.data.status === "DEAD") ||
             (variant === "left-processed" &&
               method === "updateMany" &&
               args.where.status === "PROCESSED" &&
@@ -7024,7 +7036,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           return typeof v === "function" ? v.bind(o) : v;
         };
         const ledgerFault =
-          variant === "final-write" || variant === "left-processed"
+          variant === "final-write" ||
+          variant === "final-write-first-restore" ||
+          variant === "left-processed"
             ? spyOn(tenancy, "runScopedOn").mockImplementation(((
                 b: never,
                 ctx: never,
@@ -7064,15 +7078,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             appDb,
             {
               makeClient: async () =>
-                variant === "reply" ||
-                variant === "final-write" ||
-                variant === "left-processed"
-                  ? client
-                  : withTransfer,
+                variant === "transfer" || variant === "tail"
+                  ? withTransfer
+                  : client,
               makeModel: () =>
-                variant === "reply" ||
-                variant === "final-write" ||
-                variant === "left-processed"
+                variant !== "transfer" && variant !== "tail"
                   ? new FakeListChatModel({ responses: ["Olá!"] })
                   : (new HandoffThenThrowModel(
                       "Vou te encaminhar para o time.",
@@ -7089,6 +7099,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         // NOTE: the tail really threw; without this each case is an earlier one again.
         if (variant === "tail") expect(observeReads).toBeGreaterThan(0);
         if (variant === "final-write") expect(failedWrites).toBe(1);
+        // NOTE: the final write, then the three attempts from PROCESSING.
+        if (variant === "final-write-first-restore")
+          expect(failedWrites).toBe(4);
         // NOTE: all three attempts to put it back.
         if (variant === "left-processed") expect(failedWrites).toBe(3);
 

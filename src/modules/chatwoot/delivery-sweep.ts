@@ -22,7 +22,11 @@ import {
 import { loadChatwootClient } from "./instance";
 import { parseLiveConversation, TURN_BEARING_EVENT } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
+import {
+  armDeliveryRecoveryOn,
+  isRecoverableStrand,
+  rowDecided,
+} from "./recover-delivery";
 import {
   armHumanReplyRecovery,
   namesRecoverableHumanReply,
@@ -291,6 +295,7 @@ export async function retireCoveredDeliveries(
         params.conversationId,
       );
     }
+    await decideUnconfirmed(params, where);
     return count;
   }
 
@@ -395,6 +400,82 @@ export async function retireCoveredDeliveries(
     }
   }
   return total;
+}
+
+// The rows a turn whose send could not be confirmed leaves DEAD. A recovery is queued for each, and
+// replayed it stands down on the reply claim this turn took and finds no other reply, so on its own it
+// would say the message went unanswered and hand the conversation to the team for a second answer.
+// This line decides the row first (`rowDecided`), under the same lock as that one, and asks the
+// operator to check instead. Best-effort: a line that cannot be written leaves the row as it was.
+async function decideUnconfirmed(
+  params: {
+    tenantId: bigint;
+    conversationId: number;
+    conversationRowId: bigint | null;
+    base: PrismaClient;
+  },
+  where: Prisma.ChatwootWebhookDeliveryWhereInput,
+): Promise<void> {
+  try {
+    const dead = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.findMany({
+        where: { ...where, status: "DEAD" },
+        select: {
+          id: true,
+          deliveryId: true,
+          event: true,
+          inboundMessageId: true,
+          chatwootInstanceId: true,
+          conversationId: true,
+          routeObserved: true,
+          routeAgentBotId: true,
+        },
+      }),
+    );
+    for (const row of dead) {
+      const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
+        () => null,
+      );
+      await writeFlowEvent(
+        {
+          tenantId: params.tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: params.conversationRowId,
+          agentId: mirror?.lineAgentId ?? null,
+          inboxId: mirror?.inboxId ?? null,
+          base: params.base,
+        },
+        {
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          detail: {
+            outcome: "unconfirmed",
+            deliveryEvent: row.event,
+            deliveryId: row.deliveryId,
+            deliveryRowId: String(row.id),
+            messageId: row.inboundMessageId,
+            conversationId: params.conversationId,
+          },
+          errorMessage:
+            "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. The delivery stays DEAD.",
+        },
+        {
+          once: {
+            lockKey: `delivery-unanswered:${row.id}`,
+            already: (db) => rowDecided(db, row.id),
+          },
+        },
+      );
+    }
+  } catch (err) {
+    logger.warn(
+      { err },
+      "chatwoot: could not say that the deliveries left DEAD on conversation %d wait on a send that could not be confirmed",
+      params.conversationId,
+    );
+  }
 }
 
 interface StrandedRow {

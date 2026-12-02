@@ -328,6 +328,8 @@ describe.skipIf(!dbUp)(
             })
           : null;
         let sendRefused = false;
+        // The trigger's own row, which the sweep reports lost while an unconfirmed send is refused.
+        const own: { id: bigint | null } = { id: null };
         const client = {
           getMessages: async () => {
             if (sendRefused && unconfirmed)
@@ -354,6 +356,11 @@ describe.skipIf(!dbUp)(
                 content === CLOSING)
             ) {
               sendRefused = true;
+              if (unconfirmed && own.id !== null)
+                await suDb.chatwootWebhookDelivery.update({
+                  where: { id: own.id },
+                  data: { status: "DEAD" },
+                });
               throw new Error("send failed");
             }
             sent.push(content);
@@ -399,9 +406,19 @@ describe.skipIf(!dbUp)(
             deliveryId: `aa-${process.pid}-${deliverySeq}`,
             event: "message_created",
             status: "PENDING",
+            // What the receiver records at insert, for the cases that read the trigger's own row.
+            ...(unconfirmed
+              ? {
+                  conversationId: convId,
+                  inboundMessageId: 2,
+                  routeAgentBotId: OUR_BOT,
+                  routeObserved: false,
+                }
+              : {}),
           },
           select: { id: true },
         });
+        own.id = delivery.id;
         const seen: { outcome: string | null } = { outcome: null };
         const slowTool = model === "ack-unsent" ? await grantSlowTool() : null;
         await processChatwootDelivery({
@@ -478,6 +495,16 @@ describe.skipIf(!dbUp)(
               })
             ).status,
           ).toBe("DEAD");
+          // NOTE: the trigger's own row, reported lost while the turn ran, is not closed by the
+          // delivery path's last write either.
+          expect(
+            (
+              await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+                where: { id: delivery.id },
+                select: { status: true },
+              })
+            ).status,
+          ).toBe("DEAD");
         }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },
@@ -492,15 +519,20 @@ describe.skipIf(!dbUp)(
             .filter((d) => d.conversationId === convId)
             .map((d) => d.outcome),
         ).toEqual(
-          strandedStatus === "DEAD" && !unconfirmed
-            ? [
-                model === "reply-unsent" ||
-                model === "ack-unsent" ||
-                model === "transfer-line-unsent"
-                  ? "consumed_late"
-                  : "answered_late",
-              ]
-            : [],
+          // NOTE: each row left DEAD by a send that could not be confirmed gets the line that decides
+          // it, so its queued recovery does not later say it went unanswered and hand it over: the
+          // older message's, the earlier delivery of the trigger, and the trigger's own.
+          unconfirmed
+            ? ["unconfirmed", "unconfirmed", "unconfirmed"]
+            : strandedStatus === "DEAD"
+              ? [
+                  model === "reply-unsent" ||
+                  model === "ack-unsent" ||
+                  model === "transfer-line-unsent"
+                    ? "consumed_late"
+                    : "answered_late",
+                ]
+              : [],
         );
       },
     );

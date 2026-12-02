@@ -1292,14 +1292,17 @@ async function runRecovery(params: {
         from: "PROCESSING",
         sleep: params.deps?.sleep,
       });
-      if (put === "moved") {
-        put = await putRowBack({
+      // A write that failed says nothing about where the row is, so PROCESSED is tried either way.
+      if (put !== "restored") {
+        const fromProcessed = await putRowBack({
           base,
           tenantId: params.tenantId,
           rowId: row.id,
           from: "PROCESSED",
           sleep: params.deps?.sleep,
         });
+        if (fromProcessed !== "moved" || put === "moved") put = fromProcessed;
+        // NOTE: reads the row before it writes, so a row that is not PROCESSED gets nothing here.
         if (put === "failed")
           await announceUnanswered(params.tenantId, row.id, base, {
             leftProcessed: true,
@@ -2024,7 +2027,7 @@ const DECIDING_OUTCOMES = [
   "unconfirmed",
 ];
 
-async function rowDecided(
+export async function rowDecided(
   db: Pick<PrismaClient, "executionLog">,
   deliveryRowId: bigint,
 ): Promise<boolean> {

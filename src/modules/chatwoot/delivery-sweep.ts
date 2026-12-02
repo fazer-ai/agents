@@ -202,8 +202,9 @@ export async function retireCoveredDeliveries(
     // replied, which is the same class of lie this whole sweep exists to remove. "unconfirmed" is a
     // refused send whose reconciliation read failed, which may have landed: see `DeliverySettlement`.
     settlement: DeliverySettlement;
-    // A row this call must not close: a replay's own, claimed back from DEAD, which goes back there
-    // instead (`returnUnconfirmedReplay`).
+    // A row this call must neither close nor correct: the caller's own while its send is in doubt (a
+    // replay's goes back to DEAD through `returnUnconfirmedReplay`, a live one stays open for tx2 or
+    // the sweep).
     keepRowId?: bigint;
     base: PrismaClient;
   },
@@ -252,6 +253,8 @@ export async function retireCoveredDeliveries(
   // CAS, and retiring it would make that delivery skip its mirror write. Every settlement passes
   // here, so the "turn folded the message in" fact for continuous ingestion is written here too.
   const answered = params.settlement === "answered";
+  const keep =
+    params.keepRowId !== undefined ? { NOT: { id: params.keepRowId } } : {};
   const { count } = await runScopedOn(
     params.base,
     sysCtx(params.tenantId),
@@ -269,9 +272,7 @@ export async function retireCoveredDeliveries(
           ...(params.deliveryRowId === undefined
             ? { routeObserved: false }
             : {}),
-          ...(params.keepRowId !== undefined
-            ? { NOT: { id: params.keepRowId } }
-            : {}),
+          ...keep,
           status: "PROCESSING",
         },
         data: { status: "PROCESSED", processedAt: new Date() },
@@ -316,7 +317,7 @@ export async function retireCoveredDeliveries(
     sysCtx(params.tenantId),
     (db) =>
       db.chatwootWebhookDelivery.updateManyAndReturn({
-        where: { ...where, status: "DEAD" },
+        where: { ...where, ...keep, status: "DEAD" },
         data: { status: "PROCESSED", processedAt: new Date() },
         select: {
           deliveryId: true,
@@ -445,7 +446,7 @@ async function decideUnconfirmed(
 export async function returnUnconfirmedReplay(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
 ): Promise<boolean> {
-  const decided = await decideReplay(params, "PROCESSING");
+  const decided = await decideUnconfirmedRow(params, "PROCESSING");
   if (decided === "absent") return false;
   if (decided === "failed")
     throw new Error(
@@ -463,10 +464,10 @@ export async function returnUnconfirmedReplay(
   return count === 1;
 }
 
-// The decision a replay's row needs before anything makes it claimable again, written whatever the row's
-// state (the recovery's own put-back asks for it from PROCESSING and from PROCESSED). "absent" is a row
-// not in `status`, which this leaves alone.
-export async function decideReplay(
+// The decision a row needs before anything makes it claimable again or leaves it to the sweep, written
+// whatever the row's state (the recovery's own put-back asks for it from PROCESSING and from
+// PROCESSED). "absent" is a row not in `status`, which this leaves alone.
+export async function decideUnconfirmedRow(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
   status: "PROCESSING" | "PROCESSED" | "any",
 ): Promise<"decided" | "failed" | "absent"> {

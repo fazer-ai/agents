@@ -38,7 +38,7 @@ import {
   registerDeadLetterHandler,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
-import { decideReplay } from "./delivery-sweep";
+import { decideUnconfirmedRow } from "./delivery-sweep";
 import { agentBotChatwootId, loadChatwootClient } from "./instance";
 import { maxIncomingId, parseChatwootMessages } from "./messages";
 import {
@@ -339,14 +339,15 @@ export async function putRowBack(params: {
 
 // A replay whose send could not be confirmed makes its row claimable again only once the row is decided,
 // so a retried job ends on the decision instead of replaying a send that may have landed. A line that
-// cannot be stored leaves the row where it is, said at `error`.
+// cannot be stored leaves a PROCESSING row where it is, for the sweep, said at `error`. A PROCESSED one
+// goes back anyway, since nothing revisits that state, and the job's end writes the line again.
 async function decidedBeforePutBack(
   tenantId: bigint,
   row: LoadedRow,
   conversationRowId: bigint | undefined,
   base: PrismaClient,
 ): Promise<boolean> {
-  const decided = await decideReplay(
+  const decided = await decideUnconfirmedRow(
     {
       tenantId,
       conversationRowId: conversationRowId ?? null,
@@ -356,11 +357,20 @@ async function decidedBeforePutBack(
     "any",
   ).catch(() => "failed" as const);
   if (decided !== "failed") return true;
+  const now = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.findUnique({
+      where: { id: row.id },
+      select: { status: true },
+    }),
+  ).catch(() => null);
   logger.error(
-    "chatwoot recovery: %s waits on a send that could not be confirmed and that could not be written down; left where the delivery path put it, for an operator",
+    "chatwoot recovery: %s waits on a send that could not be confirmed and that could not be written down; %s",
     row.deliveryId,
+    now?.status === "PROCESSED"
+      ? "put back undecided, since nothing revisits PROCESSED"
+      : "left where the delivery path put it, for the sweep",
   );
-  return false;
+  return now?.status === "PROCESSED";
 }
 
 async function runRecovery(params: {
@@ -2088,6 +2098,15 @@ export function decisionLockKey(deliveryRowId: bigint): string {
   return `delivery-unanswered:${deliveryRowId}`;
 }
 
+// `rowDecided`, ordered after any line being written for the row.
+export async function decidedUnderLock(
+  db: Pick<PrismaClient, "executionLog" | "$executeRaw">,
+  deliveryRowId: bigint,
+): Promise<boolean> {
+  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${decisionLockKey(deliveryRowId)}, 0))`;
+  return rowDecided(db, deliveryRowId);
+}
+
 // Whether a replay that left the row PROCESSED has said so: only that line tells the operator nothing
 // revisits the row, so an earlier line deciding it does not stand in for this one.
 async function leftProcessedSaid(
@@ -2278,12 +2297,13 @@ export async function announceUnanswered(
             base,
             deps: opts.makeClient ? { makeClient: opts.makeClient } : undefined,
           });
-          // Decided since the check above, asked after the last Chatwoot read: a turn whose send could
-          // not be confirmed wrote its line while this one read the conversation, and a hand-over now
-          // asks for a second answer.
+          // Decided since the check above, asked after the last Chatwoot read and under the lock the
+          // line is written under, so a line being written is waited for: a turn whose send could not
+          // be confirmed wrote it while this one read the conversation, and a hand-over now asks for a
+          // second answer.
           if (
             await runScopedOn(base, sysCtx(tenantId), (db) =>
-              rowDecided(db, deliveryRowId),
+              decidedUnderLock(db, deliveryRowId),
             )
           )
             return { path: "job", deadLettered: false };

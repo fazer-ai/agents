@@ -533,7 +533,8 @@ describe.skipIf(!dbUp)(
             ).status,
           ).toBe("DEAD");
           // NOTE: the trigger's own row, reported lost while the turn ran, is not closed by the
-          // delivery path's last write either. Not swept and left by a throw, it is still open.
+          // delivery path's last write either. Not swept and left by a throw, it is still open, and
+          // decided all the same, so the recovery the sweep arms for it does not answer again.
           expect(
             (
               await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
@@ -559,19 +560,17 @@ describe.skipIf(!dbUp)(
           // NOTE: each row left DEAD by a send that could not be confirmed gets the line that decides
           // it, so its queued recovery does not later say it went unanswered and hand it over: the
           // older message's, the earlier delivery of the trigger, and the trigger's own.
-          unread
-            ? ["unconfirmed", "unconfirmed"]
-            : unconfirmed
-              ? ["unconfirmed", "unconfirmed", "unconfirmed"]
-              : strandedStatus === "DEAD"
-                ? [
-                    model === "reply-unsent" ||
-                    model === "ack-unsent" ||
-                    model === "transfer-line-unsent"
-                      ? "consumed_late"
-                      : "answered_late",
-                  ]
-                : [],
+          unconfirmed
+            ? ["unconfirmed", "unconfirmed", "unconfirmed"]
+            : strandedStatus === "DEAD"
+              ? [
+                  model === "reply-unsent" ||
+                  model === "ack-unsent" ||
+                  model === "transfer-line-unsent"
+                    ? "consumed_late"
+                    : "answered_late",
+                ]
+              : [],
         );
       },
     );

@@ -92,6 +92,7 @@ import {
 } from "@/modules/chatwoot/annotations";
 import {
   type DeliverySettlement,
+  decideUnconfirmedRow,
   recordTurnCoverage,
   retireCoveredDeliveries,
   returnUnconfirmedReplay,
@@ -259,9 +260,8 @@ import {
 import { reconcileMirrorFromLive } from "./reconcile";
 import {
   armDeliveryRecoveryOn,
-  decisionLockKey,
+  decidedUnderLock,
   isRecoverableStrand,
-  rowDecided,
 } from "./recover-delivery";
 import {
   cleanTranscription,
@@ -4700,8 +4700,35 @@ export async function processChatwootDelivery(
     conversationId: params.normalized.conversationId,
     messageId: params.normalized.message?.id,
   });
+  // Whether the direct turn reported a send it could not confirm, for a live delivery that then throws.
+  let inDoubt = false;
   try {
-    return await processDelivery(params, arriving);
+    return await processDelivery(
+      {
+        ...params,
+        onDirectTurn: (r) => {
+          inDoubt = r.answer === "unconfirmed";
+          params.onDirectTurn?.(r);
+        },
+      },
+      arriving,
+    );
+  } catch (err) {
+    // A live delivery that throws after such a send leaves its row PROCESSING for the sweep, whose
+    // recovery would replay it or hand the conversation over for a second answer. The row is decided
+    // first, so that recovery ends on it. A replay's row is decided on its own road (the recovery).
+    if (inDoubt && (params.claimFrom ?? "PENDING") === "PENDING") {
+      await decideUnconfirmedRow(
+        {
+          tenantId: params.tenantId,
+          conversationRowId: null,
+          deliveryRowId: params.deliveryRowId,
+          base: params.base ?? basePrisma,
+        },
+        "PROCESSING",
+      ).catch(() => "failed");
+    }
+    throw err;
   } finally {
     // NOTE: Every exit lets go: a delivery that armed nothing and answered nothing holds nothing.
     arriving.release();
@@ -4903,10 +4930,11 @@ async function processDelivery(
       // NOTE: A replay's claim takes the lock the row's deciding lines are written under: a turn whose
       // send could not be confirmed can decide the row while the recovery reads Chatwoot, and a replay
       // would answer twice if that send landed.
-      if (claimFrom === "DEAD") {
-        await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${decisionLockKey(params.deliveryRowId)}, 0))`;
-        if (await rowDecided(db, params.deliveryRowId)) return { count: 0 };
-      }
+      if (
+        claimFrom === "DEAD" &&
+        (await decidedUnderLock(db, params.deliveryRowId))
+      )
+        return { count: 0 };
       return db.chatwootWebhookDelivery.updateMany({
         where: { id: params.deliveryRowId, status: claimFrom },
         data: {
@@ -5853,6 +5881,13 @@ async function processDelivery(
     // A replay's own row is claimed from DEAD, and closing it with the rest would take it off the
     // worklist until its recovery puts it back. A failure here leaves it PROCESSING for tx2 to retry.
     const replayInDoubt = claimFrom === "DEAD" && settlement === "unconfirmed";
+    // ...and once it is in doubt, no later settlement of this handler (an observer's tail) may
+    // correct it: remembering the message says nothing about whether the send landed.
+    const keepOwn =
+      replayInDoubt ||
+      keepOwnRow ||
+      (claimFrom === "DEAD" && turnSendUnconfirmed);
+    if (keepOwn && scope === "this-delivery") return;
     if (replayInDoubt) {
       await returnUnconfirmedReplay({
         tenantId: params.tenantId,
@@ -5878,9 +5913,7 @@ async function processDelivery(
         conversationId: n.conversationId,
         conversationRowId: mirror.conversationRowId,
         settlement,
-        ...(replayInDoubt || keepOwnRow
-          ? { keepRowId: params.deliveryRowId }
-          : {}),
+        ...(keepOwn ? { keepRowId: params.deliveryRowId } : {}),
         // NOTE: `covered` rides the wide scope only: a single-row settlement speaks for this route, not the
         // message (the union in ../chatwoot/delivery-sweep.ts enforces it).
         ...(scope === "this-delivery"

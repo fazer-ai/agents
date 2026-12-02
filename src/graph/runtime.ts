@@ -2634,6 +2634,10 @@ async function runTurnBody(
           ? recoveredDraftOf(result.messages as BaseMessage[])
           : null,
         after: claimsReleased,
+        // NOTE: Run once the claims are released, when a turn on another replica may start, so it
+        // takes the durable write claim like the other rewrites after them.
+        owner: graphOwner,
+        base,
         // NOTE: `superseded` only, because only there does a turn come next that must tell the
         // customer. A takeover hands the conversation to a person who sees the act in
         // Chatwoot, and `stale` was called off by the operator.

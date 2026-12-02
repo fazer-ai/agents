@@ -1952,95 +1952,117 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
 
   // A refused turn that already reached the customer (a transfer's closing line) records the
   // delivery before it releases its durable claim, an await its queued rollback must not run inside:
-  // there the rollback reads the turn's own claim and keeps the final answer nobody received.
-  test("a refused turn that reached the customer is rolled back after its claims are released", async () => {
-    const contactInboxId = 7468;
-    const contact = await suDb.contact.create({
-      data: {
+  // there the rollback reads the turn's own claim and keeps the final answer nobody received. Once
+  // the claims are released it still takes the durable write claim, so a turn another replica holds
+  // on the thread makes it stand down.
+  for (const [conv, contactInboxId, chatwootContactId, otherReplica] of [
+    [9468, 7468, 88468, false],
+    [9469, 7469, 88469, true],
+  ] as const)
+    test(`a refused turn that reached the customer is rolled back after its claims are released${otherReplica ? ", and stands down while another replica holds the thread" : ""}`, async () => {
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootContactId,
+          name: "C",
+        },
+        select: { id: true },
+      });
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: conv,
+          contactInboxId,
+          contactId: contact.id,
+          status: "pending",
+          threadId: `${tenantId}:${instanceId}:${conv}`,
+          lastEventAt: new Date(),
+        },
+      });
+      const graphThreadId = contactInboxThreadId(
         tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootContactId: 88468,
-        name: "C",
-      },
-      select: { id: true },
-    });
-    await suDb.conversation.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootConversationId: 9468,
+        instanceId,
         contactInboxId,
-        contactId: contact.id,
-        status: "pending",
-        threadId: `${tenantId}:${instanceId}:9468`,
-        lastEventAt: new Date(),
-      },
-    });
-    const sent: Array<[number, string]> = [];
-    const client = {
-      sendMessage: async (c: number, content: string) => {
-        sent.push([c, content]);
-        return {};
-      },
-      sendPrivateNote: async () => ({}),
-      // The webhook lands during the turn: by the recheck the row is no longer the bot's.
-      toggleStatus: async (c: number, status: string) => {
-        await suDb.conversation.updateMany({
-          where: {
-            tenantId,
-            chatwootInstanceId: instanceId,
-            chatwootConversationId: c,
+      );
+      const owner = { tenantId, instanceId, contactInboxId, graphThreadId };
+      let replicaHold: Awaited<ReturnType<typeof markTurnOwning>> | null = null;
+      const sent: Array<[number, string]> = [];
+      const client = {
+        sendMessage: async (c: number, content: string) => {
+          sent.push([c, content]);
+          return {};
+        },
+        sendPrivateNote: async () => ({}),
+        // The webhook lands during the turn: by the recheck the row is no longer the bot's.
+        toggleStatus: async (c: number, status: string) => {
+          await suDb.conversation.updateMany({
+            where: {
+              tenantId,
+              chatwootInstanceId: instanceId,
+              chatwootConversationId: c,
+            },
+            data: { status },
+          });
+          // A turn on another replica joins the thread: on the row, not in this process's Map.
+          if (otherReplica && !replicaHold) {
+            replicaHold = await markTurnOwning(owner, appDb);
+            clearTurnInFlight(graphThreadId);
+          }
+          return {};
+        },
+      } as unknown as ChatwootClient;
+      let n = 0;
+      const answer = async () => {
+        n += 1;
+        return n === 1
+          ? new AIMessage({
+              content: "",
+              tool_calls: [
+                {
+                  name: "handoff_to_human",
+                  args: { customerMessage: "Vou te passar para um humano." },
+                  id: "call_handoff",
+                },
+              ],
+            })
+          : new AIMessage("RESPOSTA-FINAL-NAO-ENTREGUE");
+      };
+      const saver = new MemorySaver();
+      try {
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: conv, contactInboxId }),
+          base: appDb,
+          deps: {
+            makeModel: () =>
+              ({
+                invoke: answer,
+                bindTools: () => ({ invoke: answer }),
+              }) as unknown as BaseChatModel,
+            makeClient: async () => client,
+            checkpointer: saver,
           },
-          data: { status },
         });
-        return {};
-      },
-    } as unknown as ChatwootClient;
-    let n = 0;
-    const answer = async () => {
-      n += 1;
-      return n === 1
-        ? new AIMessage({
-            content: "",
-            tool_calls: [
-              {
-                name: "handoff_to_human",
-                args: { customerMessage: "Vou te passar para um humano." },
-                id: "call_handoff",
-              },
-            ],
-          })
-        : new AIMessage("RESPOSTA-FINAL-NAO-ENTREGUE");
-    };
-    const saver = new MemorySaver();
-    const outcome = await runAgentTurn({
-      tenantId,
-      instanceId,
-      agentBotId: 9,
-      event: incoming({ conversationId: 9468, contactInboxId }),
-      base: appDb,
-      deps: {
-        makeModel: () =>
-          ({
-            invoke: answer,
-            bindTools: () => ({ invoke: answer }),
-          }) as unknown as BaseChatModel,
-        makeClient: async () => client,
-        checkpointer: saver,
-      },
+        expect(outcome).toBe("taken-over");
+      } finally {
+        if (replicaHold) {
+          markTurnInFlight(graphThreadId);
+          await clearTurnOwning(owner, appDb, replicaHold);
+        }
+      }
+      expect(otherReplica ? replicaHold !== null : true).toBe(true);
+      expect(sent).toEqual([[conv, "Vou te passar para um humano."]]);
+      const thread = await threadOf(saver, graphThreadId);
+      // Positive control: the transfer stays, so the read reached the thread.
+      expect(thread.some(([type]) => type === "tool")).toBe(true);
+      expect(
+        thread.filter(([, c]) => c.includes("RESPOSTA-FINAL-NAO-ENTREGUE")),
+      ).toHaveLength(otherReplica ? 1 : 0);
     });
-    expect(outcome).toBe("taken-over");
-    expect(sent).toEqual([[9468, "Vou te passar para um humano."]]);
-    const thread = await threadOf(
-      saver,
-      contactInboxThreadId(tenantId, instanceId, contactInboxId),
-    );
-    // Positive control: the transfer stays, so the read reached the thread.
-    expect(thread.some(([type]) => type === "tool")).toBe(true);
-    expect(
-      thread.filter(([, c]) => c.includes("RESPOSTA-FINAL-NAO-ENTREGUE")),
-    ).toEqual([]);
-  });
 
   // NOTE: Both of these lose the ownership recheck and return the same "taken-over", but must NOT
   // share the flow-log detail: a human assignee is a real handoff, while a conversation that merely

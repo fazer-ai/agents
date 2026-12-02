@@ -2071,65 +2071,6 @@ async function runTurnBody(
     }
   };
 
-  // Who owns the conversation after a wait (docs/graph.md, "Ownership after the thread wait"). Fail-open,
-  // unlike `botOwnsItNow`, since a flaky read must not drop the reply. A "no" writes the `handoff` line
-  // every closed ownership gate writes, from the detail that came with the read, unless `quiet`: null
-  // `closed` (another AgentBot, no bot id on this route) declares no outcome, and `gate-close.test.ts`
-  // forbids inventing one.
-  // Who owns the conversation now, read after a wait; a read that fails reads as ours.
-  const ownershipAfterWait = async () =>
-    (params.deps?.ownershipRead ?? conversationOwnershipNow)({
-      tenantId,
-      instanceId,
-      conversationId,
-      ourAgentBotId: loaded.agentBotId ?? agentBotId,
-      base,
-    }).catch((err: unknown) => {
-      logger.warn(
-        { err, conv: conversationId },
-        "turn: ownership after the wait could not be read; carrying on rather than standing the turn down",
-      );
-      return { ours: true as const };
-    });
-  const reportTakeover = (closed: GateCloseDetail | null) => {
-    if (closed !== null) {
-      emitFlowEvent(flow, { stage: "handoff", status: "ok", detail: closed });
-    }
-  };
-  const takenOverAfterWait = async (quiet = false): Promise<boolean> => {
-    const posse = await ownershipAfterWait();
-    if (posse.ours) return false;
-    if (!quiet) reportTakeover(posse.closed);
-    return true;
-  };
-  // The stand-downs ahead of the invoke that the `ingest:` section does not answer: the withdrawal, and
-  // on a conversation-keyed thread that waited before the invoke, the ownership. Both outcomes leave the
-  // message owed, since nothing was written.
-  const standDownBeforeInvoke = async (): Promise<
-    "stale" | "taken-over-unread" | null
-  > => {
-    if (params.stillWanted && !(await params.stillWanted({ strict: false }))) {
-      logger.info(
-        "turn: the run was retired before the invoke (conv=%s), standing down",
-        String(conversationId),
-      );
-      return "stale";
-    }
-    if (
-      loaded.contactInboxId == null &&
-      params.waitedBeforeInvoke === true &&
-      params.recheckOwnershipAfterWait !== false &&
-      (await takenOverAfterWait())
-    ) {
-      logger.info(
-        "turn: a person took conversation %s over while this turn read the attachments, standing down before the invoke; the message is still owed",
-        String(conversationId),
-      );
-      return "taken-over-unread";
-    }
-    return null;
-  };
-
   status.started();
   // NOTE: In-flight, so a concurrent follow-up backs off; cleared in the finally (./inflight.ts).
   markTurnInFlight(threadId);
@@ -2190,14 +2131,8 @@ async function runTurnBody(
       // section spans the checkpointer's separate pool, and a Prisma transaction held across it
       // drains the main pool. Reads and the write are short transactions of their own.
       let closedConversationId: number | null = null;
-      // Whether a read ahead of the setup found the turn standing down, so the setup is skipped.
-      let skipSetUp = false;
-      // Set when the section admitted a turn whose setup was skipped: the next pass builds it with no
-      // read ahead of it, then drains and asks the section again.
-      let setUpOnRetry = false;
-      // Whether this turn waited before the section, which is when the ownership gate inside it acts.
-      const waitedHere = () =>
-        turnWaitUntil !== null || params.waitedBeforeInvoke === true;
+      // Whether the claim read ahead of the setup found the burst lost, so the setup is skipped.
+      let lostBeforeSetUp = false;
       // Per-thread marker (AgentThread keyed by contact-inbox), so a multi-channel contact never gets
       // a divider from activity on another channel.
       const key = {
@@ -2230,16 +2165,12 @@ async function runTurnBody(
         // NOTE: Waited out here, outside the `ingest:<thread>` queue: the previous turn's rollback
         // takes that key after releasing the thread, and waiting inside it would starve the rollback,
         // so this turn would load the undone answer or silence token as history.
-        // NOTE: Not on the pass that builds a setup the section gave the hold back for: another wait
-        // there lets a turn claim the burst before a setup that reads nothing ahead of it. The section
-        // that follows waits again if the thread is held.
-        if (turnWaitUntil !== null && !(setUpOnRetry && !setUp))
+        if (turnWaitUntil !== null)
           await waitForTurnToClear(owner, base, turnWaitUntil);
-        // NOTE: Skipped, since the setup asks every MCP server for its tools, when a read ahead of it
-        // finds the run withdrawn, a person holding the conversation after a wait, or the burst
-        // claimed elsewhere. Only a skip: the reads inside the section decide and report, the
-        // ownership check first, and an unreadable answer here leaves the verdict to them.
-        if (!setUp && !skipSetUp && !setUpOnRetry) {
+        // NOTE: A burst already claimed elsewhere skips the setup, which asks every MCP server for its
+        // tools. The reads inside the section decide and report, the ownership check first, as when
+        // no setup ran ahead of them.
+        if (!setUp && !lostBeforeSetUp) {
           // A dispensed member whose words are still a queued ingestion reads as held once the queue
           // is drained, so the drain runs here only when the words are missing.
           const heldOnceDrained = async (ids: readonly number[]) => {
@@ -2247,30 +2178,20 @@ async function runTurnBody(
             await drainPendingIngest(tenantId, graphThreadId, base);
             return heldInThread(ids);
           };
-          const standingDown = async () =>
-            (params.stillWanted !== null &&
-              !(await params
-                .stillWanted({ strict: false })
-                .catch(() => true))) ||
-            (waitedHere() &&
-              params.recheckOwnershipAfterWait !== false &&
-              (await takenOverAfterWait(true)));
-          // The withdrawal and ownership are read again after the claim, whose drain can be slow, so
-          // the setup starts on fresh reads of both.
-          skipSetUp =
-            (await standingDown()) ||
-            ((await params
+          // NOTE: Only a skip: a read that fails leaves the verdict to the reads in the section.
+          if (
+            await params
               .claimLostBeforeInvoke?.(heldOnceDrained, { report: false })
-              .catch(() => false)) ??
-              false) ||
-            (await standingDown());
-        }
-        if (!setUp && !skipSetUp) {
-          // The setup is not a wait for the thread, so it does not spend the wait's budget.
-          const setUpStarted = Date.now();
-          await setUpInvoke();
-          if (turnWaitUntil !== null)
-            turnWaitUntil += Date.now() - setUpStarted;
+              .catch(() => false)
+          ) {
+            lostBeforeSetUp = true;
+          } else {
+            // The setup is not a wait for the thread, so it does not spend the wait's budget.
+            const setUpStarted = Date.now();
+            await setUpInvoke();
+            if (turnWaitUntil !== null)
+              turnWaitUntil += Date.now() - setUpStarted;
+          }
         }
         // NOTE: After the wait and the setup: draining before either reads a thread already stale.
         await drainPendingIngest(tenantId, graphThreadId, base);
@@ -2330,12 +2251,38 @@ async function runTurnBody(
             // `markTurnOwning` blocks uncounted), and fail-open, unlike `botOwnsItNow`, since a flaky
             // read must not drop the reply. See docs/graph.md, "Ownership after the thread wait".
             if (
-              waitedHere() &&
-              params.recheckOwnershipAfterWait !== false &&
-              (await takenOverAfterWait())
+              (turnWaitUntil !== null || params.waitedBeforeInvoke === true) &&
+              params.recheckOwnershipAfterWait !== false
             ) {
-              takenOverUnread = true;
-              return null;
+              const posse = await (
+                params.deps?.ownershipRead ?? conversationOwnershipNow
+              )({
+                tenantId,
+                instanceId,
+                conversationId,
+                ourAgentBotId: loaded.agentBotId ?? agentBotId,
+                base,
+              }).catch((err: unknown) => {
+                logger.warn(
+                  { err, conv: conversationId },
+                  "turn: ownership after the wait could not be read; carrying on rather than standing the turn down",
+                );
+                return { ours: true as const };
+              });
+              if (!posse.ours) {
+                // NOTE: The same `handoff` line every closed ownership gate writes, from the detail
+                // that came with the read. Null `closed` (another AgentBot, no bot id on this route)
+                // declares no outcome, and `gate-close.test.ts` forbids inventing one.
+                if (posse.closed !== null) {
+                  emitFlowEvent(flow, {
+                    stage: "handoff",
+                    status: "ok",
+                    detail: posse.closed,
+                  });
+                }
+                takenOverUnread = true;
+                return null;
+              }
             }
             // NOTE: After the wait and the setup, where the turn this one waited for has claimed by now,
             // and before the attendance writes below: a duplicate of a message another conversation's
@@ -2344,18 +2291,6 @@ async function runTurnBody(
             if (await params.claimLostBeforeInvoke?.(heldInThread)) {
               claimedElsewhere = true;
               return null;
-            }
-            // NOTE: A read ahead of the section skipped the setup and the reads here did not confirm it.
-            // Built here, the setup would run after the drain and these checks, so the hold goes back
-            // and the next pass builds it first, as for any turn.
-            if (!setUp) {
-              const giveBack = graphHold;
-              graphHold = null;
-              graphOwner = null;
-              await clearTurnOwning(owner, base, giveBack);
-              skipSetUp = false;
-              setUpOnRetry = true;
-              return WAIT_AGAIN;
             }
             // Read after the claim: `markTurnOwning` can wait out an append that writes these
             // markers, and a stale row written back walks `lastSyncedMessageId` backwards. Whether
@@ -2535,96 +2470,94 @@ async function runTurnBody(
             })
           ).values as { messages?: BaseMessage[] } | undefined
         )?.messages;
-      // The stand-down point before the setup, which asks every MCP server for its tools, and
-      // again after it, before the hand-back note and the read receipt and owed summaries below, with
-      // `fallbackStandDown` deciding from the reads. Past the setup they go: the withdrawal, the
-      // ownership while the run is still wanted, the thread ahead of the claim when the turn would go
-      // on (so nothing awaits between the claim and the receipt), then the claim. Before the setup the
-      // claim is read first and again last, so a withdrawal, takeover or claim landing during another
-      // read is seen before the setup. A claim's dispensal reads the thread only when it needs the
-      // words.
-      const fallbackStandDownPoint = async (
-        pastSetUp: boolean,
-      ): Promise<
-        | { verdict: "go-on"; channel: BaseMessage[] | undefined }
-        | { verdict: "superseded" | "stale" | "taken-over-unread" }
-      > => {
-        let channel: BaseMessage[] | undefined;
-        let readFailure: { err: unknown } | null = null;
-        let channelRead = false;
-        const readOnce = async () => {
-          if (!channelRead) {
-            channelRead = true;
-            try {
-              channel = await readChannel();
-            } catch (err) {
-              readFailure = { err };
-            }
-          }
-          return channel;
-        };
-        const readClaim = async () =>
-          (await params.claimLostBeforeInvoke?.(async (ids) => {
-            const words = await readOnce();
-            return (
-              readFailure === null && threadHoldsWords(words ?? [], [], ids)
-            );
-          })) ?? false;
-        let claimLost = !pastSetUp && (await readClaim());
+      // The withdrawal and, after a wait, the ownership, read quietly: the flow line of a takeover is
+      // written only when the takeover is the verdict.
+      const standDownReads = async () => {
         const withdrawn =
-          !claimLost &&
           params.stillWanted !== null &&
-          params.stillWanted !== undefined &&
           !(await params.stillWanted({ strict: false }));
-        const posse =
-          !claimLost &&
-          !withdrawn &&
-          params.waitedBeforeInvoke === true &&
-          params.recheckOwnershipAfterWait !== false
-            ? await ownershipAfterWait()
-            : ({ ours: true } as const);
-        const takenOver = !posse.ours;
-        if (pastSetUp && !withdrawn && !takenOver) await readOnce();
-        if (!claimLost) {
-          // NOTE: Before the setup this is a second claim read, the last before the setup or the
-          // verdict, and its dispensal is checked against the thread as it is now, not as the first
-          // read found it.
-          if (!pastSetUp) {
-            channelRead = false;
-            channel = undefined;
-            readFailure = null;
-          }
-          claimLost = await readClaim();
+        if (
+          withdrawn ||
+          params.waitedBeforeInvoke !== true ||
+          params.recheckOwnershipAfterWait === false
+        ) {
+          return { withdrawn, closed: null, takenOver: false };
         }
-        const verdict = fallbackStandDown({
-          withdrawn,
-          takenOver,
-          claimLost,
-          threadReadFailed: readFailure !== null,
+        const posse = await (
+          params.deps?.ownershipRead ?? conversationOwnershipNow
+        )({
+          tenantId,
+          instanceId,
+          conversationId,
+          ourAgentBotId: loaded.agentBotId ?? agentBotId,
+          base,
+        }).catch((err: unknown) => {
+          logger.warn(
+            { err, conv: conversationId },
+            "turn: ownership after the wait could not be read; carrying on rather than standing the turn down",
+          );
+          return { ours: true as const };
         });
-        if (verdict === "retry")
-          throw (readFailure as { err: unknown } | null)?.err;
+        return posse.ours
+          ? { withdrawn, closed: null, takenOver: false }
+          : { withdrawn, closed: posse.closed, takenOver: true };
+      };
+      // What `fallbackStandDown` decided, applied: logged, and a takeover's flow line written.
+      const applied = (
+        reads: {
+          withdrawn: boolean;
+          takenOver: boolean;
+          closed: GateCloseDetail | null;
+        },
+        claimLost: boolean,
+      ) => {
+        const verdict = fallbackStandDown({
+          withdrawn: reads.withdrawn,
+          takenOver: reads.takenOver,
+          claimLost,
+        });
         if (verdict === "stale") {
           logger.info(
             "turn: the run was retired before the invoke (conv=%s), standing down",
             String(conversationId),
           );
-        }
-        if (verdict === "taken-over-unread") {
-          reportTakeover(posse.ours ? null : posse.closed);
+        } else if (verdict === "taken-over-unread") {
+          if (reads.closed !== null) {
+            emitFlowEvent(flow, {
+              stage: "handoff",
+              status: "ok",
+              detail: reads.closed,
+            });
+          }
           logger.info(
-            "turn: a person took conversation %s over while this turn read the attachments, standing down before the invoke; the message is still owed",
+            "turn: a person took conversation %s over while this turn waited, standing down before the invoke; the message is still owed",
             String(conversationId),
           );
         }
-        return verdict === "go-on" ? { verdict, channel } : { verdict };
+        return verdict;
       };
-      const beforeSetUp = await fallbackStandDownPoint(false);
-      if (beforeSetUp.verdict !== "go-on") return beforeSetUp.verdict;
+      // The same claim read as inside the section above, before the setup and again after it,
+      // before the hand-back note. Nothing waits on this thread, so it catches only a reply that
+      // already claimed, including one that claimed while the setup ran. It comes after the withdrawal
+      // and the ownership at both points: before the setup, which asks every MCP server for its tools,
+      // and after it, ahead of the hand-back note, the read receipt and the owed summaries.
+      const early = applied(
+        await standDownReads(),
+        (await params.claimLostBeforeInvoke?.(async (ids) =>
+          threadHoldsWords((await readChannel()) ?? [], [], ids),
+        )) ?? false,
+      );
+      if (early !== "go-on") return early;
       await setUpInvoke();
-      const afterSetUp = await fallbackStandDownPoint(true);
-      if (afterSetUp.verdict !== "go-on") return afterSetUp.verdict;
-      const channelNow = afterSetUp.channel;
+      const afterSetUp = await standDownReads();
+      const channelNow = await readChannel();
+      const late = applied(
+        afterSetUp,
+        (await params.claimLostBeforeInvoke?.(async (ids) =>
+          threadHoldsWords(channelNow ?? [], [], ids),
+        )) ?? false,
+      );
+      if (late !== "go-on") return late;
       if (owesHandbackNote(channelNow ?? []) && (await botOwnsItNow())) {
         await fallbackGraph.updateState(
           { configurable: { thread_id: graphThreadId } },
@@ -2698,12 +2631,54 @@ async function runTurnBody(
       return "blocked";
     }
 
-    // Asked again after the screening, a model call. The withdrawal ask guards the invoke, which
-    // persists the channel; the one inside the section guards the divider and claim, and does not run
-    // at all without a contact-inbox, which is also why the ownership after the wait is asked here for
-    // a conversation-keyed thread.
-    const beforeInvoke = await standDownBeforeInvoke();
-    if (beforeInvoke) return beforeInvoke;
+    // NOTE: This ask guards the invoke, which persists the channel; the one inside the section
+    // guards the divider and claim, and does not run at all without a contact-inbox.
+    if (params.stillWanted && !(await params.stillWanted({ strict: false }))) {
+      logger.info(
+        "turn: the run was retired before the invoke (conv=%s), standing down",
+        String(conversationId),
+      );
+      return "stale";
+    }
+
+    // NOTE: The same ownership gate for a conversation-keyed thread that waited before the invoke,
+    // where the gate inside the section never runs. Fail-open for the same reason, and the same
+    // `taken-over-unread`: nothing was written, so the message is still owed.
+    if (
+      loaded.contactInboxId == null &&
+      params.waitedBeforeInvoke === true &&
+      params.recheckOwnershipAfterWait !== false
+    ) {
+      const posse = await (
+        params.deps?.ownershipRead ?? conversationOwnershipNow
+      )({
+        tenantId,
+        instanceId,
+        conversationId,
+        ourAgentBotId: loaded.agentBotId ?? agentBotId,
+        base,
+      }).catch((err: unknown) => {
+        logger.warn(
+          { err, conv: conversationId },
+          "turn: ownership after the wait could not be read; carrying on rather than standing the turn down",
+        );
+        return { ours: true as const };
+      });
+      if (!posse.ours) {
+        if (posse.closed !== null) {
+          emitFlowEvent(flow, {
+            stage: "handoff",
+            status: "ok",
+            detail: posse.closed,
+          });
+        }
+        logger.info(
+          "turn: a person took conversation %s over while this turn read the attachments, standing down before the invoke; the message is still owed",
+          String(conversationId),
+        );
+        return "taken-over-unread";
+      }
+    }
 
     // Re-derived right before the invoke: the invoke this deferred to may have appended the
     // note itself. This narrows the window without closing it; the leftover case is two identical

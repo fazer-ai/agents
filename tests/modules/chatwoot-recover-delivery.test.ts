@@ -483,6 +483,16 @@ async function ledger(rowId: bigint) {
   });
 }
 
+// The claim a seeded PROCESSING row carries, which a replay's own return is fenced by.
+async function claimOf(rowId: bigint): Promise<Date> {
+  const { claimedAt } = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+    where: { id: rowId },
+    select: { claimedAt: true },
+  });
+  if (claimedAt === null) throw new Error("row has no claim");
+  return claimedAt;
+}
+
 // Every status a ledger row takes while `run` runs, each with whether an `unconfirmed` line already
 // decided the row at that instant, recorded by a trigger on the table and dropped after.
 // Whether a send that could not be confirmed marked the row.
@@ -3938,16 +3948,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   // ...and where the live conversation cannot be read into a snapshot, or names no inbox, nothing
   // proved the role either way: the recovery retries instead of ending on the decision.
   test.each([
-    ["nothing parseable", 9055, () => ({})],
+    ["nothing parseable", 9055, (_id: number) => ({})],
     [
       "an inbox and nothing else parseable",
       9070,
-      () => ({ inbox_id: OBSERVED_INBOX }),
-    ],
-    [
-      "a snapshot that names no inbox",
-      9057,
-      (id: number) => ({ id, status: "pending", meta: { assignee: null } }),
+      (_id: number) => ({ inbox_id: OBSERVED_INBOX }),
     ],
   ] as const)(
     "a decided row that names its bot and no role, whose live conversation is read with %s, is retried rather than ended",
@@ -4004,6 +4009,65 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           })
         ).routeObserved,
       ).toBeNull();
+    },
+  );
+
+  // ...and where the live snapshot parsed but named no inbox, the message's own inbox is the last
+  // evidence: an observer's is replayed into its memory, and any other ends on the decision without a
+  // reply.
+  test.each([
+    ["an observed inbox", 9057, OBSERVED_INBOX, "recovered", "PROCESSED"],
+    ["the responder's inbox", 9072, CHATWOOT_INBOX_ID, "superseded", "DEAD"],
+  ] as const)(
+    "a decided row that names its bot and no role, whose live snapshot names no inbox and whose message names %s, ends on that evidence",
+    async (_label, convId, messageInbox, expected, status) => {
+      const messageId = convId + 500;
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "open",
+          assigneeType: "User",
+          assigneeId: 9,
+          inboxId: null,
+          threadId: threadOf(convId),
+          lastEventAt: new Date((SENT_AT - 600) * 1000),
+          contactInboxId: 71_000 + convId,
+        },
+        select: { id: true },
+      });
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeAgentBotId: OBSERVER_BOT_ID,
+        routeObserved: null,
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { sendUnconfirmedAt: new Date() },
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi" }], messageInbox),
+      });
+      const inboxless: Stub["makeClient"] = async (...args) =>
+        Object.assign(await stub.makeClient(...args), {
+          getConversation: async (id: number) => ({
+            id,
+            status: "pending",
+            meta: { assignee: null },
+          }),
+        });
+      expect(
+        await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: { ...depsWith(stub), makeClient: inboxless },
+        }),
+      ).toBe(expected);
+      expect(stub.sent).toEqual([]);
+      expect((await ledger(rowId)).status).toBe(status);
     },
   );
 
@@ -8363,6 +8427,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).mockImplementation(async () => {
         throw new Error("ledger write failed");
       });
+      const hooking = spyOn(
+        deliverySweepModule,
+        "decideDoubtfulRows",
+      ).mockImplementation(async () => {
+        throw new Error("ledger write failed");
+      });
       let outcome: string;
       try {
         outcome = await recoverStrandedDelivery({
@@ -8378,6 +8448,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         });
       } finally {
         marking.mockRestore();
+        hooking.mockRestore();
       }
 
       expect(outcome).toBe("unconfirmed");
@@ -8618,6 +8689,70 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       });
       expect((await ledger(memory)).status).toBe("PROCESSING");
       expect((await ledger(reply)).status).toBe("PROCESSED");
+      // NOTE: the row it closes carries the doubt, marked by the close itself, with its line.
+      expect(await marked(reply)).toBe(true);
+      expect(await marked(memory)).toBe(false);
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.deliveryRowId,
+        ),
+      ).toEqual([String(reply)]);
+    });
+
+    // A replay's return and the recovery's put-back change only the claim the replay took: a later
+    // attempt that claimed the row since keeps its claim.
+    test("a replay's return and put-back leave another attempt's claim alone", async () => {
+      const convId = 9073;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: 9573,
+        status: "PROCESSING",
+        routeObserved: false,
+      });
+      const stale = new Date((await claimOf(rowId)).getTime() - 60_000);
+      expect(
+        await returnUnconfirmedReplay({
+          tenantId,
+          conversationRowId: conv.id,
+          deliveryRowId: rowId,
+          claimedAt: stale,
+          base: appDb,
+        }),
+      ).toBe(false);
+      expect(
+        await putRowBack({
+          base: appDb,
+          tenantId,
+          rowId,
+          from: "PROCESSING",
+          claimedAt: stale,
+        }),
+      ).toBe("moved");
+      expect((await ledger(rowId)).status).toBe("PROCESSING");
+    });
+
+    // A live row a concurrent settlement already closed still takes its own doubt, without reopening.
+    test("a doubtful send marks its own row even when it is already closed", async () => {
+      const convId = 9074;
+      const conv = await seedConversation(convId);
+      const own = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: 9574,
+        status: "PROCESSED",
+        routeObserved: false,
+      });
+      await decideDoubtfulRows({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        conversationRowId: conv.id,
+        messageIds: [9574],
+        ownRowId: own,
+        base: appDb,
+      });
+      expect((await ledger(own)).status).toBe("PROCESSED");
+      expect(await marked(own)).toBe(true);
     });
 
     // A row another line already decided (an announcer's) needs no second one: the replay's row goes
@@ -8647,6 +8782,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         tenantId,
         conversationRowId: conv.id,
         deliveryRowId: rowId,
+        claimedAt: await claimOf(rowId),
         base: appDb,
       });
       expect((await ledger(rowId)).status).toBe("DEAD");
@@ -8831,6 +8967,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           tenantId,
           conversationRowId: conv.id,
           deliveryRowId: rowId,
+          claimedAt: await claimOf(rowId),
           base: appDb,
         });
       } finally {
@@ -8930,6 +9067,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           tenantId,
           conversationRowId: conv.id,
           deliveryRowId: rowId,
+          claimedAt: await claimOf(rowId),
           base: appDb,
         });
       } finally {

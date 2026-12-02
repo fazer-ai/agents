@@ -216,7 +216,7 @@ export async function recoverStrandedDelivery(
     owesAReply(row) &&
     (row.sendUnconfirmedAt !== null ||
       (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-        rowDecided(db, row.id),
+        rowDecided(db, row.id, DECIDING_OUTCOMES, row.receivedAt),
       )));
   if (decided && row.routeObserved === false) return "superseded";
 
@@ -314,6 +314,8 @@ export async function putRowBack(params: {
   tenantId: bigint;
   rowId: bigint;
   from: "PROCESSING" | "PROCESSED";
+  // The claim the caller took: a row another attempt claimed since is that attempt's.
+  claimedAt?: Date;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<"restored" | "moved" | "failed"> {
   let lastErr: unknown = null;
@@ -326,7 +328,13 @@ export async function putRowBack(params: {
         sysCtx(params.tenantId),
         (db) =>
           db.chatwootWebhookDelivery.updateMany({
-            where: { id: params.rowId, status: params.from },
+            where: {
+              id: params.rowId,
+              status: params.from,
+              ...(params.claimedAt !== undefined
+                ? { claimedAt: params.claimedAt }
+                : {}),
+            },
             data: { status: "DEAD" },
           }),
       );
@@ -356,6 +364,7 @@ async function markAndPutBack(
   row: LoadedRow,
   conversationRowId: bigint | undefined,
   base: PrismaClient,
+  claimedAt: Date | null,
   sleep?: (ms: number) => Promise<void>,
 ): Promise<"restored" | "moved" | "failed" | "unmarked"> {
   const marked = await decideUnconfirmedRow(
@@ -375,12 +384,13 @@ async function markAndPutBack(
     return "failed" as const;
   });
   if (marked === "failed") return "unmarked";
-  if (marked === "absent") return "moved";
+  if (marked === "absent" || claimedAt === null) return "moved";
   return putRowBack({
     base,
     tenantId,
     rowId: row.id,
     from: "PROCESSING",
+    claimedAt,
     sleep,
   });
 }
@@ -579,12 +589,15 @@ async function runRecovery(params: {
       )
     )
       await stateObservedRole(params.tenantId, row, base);
-    // NOTE: only on a snapshot that parsed and named its inbox: without both, nothing proved the role
-    // either way, and the read is retried as `unreachable`.
-    if (params.decidedUnstated && roleRow.routeObserved !== true)
-      return live !== null && liveInboxId !== null
-        ? "superseded"
-        : "unreachable";
+    // NOTE: ended on a snapshot that parsed and named its inbox. One that did not parse is retried as
+    // `unreachable`. One that parsed and named no inbox leaves the message's own inbox, asked below
+    // after the anchored read, as the last evidence of the role.
+    if (
+      params.decidedUnstated &&
+      roleRow.routeObserved !== true &&
+      (live === null || liveInboxId !== null)
+    )
+      return live !== null ? "superseded" : "unreachable";
     // NOTE: the channel's ceiling, on the row's receipt: the mirror's inbox, or the channel the live
     // conversation names when the mirror has none. A refusal ends with the conversation handed to the
     // team, which works without a mirror row too (`announceFailedTurn` takes the route's persona).
@@ -901,6 +914,10 @@ async function runRecovery(params: {
     roleRow = { ...row, routeObserved: true };
     replayPosts = owesAReply(roleRow);
   }
+  // A decided row whose role no reading proved an observer's posts nothing: a reply could be the
+  // second answer to a send that may have landed.
+  if (params.decidedUnstated && roleRow.routeObserved !== true)
+    return "superseded";
   // Which bot answers, derived rather than stored: Chatwoot fans one message to up to two bot
   // routes (the conversation's assignee bot and the inbox's), so the route it came from is not who
   // should answer now; if the conversation moved to another bot, the ownership gate closes on that.
@@ -1311,6 +1328,8 @@ async function runRecovery(params: {
   // Whether the delivery path put the row back to DEAD itself. From then on it is the loss list's,
   // and a put-back here could undo a later turn's correction of it.
   let returned = false;
+  // The claim the replay took, which the put-back below is fenced by.
+  let replayClaimedAt: Date | null = null;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1357,6 +1376,9 @@ async function runRecovery(params: {
       onReplayReturned: () => {
         returned = true;
       },
+      onReplayClaimed: (at) => {
+        replayClaimedAt = at;
+      },
       // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
       // as another invoke; every other reader still does.
       reservation,
@@ -1387,6 +1409,7 @@ async function runRecovery(params: {
         row,
         conv?.id,
         base,
+        replayClaimedAt,
         params.deps?.sleep,
       );
       logger.error(
@@ -1468,6 +1491,7 @@ async function runRecovery(params: {
           row,
           conv?.id,
           base,
+          replayClaimedAt,
           params.deps?.sleep,
         );
         logger.warn(
@@ -2219,10 +2243,11 @@ async function decidedNow(
 ): Promise<boolean> {
   const row = await db.chatwootWebhookDelivery.findUnique({
     where: { id: deliveryRowId },
-    select: { sendUnconfirmedAt: true },
+    select: { sendUnconfirmedAt: true, receivedAt: true },
   });
   return (
-    row?.sendUnconfirmedAt != null || (await rowDecided(db, deliveryRowId))
+    row?.sendUnconfirmedAt != null ||
+    (await rowDecided(db, deliveryRowId, DECIDING_OUTCOMES, row?.receivedAt))
   );
 }
 
@@ -2252,11 +2277,15 @@ export async function rowDecided(
   db: Pick<PrismaClient, "executionLog">,
   deliveryRowId: bigint,
   outcomes: readonly string[] = DECIDING_OUTCOMES,
+  // The row's receipt, when the caller has it: no line about the row predates it, and the bound lets
+  // the (tenant, stage, created_at) index narrow the read to the row's own lifetime.
+  since?: Date,
 ): Promise<boolean> {
   return (
     (await db.executionLog.findFirst({
       where: {
         stage: "delivery",
+        ...(since !== undefined ? { createdAt: { gte: since } } : {}),
         AND: [
           {
             OR: outcomes.map((o) => ({
@@ -2334,6 +2363,7 @@ export async function announceUnanswered(
             db,
             deliveryRowId,
             reply ? DECIDING_OUTCOMES : MEMORY_DECIDING_OUTCOMES,
+            row.receivedAt,
           );
     if (await runScopedOn(base, sysCtx(tenantId), said)) return;
     // Asked before the line, of the conversation and not the row (`supersededLive`). Where it

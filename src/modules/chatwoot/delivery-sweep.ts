@@ -227,7 +227,12 @@ export async function decideDoubtfulRows(params: {
 }): Promise<void> {
   const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
     params.ownRowId !== undefined
-      ? [{ id: params.ownRowId, status: { in: ["PROCESSING", "DEAD"] } }]
+      ? [
+          {
+            id: params.ownRowId,
+            status: { in: ["PROCESSING", "DEAD", "PROCESSED"] },
+          },
+        ]
       : [];
   if (params.messageIds.length === 0) {
     if (own.length > 0) await markDoubt(params, { OR: own });
@@ -342,20 +347,41 @@ export async function retireCoveredDeliveries(
       }),
     ));
   } else {
-    // A doubtful send leaves open a row that owes memory only: its ingestion may still be armed.
-    const owed = params.settlement === "unconfirmed" ? OWES_A_REPLY : {};
-    ({ count } = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-      db.chatwootWebhookDelivery.updateMany({
-        where: {
-          ...where,
-          ...roleStated,
-          ...keep,
-          ...owed,
-          status: "PROCESSING",
-        },
-        data: { status: "PROCESSED", processedAt: new Date() },
-      }),
+    // A doubtful send leaves open a row that owes memory only: its ingestion may still be armed. The
+    // rows it closes carry the doubt, marked in the statement that closes them, so a close never
+    // leaves a row without it when the turn's own mark failed.
+    const unconfirmed = params.settlement === "unconfirmed";
+    const closing = {
+      ...where,
+      ...roleStated,
+      ...keep,
+      ...(unconfirmed ? OWES_A_REPLY : {}),
+      status: "PROCESSING" as const,
+    };
+    let newlyMarked: UnconfirmedRowData[] = [];
+    ({ count, newlyMarked } = await runScopedOn(
+      params.base,
+      sysCtx(params.tenantId),
+      async (db) => {
+        const marked = unconfirmed
+          ? await db.chatwootWebhookDelivery.updateManyAndReturn({
+              where: { ...closing, sendUnconfirmedAt: null },
+              data: {
+                status: "PROCESSED",
+                processedAt: new Date(),
+                sendUnconfirmedAt: new Date(),
+              },
+              select: UNCONFIRMED_ROW,
+            })
+          : [];
+        const rest = await db.chatwootWebhookDelivery.updateMany({
+          where: closing,
+          data: { status: "PROCESSED", processedAt: new Date() },
+        });
+        return { count: marked.length + rest.count, newlyMarked: marked };
+      },
     ));
+    for (const row of newlyMarked) await writeUnconfirmedLine(params, row);
     corrected = [];
   }
 
@@ -545,13 +571,18 @@ async function markDoubt(
 // the doubt, in one statement, without passing through PROCESSED, which nothing revisits. The statement
 // that introduces the mark is the one that writes its line. True when this call moved the row back.
 export async function returnUnconfirmedReplay(
-  params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
+  params: Omit<UnconfirmedScope, "conversationId"> & {
+    deliveryRowId: bigint;
+    // The replay's own claim: a later attempt that claimed the row meanwhile keeps its claim.
+    claimedAt: Date;
+  },
 ): Promise<boolean> {
   const marked = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
     db.chatwootWebhookDelivery.updateManyAndReturn({
       where: {
         id: params.deliveryRowId,
         status: "PROCESSING",
+        claimedAt: params.claimedAt,
         sendUnconfirmedAt: null,
       },
       data: { status: "DEAD", sendUnconfirmedAt: new Date() },
@@ -568,6 +599,7 @@ export async function returnUnconfirmedReplay(
         where: {
           id: params.deliveryRowId,
           status: "PROCESSING",
+          claimedAt: params.claimedAt,
           sendUnconfirmedAt: { not: null },
         },
         data: { status: "DEAD" },
@@ -607,6 +639,10 @@ const UNCONFIRMED_ROW = {
   routeObserved: true,
   routeAgentBotId: true,
 } as const;
+
+type UnconfirmedRowData = Prisma.ChatwootWebhookDeliveryGetPayload<{
+  select: typeof UNCONFIRMED_ROW;
+}>;
 
 // The operator's record of a row's doubt, written once per row by whoever marked it. Never read to decide
 // state. A line that cannot be written is said in the log.

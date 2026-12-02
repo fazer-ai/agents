@@ -1732,6 +1732,9 @@ export interface ProcessChatwootParams {
   // Told when a replay whose send could not be confirmed put its own row back to DEAD: from then on
   // the row is the loss list's again, and another turn may correct it.
   onReplayReturned?: () => void;
+  // Told the claim a replay took (its `claimedAt`), so the recovery's own put-back changes only that
+  // claim and never a later attempt's.
+  onReplayClaimed?: (claimedAt: Date) => void;
   // The role the route had WHEN THE DELIVERY ARRIVED, from the ledger's `routeObserved`; only a
   // recovery passes it. Bindings move, and re-deriving could replay a watcher's delivery as the
   // responder, which answers. A live delivery leaves it undefined.
@@ -4964,6 +4967,7 @@ async function processDelivery(
     },
   );
   if (claimed.count === 0) return "skipped";
+  if (claimFrom === "DEAD") params.onReplayClaimed?.(claimedAt);
 
   const command = isNewIncoming ? controlCommand(n) : null;
   // A command is active only for a test-mode agent, and the question must be answered by the
@@ -5902,6 +5906,7 @@ async function processDelivery(
         tenantId: params.tenantId,
         conversationRowId: mirror.conversationRowId,
         deliveryRowId: params.deliveryRowId,
+        claimedAt,
         base,
       })
         .then((returned) => {
@@ -7176,6 +7181,7 @@ async function processDelivery(
         tenantId: params.tenantId,
         conversationRowId: mirror.conversationRowId,
         deliveryRowId: params.deliveryRowId,
+        claimedAt,
         base,
       })
     )
@@ -7193,7 +7199,7 @@ async function processDelivery(
         deliveryRowId: params.deliveryRowId,
         base,
       },
-      ["PROCESSING", "DEAD"],
+      ["DEAD", "PROCESSING", "PROCESSED"],
     );
   const closed = await runScopedOn(
     base,

@@ -793,48 +793,160 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     // The reset's boundary write and an arm's boundary read cannot interleave, even before the first
     // job row exists: an arm that reaches its read while the write is uncommitted waits for it, and
     // then reads the new boundary.
+    // Holds `hold` in a transaction of its own, starts `race` once it is held, and lets the
+    // transaction commit only after `race` is waiting on it, or has finished without waiting.
+    async function whileHeld(
+      hold: (
+        tx: Parameters<Parameters<typeof suDb.$transaction>[0]>[0],
+      ) => Promise<unknown>,
+      race: () => Promise<unknown>,
+    ) {
+      let commit = () => {};
+      const committed = new Promise<void>((resolve) => {
+        commit = resolve;
+      });
+      let holder = (_pid: number) => {};
+      const held = new Promise<number>((resolve) => {
+        holder = resolve;
+      });
+      const txn = suDb.$transaction(
+        async (tx) => {
+          await hold(tx);
+          const [row] = await tx.$queryRaw<
+            { pid: number }[]
+          >`SELECT pg_backend_pid() AS pid`;
+          holder(row?.pid ?? 0);
+          await committed;
+        },
+        { timeout: 20_000 },
+      );
+      const pid = await held;
+      let settled = false;
+      const raced = race().finally(() => {
+        settled = true;
+      });
+      let waited = false;
+      await until(
+        "the race to wait on the held transaction, or to finish",
+        async () => {
+          if (settled) return true;
+          const [row] = await suDb.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))`;
+          waited = row?.n === 1n;
+          return waited;
+        },
+      );
+      commit();
+      await txn;
+      await raced;
+      return waited;
+    }
+
     test("an arm racing an uncommitted boundary write waits for it and enqueues nothing", async () => {
       await withConversation(async (convId) => {
-        let commit = () => {};
-        const committed = new Promise<void>((resolve) => {
-          commit = resolve;
-        });
-        let writeHeld = () => {};
-        const held = new Promise<void>((resolve) => {
-          writeHeld = resolve;
-        });
-        const reset = suDb.$transaction(
-          async (tx) => {
-            await tx.$executeRaw`UPDATE conversations SET reset_at_message_id = 4 WHERE id = ${convId}`;
-            writeHeld();
-            await committed;
-          },
-          { timeout: 20_000 },
+        const waited = await whileHeld(
+          (tx) =>
+            tx.$executeRaw`UPDATE conversations SET reset_at_message_id = 4 WHERE id = ${convId}`,
+          () => arm(null),
         );
-        await held;
-        let settled = false;
-        const stale = arm(null).finally(() => {
-          settled = true;
-        });
-        await until(
-          "the arm to wait on the boundary write, or to finish",
-          async () =>
-            settled ||
-            (
-              await suDb.$queryRaw<{ n: bigint }[]>`
-                SELECT count(*) AS n FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'
-                   AND query LIKE '%FOR SHARE%'`
-            )[0]?.n === 1n,
-        );
-        commit();
-        await reset;
-        await stale;
-        expect(
-          await suDb.schedulerJob.count({
+        expect({
+          waited,
+          jobs: await suDb.schedulerJob.count({
             where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
           }),
-        ).toBe(0);
+        }).toEqual({ waited: true, jobs: 0 });
+      });
+    });
+
+    // Arms of one conversation take turns even when there is no row to lock: neither a job row nor
+    // a mirror row, which a conversation only people handle does not have.
+    test("arms of one conversation take turns with no row to lock", async () => {
+      const waited = await whileHeld(
+        (tx) =>
+          tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`other-inbox-summary:${tenantId}:${dedupeKey()}`})::bigint)`,
+        () => arm(null),
+      );
+      try {
+        expect(waited).toBe(true);
+      } finally {
+        await suDb.schedulerJob.deleteMany({
+          where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+        });
+      }
+    });
+
+    // With no mirror row to read the boundary from, a job armed under a newer one is kept.
+    test("an arm under an older boundary leaves a job armed under a newer one, with no mirror row", async () => {
+      const inbox = await suDb.inbox.findFirstOrThrow({
+        where: { tenantId, chatwootInboxId: INBOX_B },
+      });
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          inboxId: inbox.id,
+          chatwootConversationId: CONV,
+          status: "open",
+          threadId: `${tenantId}:${instanceId}:${CONV}`,
+          lastEventAt: new Date(),
+          resetAtMessageId: 4,
+        },
+      });
+      try {
+        await arm(4);
+        await suDb.conversation.delete({ where: { id: conv.id } });
+        await arm(null);
+        expect(
+          ((await armedRow()).payload as { resetAtMessageId?: unknown })
+            .resetAtMessageId,
+        ).toBe(4);
+      } finally {
+        await suDb.schedulerJob.deleteMany({
+          where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+        });
+        await suDb.conversation.deleteMany({ where: { id: conv.id } });
+      }
+    });
+
+    // A run of the old boundary already claimed discards what it reads: an arm under the new one takes
+    // the row from it instead of being refused as a run in flight.
+    test("an arm under the new boundary takes the row from a claimed run of the old one", async () => {
+      await withConversation(async (convId) => {
+        await arm(null);
+        await suDb.schedulerJob.updateMany({
+          where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          data: { status: "CLAIMED", claimSeq: 7 },
+        });
+        await suDb.conversation.update({
+          where: { id: convId },
+          data: { resetAtMessageId: 4 },
+        });
+        await arm(4);
+        const row = await armedRow();
+        expect({
+          status: row.status,
+          claimSeq: row.claimSeq,
+          boundary: (row.payload as { resetAtMessageId?: unknown })
+            .resetAtMessageId,
+        }).toEqual({ status: "PENDING", claimSeq: 8, boundary: 4 });
+      });
+    });
+
+    // The control: a claimed run armed under the boundary the arm reads is left to finish.
+    test("an arm under the same boundary leaves a claimed run alone", async () => {
+      await withConversation(async () => {
+        await arm(null);
+        await suDb.schedulerJob.updateMany({
+          where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          data: { status: "CLAIMED", claimSeq: 7 },
+        });
+        await arm(null);
+        const row = await armedRow();
+        expect({ status: row.status, claimSeq: row.claimSeq }).toEqual({
+          status: "CLAIMED",
+          claimSeq: 7,
+        });
       });
     });
 

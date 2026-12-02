@@ -119,36 +119,74 @@ export async function armOtherInboxSummary(p: {
   runAt: Date;
   base?: PrismaClient;
 }): Promise<void> {
+  const dedupeKey = summaryDedupeKey(p.instanceId, p.conversationId);
+  const payload = {
+    instanceId: String(p.instanceId),
+    conversationId: p.conversationId,
+    chatwootInboxId: p.chatwootInboxId,
+    agentId: String(p.agentId),
+    resetAtMessageId: p.resetAtMessageId,
+  };
   await enqueueJobUnlessClaimed({
     tenantId: p.tenantId,
     kind: "OTHER_INBOX_SUMMARY",
-    dedupeKey: summaryDedupeKey(p.instanceId, p.conversationId),
+    dedupeKey,
     runAt: p.runAt,
     rearm: "new-work",
-    payload: {
-      instanceId: String(p.instanceId),
-      conversationId: p.conversationId,
-      chatwootInboxId: p.chatwootInboxId,
-      agentId: String(p.agentId),
-      resetAtMessageId: p.resetAtMessageId,
-    },
+    payload,
     leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
     // An arm whose read predates a `/reset` neither revives the job nor replaces one armed under the
-    // new boundary. The boundary is read under a share lock on the conversation row, which the
-    // reset's boundary write waits for, so the reset cannot land between this read and the enqueue,
-    // with or without a job row to lock. An arm made under the new boundary read it after that write
-    // committed, and so after any older arm's enqueue.
+    // new boundary, and one made under the new boundary is not lost to a run of the old. Arms of one
+    // conversation take turns on an advisory lock, which holds with or without a job row or a mirror
+    // row to lock. The boundary is read under a share lock on the mirror row, which the reset's
+    // boundary write waits for, so the reset cannot land between this read and the enqueue.
     stillWanted: async (db) => {
+      await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`other-inbox-summary:${p.tenantId}:${dedupeKey}`})::bigint)`;
       const conv = await db.$queryRaw<
         { reset_at_message_id: number | null }[]
       >`SELECT reset_at_message_id FROM conversations
          WHERE tenant_id = ${p.tenantId} AND chatwoot_instance_id = ${p.instanceId}
            AND chatwoot_conversation_id = ${p.conversationId}
          FOR SHARE`;
-      return (conv[0]?.reset_at_message_id ?? null) === p.resetAtMessageId;
+      if ((conv[0]?.reset_at_message_id ?? null) !== p.resetAtMessageId) {
+        return false;
+      }
+      const row = await db.schedulerJob.findFirst({
+        where: { tenantId: p.tenantId, kind: "OTHER_INBOX_SUMMARY", dedupeKey },
+        select: { id: true, status: true, payload: true },
+      });
+      const armed = row ? armedBoundary(row.payload) : undefined;
+      if (row === null || armed === undefined || armed === p.resetAtMessageId) {
+        return true;
+      }
+      // A job armed under a newer boundary, possible only with no mirror row to read: kept.
+      if (boundaryOrder(armed) > boundaryOrder(p.resetAtMessageId)) {
+        return false;
+      }
+      // A run of an older boundary in flight discards what it reads, so this arm takes the row from
+      // it: the claim token moves, the run's outcome is not written, and this arm's run follows.
+      if (row.status === "CLAIMED") {
+        await db.schedulerJob.updateMany({
+          where: { id: row.id, status: "CLAIMED" },
+          data: {
+            status: "PENDING",
+            runAt: p.runAt,
+            payload,
+            attempts: 0,
+            lastError: null,
+            claimSeq: { increment: 1 },
+          },
+        });
+      }
+      return true;
     },
     base: p.base,
   });
+}
+
+// Boundaries in the order a conversation moves through them: none, then each `/reset` message id.
+function boundaryOrder(boundary: number | null): number {
+  return boundary ?? 0;
 }
 
 // The boundary a summary job's payload was armed under: `undefined` for a payload armed before the

@@ -806,6 +806,29 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    test("an arm read before a /reset leaves a run already due, armed after it, in place", async () => {
+      await withConversation(async (convId) => {
+        await suDb.conversation.update({
+          where: { id: convId },
+          data: { resetAtMessageId: 4 },
+        });
+        const due = new Date(Date.now() - 1000);
+        await arm(4, due);
+        await arm(null, new Date());
+        await arm(2, new Date());
+        const row = await armedRow();
+        expect({
+          boundary: (row.payload as { resetAtMessageId?: unknown })
+            .resetAtMessageId,
+          runAt: row.runAt.getTime(),
+        }).toEqual({ boundary: 4, runAt: due.getTime() });
+        // An arm under the same boundary still re-arms it, as main does.
+        const now = new Date();
+        await arm(4, now);
+        expect((await armedRow()).runAt.getTime()).toBe(now.getTime());
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

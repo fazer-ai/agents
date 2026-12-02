@@ -118,10 +118,11 @@ export async function armOtherInboxSummary(p: {
   runAt: Date;
   base?: PrismaClient;
 }): Promise<void> {
+  const dedupeKey = summaryDedupeKey(p.instanceId, p.conversationId);
   await enqueueJobUnlessClaimed({
     tenantId: p.tenantId,
     kind: "OTHER_INBOX_SUMMARY",
-    dedupeKey: summaryDedupeKey(p.instanceId, p.conversationId),
+    dedupeKey,
     runAt: p.runAt,
     rearm: "new-work",
     payload: {
@@ -136,6 +137,25 @@ export async function armOtherInboxSummary(p: {
     // leaves that run where it is and enqueues nothing.
     leaveLaterRun: (row) =>
       !boundaryIsNewer(p.resetAtMessageId, armedBoundary(row.payload)),
+    // The same rule for a pending run already due, read under the key's row lock: an arm under an
+    // older boundary than its own enqueues nothing.
+    stillWanted: async (db) => {
+      const pending = await db.schedulerJob.findFirst({
+        where: {
+          tenantId: p.tenantId,
+          kind: "OTHER_INBOX_SUMMARY",
+          dedupeKey,
+          status: "PENDING",
+        },
+        select: { payload: true },
+      });
+      if (!pending) return true;
+      const armed = armedBoundary(pending.payload);
+      return (
+        armed === p.resetAtMessageId ||
+        boundaryIsNewer(p.resetAtMessageId, armed)
+      );
+    },
     base: p.base,
   });
 }

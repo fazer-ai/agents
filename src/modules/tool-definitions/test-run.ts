@@ -33,6 +33,7 @@ import {
   dialableBaseUrl,
   formatVaultRef,
   readVaultRefId,
+  requireVaultRef,
 } from "@/modules/vault/service";
 import { unsupportedBodyShape } from "./body-shape";
 import {
@@ -44,7 +45,7 @@ import { readResponseTemplateResult } from "./response-template";
 import {
   assertMaxResponseChars,
   assertNoSecretFieldsUnattached,
-  assertSecretPlaceholdersFitKind,
+  assertSecretPlaceholdersFit,
   DEFAULT_HTTP_METHOD,
   readHttpMethod,
 } from "./service";
@@ -200,8 +201,22 @@ export async function runToolTest(
     }).shapes,
     method,
   };
-  if (meta) {
-    assertSecretPlaceholdersFitKind(meta.kind, meta.baseUrl, testShapes);
+  if (credentialRef && readVaultRefId(credentialRef) !== null) {
+    // The save's own checks, on the stored entry: a reference that no longer resolves (deleted while
+    // the editor was open) or a multi-field value that cannot be read would send the request with
+    // empty fields to the real endpoint. A store failure is ours, like the metadata read above.
+    try {
+      await runScopedOn(base, ctx, async (db) => {
+        await requireVaultRef(db, credentialRef, "credentialRef");
+        await assertSecretPlaceholdersFit(db, testShapes, credentialRef);
+      });
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError(
+        `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
+        500,
+      );
+    }
   } else if (!credentialRef) {
     assertNoSecretFieldsUnattached(testShapes);
   }

@@ -778,6 +778,8 @@ export function missingSecretFieldsWarning(
   raw: ToolShapePatch,
   // The credential's dialable base URL: a relative template renders its placeholders too.
   dialableBase: string | null = null,
+  // The effective method: a body is read only when the method sends one, as at runtime.
+  method: string | null | undefined = DEFAULT_HTTP_METHOD,
 ): string | null {
   if (fieldNames === null || fieldNames.length === 0) return null;
   const have = new Set(fieldNames);
@@ -785,7 +787,10 @@ export function missingSecretFieldsWarning(
   const relative =
     typeof shapes.urlTemplate === "string" &&
     shapes.urlTemplate.startsWith("/");
-  const rendered = renderedVariableNames(shapes);
+  const rendered = renderedVariableNames({
+    ...shapes,
+    method: method ?? DEFAULT_HTTP_METHOD,
+  });
   if (relative && dialableBase) {
     for (const n of renderedVariableNames({ urlTemplate: dialableBase })) {
       rendered.add(n);

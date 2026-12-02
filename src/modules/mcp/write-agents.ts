@@ -705,6 +705,7 @@ async function credentialWiringWarning(
     facts.fieldNames,
     shapes,
     dialableBaseUrl(facts.kind, facts.baseUrl),
+    method,
   );
   return [warning, fields].filter((w): w is string => w !== null);
 }

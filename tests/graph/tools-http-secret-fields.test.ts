@@ -342,6 +342,76 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     ).toBe("key ‹redacted› end");
   });
 
+  test("a value echoed in the URL encodings the request carried it in is scrubbed", async () => {
+    const spaced = "two words/here+more";
+    const tool = buildHttpTool(
+      def({
+        urlTemplate: `https://${PUBLIC}/v1/{{secret.spaced}}`,
+        query: { k: "{{secret.spaced}}" },
+      }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => ({ spaced }),
+        fetchImpl: (async (url: string) =>
+          new Response(`echo: ${url}`, {
+            status: 200,
+          })) as unknown as typeof fetch,
+      },
+    );
+    const out = String(await tool.invoke({}));
+    expect(out).not.toContain(encodeURIComponent(spaced));
+    expect(out).not.toContain("two+words");
+    expect(out.split("‹redacted›").length - 1).toBe(2);
+  });
+
+  test("a JSON string that spells a value with escapes of its own is scrubbed before projection", async () => {
+    const captured: Captured = { calls: 0 };
+    const escaped = [...FIELDS.api_token]
+      .map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join("");
+    const tool = buildHttpTool(
+      def({ outputSchema: { mode: "template", template: "token={{echo}}" } }),
+      {
+        resolveCredential: async () => null,
+        resolveCredentialFields: async () => FIELDS,
+        fetchImpl: stubFetch(captured, `{"echo":"${escaped}"}`),
+      },
+    );
+    const out = String(await tool.invoke({}));
+    expect(out).not.toContain(FIELDS.api_token);
+    expect(out).toContain("token=‹redacted›");
+  });
+
+  test("a JSON-escaped value in a string the read cap left unterminated is scrubbed", () => {
+    const quoted = 'with "quotes" in';
+    expect(
+      scrubCredentialValues(
+        `{"e":"say ${JSON.stringify(quoted).slice(1, -1)} and more`,
+        [quoted],
+        true,
+      ),
+    ).toBe('{"e":"say ‹redacted› and more');
+  });
+
+  test("a cut inside a longer value is measured before a shorter value it starts with is replaced", () => {
+    expect(
+      scrubCredentialValues(
+        "x fake-api-token-ext",
+        [FIELDS.api_token, "fake-api-token-extended"],
+        true,
+      ),
+    ).toBe("x ‹redacted›");
+  });
+
+  test("the cut is found in time linear in the value, whatever the body repeats", () => {
+    const value = `${"a".repeat(30000)}b`;
+    const started = performance.now();
+    expect(scrubCredentialValues("a".repeat(200000), [value], true)).toBe(
+      `${"a".repeat(200000 - 30000)}‹redacted›`,
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("a body cut short by the read cap loses the start of a value it ends on", () => {
     const values = [FIELDS.api_token, FIELDS.cf_client_id];
     // Cut inside the value: the prefix it ends on is redacted.

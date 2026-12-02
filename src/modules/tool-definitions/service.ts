@@ -611,9 +611,8 @@ export async function assertSecretPlaceholdersFit(
   }
 }
 
-// The same rule, for a caller that already read the credential's kind and base URL (the editor's
-// test run). Pure: no database.
-export function assertSecretPlaceholdersFitKind(
+// The kind half of the rule above, on the kind and base URL already read. Pure: no database.
+function assertSecretPlaceholdersFitKind(
   kind: string | null,
   baseUrl: string | null,
   shapes: Parameters<typeof renderedVariableNames>[0],

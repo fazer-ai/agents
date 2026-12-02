@@ -667,6 +667,68 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
     expect(calls).toBe(0);
   });
 
+  test("the editor's test run refuses a credential deleted or unreadable since it was picked, before sending", async () => {
+    let calls = 0;
+    const never = (async () => {
+      calls += 1;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const gone = await createVaultEntry(
+      ctx(),
+      { name: `gone-${n++}`, value: FIELDS, kind: "multi_field" },
+      undefined,
+      undefined,
+      appDb,
+    );
+    const odd = await createVaultEntry(
+      ctx(),
+      { name: `odd-run-${n++}`, value: FIELDS, kind: "multi_field" },
+      undefined,
+      undefined,
+      appDb,
+    );
+    await su?.vaultEntry.delete({ where: { id: BigInt(gone.id) } });
+    await su?.vaultEntry.update({
+      where: { id: BigInt(odd.id) },
+      data: { secret: encryptJson({ api_token: FIELDS.api_token, pin: 5 }) },
+    });
+    for (const ref of [gone.ref, odd.ref]) {
+      await expect(
+        runToolTest(
+          ctx(),
+          {
+            definition: {
+              method: "POST",
+              urlTemplate: `https://${PUBLIC}/v1/thing`,
+              allowedHosts: [PUBLIC],
+              headers: { "X-A": "{{secret.api_token}}" },
+              credentialRef: ref,
+            },
+          },
+          appDb,
+          { fetchImpl: never },
+        ),
+      ).rejects.toBeInstanceOf(AppError);
+    }
+    expect(calls).toBe(0);
+  });
+
+  test("the missing-field warning reads the body only when the method sends it", async () => {
+    const r = await create({
+      credential_ref: multiRef,
+      headers: { "X-A": "{{secret.api_token}}" },
+      body: { mode: "raw", raw: '{"t":"{{secret.removed_field}}"}' },
+    });
+    expect(warningsOf(r).join(" ")).not.toContain("removed_field");
+    const post = await create({
+      method: "POST",
+      credential_ref: multiRef,
+      headers: { "X-A": "{{secret.api_token}}" },
+      body: { mode: "raw", raw: '{"t":"{{secret.removed_field}}"}' },
+    });
+    expect(warningsOf(post).join(" ")).toContain("removed_field");
+  });
+
   test("a body the method never sends is not judged, until the method sends it", async () => {
     const saved = await createToolDefinition(
       ctx(),

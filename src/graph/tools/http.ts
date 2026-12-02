@@ -385,13 +385,13 @@ const LONE_PLACEHOLDER = new RegExp(
 const SCRUBBED = "‹redacted›";
 
 // Removes each field value of a multi-field credential from a response body before the model, the
-// flow log or the trace reads it: every literal occurrence, as sent and as JSON escapes it, matched
-// on the raw text before anything parses it. A body the reader cut short also loses a value cut at
-// the cut, since the tail it ends on would still spell most of it. An API that re-encodes a value
-// some other way (a hash, base64, a number in another notation) is not covered: the guarantee is
-// that the value never reaches the model, the log or the trace as it was sent. Values are at least
-// `MIN_OPERATOR_FIELD_CHARS` long (refused below that when the credential is saved), so a match is
-// never a common word or a short number.
+// flow log or the trace reads it: every literal occurrence as sent (raw, JSON-escaped, and in the two
+// URL encodings a request carries it in), on the raw text before anything parses it, and then each
+// JSON string that still decodes to one (a provider may escape `/` or non-ASCII characters its own
+// way). A body the reader cut short also loses the start of a value it ends on. An API that
+// re-encodes a value some other way (a hash, base64, a number in another notation) is not covered:
+// the guarantee is that the value never reaches the model, the log or the trace as it was sent.
+// Values are at least `MIN_OPERATOR_FIELD_CHARS` long, refused below that when saved.
 export function scrubCredentialValues(
   text: string,
   values: readonly string[],
@@ -402,22 +402,68 @@ export function scrubCredentialValues(
     if (!v) continue;
     spellings.add(v);
     spellings.add(JSON.stringify(v).slice(1, -1));
-  }
-  const forms = [...spellings].sort((a, b) => b.length - a.length);
-  let out = text;
-  for (const f of forms) out = out.split(f).join(SCRUBBED);
-  if (!clipped) return out;
-  // The longest start of a spelling the clipped body ends on.
-  let cut = 0;
-  for (const f of forms) {
-    for (let n = Math.min(f.length - 1, out.length); n > cut; n--) {
-      if (out.endsWith(f.substring(0, n))) {
-        cut = n;
-        break;
-      }
+    // How the request carried it: `encodeURIComponent` in the URL, `URLSearchParams` in the query.
+    // Both throw on an ill-formed string, which then has no such spelling to match.
+    try {
+      spellings.add(encodeURIComponent(v));
+      spellings.add(new URLSearchParams({ v }).toString().substring(2));
+    } catch {
+      // no URL spelling
     }
   }
-  return cut > 0 ? `${out.substring(0, out.length - cut)}${SCRUBBED}` : out;
+  const forms = [...spellings].sort((a, b) => b.length - a.length);
+  const scrub = (t: string): string => {
+    let out = t;
+    for (const f of forms) out = out.split(f).join(SCRUBBED);
+    return out;
+  };
+  // The cut is measured on the body as it arrived, before any replacement shortens a value.
+  const cut = clipped ? clippedValueStart(text, forms) : 0;
+  const head = scrub(cut > 0 ? text.substring(0, text.length - cut) : text);
+  // A JSON string spelled with escapes no form above matches, decoded and scrubbed. Only a token
+  // with a backslash can spell a string differently, and one that still matches is re-encoded.
+  const out = head.replace(STRING_WITH_ESCAPE, (token) => {
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(token);
+    } catch {
+      return token;
+    }
+    if (typeof decoded !== "string") return token;
+    const scrubbed = scrub(decoded);
+    return scrubbed === decoded ? token : JSON.stringify(scrubbed);
+  });
+  return cut > 0 ? `${out}${SCRUBBED}` : out;
+}
+
+const STRING_WITH_ESCAPE = /"(?:[^"\\]*\\.)+[^"\\]*"/g;
+
+// The length of the longest proper start of any form that the text ends on, found with a KMP
+// automaton over the text's last `length - 1` characters (too few to hold a whole form): linear in
+// the form, whatever the text repeats.
+function clippedValueStart(text: string, forms: readonly string[]): number {
+  let best = 0;
+  for (const f of forms) {
+    if (f.length < 2) continue;
+    const fail = new Array<number>(f.length).fill(0);
+    for (let i = 1, k = 0; i < f.length; i++) {
+      while (k > 0 && f[i] !== f[k]) k = fail[k - 1] as number;
+      if (f[i] === f[k]) k += 1;
+      fail[i] = k;
+    }
+    let state = 0;
+    for (
+      let i = Math.max(0, text.length - f.length + 1);
+      i < text.length;
+      i++
+    ) {
+      while (state > 0 && text[i] !== f[state])
+        state = fail[state - 1] as number;
+      if (text[i] === f[state]) state += 1;
+    }
+    if (state > best) best = state;
+  }
+  return best;
 }
 
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.

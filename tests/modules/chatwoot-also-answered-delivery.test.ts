@@ -18,9 +18,7 @@ import * as speaksModule from "@/modules/agents/speaks";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import * as sweepModule from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { rowDecided } from "@/modules/chatwoot/recover-delivery";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
-import * as flowlogModule from "@/modules/flowlog/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
@@ -536,21 +534,16 @@ describe.skipIf(!dbUp)(
                 },
               )
             : null;
-        const realWrite = flowlogModule.writeFlowEvent;
+        const realDecide = sweepModule.decideUnconfirmedRow;
         let refusedOwn = 0;
         const lossy = unstored
-          ? spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
-              async (ctx, ev, opts) => {
-                const d = ev.detail as Record<string, unknown> | undefined;
-                if (
-                  d?.outcome === "unconfirmed" &&
-                  d.deliveryRowId === String(delivery.id) &&
-                  refusedOwn < 2
-                ) {
+          ? spyOn(sweepModule, "decideUnconfirmedRow").mockImplementation(
+              async (params, status) => {
+                if (params.deliveryRowId === delivery.id && refusedOwn < 2) {
                   refusedOwn += 1;
-                  return { delivered: false };
+                  throw new Error("mark not stored");
                 }
-                return realWrite(ctx, ev, opts);
+                return realDecide(params, status);
               },
             )
           : null;
@@ -569,8 +562,8 @@ describe.skipIf(!dbUp)(
           ? spyOn(threadClaimModule, "clearTurnOwning").mockImplementation(
               async (...args) => {
                 if (atRelease.decided === null) {
-                  atRelease.decided = await rowDecided(suDb, delivery.id);
-                  atRelease.olderDecided = await rowDecided(suDb, stranded.id);
+                  atRelease.decided = await markedRow(delivery.id);
+                  atRelease.olderDecided = await markedRow(stranded.id);
                 }
                 return realRelease(...args);
               },
@@ -584,7 +577,7 @@ describe.skipIf(!dbUp)(
                   "messageIds" in args &&
                   args.messageIds?.includes(2)
                 )
-                  atSettlement.decided = await rowDecided(suDb, delivery.id);
+                  atSettlement.decided = await markedRow(delivery.id);
                 return realRetire(args);
               },
             )
@@ -857,5 +850,156 @@ describe.skipIf(!dbUp)(
         duplicate: status(duplicate.id),
       }).toEqual({ winner: "PROCESSING", duplicate: "PROCESSED" });
     });
+
+    // The same duplicate, stalled long enough for the sweep to report its row lost and for the winner's
+    // send, which could not be confirmed, to decide it. Standing down sends nothing, so its last write
+    // does not close a row that waits on that send.
+    test("a duplicate that stands down after another turn's doubtful send decided its row leaves it for the operator", async () => {
+      const convId = 9617;
+      const contactInboxId = 96_000 + convId;
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          contactInboxId,
+          status: "pending",
+          threadId: `${tenantId}:${instanceId}:${convId}`,
+          lastEventAt: new Date(),
+          replyClaimFloorMessageId: 0,
+          lastRepliedMessageId: 2,
+        },
+        select: { id: true },
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId: 2,
+          reason: "CLAIMED",
+        },
+      });
+      const winner = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `aa-${process.pid}-winner-${convId}`,
+          event: "message_created",
+          status: "PROCESSING",
+          claimedAt: new Date(),
+          conversationId: convId,
+          inboundMessageId: 2,
+          routeAgentBotId: OUR_BOT,
+          routeObserved: false,
+        },
+        select: { id: true },
+      });
+      const n = normalizeChatwootEvent({
+        event: "message_created",
+        id: 2,
+        private: false,
+        content: "queria agendar",
+        message_type: "incoming",
+        sender: { id: 77, name: "Cliente", type: null },
+        conversation: {
+          id: convId,
+          inbox_id: INBOX,
+          status: "pending",
+          contact_inbox: { id: contactInboxId },
+          meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+          channel: "Channel::Api",
+          last_activity_at: Math.floor(Date.now() / 1000),
+          updated_at: Math.floor(Date.now() / 1000),
+        },
+      });
+      if (!n) throw new Error("payload did not normalize");
+      deliverySeq += 1;
+      const duplicate = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `aa-${process.pid}-${deliverySeq}`,
+          event: "message_created",
+          status: "PENDING",
+        },
+        select: { id: true },
+      });
+      let modelCalls = 0;
+      let decidedMidTurn = 0;
+      const seen: { outcome: string | null } = { outcome: null };
+      await processChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryRowId: duplicate.id,
+        agentBotId: OUR_BOT,
+        normalized: n,
+        base: appDb,
+        onDirectTurn: (r) => {
+          seen.outcome = r.kind === "outcome" ? r.outcome : "error";
+        },
+        deps: {
+          makeModel: () => {
+            const model = new FakeListChatModel({ responses: [REPLY] });
+            const invoke = model.invoke.bind(model);
+            model.invoke = ((...args: Parameters<typeof invoke>) => {
+              modelCalls += 1;
+              return invoke(...args);
+            }) as typeof model.invoke;
+            return model;
+          },
+          makeClient: async () =>
+            ({
+              getMessages: async () => {
+                decidedMidTurn = (
+                  await suDb.chatwootWebhookDelivery.updateMany({
+                    where: { id: duplicate.id, status: "PROCESSING" },
+                    data: { status: "DEAD", sendUnconfirmedAt: new Date() },
+                  })
+                ).count;
+                return {
+                  payload: [
+                    {
+                      id: 2,
+                      content: "queria agendar",
+                      message_type: 0,
+                      private: false,
+                    },
+                  ],
+                };
+              },
+              sendMessage: async () => ({}),
+              toggleTyping: async () => ({}),
+              markRead: async () => ({}),
+            }) as unknown as ChatwootClient,
+          checkpointer: new MemorySaver(),
+        },
+      });
+      expect({ outcome: seen.outcome, modelCalls }).toEqual({
+        outcome: "superseded",
+        modelCalls: 0,
+      });
+      const rows = await suDb.chatwootWebhookDelivery.findMany({
+        where: { id: { in: [winner.id, duplicate.id] } },
+        select: { id: true, status: true },
+      });
+      const status = (id: bigint) => rows.find((r) => r.id === id)?.status;
+      expect({
+        winner: status(winner.id),
+        duplicate: status(duplicate.id),
+      }).toEqual({ winner: "PROCESSING", duplicate: "DEAD" });
+      expect(decidedMidTurn).toBe(1);
+    });
   },
 );
+
+// Whether the row carries the doubt of a send that could not be confirmed, which is what decides it.
+async function markedRow(rowId: bigint): Promise<boolean> {
+  return (
+    (
+      await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: rowId },
+        select: { sendUnconfirmedAt: true },
+      })
+    ).sendUnconfirmedAt !== null
+  );
+}

@@ -1252,16 +1252,9 @@ describe.skipIf(!dbUp)("a replay that owes memory only", () => {
       where: { id: rowId },
       data: { status: "DEAD" },
     });
-    await suDb.executionLog.create({
-      data: {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        stage: "delivery",
-        level: "error",
-        status: "error",
-        source: "inbox",
-        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-      },
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: { sendUnconfirmedAt: new Date() },
     });
     await handBackToBot(convId);
 

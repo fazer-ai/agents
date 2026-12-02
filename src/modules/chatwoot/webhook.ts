@@ -259,11 +259,7 @@ import {
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import {
-  armDeliveryRecoveryOn,
-  decidedUnderLock,
-  isRecoverableStrand,
-} from "./recover-delivery";
+import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
   cleanTranscription,
   renderAttendantMessage,
@@ -4927,23 +4923,26 @@ async function processDelivery(
   }
   // This attempt's claim, so a close can tell it from a recovery's claim of the same row.
   const claimedAt = new Date();
+  // Whether this pass could post a reply: what decides if a send that could not be confirmed keeps
+  // it from claiming a row.
+  const replayMayPost =
+    observer === null && params.owesMemoryOnly !== true && isNewIncoming;
   const claimed = await runScopedOn(
     base,
     sysCtx(params.tenantId),
     async (db) => {
-      // NOTE: A replay's claim takes the lock the row's deciding lines are written under: a turn whose
-      // send could not be confirmed can decide the row while the recovery reads Chatwoot, and a replay
-      // would answer twice if that send landed. An observer's replay, or one that owes memory only,
-      // posts nothing and still owes its ingestion, so a decision does not stop it.
-      if (
-        claimFrom === "DEAD" &&
-        observer === null &&
-        params.owesMemoryOnly !== true &&
-        (await decidedUnderLock(db, params.deliveryRowId))
-      )
-        return { count: 0 };
       return db.chatwootWebhookDelivery.updateMany({
-        where: { id: params.deliveryRowId, status: claimFrom },
+        where: {
+          id: params.deliveryRowId,
+          status: claimFrom,
+          // NOTE: A replay does not claim a row a send that could not be confirmed marked (one may be
+          // marked while the recovery reads Chatwoot): a replay would answer twice if that send landed.
+          // One that posts nothing (an observer's, one that owes memory only, a transcription) still
+          // owes its ingestion, and claims it all the same.
+          ...(claimFrom === "DEAD" && replayMayPost
+            ? { sendUnconfirmedAt: null }
+            : {}),
+        },
         data: {
           status: "PROCESSING",
           claimedAt,
@@ -5864,6 +5863,9 @@ async function processDelivery(
   // Whether the direct turn reported a send it could not confirm. Read by tx2 below, which must not
   // close a row the sweep reported lost while the turn ran: nothing says the customer was answered.
   let turnSendUnconfirmed = false;
+  // Whether it reported an answer that reached the customer, the one thing that may close a row
+  // another turn's doubtful send marked.
+  let turnAnswered = false;
 
   // Say on the LEDGER that this delivery settled its message (something ran over it, or a gate
   // decided nothing would) at the moment it is decided: by tx2 a process death would leave the row
@@ -6225,6 +6227,7 @@ async function processDelivery(
             onAnswerDelivery: async (d) => {
               answerDelivery = d;
               turnSendUnconfirmed = d === "unconfirmed";
+              turnAnswered = d === "delivered";
               await decideOwnDoubt();
             },
             ...(params.reservation ? { reservation: params.reservation } : {}),
@@ -7172,7 +7175,8 @@ async function processDelivery(
   // claim. By ID with no CAS on purpose: a turn outliving the sweep's threshold finds its row DEAD,
   // and winning here leaves it true. See docs/chatwoot.md, "Webhook receiver" (the two windows left open).
   // After a send that could not be confirmed, only this attempt's own claim is closed and the row is
-  // decided otherwise (same doc).
+  // marked otherwise. Without an answer that reached the customer, a row a doubtful send marked is
+  // closed only when it is this attempt's own claim (same doc).
   if (turnSendUnconfirmed && claimFrom === "DEAD") {
     if (
       await returnUnconfirmedReplay({
@@ -7196,16 +7200,26 @@ async function processDelivery(
         });
         return count === 1;
       }
-      await db.chatwootWebhookDelivery.update({
-        where: { id: params.deliveryRowId },
+      await db.chatwootWebhookDelivery.updateMany({
+        where: {
+          id: params.deliveryRowId,
+          ...(turnAnswered
+            ? {}
+            : {
+                OR: [
+                  { sendUnconfirmedAt: null },
+                  { status: "PROCESSING", claimedAt },
+                ],
+              }),
+        },
         data: { status: "PROCESSED", processedAt: new Date() },
       });
       return true;
     },
   );
-  if (
-    !closed &&
-    (await decideUnconfirmedRow(
+  // A write that fails here throws, leaving the delivery to report itself failed.
+  if (!closed)
+    await decideUnconfirmedRow(
       {
         tenantId: params.tenantId,
         conversationRowId: mirror.conversationRowId,
@@ -7213,10 +7227,6 @@ async function processDelivery(
         base,
       },
       ["PROCESSING", "DEAD"],
-    )) === "failed"
-  )
-    throw new Error(
-      `chatwoot: delivery row ${params.deliveryRowId} left this turn's claim after a send that could not be confirmed, and the decision that keeps it from being answered again could not be stored`,
     );
   return "processed";
 }

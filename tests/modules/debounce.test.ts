@@ -25,7 +25,6 @@ import {
   ChatwootMissingTokenError,
 } from "@/modules/chatwoot/client";
 import * as sweepModule from "@/modules/chatwoot/delivery-sweep";
-import { rowDecided } from "@/modules/chatwoot/recover-delivery";
 import { reengageConversation } from "@/modules/conversations/reengage";
 import {
   flushDebounceJob,
@@ -5662,8 +5661,8 @@ describe.skipIf(!dbUp)("debounce", () => {
       "retireCoveredDeliveries",
     ).mockImplementation(async (args) => {
       if (atSettlement.decided === null) {
-        atSettlement.decided = await rowDecided(suDb, reported.id);
-        atSettlement.strandedDecided = await rowDecided(suDb, stranded.id);
+        atSettlement.decided = await markedRow(reported.id);
+        atSettlement.strandedDecided = await markedRow(stranded.id);
       }
       return realRetire(args);
     });
@@ -9005,3 +9004,15 @@ describe.skipIf(!dbUp)("debounce", () => {
     });
   });
 });
+
+// Whether the row carries the doubt of a send that could not be confirmed, which is what decides it.
+async function markedRow(rowId: bigint): Promise<boolean> {
+  return (
+    (
+      await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: rowId },
+        select: { sendUnconfirmedAt: true },
+      })
+    ).sendUnconfirmedAt !== null
+  );
+}

@@ -22,11 +22,7 @@ import {
 import { loadChatwootClient } from "./instance";
 import { parseLiveConversation, TURN_BEARING_EVENT } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import {
-  armDeliveryRecoveryOn,
-  decisionLockKey,
-  isRecoverableStrand,
-} from "./recover-delivery";
+import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
   armHumanReplyRecovery,
   namesRecoverableHumanReply,
@@ -235,37 +231,29 @@ export async function decideDoubtfulRows(params: {
     covered: true,
     messageIds: params.messageIds,
   });
-  try {
-    // The PROCESSING rows too (a delivery stranded mid-turn, which the sweep will report): only the
-    // ones whose role says responder, as the settlement's own close asks. Decided, not closed.
-    const rows = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-      db.chatwootWebhookDelivery.findMany({
-        where: {
-          ...where,
-          ...(params.exceptRowId !== undefined
-            ? { NOT: { id: params.exceptRowId } }
-            : {}),
-          AND: [
-            ...OWES_A_REPLY.AND,
-            {
-              OR: [
-                { status: { in: ["DEAD"] } },
-                { status: { in: ["PROCESSING"] }, routeObserved: false },
-              ],
-            },
-          ],
-        },
-        select: UNCONFIRMED_ROW,
-      }),
-    );
-    for (const row of rows) await writeUnconfirmedLine(params, row);
-  } catch (err) {
+  // The PROCESSING rows too (a delivery stranded mid-turn, which the sweep will report): only the
+  // ones whose role says responder, as the settlement's own close asks. Marked, not closed.
+  await markDoubt(params, {
+    ...where,
+    ...(params.exceptRowId !== undefined
+      ? { NOT: { id: params.exceptRowId } }
+      : {}),
+    AND: [
+      ...OWES_A_REPLY.AND,
+      {
+        OR: [
+          { status: { in: ["DEAD"] } },
+          { status: { in: ["PROCESSING"] }, routeObserved: false },
+        ],
+      },
+    ],
+  }).catch((err) => {
     logger.warn(
       { err },
-      "chatwoot: could not say that the deliveries of conversation %d wait on a send that could not be confirmed",
+      "chatwoot: could not mark the deliveries of conversation %d as waiting on a send that could not be confirmed",
       params.conversationId,
     );
-  }
+  });
 }
 
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
@@ -326,13 +314,29 @@ export async function retireCoveredDeliveries(
   let corrected: CorrectedRow[];
   if (params.settlement === "consumed") {
     // A deliberate silence is no evidence about a send that may have landed, so a row a doubtful send
-    // decided is neither closed nor corrected by one. The rows are read, locked and checked in one
-    // transaction, and only the ones checked undecided are written, so a decision committing in
-    // between is waited for rather than overwritten.
+    // marked is neither closed nor corrected by one: each statement asks the row itself.
     ({ count, corrected } = await runScopedOn(
       params.base,
       sysCtx(params.tenantId),
-      (db) => settleConsumed(db, { ...where, ...keep }, roleStated),
+      async (db) => ({
+        count: (
+          await db.chatwootWebhookDelivery.updateMany({
+            where: {
+              ...where,
+              ...roleStated,
+              ...keep,
+              sendUnconfirmedAt: null,
+              status: "PROCESSING",
+            },
+            data: { status: "PROCESSED", processedAt: new Date() },
+          })
+        ).count,
+        corrected: await db.chatwootWebhookDelivery.updateManyAndReturn({
+          where: { ...where, ...keep, sendUnconfirmedAt: null, status: "DEAD" },
+          data: { status: "PROCESSED", processedAt: new Date() },
+          select: CORRECTED_ROW,
+        }),
+      }),
     ));
   } else {
     // A doubtful send leaves open a row that owes memory only: its ingestion may still be armed.
@@ -487,94 +491,6 @@ type CorrectedRow = Prisma.ChatwootWebhookDeliveryGetPayload<{
   select: typeof CORRECTED_ROW;
 }>;
 
-// A consumed settlement inside one transaction: the PROCESSING and DEAD rows in `where` are read,
-// their decision locks taken in one statement (in id order, so two settlements cannot deadlock), and
-// only the rows no `unconfirmed` line decided are closed or corrected. A row that changed status
-// since the read keeps its new one.
-async function settleConsumed(
-  db: Pick<
-    PrismaClient,
-    "chatwootWebhookDelivery" | "$executeRaw" | "$queryRaw"
-  >,
-  where: Prisma.ChatwootWebhookDeliveryWhereInput,
-  roleStated: { routeObserved?: boolean },
-): Promise<{ count: number; corrected: CorrectedRow[] }> {
-  const rows = await db.chatwootWebhookDelivery.findMany({
-    where: { ...where, status: { in: ["PROCESSING", "DEAD"] } },
-    select: { id: true, status: true, routeObserved: true, receivedAt: true },
-    orderBy: { id: "asc" },
-  });
-  if (rows.length === 0) return { count: 0, corrected: [] };
-  const keys = rows.map(({ id }) => decisionLockKey(id));
-  await db.$executeRaw`
-    SELECT pg_advisory_xact_lock(hashtextextended(k, 0))
-      FROM (SELECT k FROM unnest(${keys}::text[]) WITH ORDINALITY AS t(k, n) ORDER BY n) ordered`;
-  // A row's decision is written after the row was received, so the lookup reads only the delivery lines
-  // since the oldest receipt, the range the (tenant, stage, created_at) index serves. An hour earlier,
-  // since the two stamps may come from different clocks.
-  const since = new Date(
-    Math.min(...rows.map(({ receivedAt }) => receivedAt.getTime())) -
-      60 * 60_000,
-  );
-  const decided = new Set(
-    (
-      await db.$queryRaw<{ id: string }[]>`
-        SELECT DISTINCT detail->>'deliveryRowId' AS id
-          FROM execution_logs
-         WHERE stage = 'delivery'
-           AND created_at >= ${since}
-           AND detail->>'outcome' = 'unconfirmed'
-           AND detail->>'deliveryRowId' = ANY(${rows.map(({ id }) => String(id))}::text[])`
-    ).map(({ id }) => id),
-  );
-  const undecided = rows.filter(({ id }) => !decided.has(String(id)));
-  const open = undecided
-    .filter(
-      (r) =>
-        r.status === "PROCESSING" &&
-        (roleStated.routeObserved === undefined || r.routeObserved === false),
-    )
-    .map(({ id }) => id);
-  const { count } =
-    open.length > 0
-      ? await db.chatwootWebhookDelivery.updateMany({
-          where: { ...where, id: { in: open }, status: "PROCESSING" },
-          data: { status: "PROCESSED", processedAt: new Date() },
-        })
-      : { count: 0 };
-  // Every row checked, not only the ones read as DEAD: one the sweep reported lost since the read
-  // was checked all the same, and its correction is not lost. The scope is asked again too: a row an
-  // observer's replay claimed and returned meanwhile states its role now.
-  const checked = undecided.map(({ id }) => id);
-  const corrected = await db.chatwootWebhookDelivery.updateManyAndReturn({
-    where: { status: "DEAD", ...where, id: { in: checked } },
-    data: { status: "PROCESSED", processedAt: new Date() },
-    select: CORRECTED_ROW,
-  });
-  return { count, corrected };
-}
-
-// Whether an `unconfirmed` line already decided the row.
-async function unconfirmedSaid(
-  db: Pick<PrismaClient, "executionLog">,
-  deliveryRowId: bigint,
-): Promise<boolean> {
-  return (
-    (await db.executionLog.findFirst({
-      where: {
-        stage: "delivery",
-        AND: [
-          { detail: { path: ["outcome"], equals: "unconfirmed" } },
-          {
-            detail: { path: ["deliveryRowId"], equals: String(deliveryRowId) },
-          },
-        ],
-      },
-      select: { id: true },
-    })) !== null
-  );
-}
-
 // Not a row that owes memory only: its replay posts nothing, so it cannot answer twice, and a decision
 // would stop the ingestion it still owes.
 const OWES_A_REPLY = {
@@ -582,79 +498,88 @@ const OWES_A_REPLY = {
 };
 
 // The rows a turn whose send could not be confirmed leaves DEAD. A recovery is queued for each, and
-// replayed it stands down on the reply claim this turn took and finds no other reply, so on its own it
-// would say the message went unanswered and hand the conversation to the team for a second answer.
-// This line decides the row first (`rowDecided`), under the same lock as that one, and asks the
-// operator to check instead. Best-effort: a line that cannot be written leaves the row as it was.
+// replayed it would stand down on the reply claim this turn took and find no other reply, so on its own
+// it would say the message went unanswered and hand the conversation to the team for a second answer.
+// Marked here, the row refuses that recovery's claim. Best-effort: a mark that cannot be written leaves
+// the row as it was, said in the log.
 async function decideUnconfirmed(
   params: UnconfirmedScope,
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
 ): Promise<void> {
-  try {
-    const dead = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-      db.chatwootWebhookDelivery.findMany({
-        where: { ...where, ...OWES_A_REPLY, status: "DEAD" },
-        select: UNCONFIRMED_ROW,
-      }),
-    );
-    for (const row of dead) await writeUnconfirmedLine(params, row);
-  } catch (err) {
+  await markDoubt(params, {
+    ...where,
+    ...OWES_A_REPLY,
+    status: { in: ["DEAD"] },
+  }).catch((err) => {
     logger.warn(
       { err },
-      "chatwoot: could not say that the deliveries left DEAD on conversation %d wait on a send that could not be confirmed",
+      "chatwoot: could not mark the deliveries left DEAD on conversation %d as waiting on a send that could not be confirmed",
       params.conversationId,
     );
-  }
+  });
 }
 
-// A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD
-// without passing through PROCESSED, which nothing revisits, and only once its line is stored, while
-// the row is still PROCESSING: a worker that exits between the two leaves a row the sweep reports
-// again and whose next recovery finds the decision, where the other order leaves a DEAD row an attempt
-// replays. A line that cannot be stored throws with the row still PROCESSING, and the recovery puts
-// it back and writes the line itself when its job ends.
-// True when this call moved the row back.
+// Marks the doubt on the rows `where` matches that do not carry it yet, in one statement, and says it
+// once on each of them with an `unconfirmed` line for the operator. The line is the record, never the
+// state: every write that acts on a row asks `sendUnconfirmedAt` in its own WHERE. A line that cannot
+// be written is said in the log and changes nothing. Returns how many rows it marked.
+async function markDoubt(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  where: Prisma.ChatwootWebhookDeliveryWhereInput,
+): Promise<number> {
+  const marked = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateManyAndReturn({
+      where: { ...where, sendUnconfirmedAt: null },
+      data: { sendUnconfirmedAt: new Date() },
+      select: UNCONFIRMED_ROW,
+    }),
+  );
+  for (const row of marked) await writeUnconfirmedLine(params, row);
+  return marked.length;
+}
+
+// A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD carrying
+// the doubt, in one statement, without passing through PROCESSED, which nothing revisits. True when
+// this call moved the row back.
 export async function returnUnconfirmedReplay(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
 ): Promise<boolean> {
-  const decided = await decideUnconfirmedRow(params, "PROCESSING");
-  if (decided === "absent") return false;
-  if (decided === "failed")
-    throw new Error(
-      `chatwoot: could not store that delivery row ${params.deliveryRowId} waits on a send that could not be confirmed; left PROCESSING`,
-    );
+  const before = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.findFirst({
+      where: { id: params.deliveryRowId, status: "PROCESSING" },
+      select: { ...UNCONFIRMED_ROW, sendUnconfirmedAt: true },
+    }),
+  );
+  if (before === null) return false;
   const { count } = await runScopedOn(
     params.base,
     sysCtx(params.tenantId),
     (db) =>
       db.chatwootWebhookDelivery.updateMany({
         where: { id: params.deliveryRowId, status: "PROCESSING" },
-        data: { status: "DEAD" },
+        data: {
+          status: "DEAD",
+          sendUnconfirmedAt: before.sendUnconfirmedAt ?? new Date(),
+        },
       }),
   );
+  if (count === 1 && before.sendUnconfirmedAt === null)
+    await writeUnconfirmedLine(params, before);
   return count === 1;
 }
 
-// The decision a row needs before anything makes it claimable again or leaves it to the sweep, written
-// whatever the row's state (the recovery's own put-back asks for it from PROCESSING and from
-// PROCESSED). "absent" is a row not in `status`, which this leaves alone.
+// Marks one row in `status` (the caller's own), or finds it already marked. "absent" is a row not in
+// `status`, which this leaves alone. A write that fails throws.
 export async function decideUnconfirmedRow(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
-  status: "PROCESSING" | "any" | ("PROCESSING" | "DEAD")[],
-): Promise<"decided" | "failed" | "absent"> {
+  status: ("PROCESSING" | "DEAD" | "PROCESSED")[],
+): Promise<"decided" | "absent"> {
+  const where = { id: params.deliveryRowId, status: { in: status } };
+  if ((await markDoubt(params, where)) > 0) return "decided";
   const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.findFirst({
-      where: {
-        id: params.deliveryRowId,
-        ...(status === "any"
-          ? {}
-          : { status: Array.isArray(status) ? { in: status } : status }),
-      },
-      select: UNCONFIRMED_ROW,
-    }),
+    db.chatwootWebhookDelivery.findFirst({ where, select: { id: true } }),
   );
-  if (row === null) return "absent";
-  return (await writeUnconfirmedLine(params, row)) ? "decided" : "failed";
+  return row === null ? "absent" : "decided";
 }
 
 interface UnconfirmedScope {
@@ -675,13 +600,14 @@ const UNCONFIRMED_ROW = {
   routeAgentBotId: true,
 } as const;
 
-// Whether the row is decided once this returns: the line was stored, or one already decided it.
+// The operator's record of a row's doubt, written once per row by whoever marked it. Never read to decide
+// state. A line that cannot be written is said in the log.
 async function writeUnconfirmedLine(
   params: Omit<UnconfirmedScope, "conversationId">,
   row: Prisma.ChatwootWebhookDeliveryGetPayload<{
     select: typeof UNCONFIRMED_ROW;
   }>,
-): Promise<boolean> {
+): Promise<void> {
   const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
     () => null,
   );
@@ -713,16 +639,12 @@ async function writeUnconfirmedLine(
       errorMessage:
         "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again.",
     },
-    {
-      once: {
-        lockKey: decisionLockKey(row.id),
-        // NOTE: an `unconfirmed` line of its own, not any deciding line: a consumed settlement asks for
-        // this outcome, so the doubt is kept even where an announcer already decided the row.
-        already: (db) => unconfirmedSaid(db, row.id),
-      },
-    },
   );
-  return written.delivered || written.skipped === true;
+  if (!written.delivered)
+    logger.error(
+      "chatwoot: %s waits on a send that could not be confirmed and is marked so, but its line for the operator could not be written",
+      row.deliveryId,
+    );
 }
 
 interface StrandedRow {

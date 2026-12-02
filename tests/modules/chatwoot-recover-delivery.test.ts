@@ -52,7 +52,6 @@ import {
   recoverStrandedDelivery,
   recoveryAgeCeilingMs,
   registerDeliveryRecoveryHandler,
-  rowDecided,
   runRecoveryJob,
 } from "@/modules/chatwoot/recover-delivery";
 import * as webhookModule from "@/modules/chatwoot/webhook";
@@ -67,7 +66,6 @@ import {
   getJobHandler,
 } from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
-import { until } from "@/tests/utils/poll";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
 import { burnSchedulerJobId } from "../utils/scheduler";
@@ -486,6 +484,18 @@ async function ledger(rowId: bigint) {
 
 // Every status a ledger row takes while `run` runs, each with whether an `unconfirmed` line already
 // decided the row at that instant, recorded by a trigger on the table and dropped after.
+// Whether a send that could not be confirmed marked the row.
+async function marked(rowId: bigint): Promise<boolean> {
+  return (
+    (
+      await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: rowId },
+        select: { sendUnconfirmedAt: true },
+      })
+    ).sendUnconfirmedAt !== null
+  );
+}
+
 async function statusesOf<T>(
   rowId: bigint,
   run: () => Promise<T>,
@@ -497,9 +507,8 @@ async function statusesOf<T>(
   await suDb.$executeRawUnsafe(`
     CREATE FUNCTION ${audit}() RETURNS trigger SECURITY DEFINER AS $$
     BEGIN
-      INSERT INTO ${audit} (status, decided) SELECT NEW.status::text, EXISTS (
-        SELECT 1 FROM execution_logs WHERE stage = 'delivery'
-          AND detail->>'outcome' = 'unconfirmed' AND detail->>'deliveryRowId' = '${rowId}');
+      INSERT INTO ${audit} (status, decided)
+        SELECT NEW.status::text, NEW.send_unconfirmed_at IS NOT NULL;
       RETURN NULL;
     END $$ LANGUAGE plpgsql`);
   await suDb.$executeRawUnsafe(
@@ -908,42 +917,21 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         failSendFrom: 1,
         failReadAfterRefusedSend: true,
       });
-      const real = flowlogModule.writeFlowEvent;
-      let refused = 0;
-      const lossy = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
-        async (ctx, ev, opts) => {
-          if (
-            (ev.detail as Record<string, unknown> | undefined)?.outcome ===
-              "unconfirmed" &&
-            refused < 2
-          ) {
-            refused += 1;
-            return { delivered: false };
-          }
-          return real(ctx, ev, opts);
+      const outcome = await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: {
+          ...depsWith(stub),
+          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
         },
-      );
-      let outcome: string;
-      try {
-        outcome = await recoverStrandedDelivery({
-          tenantId,
-          deliveryRowId: rowId,
-          base: appDb,
-          deps: {
-            ...depsWith(stub),
-            makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
-          },
-        });
-      } finally {
-        lossy.mockRestore();
-      }
+      });
       const mirrored = await suDb.conversation.findFirstOrThrow({
         where: { tenantId, chatwootConversationId: convId },
         select: { id: true },
       });
 
       expect(outcome).toBe("unconfirmed");
-      expect(refused).toBe(2);
       expect(
         (await deliveryLines(mirrored.id)).map(
           (l) => (l.detail as Record<string, unknown> | null)?.outcome,
@@ -2430,8 +2418,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         deliverySweepModule,
         "returnUnconfirmedReplay",
       ).mockImplementation(async (args) => {
-        if (atReturn.decided === null)
-          atReturn.decided = await rowDecided(suDb, rowId);
+        if (atReturn.decided === null) atReturn.decided = await marked(rowId);
         return realReturn(args);
       });
       const { result: outcome, seen } = await statusesOf(rowId, () =>
@@ -2466,6 +2453,93 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           (l.detail as Record<string, unknown> | null)?.outcome,
         ]),
       ).toEqual([["error", "unconfirmed"]]);
+    },
+  );
+
+  // The sweep can return a slow replay's row to DEAD before the replay's own settlement does, and a
+  // confirmed answer can then correct it to PROCESSED. The recovery's fallback for a row it did not
+  // return itself marks the doubt and leaves that correction alone. Left
+  // DEAD, with every mark of the delivery path and of the message's settlement refused, the row is
+  // marked where the sweep put it, so a later replay does not post again.
+  test.each([
+    ["an answer corrected", 9058, true],
+    ["nothing corrected", 9059, false],
+  ] as const)(
+    "a replay whose row the sweep returned and %s ends where that left it",
+    async (_label, convId, correct) => {
+      const messageId = convId + 500;
+      await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "quero falar com alguém" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const realReturn = deliverySweepModule.returnUnconfirmedReplay;
+      const realDecide = deliverySweepModule.decideUnconfirmedRow;
+      let refused = 0;
+      const deciding = correct
+        ? null
+        : spyOn(deliverySweepModule, "decideUnconfirmedRow").mockImplementation(
+            async (params, status) => {
+              if (!status.includes("PROCESSED")) {
+                refused += 1;
+                throw new Error("mark not stored");
+              }
+              return realDecide(params, status);
+            },
+          );
+      // The message's settlement is refused as well, which otherwise marks the DEAD rows it covers.
+      const settling = correct
+        ? null
+        : spyOn(
+            deliverySweepModule,
+            "retireCoveredDeliveries",
+          ).mockRejectedValue(new Error("settlement not stored"));
+      let corrected = 0;
+      const returning = spyOn(
+        deliverySweepModule,
+        "returnUnconfirmedReplay",
+      ).mockImplementation(async (args) => {
+        // The sweep reports the row lost, then an answer that did land corrects it.
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: rowId },
+          data: { status: "DEAD" },
+        });
+        if (correct)
+          corrected = (
+            await suDb.chatwootWebhookDelivery.updateMany({
+              where: { id: rowId, status: "DEAD" },
+              data: { status: "PROCESSED", processedAt: new Date() },
+            })
+          ).count;
+        return realReturn(args);
+      });
+      const outcome = await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: {
+          makeClient: stub.makeClient,
+          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+          checkpointer: new MemorySaver(),
+          sleep: async () => {},
+        },
+      }).finally(() => {
+        returning.mockRestore();
+        deciding?.mockRestore();
+        settling?.mockRestore();
+      });
+
+      expect(corrected).toBe(correct ? 1 : 0);
+      expect(refused > 0).toBe(!correct);
+      expect(outcome).toBe("unconfirmed");
+      expect((await ledger(rowId)).status).toBe(correct ? "PROCESSED" : "DEAD");
+      expect(await marked(rowId)).toBe(true);
     },
   );
 
@@ -2947,76 +3021,111 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   // read and refusal that protects a reply stands aside. One premise, three checks: no unanchored
   // read, no refusal on a newer customer message, and none for audio older than the age ceiling (the
   // words arrive on a write-back of an older message). The row's own receipt still bounds it.
-  test("a stranded transcription is replayed without the reads a reply would need", async () => {
-    const convId = 8899;
-    const messageId = 9499;
-    await suDb.conversation.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootConversationId: convId,
-        status: "open",
-        // NOTE: a colleague owns the conversation: no turn was coming, and the append is the only
-        // memory the message gets.
-        assigneeType: "User",
-        assigneeId: 9,
-        inboxId: inboxDbId,
-        threadId: threadOf(convId),
-        lastEventAt: new Date((SENT_AT - 600) * 1000),
-        contactInboxId: 71_000 + convId,
-      },
-      select: { id: true },
-    });
-    const rowId = await seedDeadDelivery({
-      conversationId: convId,
-      inboundMessageId: messageId,
-      event: "message_updated",
-      routeAgentBotId: AGENT_BOT_ID,
-      // Recent: the UPDATE is what this replays, and it is what the ceiling is asked of.
-      receivedAgoMs: 20 * 60 * 1000,
-    });
-    // Older than MAX_RECOVERY_AGE_MS, on the message's own clock.
-    const audioCreatedAt = Math.floor(Date.now() / 1000) - 7 * 60 * 60;
-    const stub = stubChatwoot({
-      // NOTE: the LIVE conversation agrees with the mirror. The rebuild takes ownership from here,
-      // so the default (unassigned) would hand the replay a conversation the bot owns, and the ingest
-      // gate would refuse it for the wrong reason.
-      conv: { status: "open", assigneeType: "User", assigneeId: 9 },
-      page: audioPageWith([
-        {
-          id: messageId,
-          transcript: "queria remarcar meu ingresso",
-          createdAt: audioCreatedAt,
+  // Decided too (a doubtful send marked it, and an announcer already said what was lost), it still
+  // replays: the decision keeps a reply from being posted twice, and this replay posts none.
+  test.each([
+    ["undecided", 8899, false],
+    ["decided", 9060, true],
+  ] as const)(
+    "a stranded transcription is replayed without the reads a reply would need (%s)",
+    async (_label, convId, decided) => {
+      const messageId = convId + 600;
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "open",
+          // NOTE: a colleague owns the conversation: no turn was coming, and the append is the only
+          // memory the message gets.
+          assigneeType: "User",
+          assigneeId: 9,
+          inboxId: inboxDbId,
+          threadId: threadOf(convId),
+          lastEventAt: new Date((SENT_AT - 600) * 1000),
+          contactInboxId: 71_000 + convId,
         },
-      ]),
-      // Never read on this route. Seeded with a newer customer message so that a build which DID
-      // read it would refuse the replay, rather than passing for the wrong reason.
-      recent: pageWith([
-        { id: messageId + 4, content: "deixa, já resolvi", createdAt: SENT_AT },
-      ]),
-    });
+        select: { id: true },
+      });
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        event: "message_updated",
+        routeAgentBotId: AGENT_BOT_ID,
+        // Recent: the UPDATE is what this replays, and it is what the ceiling is asked of.
+        receivedAgoMs: 20 * 60 * 1000,
+      });
+      if (decided) {
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: rowId },
+          data: { sendUnconfirmedAt: new Date() },
+        });
+        await suDb.executionLog.create({
+          data: {
+            tenantId,
+            turnId: crypto.randomUUID(),
+            conversationId: conv.id,
+            stage: "delivery",
+            level: "warn",
+            status: "error",
+            source: "inbox",
+            detail: {
+              outcome: "memory_unrecovered",
+              deliveryRowId: String(rowId),
+            },
+          },
+        });
+      }
+      // Older than MAX_RECOVERY_AGE_MS, on the message's own clock.
+      const audioCreatedAt = Math.floor(Date.now() / 1000) - 7 * 60 * 60;
+      const stub = stubChatwoot({
+        // NOTE: the LIVE conversation agrees with the mirror. The rebuild takes ownership from here,
+        // so the default (unassigned) would hand the replay a conversation the bot owns, and the ingest
+        // gate would refuse it for the wrong reason.
+        conv: { status: "open", assigneeType: "User", assigneeId: 9 },
+        page: audioPageWith([
+          {
+            id: messageId,
+            transcript: "queria remarcar meu ingresso",
+            createdAt: audioCreatedAt,
+          },
+        ]),
+        // Never read on this route. Seeded with a newer customer message so that a build which DID
+        // read it would refuse the replay, rather than passing for the wrong reason.
+        recent: pageWith([
+          {
+            id: messageId + 4,
+            content: "deixa, já resolvi",
+            createdAt: SENT_AT,
+          },
+        ]),
+      });
 
-    expect(
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: rowId,
-        base: appDb,
-        deps: depsWith(stub),
-      }),
-    ).toBe("recovered");
-    // The unanchored read is the one with no `before`. None was made.
-    expect(stub.asked.filter(([, before]) => before === undefined)).toEqual([]);
-    expect(stub.sent).toEqual([]);
-    const armed = await suDb.schedulerJob.findMany({
-      where: { tenantId, kind: "INGEST_MESSAGE" },
-      select: { payload: true },
-    });
-    expect(
-      armed.filter((j) => JSON.stringify(j.payload).includes(String(messageId)))
-        .length,
-    ).toBeGreaterThan(0);
-    expect((await ledger(rowId)).status).toBe("PROCESSED");
-  });
+      expect(
+        await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: depsWith(stub),
+        }),
+      ).toBe("recovered");
+      // The unanchored read is the one with no `before`. None was made.
+      expect(stub.asked.filter(([, before]) => before === undefined)).toEqual(
+        [],
+      );
+      expect(stub.sent).toEqual([]);
+      const armed = await suDb.schedulerJob.findMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+        select: { payload: true },
+      });
+      expect(
+        armed.filter((j) =>
+          JSON.stringify(j.payload).includes(String(messageId)),
+        ).length,
+      ).toBeGreaterThan(0);
+      expect((await ledger(rowId)).status).toBe("PROCESSED");
+    },
+  );
 
   // The sweep arms this replay for an observer's transcription on an inbox with no responder of
   // ours, because a stranded row cannot tell "owed nothing" from a failed arm. So the replay settles
@@ -3404,7 +3513,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   test("a decided row that names its bot and no role, whose agent already observed the inbox, is still replayed as that observer's", async () => {
     const convId = 9048;
     const messageId = 9548;
-    const conv = await suDb.conversation.create({
+    await suDb.conversation.create({
       data: {
         tenantId,
         chatwootInstanceId: instanceId,
@@ -3425,17 +3534,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       routeAgentBotId: OBSERVER_BOT_ID,
       routeObserved: null,
     });
-    await suDb.executionLog.create({
-      data: {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        conversationId: conv.id,
-        stage: "delivery",
-        level: "error",
-        status: "error",
-        source: "inbox",
-        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-      },
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: { sendUnconfirmedAt: new Date() },
     });
     const stub = stubChatwoot({
       page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
@@ -3621,7 +3722,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   test("a decided row that names its bot and no role, on a conversation the mirror knows without an inbox, is still replayed as the observer's", async () => {
     const convId = 9053;
     const messageId = 9553;
-    const conv = await suDb.conversation.create({
+    await suDb.conversation.create({
       data: {
         tenantId,
         chatwootInstanceId: instanceId,
@@ -3642,17 +3743,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       routeAgentBotId: OBSERVER_BOT_ID,
       routeObserved: null,
     });
-    await suDb.executionLog.create({
-      data: {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        conversationId: conv.id,
-        stage: "delivery",
-        level: "error",
-        status: "error",
-        source: "inbox",
-        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-      },
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: { sendUnconfirmedAt: new Date() },
     });
     const stub = stubChatwoot({
       page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
@@ -3683,7 +3776,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     "a decided row that names its bot and no role, whose live conversation is read with %s, is retried rather than ended",
     async (_label, convId, answer) => {
       const messageId = convId + 500;
-      const conv = await suDb.conversation.create({
+      await suDb.conversation.create({
         data: {
           tenantId,
           chatwootInstanceId: instanceId,
@@ -3704,17 +3797,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         routeAgentBotId: OBSERVER_BOT_ID,
         routeObserved: null,
       });
-      await suDb.executionLog.create({
-        data: {
-          tenantId,
-          turnId: crypto.randomUUID(),
-          conversationId: conv.id,
-          stage: "delivery",
-          level: "error",
-          status: "error",
-          source: "inbox",
-          detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-        },
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { sendUnconfirmedAt: new Date() },
       });
       const stub = stubChatwoot({
         page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
@@ -3919,7 +4004,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   test("a decided row that names the responder's bot and no role ends on the decision", async () => {
     const convId = 9051;
     const messageId = 9551;
-    const conv = await seedConversation(convId, {
+    await seedConversation(convId, {
       lastEventAt: new Date((SENT_AT - 600) * 1000),
     });
     const rowId = await seedDeadDelivery({
@@ -3928,17 +4013,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       routeAgentBotId: AGENT_BOT_ID,
       routeObserved: null,
     });
-    await suDb.executionLog.create({
-      data: {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        conversationId: conv.id,
-        stage: "delivery",
-        level: "error",
-        status: "error",
-        source: "inbox",
-        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-      },
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: { sendUnconfirmedAt: new Date() },
     });
     const stub = stubChatwoot({
       page: pageWith([{ id: messageId, content: "oi" }]),
@@ -7370,12 +7447,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         9023,
         "final-write",
       ],
-      // A stalled original handler closed the row by id meanwhile, and nothing can put it back.
-      [
-        "reply on a row a stalled handler closed that cannot be put back",
-        9024,
-        "left-processed",
-      ],
+      // The row was closed by id meanwhile. Only an answer that reached the customer closes a marked
+      // row, so the recovery leaves it closed, and every write from PROCESSED would fail if tried.
+      ["reply on a row closed meanwhile by an answer", 9024, "left-processed"],
       // Every write back to DEAD fails: the row stays PROCESSING, which the sweep revisits, and the
       // line written before those writes is what its next recovery finds.
       ["reply whose every write back fails", 9025, "final-write-first-restore"],
@@ -7515,8 +7589,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         // NOTE: the delivery path's two, then the recovery's three from PROCESSING.
         if (variant === "final-write-first-restore")
           expect(failedWrites).toBe(5);
-        // NOTE: all three attempts to put it back.
-        if (variant === "left-processed") expect(failedWrites).toBe(3);
+        // NOTE: nothing tries to put it back.
+        if (variant === "left-processed") expect(failedWrites).toBe(0);
 
         expect(result.outcome).toBe("done");
         expect(stub.sent).toEqual([]);
@@ -7541,25 +7615,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           },
           select: { level: true, detail: true, errorMessage: true },
         });
-        // NOTE: a row left PROCESSED gets a second line saying nothing revisits it: the first one,
-        // written before the restore, makes no claim about where the row is.
         expect(
           lines.map((l) => [
             l.level,
             (l.detail as Record<string, unknown> | null)?.outcome,
           ]),
-        ).toEqual(
-          variant === "left-processed"
-            ? [
-                ["error", "unconfirmed"],
-                ["error", "unconfirmed"],
-              ]
-            : [["error", "unconfirmed"]],
-        );
+        ).toEqual([["error", "unconfirmed"]]);
         expect(lines.at(-1)?.errorMessage ?? "").toContain(
-          variant === "left-processed"
-            ? "nothing revisits it"
-            : "Check the conversation",
+          "Check the conversation",
         );
         // The line decides the row: the dead-letter hook, which reads no account, finds it and adds
         // no "unanswered" line after it.
@@ -7577,7 +7640,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           },
           select: { id: true },
         });
-        expect(after).toHaveLength(variant === "left-processed" ? 2 : 1);
+        expect(after).toHaveLength(1);
       },
     );
 
@@ -7753,83 +7816,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toEqual([["error", "unconfirmed"]]);
     });
 
-    // The claim and the decision are ordered by the decision's lock, not by luck: a decision whose
-    // transaction is still open when the claim arrives makes the claim wait for it, and then refuse.
-    test("a recovery's claim waits for a decision being written and then does not replay", async () => {
-      const convId = 9033;
-      const messageId = 9533;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeObserved: false,
-      });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
-      });
-      const turns = { built: 0 };
-      let release: () => void = () => {};
-      const held = new Promise<void>((r) => {
-        release = r;
-      });
-      let locked: () => void = () => {};
-      const lockTaken = new Promise<void>((r) => {
-        locked = r;
-      });
-      const writer = suDb.$transaction(
-        async (tx) => {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-unanswered:${rowId}`}, 0))`;
-          await tx.executionLog.create({
-            data: {
-              tenantId,
-              turnId: crypto.randomUUID(),
-              conversationId: conv.id,
-              stage: "delivery",
-              level: "error",
-              status: "error",
-              source: "inbox",
-              detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-            },
-          });
-          locked();
-          await held;
-        },
-        { timeout: 30_000 },
-      );
-      await lockTaken;
-      const recovery = runRecoveryJob(
-        jobFor({ deliveryRowId: String(rowId) }),
-        appDb,
-        depsWith(stub, turns),
-      );
-      // The claim is blocked on the lock, or (without it) the replay ran past it already.
-      const waited = await Promise.race([
-        until("the claim waiting on the decision's lock", async () => {
-          const rows = await suDb.$queryRaw<{ n: bigint }[]>`
-            SELECT count(*) AS n
-              FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
-             WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
-               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-               AND l.classid::bigint = ((h.k >> 32) & 4294967295)
-               AND l.objid::bigint = (h.k & 4294967295)`;
-          return Number(rows[0]?.n ?? 0) > 0;
-        }).then(() => true),
-        recovery.then(() => false),
-      ]);
-      release();
-      await writer;
-      const result = await recovery;
-
-      expect(waited).toBe(true);
-      expect(result.outcome).toBe("done");
-      expect(turns.built).toBe(0);
-      expect(stub.sent).toEqual([]);
-      expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
-    });
-
-    // The delivery path could not store the decision, so it left the row PROCESSING and threw. The
-    // recovery's own put-back makes the row claimable again only after writing the decision itself.
-    test("a replay whose decision the delivery path could not store is decided before the recovery puts it back", async () => {
+    // The delivery path could not mark the row (its hook and its return both failed), so it left the
+    // row PROCESSING and threw. The recovery's own put-back makes the row claimable again only after
+    // marking it.
+    test("a replay the delivery path could not mark is marked before the recovery puts it back", async () => {
       const convId = 9034;
       const messageId = 9534;
       const conv = await seedConversation(convId);
@@ -7843,19 +7833,22 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         failSendFrom: 1,
         failReadAfterRefusedSend: true,
       });
-      const real = flowlogModule.writeFlowEvent;
-      let refused = 0;
-      const lossy = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
-        async (ctx, ev, opts) => {
-          const outcome = (ev.detail as Record<string, unknown> | undefined)
-            ?.outcome;
-          if (outcome === "unconfirmed" && refused < 2) {
-            refused += 1;
-            return { delivered: false };
-          }
-          return real(ctx, ev, opts);
-        },
-      );
+      const realMark = deliverySweepModule.decideUnconfirmedRow;
+      let marks = 0;
+      const marking = spyOn(
+        deliverySweepModule,
+        "decideUnconfirmedRow",
+      ).mockImplementation(async (...args) => {
+        marks += 1;
+        if (marks === 1) throw new Error("ledger write failed");
+        return realMark(...args);
+      });
+      const returning = spyOn(
+        deliverySweepModule,
+        "returnUnconfirmedReplay",
+      ).mockImplementation(async () => {
+        throw new Error("ledger write failed");
+      });
       let audited: Awaited<ReturnType<typeof statusesOf>>;
       try {
         audited = await statusesOf(rowId, () =>
@@ -7867,16 +7860,17 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           }),
         );
       } finally {
-        lossy.mockRestore();
+        marking.mockRestore();
+        returning.mockRestore();
       }
       const result = audited.result as Awaited<
         ReturnType<typeof runRecoveryJob>
       >;
-      const seen = audited.seen;
 
-      expect(refused).toBe(2);
+      // NOTE: the turn's hook failed, then the recovery's own mark.
+      expect(marks).toBe(2);
       expect(result.outcome).toBe("done");
-      expect(seen).toEqual([
+      expect(audited.seen).toEqual([
         { status: "PROCESSING", decided: false },
         { status: "DEAD", decided: true },
       ]);
@@ -7887,9 +7881,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toEqual(["unconfirmed"]);
     });
 
-    // No decision could be stored anywhere: the row is not made claimable without one, so it stays
-    // where the delivery path left it rather than going back to DEAD undecided.
-    test("a replay whose decision cannot be stored at all is not put back", async () => {
+    // No mark could be written anywhere: the row is not made claimable without one, so it stays where
+    // the delivery path left it rather than going back to DEAD unmarked.
+    test("a replay that cannot be marked at all is not put back", async () => {
       const convId = 9036;
       const messageId = 9536;
       await seedConversation(convId);
@@ -7903,20 +7897,20 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         failSendFrom: 1,
         failReadAfterRefusedSend: true,
       });
-      const real = flowlogModule.writeFlowEvent;
-      let refused = 0;
-      const lossy = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
-        async (ctx, ev, opts) => {
-          if (
-            (ev.detail as Record<string, unknown> | undefined)?.outcome ===
-            "unconfirmed"
-          ) {
-            refused += 1;
-            return { delivered: false };
-          }
-          return real(ctx, ev, opts);
-        },
-      );
+      let marks = 0;
+      const marking = spyOn(
+        deliverySweepModule,
+        "decideUnconfirmedRow",
+      ).mockImplementation(async () => {
+        marks += 1;
+        throw new Error("ledger write failed");
+      });
+      const returning = spyOn(
+        deliverySweepModule,
+        "returnUnconfirmedReplay",
+      ).mockImplementation(async () => {
+        throw new Error("ledger write failed");
+      });
       try {
         await runRecoveryJob(jobFor({ deliveryRowId: String(rowId) }), appDb, {
           makeClient: stub.makeClient,
@@ -7925,21 +7919,22 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           sleep: async () => {},
         });
       } finally {
-        lossy.mockRestore();
+        marking.mockRestore();
+        returning.mockRestore();
       }
 
-      // NOTE: the turn's hook, the delivery path's settlement and tx2, then the recovery's own.
-      expect(refused).toBe(4);
+      // NOTE: the turn's hook, then the recovery's own.
+      expect(marks).toBe(2);
       expect(await ledger(rowId)).toEqual({
         status: "PROCESSING",
         attempts: 1,
       });
     });
 
-    // A handler stalled past the sweep closed the row by id before the replay's settlement, so the
-    // delivery path finds nothing to decide. The recovery, putting it back from PROCESSED, decides it
-    // first.
-    test("a replay whose row a stalled handler closed before its settlement is decided before it is put back", async () => {
+    // A handler stalled past the sweep closed the row by id before the replay's send was in doubt, so
+    // the row is no longer the replay's. The recovery marks it for the operator and leaves that close
+    // alone: it puts a row back only from its own PROCESSING.
+    test("a replay whose row a stalled handler closed before the doubt is marked and left closed", async () => {
       const convId = 9037;
       const messageId = 9537;
       await seedConversation(convId);
@@ -7982,8 +7977,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(seen).toEqual([
         { status: "PROCESSING", decided: false },
         { status: "PROCESSED", decided: false },
-        { status: "DEAD", decided: true },
       ]);
+      expect(await marked(rowId)).toBe(true);
     });
 
     // Once the delivery path has put the replay's row back to DEAD, it is the loss list's again, and a
@@ -8076,9 +8071,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       },
     );
 
-    // The same stalled handler, and no decision can be written at all: a PROCESSED row is put back
-    // undecided anyway, since nothing revisits that state, and the job's end writes the line again.
-    test("a replay's row a stalled handler closed is put back even when its decision cannot be written", async () => {
+    // The same stalled handler, and no mark can be written at all: the row keeps the close it has, and
+    // the failure is said at `error`.
+    test("a replay's row a stalled handler closed stays closed when no mark can be written", async () => {
       const convId = 9040;
       const messageId = 9540;
       await seedConversation(convId);
@@ -8107,14 +8102,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           ).sendMessage(...args);
         },
       } as unknown as ChatwootClient;
-      const real = flowlogModule.writeFlowEvent;
-      const lossy = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
-        async (ctx, ev, opts) =>
-          (ev.detail as Record<string, unknown> | undefined)?.outcome ===
-          "unconfirmed"
-            ? { delivered: false }
-            : real(ctx, ev, opts),
-      );
+      const marking = spyOn(
+        deliverySweepModule,
+        "decideUnconfirmedRow",
+      ).mockImplementation(async () => {
+        throw new Error("ledger write failed");
+      });
       let outcome: string;
       try {
         outcome = await recoverStrandedDelivery({
@@ -8129,11 +8122,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           },
         });
       } finally {
-        lossy.mockRestore();
+        marking.mockRestore();
       }
 
       expect(outcome).toBe("unconfirmed");
-      expect((await ledger(rowId)).status).toBe("DEAD");
+      expect((await ledger(rowId)).status).toBe("PROCESSED");
+      expect(await marked(rowId)).toBe(false);
     });
 
     // A replay whose turn threw after a doubtful transfer line, on an agent that now observes: the
@@ -8262,164 +8256,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toEqual(["unconfirmed"]);
     });
 
-    // The same two settlements overlapping: the decision's transaction is still open when the
-    // consumed settlement reads the row. The settlement waits for that lock, then sees the decision.
-    test("a consumed settlement that overlaps an unconfirmed decision waits for it and does not correct the row", async () => {
-      const convId = 9045;
-      const messageId = 9545;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeObserved: false,
-      });
-      let release: () => void = () => {};
-      const held = new Promise<void>((r) => {
-        release = r;
-      });
-      let locked: () => void = () => {};
-      const lockTaken = new Promise<void>((r) => {
-        locked = r;
-      });
-      const writer = suDb.$transaction(
-        async (tx) => {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-unanswered:${rowId}`}, 0))`;
-          locked();
-          await held;
-          await tx.executionLog.create({
-            data: {
-              tenantId,
-              turnId: crypto.randomUUID(),
-              conversationId: conv.id,
-              stage: "delivery",
-              level: "error",
-              status: "error",
-              source: "inbox",
-              detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-            },
-          });
-        },
-        { timeout: 30_000 },
-      );
-      await lockTaken;
-      const settled = retireCoveredDeliveries({
-        tenantId,
-        instanceId,
-        conversationId: convId,
-        conversationRowId: conv.id,
-        settlement: "consumed",
-        messageIds: [messageId],
-        covered: false,
-        base: appDb,
-      });
-      const waited = await Promise.race([
-        until("the settlement waiting on the decision's lock", async () => {
-          const rows = await suDb.$queryRaw<{ n: bigint }[]>`
-            SELECT count(*) AS n
-              FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
-             WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
-               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-               AND l.classid::bigint = ((h.k >> 32) & 4294967295)
-               AND l.objid::bigint = (h.k & 4294967295)`;
-          return Number(rows[0]?.n ?? 0) > 0;
-        }).then(() => true),
-        settled.then(() => false),
-      ]);
-      release();
-      await writer;
-      await settled;
-
-      expect(waited).toBe(true);
-      expect((await ledger(rowId)).status).toBe("DEAD");
-      expect(
-        (await deliveryLines(conv.id)).map(
-          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-        ),
-      ).toEqual(["unconfirmed"]);
-    });
-
-    // A replay's row that a doubtful send decides and returns to DEAD while a consumed settlement of
-    // the same message runs: read as PROCESSING, it is locked and checked all the same, so it is
-    // neither closed nor corrected.
-    test("a consumed settlement does not close or correct a replay's row decided and returned to DEAD while it runs", async () => {
-      const convId = 9049;
-      const messageId = 9549;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        status: "PROCESSING",
-        routeObserved: false,
-      });
-      let release: () => void = () => {};
-      const held = new Promise<void>((r) => {
-        release = r;
-      });
-      let locked: () => void = () => {};
-      const lockTaken = new Promise<void>((r) => {
-        locked = r;
-      });
-      const writer = suDb.$transaction(
-        async (tx) => {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-unanswered:${rowId}`}, 0))`;
-          locked();
-          await held;
-          await tx.executionLog.create({
-            data: {
-              tenantId,
-              turnId: crypto.randomUUID(),
-              conversationId: conv.id,
-              stage: "delivery",
-              level: "error",
-              status: "error",
-              source: "inbox",
-              detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-            },
-          });
-          await tx.chatwootWebhookDelivery.update({
-            where: { id: rowId },
-            data: { status: "DEAD" },
-          });
-        },
-        { timeout: 30_000 },
-      );
-      await lockTaken;
-      const settled = retireCoveredDeliveries({
-        tenantId,
-        instanceId,
-        conversationId: convId,
-        conversationRowId: conv.id,
-        settlement: "consumed",
-        messageIds: [messageId],
-        covered: false,
-        base: appDb,
-      });
-      const waited = await Promise.race([
-        until("the settlement waiting on the decision's lock", async () => {
-          const rows = await suDb.$queryRaw<{ n: bigint }[]>`
-            SELECT count(*) AS n
-              FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
-             WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
-               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-               AND l.classid::bigint = ((h.k >> 32) & 4294967295)
-               AND l.objid::bigint = (h.k & 4294967295)`;
-          return Number(rows[0]?.n ?? 0) > 0;
-        }).then(() => true),
-        settled.then(() => false),
-      ]);
-      release();
-      await writer;
-      await settled;
-
-      expect(waited).toBe(true);
-      expect((await ledger(rowId)).status).toBe("DEAD");
-      expect(
-        (await deliveryLines(conv.id)).map(
-          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-        ),
-      ).toEqual(["unconfirmed"]);
-    });
-
     // A live row a doubtful send decided (its handler decides it right after the turn) is not closed
     // by a deliberate silence either: its own handler closes it, on its own claim.
     test("a consumed settlement does not close a live row an unconfirmed send decided", async () => {
@@ -8432,17 +8268,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         status: "PROCESSING",
         routeObserved: false,
       });
-      await suDb.executionLog.create({
-        data: {
-          tenantId,
-          turnId: crypto.randomUUID(),
-          conversationId: conv.id,
-          stage: "delivery",
-          level: "error",
-          status: "error",
-          source: "inbox",
-          detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-        },
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { sendUnconfirmedAt: new Date() },
       });
       await retireCoveredDeliveries({
         tenantId,
@@ -8455,67 +8283,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         base: appDb,
       });
       expect((await ledger(rowId)).status).toBe("PROCESSING");
-    });
-
-    // A row read in scope that an observer's replay claims and returns meanwhile states its role by
-    // the time the settlement writes, and an observer's row is not another route's to correct.
-    test("a consumed settlement does not correct a row that stated an observer's role after its read", async () => {
-      const convId = 9054;
-      const messageId = 9554;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeObserved: null,
-      });
-      let release: () => void = () => {};
-      const held = new Promise<void>((r) => {
-        release = r;
-      });
-      let locked: () => void = () => {};
-      const lockTaken = new Promise<void>((r) => {
-        locked = r;
-      });
-      const holder = suDb.$transaction(
-        async (tx) => {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-unanswered:${rowId}`}, 0))`;
-          locked();
-          await held;
-        },
-        { timeout: 30_000 },
-      );
-      await lockTaken;
-      const settled = retireCoveredDeliveries({
-        tenantId,
-        instanceId,
-        conversationId: convId,
-        conversationRowId: conv.id,
-        settlement: "consumed",
-        messageIds: [messageId],
-        covered: false,
-        base: appDb,
-      });
-      await until("the settlement waiting on the row's lock", async () => {
-        const rows = await suDb.$queryRaw<{ n: bigint }[]>`
-          SELECT count(*) AS n
-            FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
-           WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
-             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-             AND l.classid::bigint = ((h.k >> 32) & 4294967295)
-             AND l.objid::bigint = (h.k & 4294967295)`;
-        return Number(rows[0]?.n ?? 0) > 0;
-      });
-      // The observer's replay claimed the row, stated its role, and returned it after a failed ingestion.
-      await suDb.chatwootWebhookDelivery.update({
-        where: { id: rowId },
-        data: { routeObserved: true },
-      });
-      release();
-      await holder;
-      await settled;
-
-      expect((await ledger(rowId)).status).toBe("DEAD");
-      expect(await deliveryLines(conv.id)).toEqual([]);
     });
 
     // A row an announcer already decided (`unanswered`) still records a doubtful send of its own, so a
@@ -8641,88 +8408,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
     });
 
-    // The same decision still uncommitted when the announcer asks after its last fence read: the ask
-    // takes the line's lock, so it waits for the writer and sees the decision.
-    test("an announcer whose last ask meets a decision still being written hands nothing over", async () => {
-      const convId = 9042;
-      const messageId = 9542;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        attempts: MAX_RECOVERY_ATTEMPTS,
-        routeObserved: false,
-      });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
-      });
-      const original = failureNoteModule.readDirectFence;
-      let reads = 0;
-      let writer: Promise<unknown> | null = null;
-      const fence = spyOn(
-        failureNoteModule,
-        "readDirectFence",
-      ).mockImplementation(async (args) => {
-        const read = await original(args);
-        reads += 1;
-        if (reads !== 2) return read;
-        let locked: () => void = () => {};
-        const lockTaken = new Promise<void>((r) => {
-          locked = r;
-        });
-        writer = suDb.$transaction(
-          async (tx) => {
-            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-unanswered:${rowId}`}, 0))`;
-            await tx.executionLog.create({
-              data: {
-                tenantId,
-                turnId: crypto.randomUUID(),
-                conversationId: conv.id,
-                stage: "delivery",
-                level: "error",
-                status: "error",
-                source: "inbox",
-                detail: {
-                  outcome: "unconfirmed",
-                  deliveryRowId: String(rowId),
-                },
-              },
-            });
-            locked();
-            // Held until the announcer's last ask is waiting on it: without the lock the announcer
-            // never waits, this gives up, and the test fails.
-            await until(
-              "the announcer waiting on the decision's lock",
-              async () => {
-                const rows = await suDb.$queryRaw<{ n: bigint }[]>`
-                SELECT count(*) AS n
-                  FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
-                 WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
-                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND l.classid::bigint = ((h.k >> 32) & 4294967295)
-                   AND l.objid::bigint = (h.k & 4294967295)`;
-                return Number(rows[0]?.n ?? 0) > 0;
-              },
-            );
-          },
-          { timeout: 30_000 },
-        );
-        await lockTaken;
-        return read;
-      });
-      try {
-        await announceUnanswered(tenantId, rowId, appDb, {
-          makeClient: stub.makeClient,
-        });
-      } finally {
-        fence.mockRestore();
-        await writer;
-      }
-
-      expect(reads).toBeGreaterThanOrEqual(2);
-      expect(stub.notes).toEqual([]);
-    });
-
     // The same decision landing during the hand-over's last fence read, the last Chatwoot read before
     // the toggle (the first one is asked before the ownership reads): the announcer asks again after it.
     test("an announcer whose fence read races an unconfirmed send hands nothing over", async () => {
@@ -8779,9 +8464,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toEqual([["error", "unconfirmed"]]);
     });
 
-    // A replay's row goes back to DEAD only once its decision is stored. When the line cannot be
-    // written, the row stays PROCESSING and the error reaches the delivery path.
-    test("a replay whose decision cannot be stored is not put back to DEAD by the delivery path", async () => {
+    // A replay's row goes back to DEAD carrying its mark in one statement, so a line for the operator
+    // that cannot be written changes nothing about the row: it is marked all the same.
+    test("a replay whose line cannot be written still goes back to DEAD marked", async () => {
       const convId = 9032;
       const conv = await seedConversation(convId);
       const rowId = await seedDeadDelivery({
@@ -8793,34 +8478,22 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       const lost = spyOn(flowlogModule, "writeFlowEvent").mockResolvedValue({
         delivered: false,
       });
-      let thrown: unknown = null;
+      let returned: boolean;
       try {
-        await returnUnconfirmedReplay({
+        returned = await returnUnconfirmedReplay({
           tenantId,
           conversationRowId: conv.id,
           deliveryRowId: rowId,
           base: appDb,
-        }).catch((e) => {
-          thrown = e;
         });
       } finally {
         lost.mockRestore();
       }
 
-      expect(thrown).toBeInstanceOf(Error);
-      expect((await ledger(rowId)).status).toBe("PROCESSING");
-      await returnUnconfirmedReplay({
-        tenantId,
-        conversationRowId: conv.id,
-        deliveryRowId: rowId,
-        base: appDb,
-      });
+      expect(returned).toBe(true);
       expect((await ledger(rowId)).status).toBe("DEAD");
-      expect(
-        (await deliveryLines(conv.id)).map(
-          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-        ),
-      ).toEqual(["unconfirmed"]);
+      expect(await marked(rowId)).toBe(true);
+      expect(await deliveryLines(conv.id)).toEqual([]);
     });
 
     // A delivery that owed only the agent's memory (a transcription write-back, an observer's route)

@@ -21,6 +21,7 @@ import {
 } from "@/graph/graph";
 import { CALLED_OFF_TOOL_RESULT } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
+import { writeUnwrittenReplacements } from "@/graph/refused-turn";
 import {
   SKIP_REPLY_ACK,
   SKIP_REPLY_MARK,
@@ -2609,6 +2610,80 @@ describe("agentNode history ceiling", () => {
     expect(
       byId.get("old-reply")?.additional_kwargs?.[SENSITIVE_KWARG],
     ).toBeUndefined();
+  });
+
+  // The bug it catches: a replay whose model call failed never wrote the marks it found, so once the
+  // grant was gone the next turn read the call and result as plain history.
+  test("the marks found on an earlier call are written even when the model call fails", async () => {
+    const model = {
+      async invoke(): Promise<AIMessage> {
+        throw new Error("provider down");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    const config = { configurable: { thread_id: "remark-on-failure" } };
+    await buildThreadStateGraph(saver).updateState(config, {
+      messages: [
+        new HumanMessage("oi"),
+        new AIMessage({
+          id: "f-step",
+          content: "",
+          tool_calls: [{ name: "consultar_cadastro", args: {}, id: "f1" }],
+        }),
+        new ToolMessage({
+          id: "f-result",
+          content: "ARG-PRIVADO-88",
+          tool_call_id: "f1",
+          name: "consultar_cadastro",
+        }),
+        new AIMessage({ id: "f-reply", content: "pronto" }),
+      ],
+    });
+    const unwritten: Array<{
+      original: BaseMessage;
+      replacement: BaseMessage;
+    }> = [];
+    await expect(
+      buildAgentGraph({
+        primary: { provider: "openai", model: "test-model" },
+        model: model as unknown as BaseChatModel,
+        systemPrompt: "PROMPT",
+        checkpointer: saver,
+        tools: [lookup],
+        maxToolCalls: 10,
+        onUnwrittenReplacements: (r) => {
+          unwritten.push(...r);
+        },
+      }).invoke({ messages: [new HumanMessage("e agora?")] }, config),
+    ).rejects.toThrow();
+    await writeUnwrittenReplacements({
+      checkpointer: saver,
+      graphThreadId: "remark-on-failure",
+      drafts: unwritten,
+    });
+    const after = (
+      (await buildThreadStateGraph(saver).getState(config)).values as {
+        messages: BaseMessage[];
+      }
+    ).messages;
+    const byId = new Map(after.map((m) => [m.id, m]));
+    expect(byId.get("f-step")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+    expect(byId.get("f-result")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(
+      true,
+    );
+    expect(
+      (byId.get("f-step") as AIMessage | undefined)?.tool_calls,
+    ).toHaveLength(1);
   });
 
   test("a ceiling the thread already fits under changes nothing and stays silent", async () => {

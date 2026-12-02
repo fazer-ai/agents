@@ -1850,9 +1850,10 @@ export function buildAgentGraph({
     onThreadRead?.(state.messages);
     // A step or a result the checkpoint holds unmarked that a tool marked sensitive NOW names (a call
     // made before the operator switched the flag on) is written back with the mark, first in the
-    // update: a later turn may no longer have the name (renamed, grant removed) and would read it as
-    // plain history.
-    const remarked =
+    // update, and through the failure path when the node throws: a later turn may no longer have the
+    // name (renamed, grant removed) and would read it as plain history. Marked COPIES: the message as
+    // the checkpoint holds it is what a write after a failure compares against.
+    const unmarked =
       sensitiveNames.size === 0
         ? []
         : state.messages.filter(
@@ -1864,7 +1865,14 @@ export function buildAgentGraph({
                 : m.getType() === "tool" &&
                   sensitiveNames.has(String((m as ToolMessage).name))),
           );
-    for (const m of remarked) markedSensitive(m);
+    const remarked = unmarked.map((m) =>
+      markedSensitive(
+        Object.assign(
+          Object.create(Object.getPrototypeOf(m)),
+          m,
+        ) as BaseMessage,
+      ),
+    );
     const withRemarked = <U extends { messages: BaseMessage[] }>(u: U): U =>
       remarked.length === 0
         ? u
@@ -1906,17 +1914,27 @@ export function buildAgentGraph({
       // the dangling-call repaired copy the body read: nothing of the repair was written, and a
       // result for a dropped call may land before the caller writes. So only the text goes, and the
       // next node repairs a call still unanswered when it reads.
-      const replacements = unwritten().flatMap((replacement) => {
-        const original = state.messages.find((m) => m.id === replacement.id);
-        if (!original || typeof original.id !== "string") return [];
-        const copy = textlessCopy(original as AIMessage, original.id);
-        return [
-          {
-            original,
-            replacement: isJsonHeld(replacement) ? markedJsonHeld(copy) : copy,
-          },
-        ];
-      });
+      const remarkedIds = new Set(unmarked.map((m) => m.id));
+      const replacements = [
+        ...unmarked.map((original, i) => ({
+          original,
+          replacement: remarked[i] as BaseMessage,
+        })),
+        ...unwritten().flatMap((replacement) => {
+          const original = state.messages.find((m) => m.id === replacement.id);
+          if (!original || typeof original.id !== "string") return [];
+          const copy = textlessCopy(original as AIMessage, original.id);
+          const kept = isJsonHeld(replacement) ? markedJsonHeld(copy) : copy;
+          return [
+            {
+              original,
+              replacement: remarkedIds.has(original.id)
+                ? markedSensitive(kept)
+                : kept,
+            },
+          ];
+        }),
+      ];
       if (replacements.length > 0) onUnwrittenReplacements?.(replacements);
       if (jobSignal?.aborted && jobSignal.reason instanceof Error) {
         throw jobSignal.reason;

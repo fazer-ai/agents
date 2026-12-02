@@ -45,6 +45,7 @@ import {
 import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
+  announceDeadRecovery,
   announceUnanswered,
   deliveryRecoveryDedupeKey,
   MAX_RECOVERY_AGE_MS,
@@ -8467,6 +8468,83 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         ).toEqual(stores ? ["unconfirmed"] : []);
       },
     );
+
+    // Where every fence on the ledger was lost (the mark never written, the mark-only payload replaced by
+    // a re-arm), the reply claim the first attempt took one statement before its send still holds: the
+    // replay stands down on it before its model and sends nothing.
+    test("a replay of an unmarked row whose message an earlier send claimed sends nothing", async () => {
+      const convId = 9082;
+      const messageId = convId + 500;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId,
+          reason: "CLAIMED",
+        },
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      });
+      const turns = { built: 0 };
+      await runRecoveryJob(
+        jobFor({ deliveryRowId: String(rowId) }),
+        appDb,
+        depsWith(stub, turns),
+      );
+      expect(turns.built).toBe(0);
+      expect(stub.sent).toEqual([]);
+    });
+
+    // A mark-only job that died still owes the mark: its dead-letter hook marks the row, whose line says
+    // the doubt, and never says the message went unanswered.
+    test("a dead mark-only job marks its row instead of announcing a loss", async () => {
+      const convId = 9081;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: convId + 500,
+        routeObserved: false,
+      });
+      const payload = { deliveryRowId: String(rowId), markOnly: true };
+      const job = await suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "DELIVERY_RECOVERY",
+          dedupeKey: `mark-only-dead-${process.pid}`,
+          status: "DEAD",
+          runAt: new Date(),
+          payload,
+          lastError: "recovery: gave up",
+        },
+        select: { id: true, claimSeq: true, dedupeKey: true },
+      });
+      await announceDeadRecovery(
+        {
+          id: job.id,
+          tenantId,
+          kind: "DELIVERY_RECOVERY",
+          payload,
+          dedupeKey: job.dedupeKey,
+          attempts: 5,
+          claimSeq: job.claimSeq,
+        },
+        "recovery: gave up",
+        appDb,
+      );
+      expect(await marked(rowId)).toBe(true);
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
+    });
 
     // A handler stalled past the sweep closed the row by id before the replay's send was in doubt, so
     // the row is no longer the replay's. The recovery marks it for the operator and leaves that close

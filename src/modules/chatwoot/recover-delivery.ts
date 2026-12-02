@@ -2586,10 +2586,25 @@ export async function announceDeadRecovery(
 ): Promise<void> {
   if (!(await announceJobDeath(job, error, base))) return;
   const deliveryRowId = readDeliveryRowId(job.payload);
-  if (deliveryRowId !== null)
-    await announceUnanswered(job.tenantId, deliveryRowId, base, {
-      readConversation: false,
+  if (deliveryRowId === null) return;
+  // A mark-only job died still owing the mark of a send that may have landed: the row is marked (its
+  // line says the doubt), never announced as a known loss.
+  if (isRecord(job.payload) && job.payload.markOnly === true) {
+    await decideUnconfirmedRow(
+      { tenantId: job.tenantId, conversationRowId: null, deliveryRowId, base },
+      ["DEAD", "PROCESSING", "PROCESSED"],
+    ).catch((err) => {
+      logger.error(
+        "chatwoot recovery: delivery row %s waits on a send that could not be confirmed, and its mark-only job died without marking it: %s",
+        String(deliveryRowId),
+        err instanceof Error ? err.message : String(err),
+      );
     });
+    return;
+  }
+  await announceUnanswered(job.tenantId, deliveryRowId, base, {
+    readConversation: false,
+  });
 }
 
 let registered = false;

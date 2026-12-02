@@ -12,6 +12,7 @@ import {
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
 import {
   audioWords,
+  cleanTranscription,
   type RenderableLocation,
   type RenderableMessage,
 } from "./render";
@@ -588,11 +589,10 @@ export function inboundTranscriptionOnUpdate(
 ): string | null {
   if (n.event !== LATE_TRANSCRIPTION_EVENT || !isIncomingMessage(n))
     return null;
-  return (
-    n.message?.transcribedText ??
-    firstAudioAttachment(n)?.transcribedText ??
-    null
-  );
+  const words =
+    n.message?.transcribedText ?? firstAudioAttachment(n)?.transcribedText;
+  // NOTE: A transcript the cleaner drops carries no words, as the renderer reads it.
+  return words && cleanTranscription(words) ? words : null;
 }
 
 // A message the BUSINESS sent, typed by a HUMAN agent: the fork's `sender.type` is "user" for

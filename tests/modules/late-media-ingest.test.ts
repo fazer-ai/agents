@@ -74,6 +74,8 @@ function lateAudio(
   messageId: number,
   opts: {
     transcribed: boolean;
+    // The words the update carries, when not the default transcription.
+    transcript?: string;
     conversationId?: number;
     chatwootInboxId?: number;
     // NOTE: The conversation is the bot's and nobody has taken it: `act` is true, on an update too.
@@ -95,7 +97,9 @@ function lateAudio(
         id: 90 + messageId,
         file_type: "audio",
         data_url: "https://chat.late.example/audio.ogg",
-        ...(opts.transcribed ? { transcribed_text: TRANSCRIPTION } : {}),
+        ...(opts.transcribed
+          ? { transcribed_text: opts.transcript ?? TRANSCRIPTION }
+          : {}),
       },
     ],
     conversation: {
@@ -964,6 +968,24 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
     const jobs = await ingestJobs();
     const mine = jobs.filter(
       (j) => (j.payload as Record<string, unknown>).messageId === 6002,
+    );
+    expect(mine).toHaveLength(0);
+  });
+
+  // A transcript the cleaner drops is no words either: the update would fold in the unheard-audio
+  // marker and spend the message's id, so a real transcription arriving later reads as a duplicate.
+  test("an update whose only transcript is a subtitle credit is not folded in", async () => {
+    const n = lateAudio(6090, {
+      transcribed: true,
+      transcript: "Legendas pela comunidade Amara.org",
+    });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+
+    await deliver(n);
+
+    const jobs = await ingestJobs();
+    const mine = jobs.filter(
+      (j) => (j.payload as Record<string, unknown>).messageId === 6090,
     );
     expect(mine).toHaveLength(0);
   });

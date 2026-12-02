@@ -113,7 +113,9 @@ async function seedDelivery(convId: number, messageId: number) {
         chatwootInstanceId: instanceId,
         deliveryId: `audio-cov-${process.pid}-${convId}-${messageId}`,
         event: "message_created",
-        status: "PENDING",
+        // The creation armed the flush and closed its own row before the flush ran.
+        status: "PROCESSED",
+        processedAt: new Date(),
         conversationId: convId,
         inboundMessageId: messageId,
       },
@@ -252,11 +254,11 @@ describe.skipIf(!dbUp)("debounce flush: the coverage of a voice note", () => {
           select: { turnCovered: true },
         })
       ).turnCovered;
-    // The credit line is not words, so that note stays open (null) for a late transcription to fill.
+    // The credit line is not words: that note is recorded as NOT covered, for a late transcription to fill.
     expect({
       spokenAsText: await covered(spokenAsText),
       creditOnly: await covered(creditOnly),
       text: await covered(text),
-    }).toEqual({ spokenAsText: true, creditOnly: null, text: true });
+    }).toEqual({ spokenAsText: true, creditOnly: false, text: true });
   });
 });

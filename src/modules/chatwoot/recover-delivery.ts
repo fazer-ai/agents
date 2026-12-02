@@ -1212,6 +1212,8 @@ async function runRecovery(params: {
   // status that is not `pending`, a control command consumed), and the gate's decision IS the answer
   // to whether this message is still owed a reply.
   let turnOutcome: string | null = null;
+  // Whether that turn's only send was refused with its reconciliation read failed.
+  let turnUnconfirmed = false;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1265,7 +1267,10 @@ async function runRecovery(params: {
         // NOTE: recorded, not judged. `TURN_SETTLED` below is what decides, and it is a POSITIVE list
         // for a reason this hook cannot enforce on its own: an outcome nobody has considered yet
         // must not close a loss by defaulting into the good half.
-        else turnOutcome = r.outcome;
+        else {
+          turnOutcome = r.outcome;
+          turnUnconfirmed = r.answer === "unconfirmed";
+        }
       },
       base,
       deps: params.deps,
@@ -1314,7 +1319,10 @@ async function runRecovery(params: {
   // can have finished before this turn ingested the stranded text. `empty` does not: the row exists
   // because the customer was left waiting. `no-agent` / `agent-unavailable` write their own
   // operator-facing line and must not take the message off that operator's worklist.
-  const turnUnsettled = turnOutcome !== null && !TURN_SETTLED.has(turnOutcome);
+  // A send that may have landed settles nothing either: nothing was confirmed, and replaying would
+  // answer twice if it did land, so the row goes back to the loss list without a retry.
+  const turnUnsettled =
+    turnOutcome !== null && (!TURN_SETTLED.has(turnOutcome) || turnUnconfirmed);
   // And the memory-only replay is unsettled when nothing looked at the message: a route with
   // continuous ingestion must have decided (`queued` remembered it, `nothing` is the gate needing
   // nothing, `no-thread` has nowhere to hold it, `covered` is the responder already having it).

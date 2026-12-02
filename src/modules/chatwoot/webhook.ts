@@ -1729,9 +1729,12 @@ export interface ProcessChatwootParams {
   // and closing a loss on a turn that answered nobody (the model threw, or a newer message won
   // `shouldPost`) is the lie this subsystem is built against. Not called when debounce armed instead:
   // that reply is the flush's. TAGGED, because on a union of object literals the absent key is an
-  // implicit `?: undefined`, so `r.error !== undefined` narrows nothing.
+  // implicit `?: undefined`, so `r.error !== undefined` narrows nothing. `answer` is what the turn
+  // reported reaching the customer (`onAnswerDelivery`), null when nothing was sent.
   onDirectTurn?: (
-    r: { kind: "outcome"; outcome: string } | { kind: "error"; error: unknown },
+    r:
+      | { kind: "outcome"; outcome: string; answer: AnswerDelivery | null }
+      | { kind: "error"; error: unknown },
   ) => void;
   // What continuous ingestion answered, for a caller whose work IS the ingestion; opt-in like
   // `onDirectTurn`. Called only where ingestion ran, so "decided" differs from "no route asked" (an
@@ -6087,7 +6090,11 @@ async function processDelivery(
             authContext: gate.authContext,
           }).then(
             async (o) => {
-              params.onDirectTurn?.({ kind: "outcome", outcome: o });
+              params.onDirectTurn?.({
+                kind: "outcome",
+                outcome: o,
+                answer: answerDelivery,
+              });
               await settleAlsoAnswered();
               return o;
             },

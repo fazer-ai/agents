@@ -162,6 +162,8 @@ function stubChatwoot(opts: {
   // reactions its paged reads leave out.
   caughtUp?: unknown;
   throwOnRead?: boolean;
+  // Every read of the messages fails once a send was refused: the reconciliation read included.
+  failReadAfterRefusedSend?: boolean;
   // The Nth send and every one after it are rejected: a Chatwoot that accepts the first balloon of a
   // split reply and refuses the rest.
   failSendFrom?: number;
@@ -188,6 +190,7 @@ function stubChatwoot(opts: {
   const asked: Array<[number, number | undefined]> = [];
   let unanchored = 0;
   let sends = 0;
+  let refusedSend = false;
   const c = opts.conv ?? {};
   const client = {
     getConversation: async (conversationId: number) => {
@@ -222,7 +225,8 @@ function stubChatwoot(opts: {
       conversationId: number,
       o?: { before?: number; after?: number },
     ) => {
-      if (opts.throwOnRead) throw new Error("connect ECONNREFUSED");
+      if (opts.throwOnRead || (opts.failReadAfterRefusedSend && refusedSend))
+        throw new Error("connect ECONNREFUSED");
       if (o?.after !== undefined) return opts.caughtUp ?? { payload: [] };
       asked.push([conversationId, o?.before]);
       if (o?.before === undefined) {
@@ -237,6 +241,7 @@ function stubChatwoot(opts: {
     sendMessage: async (conversationId: number, content: string) => {
       sends += 1;
       if (opts.failSendFrom !== undefined && sends >= opts.failSendFrom) {
+        refusedSend = true;
         throw new Error("chatwoot 502");
       }
       sent.push([conversationId, content]);
@@ -289,6 +294,8 @@ function pageWith(
     // A reply a PERSON wrote in the composer: public outgoing with a `user` sender. It is what the
     // third-party boundary sees, and nothing here changes attribution.
     byUser?: boolean;
+    // The channel refused it: Chatwoot keeps the row with the provider's error.
+    refused?: string;
   }>,
   // `null` drops the key, which is what a Chatwoot that does not render it looks like from here.
   inboxId: number | null = CHATWOOT_INBOX_ID,
@@ -306,6 +313,9 @@ function pageWith(
         ? { id: 41, name: "Ana", type: "user" }
         : { id: 77, name: "Cliente", type: "contact" },
       attachments: [],
+      ...(m.refused
+        ? { content_attributes: { external_error: m.refused } }
+        : {}),
     })),
   };
 }
@@ -2181,6 +2191,45 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(conv.lastError).toContain("incompleta");
   });
 
+  // A REPLY WHOSE SEND CANNOT BE CONFIRMED IS NOT AN ANSWER. Chatwoot refused it and the
+  // reconciliation read failed, so it may or may not be with the customer: the row goes back to the
+  // loss list, without a retry that would answer twice if it landed.
+  test("a reply whose send cannot be confirmed leaves the row on the list", async () => {
+    const convId = 9016;
+    const messageId = 9516;
+    await seedConversation(convId);
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      failSendFrom: 1,
+      failReadAfterRefusedSend: true,
+    });
+
+    const outcome = await recoverStrandedDelivery({
+      tenantId,
+      deliveryRowId: rowId,
+      base: appDb,
+      deps: {
+        makeClient: stub.makeClient,
+        makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+        checkpointer: new MemorySaver(),
+        sleep: async () => {},
+      },
+    });
+
+    expect(outcome).toBe("superseded");
+    expect(stub.sent).toEqual([]);
+    expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
+    const conv = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { lastError: true },
+    });
+    expect(conv.lastError).toContain("não foi possível confirmar");
+  });
+
   // A REPLY A PERSON ALREADY WROTE SETTLES THE ROW. The recovered turn rereads the page, finds the
   // agent's reply above the stranded message, and stops: `answered-elsewhere` is `taken-over` without
   // the attribution change. Outside `TURN_SETTLED`, the row would go back to DEAD and a conversation a
@@ -2231,6 +2280,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   // A newer customer message decides whether to post, not whether this one was answered.
   test.each([
     ["a person answered", 9011, true, false, "PROCESSED"],
+    ["a person's reply the channel refused", 9015, "refused", false, "DEAD"],
     [
       "a person answered and the open-message read fails",
       9014,
@@ -2278,6 +2328,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
                 id: messageId + 1,
                 content: "oi, sou a Ana do suporte",
                 byUser: true,
+                ...(personReplied === "refused"
+                  ? { refused: "Message failed to send" }
+                  : {}),
               },
             ]
           : []),

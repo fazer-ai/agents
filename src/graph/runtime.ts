@@ -3847,7 +3847,13 @@ export async function runAgentTurn(
     ran === "superseded" &&
     claimStandDown.onClaim &&
     readPage !== undefined &&
-    (await readPage().then((page) => page !== null && answeredByOtherOn(page)))
+    (await readPage().then(
+      // NOTE: A reply the channel refused is on the page and reached nobody, so it is not evidence
+      // that this message was answered.
+      (page) =>
+        page !== null &&
+        answeredByOtherOn(page.filter((m) => !m.externalError)),
+    ))
       ? "answered-elsewhere"
       : ran;
   // NOTE: Watermark tail for every outcome but two, read by exclusion (a word not named here

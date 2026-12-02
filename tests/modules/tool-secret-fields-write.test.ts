@@ -786,6 +786,21 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
       { fetchImpl: echo },
     );
     expect(sent.Authorization).toBe("Bearer abc123TOKEN");
+    await runToolTest(
+      ctx(),
+      {
+        definition: {
+          method: "GET",
+          urlTemplate: `https://${PUBLIC}/v1/thing`,
+          allowedHosts: [PUBLIC],
+          headers: { Authorization: "Bearer {{secret.api_token}}" },
+          credentialRef: multiRef.replace("vault:", "vault: "),
+        },
+      },
+      appDb,
+      { fetchImpl: echo },
+    );
+    expect(sent.Authorization).toBe(`Bearer ${FIELDS.api_token}`);
   });
 
   test("the missing-field warning reads the body only when the method sends it", async () => {

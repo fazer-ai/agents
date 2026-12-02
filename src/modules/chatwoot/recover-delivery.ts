@@ -1417,7 +1417,9 @@ async function runRecovery(params: {
   }
   // "skipped" means the claim matched nothing: another recovery took the row between the read above
   // and the CAS, and the winner is running it, or a turn whose send could not be confirmed decided the
-  // row while this one read Chatwoot. Either way this pass has nothing left to do and nothing to retry.
+  // row while this one read Chatwoot. Or the replay ran and its close was refused: the sweep took the
+  // row back and another turn's doubtful send marked it, so it stays on the loss list. Either way
+  // this pass has nothing left to do and nothing to retry.
   if (outcome !== "processed") return "superseded";
 
   // The turn ran and left this message UNSETTLED unless its outcome is in `TURN_SETTLED`, a
@@ -2107,6 +2109,12 @@ const DECIDING_OUTCOMES = [
   "unconfirmed",
 ];
 
+// A row that owed only memory: an `unconfirmed` line (a doubtful send marked every row of the message)
+// says nothing about whether the words reached memory, so it does not decide that loss.
+const MEMORY_DECIDING_OUTCOMES = DECIDING_OUTCOMES.filter(
+  (o) => o !== "unconfirmed",
+);
+
 // The lock a recovery's deciding line is written under, so a late attempt and the dead-letter hook
 // write it once.
 export function decisionLockKey(deliveryRowId: bigint): string {
@@ -2153,6 +2161,7 @@ async function leftProcessedSaid(
 export async function rowDecided(
   db: Pick<PrismaClient, "executionLog">,
   deliveryRowId: bigint,
+  outcomes: readonly string[] = DECIDING_OUTCOMES,
 ): Promise<boolean> {
   return (
     (await db.executionLog.findFirst({
@@ -2160,7 +2169,7 @@ export async function rowDecided(
         stage: "delivery",
         AND: [
           {
-            OR: DECIDING_OUTCOMES.map((o) => ({
+            OR: outcomes.map((o) => ({
               detail: { path: ["outcome"], equals: o },
             })),
           },
@@ -2186,9 +2195,9 @@ export async function announceUnanswered(
     leftProcessed?: boolean;
     makeClient?: RuntimeDeps["makeClient"];
     readConversation?: boolean;
-    // The recovery's turn sent a reply it could not confirm: not a known loss and not an answer, so the
-    // line asks for a check, at `error` like every row left DEAD, and the conversation is not handed
-    // over for a second answer.
+    // The recovery's turn sent a reply it could not confirm and the row could not be marked: not a
+    // known loss and not an answer, so the line asks for a check, at `error` like every row left DEAD,
+    // and the conversation is not handed over for a second answer.
     unconfirmed?: boolean;
   } = {},
 ): Promise<void> {
@@ -2211,20 +2220,25 @@ export async function announceUnanswered(
       }),
     );
     if (row?.status !== (opts.leftProcessed ? "PROCESSED" : "DEAD")) return;
-    // Marked by a send that could not be confirmed: nobody is known to be waiting, and the mark carries
-    // its own line. Only the recovery that sent it says so here, when that line is missing.
-    if (row.sendUnconfirmedAt !== null && !opts.unconfirmed) return;
     // A delivery that owed only the agent's memory leaves nobody unanswered: what was lost is the
     // words in the memory, a degraded turn later and not a customer waiting, so it is a `warn` with its
     // own outcome.
     const reply = owesAReply(row);
+    // Marked by a send that could not be confirmed: nobody is known to be waiting, and the mark carries
+    // its own line. A memory loss is told apart from it, since the mark says nothing about memory.
+    if (reply && row.sendUnconfirmedAt !== null) return;
+    const unconfirmed = reply && opts.unconfirmed === true;
     // Decided already: a re-run, or the dead-letter hook after the job's own end. Asked here as well
     // as under the lock below only to spare the Chatwoot read; the lock is what makes it once. A row
     // left PROCESSED asks only whether that was said.
     const said = (db: Pick<PrismaClient, "executionLog">) =>
       opts.leftProcessed
         ? leftProcessedSaid(db, deliveryRowId)
-        : rowDecided(db, deliveryRowId);
+        : rowDecided(
+            db,
+            deliveryRowId,
+            reply ? DECIDING_OUTCOMES : MEMORY_DECIDING_OUTCOMES,
+          );
     if (await runScopedOn(base, sysCtx(tenantId), said)) return;
     // Asked before the line, of the conversation and not the row (`supersededLive`). Where it
     // moved on, the line is `info` with `outcome: "superseded"`, which pages nobody: both outcomes
@@ -2246,7 +2260,7 @@ export async function announceUnanswered(
     const outcome =
       supersededBy !== null
         ? "superseded"
-        : opts.unconfirmed
+        : unconfirmed
           ? "unconfirmed"
           : reply
             ? "unanswered"
@@ -2385,7 +2399,17 @@ export async function announceUnanswered(
         // and written under one lock: a late attempt and the dead-letter hook can race for it.
         once: {
           lockKey: decisionLockKey(deliveryRowId),
-          already: said,
+          // NOTE: and, for a reply loss, whether a doubtful send marked the row since the first look:
+          // its line may still be on its way, and the mark alone says nobody is known to be waiting.
+          already: async (db) =>
+            (await said(db)) ||
+            (reply &&
+              (
+                await db.chatwootWebhookDelivery.findUnique({
+                  where: { id: deliveryRowId },
+                  select: { sendUnconfirmedAt: true },
+                })
+              )?.sendUnconfirmedAt != null),
         },
       },
     );

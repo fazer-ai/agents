@@ -211,21 +211,28 @@ function coveredWhere(
       };
 }
 
-// Decides, without closing anything, the DEAD rows of messages a turn's doubtful send covered. For
-// the turn's own hook, before it releases its claim: a worker that exits in the turn's tail leaves
-// those rows decided for their queued recoveries. The settlement after the turn still closes the live
-// ones. Best-effort, like the settlement's own decisions.
+// Decides, without closing anything, the DEAD rows of messages a turn's doubtful send covered, and the
+// caller's own row (`ownRowId`, PROCESSING or DEAD), all in one statement before any operator line is
+// written. For the turn's own hook, before it releases its claim: a worker that exits in the turn's
+// tail leaves those rows decided for their queued recoveries. The settlement after the turn still
+// closes the live ones. Throws when the marks cannot be written.
 export async function decideDoubtfulRows(params: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
   conversationRowId: bigint | null;
   messageIds: number[];
-  // The caller's own row, which it decides itself.
-  exceptRowId?: bigint;
+  ownRowId?: bigint;
   base: PrismaClient;
 }): Promise<void> {
-  if (params.messageIds.length === 0) return;
+  const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
+    params.ownRowId !== undefined
+      ? [{ id: params.ownRowId, status: { in: ["PROCESSING", "DEAD"] } }]
+      : [];
+  if (params.messageIds.length === 0) {
+    if (own.length > 0) await markDoubt(params, { OR: own });
+    return;
+  }
   const where = coveredWhere({
     ...params,
     covered: true,
@@ -234,25 +241,21 @@ export async function decideDoubtfulRows(params: {
   // The PROCESSING rows too (a delivery stranded mid-turn, which the sweep will report): only the
   // ones whose role says responder, as the settlement's own close asks. Marked, not closed.
   await markDoubt(params, {
-    ...where,
-    ...(params.exceptRowId !== undefined
-      ? { NOT: { id: params.exceptRowId } }
-      : {}),
-    AND: [
-      ...OWES_A_REPLY.AND,
+    OR: [
+      ...own,
       {
-        OR: [
-          { status: { in: ["DEAD"] } },
-          { status: { in: ["PROCESSING"] }, routeObserved: false },
+        ...where,
+        AND: [
+          ...OWES_A_REPLY.AND,
+          {
+            OR: [
+              { status: { in: ["DEAD"] } },
+              { status: { in: ["PROCESSING"] }, routeObserved: false },
+            ],
+          },
         ],
       },
     ],
-  }).catch((err) => {
-    logger.warn(
-      { err },
-      "chatwoot: could not mark the deliveries of conversation %d as waiting on a send that could not be confirmed",
-      params.conversationId,
-    );
   });
 }
 
@@ -539,32 +542,37 @@ async function markDoubt(
 }
 
 // A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD carrying
-// the doubt, in one statement, without passing through PROCESSED, which nothing revisits. True when
-// this call moved the row back.
+// the doubt, in one statement, without passing through PROCESSED, which nothing revisits. The statement
+// that introduces the mark is the one that writes its line. True when this call moved the row back.
 export async function returnUnconfirmedReplay(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
 ): Promise<boolean> {
-  const before = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.findFirst({
-      where: { id: params.deliveryRowId, status: "PROCESSING" },
-      select: { ...UNCONFIRMED_ROW, sendUnconfirmedAt: true },
+  const marked = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateManyAndReturn({
+      where: {
+        id: params.deliveryRowId,
+        status: "PROCESSING",
+        sendUnconfirmedAt: null,
+      },
+      data: { status: "DEAD", sendUnconfirmedAt: new Date() },
+      select: UNCONFIRMED_ROW,
     }),
   );
-  if (before === null) return false;
+  for (const row of marked) await writeUnconfirmedLine(params, row);
+  if (marked.length === 1) return true;
   const { count } = await runScopedOn(
     params.base,
     sysCtx(params.tenantId),
     (db) =>
       db.chatwootWebhookDelivery.updateMany({
-        where: { id: params.deliveryRowId, status: "PROCESSING" },
-        data: {
-          status: "DEAD",
-          sendUnconfirmedAt: before.sendUnconfirmedAt ?? new Date(),
+        where: {
+          id: params.deliveryRowId,
+          status: "PROCESSING",
+          sendUnconfirmedAt: { not: null },
         },
+        data: { status: "DEAD" },
       }),
   );
-  if (count === 1 && before.sendUnconfirmedAt === null)
-    await writeUnconfirmedLine(params, before);
   return count === 1;
 }
 

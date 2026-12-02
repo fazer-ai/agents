@@ -38,6 +38,7 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
 import * as deliverySweepModule from "@/modules/chatwoot/delivery-sweep";
 import {
+  decideDoubtfulRows,
   retireCoveredDeliveries,
   returnUnconfirmedReplay,
 } from "@/modules/chatwoot/delivery-sweep";
@@ -2480,17 +2481,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         failReadAfterRefusedSend: true,
       });
       const realReturn = deliverySweepModule.returnUnconfirmedReplay;
-      const realDecide = deliverySweepModule.decideUnconfirmedRow;
-      let refused = 0;
-      const deciding = correct
+      let hooked = 0;
+      const hooking = correct
         ? null
-        : spyOn(deliverySweepModule, "decideUnconfirmedRow").mockImplementation(
-            async (params, status) => {
-              if (!status.includes("PROCESSED")) {
-                refused += 1;
-                throw new Error("mark not stored");
-              }
-              return realDecide(params, status);
+        : spyOn(deliverySweepModule, "decideDoubtfulRows").mockImplementation(
+            async () => {
+              hooked += 1;
+              throw new Error("mark not stored");
             },
           );
       // The message's settlement is refused as well, which otherwise marks the DEAD rows it covers.
@@ -2531,12 +2528,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         },
       }).finally(() => {
         returning.mockRestore();
-        deciding?.mockRestore();
+        hooking?.mockRestore();
         settling?.mockRestore();
       });
 
       expect(corrected).toBe(correct ? 1 : 0);
-      expect(refused > 0).toBe(!correct);
+      expect(hooked > 0).toBe(!correct);
       expect(outcome).toBe("unconfirmed");
       expect((await ledger(rowId)).status).toBe(correct ? "PROCESSED" : "DEAD");
       expect(await marked(rowId)).toBe(true);
@@ -2585,6 +2582,60 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(stub.sent).toEqual([]);
     // NOTE: ...and the row is closed instead of going back to the lost list.
     expect(await ledger(rowId)).toEqual({ status: "PROCESSED", attempts: 1 });
+  });
+
+  // The same reply, on a replay whose row the sweep took back mid-turn and another turn's doubtful send
+  // marked: the replay's last write is refused, so it reports nothing recovered and the row stays on
+  // the loss list.
+  test("a replay whose close is refused by another turn's mark reports nothing recovered", async () => {
+    const convId = 9061;
+    const messageId = 9561;
+    await seedConversation(convId);
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+    });
+    const stub = stubChatwoot({
+      page: pageWith([
+        { id: messageId, content: "tem alguém?" },
+        {
+          id: messageId + 1,
+          content: "oi, sou a Ana do suporte",
+          byUser: true,
+        },
+      ]),
+    });
+    const realRetire = deliverySweepModule.retireCoveredDeliveries;
+    let marked = 0;
+    const retiring = spyOn(
+      deliverySweepModule,
+      "retireCoveredDeliveries",
+    ).mockImplementation(async (args) => {
+      if (marked === 0)
+        marked = (
+          await suDb.chatwootWebhookDelivery.updateMany({
+            where: { id: rowId, status: "PROCESSING" },
+            data: { status: "DEAD", sendUnconfirmedAt: new Date() },
+          })
+        ).count;
+      return realRetire(args);
+    });
+    const outcome = await recoverStrandedDelivery({
+      tenantId,
+      deliveryRowId: rowId,
+      base: appDb,
+      deps: {
+        makeClient: stub.makeClient,
+        makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+        checkpointer: new MemorySaver(),
+        sleep: async () => {},
+      },
+    }).finally(() => retiring.mockRestore());
+
+    expect(marked).toBe(1);
+    expect(outcome).toBe("superseded");
+    expect(stub.sent).toEqual([]);
+    expect((await ledger(rowId)).status).toBe("DEAD");
   });
 
   // The same person's reply, on a delivery whose first attempt took the reply claim before it died.
@@ -7840,8 +7891,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         "decideUnconfirmedRow",
       ).mockImplementation(async (...args) => {
         marks += 1;
-        if (marks === 1) throw new Error("ledger write failed");
         return realMark(...args);
+      });
+      let hooked = 0;
+      const hooking = spyOn(
+        deliverySweepModule,
+        "decideDoubtfulRows",
+      ).mockImplementation(async () => {
+        hooked += 1;
+        throw new Error("ledger write failed");
       });
       const returning = spyOn(
         deliverySweepModule,
@@ -7861,14 +7919,16 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         );
       } finally {
         marking.mockRestore();
+        hooking.mockRestore();
         returning.mockRestore();
       }
       const result = audited.result as Awaited<
         ReturnType<typeof runRecoveryJob>
       >;
 
-      // NOTE: the turn's hook failed, then the recovery's own mark.
-      expect(marks).toBe(2);
+      // NOTE: the turn's hook failed, so the recovery's own mark is the one.
+      expect(hooked).toBeGreaterThan(0);
+      expect(marks).toBe(1);
       expect(result.outcome).toBe("done");
       expect(audited.seen).toEqual([
         { status: "PROCESSING", decided: false },
@@ -7905,6 +7965,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         marks += 1;
         throw new Error("ledger write failed");
       });
+      let hooked = 0;
+      const hooking = spyOn(
+        deliverySweepModule,
+        "decideDoubtfulRows",
+      ).mockImplementation(async () => {
+        hooked += 1;
+        throw new Error("ledger write failed");
+      });
       const returning = spyOn(
         deliverySweepModule,
         "returnUnconfirmedReplay",
@@ -7920,11 +7988,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         });
       } finally {
         marking.mockRestore();
+        hooking.mockRestore();
         returning.mockRestore();
       }
 
       // NOTE: the turn's hook, then the recovery's own.
-      expect(marks).toBe(2);
+      expect(hooked).toBeGreaterThan(0);
+      expect(marks).toBe(1);
       expect(await ledger(rowId)).toEqual({
         status: "PROCESSING",
         attempts: 1,
@@ -8410,58 +8480,249 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
     // The same decision landing during the hand-over's last fence read, the last Chatwoot read before
     // the toggle (the first one is asked before the ownership reads): the announcer asks again after it.
-    test("an announcer whose fence read races an unconfirmed send hands nothing over", async () => {
-      const convId = 9031;
-      const messageId = 9531;
+    // Also when the marker's line for the operator is lost: the mark alone keeps the announcer from
+    // saying the customer went unanswered.
+    test.each([
+      ["", 9031, false],
+      [" whose line is lost", 9062, true],
+    ] as const)(
+      "an announcer whose fence read races an unconfirmed send%s hands nothing over",
+      async (_label, convId, lineLost) => {
+        const messageId = convId + 500;
+        const conv = await seedConversation(convId);
+        const rowId = await seedDeadDelivery({
+          conversationId: convId,
+          inboundMessageId: messageId,
+          attempts: MAX_RECOVERY_ATTEMPTS,
+          routeObserved: false,
+        });
+        const stub = stubChatwoot({
+          page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        });
+        const original = failureNoteModule.readDirectFence;
+        let reads = 0;
+        let decided = false;
+        const fence = spyOn(
+          failureNoteModule,
+          "readDirectFence",
+        ).mockImplementation(async (args) => {
+          const read = await original(args);
+          reads += 1;
+          if (reads < 2) return read;
+          decided = true;
+          await retireCoveredDeliveries({
+            tenantId,
+            instanceId,
+            conversationId: convId,
+            conversationRowId: conv.id,
+            settlement: "unconfirmed",
+            messageIds: [messageId],
+            covered: true,
+            base: appDb,
+          });
+          return read;
+        });
+        const realWrite = flowlogModule.writeFlowEvent;
+        const losing = lineLost
+          ? spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
+              async (ctx, ev, o) =>
+                (ev.detail as Record<string, unknown> | undefined)?.outcome ===
+                "unconfirmed"
+                  ? { delivered: false }
+                  : realWrite(ctx, ev, o),
+            )
+          : null;
+        try {
+          await announceUnanswered(tenantId, rowId, appDb, {
+            makeClient: stub.makeClient,
+          });
+        } finally {
+          fence.mockRestore();
+          losing?.mockRestore();
+        }
+
+        expect(decided).toBe(true);
+        expect(stub.notes).toEqual([]);
+        expect(await marked(rowId)).toBe(true);
+        expect(
+          (await deliveryLines(conv.id)).map((l) => [
+            l.level,
+            (l.detail as Record<string, unknown> | null)?.outcome,
+          ]),
+        ).toEqual(lineLost ? [] : [["error", "unconfirmed"]]);
+      },
+    );
+
+    // An observer's row a doubtful send marked still owes the memory: when its recovery gives up, the
+    // memory loss is said, whatever the mark and its line say about the reply.
+    test("a marked observer row whose recovery gave up still says its memory was lost", async () => {
+      const convId = 9063;
+      const messageId = 9563;
       const conv = await seedConversation(convId);
       const rowId = await seedDeadDelivery({
         conversationId: convId,
         inboundMessageId: messageId,
-        attempts: MAX_RECOVERY_ATTEMPTS,
+        routeObserved: true,
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { sendUnconfirmedAt: new Date() },
+      });
+      await suDb.executionLog.create({
+        data: {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          conversationId: conv.id,
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          source: "inbox",
+          detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+        },
+      });
+      await announceUnanswered(tenantId, rowId, appDb, {
+        readConversation: false,
+      });
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed", "memory_unrecovered"]);
+    });
+
+    // A replay's row returned while another writer marks it: only the writer whose statement put the
+    // mark there writes the operator's line, so the row carries one.
+    test("a replay's row marked by another writer during its return gets one line", async () => {
+      const convId = 9065;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: 9566,
+        status: "PROCESSING",
         routeObserved: false,
       });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      const original = tenancy.runScopedOn;
+      let raced = 0;
+      const racing = spyOn(tenancy, "runScopedOn").mockImplementation(((
+        b: never,
+        ctx: never,
+        fn: (db: unknown) => Promise<unknown>,
+      ) =>
+        original(b, ctx, fn).then(async (result) => {
+          if (raced === 0) {
+            raced = (
+              await suDb.chatwootWebhookDelivery.updateMany({
+                where: {
+                  id: rowId,
+                  status: "PROCESSING",
+                  sendUnconfirmedAt: null,
+                },
+                data: { sendUnconfirmedAt: new Date() },
+              })
+            ).count;
+            if (raced === 1)
+              await suDb.executionLog.create({
+                data: {
+                  tenantId,
+                  turnId: crypto.randomUUID(),
+                  conversationId: conv.id,
+                  stage: "delivery",
+                  level: "error",
+                  status: "error",
+                  source: "inbox",
+                  detail: {
+                    outcome: "unconfirmed",
+                    deliveryRowId: String(rowId),
+                  },
+                },
+              });
+            else raced = -1;
+          }
+          return result;
+        })) as typeof tenancy.runScopedOn);
+      let returned: boolean;
+      try {
+        returned = await returnUnconfirmedReplay({
+          tenantId,
+          conversationRowId: conv.id,
+          deliveryRowId: rowId,
+          base: appDb,
+        });
+      } finally {
+        racing.mockRestore();
+      }
+      expect(returned).toBe(true);
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      expect(await marked(rowId)).toBe(true);
+      expect(
+        (await deliveryLines(conv.id)).filter(
+          (l) =>
+            (l.detail as Record<string, unknown> | null)?.deliveryRowId ===
+            String(rowId),
+        ),
+      ).toHaveLength(1);
+    });
+
+    // A doubtful send marks the delivery's own row and the rows of the messages its reply covered in
+    // one statement, before any line for the operator: a worker that exits while those lines are
+    // written leaves every one of them marked. A row that owes memory only is left unmarked.
+    test("a doubtful send marks its own row with the covered ones before any line", async () => {
+      const convId = 9064;
+      const conv = await seedConversation(convId);
+      const own = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: 9565,
+        status: "PROCESSING",
+        // NOTE: a role not stated yet, which only the own-row clause reaches.
+        routeObserved: null,
       });
-      const original = failureNoteModule.readDirectFence;
-      let reads = 0;
-      let decided = false;
-      const fence = spyOn(
-        failureNoteModule,
-        "readDirectFence",
-      ).mockImplementation(async (args) => {
-        const read = await original(args);
-        reads += 1;
-        if (reads < 2) return read;
-        decided = true;
-        await retireCoveredDeliveries({
+      const older = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: 9564,
+        routeObserved: false,
+      });
+      // A row that owes memory only, whose replay posts nothing and still owes its ingestion.
+      const memory = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: 9564,
+        routeObserved: false,
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: memory },
+        data: { owesMemoryOnly: true },
+      });
+      const realWrite = flowlogModule.writeFlowEvent;
+      const atFirstLine: { own: boolean | null; older: boolean | null } = {
+        own: null,
+        older: null,
+      };
+      const watching = spyOn(
+        flowlogModule,
+        "writeFlowEvent",
+      ).mockImplementation(async (ctx, ev, o) => {
+        if (atFirstLine.own === null) {
+          atFirstLine.own = await marked(own);
+          atFirstLine.older = await marked(older);
+        }
+        return realWrite(ctx, ev, o);
+      });
+      try {
+        await decideDoubtfulRows({
           tenantId,
           instanceId,
           conversationId: convId,
           conversationRowId: conv.id,
-          settlement: "unconfirmed",
-          messageIds: [messageId],
-          covered: true,
+          messageIds: [9565, 9564],
+          ownRowId: own,
           base: appDb,
         });
-        return read;
-      });
-      try {
-        await announceUnanswered(tenantId, rowId, appDb, {
-          makeClient: stub.makeClient,
-        });
       } finally {
-        fence.mockRestore();
+        watching.mockRestore();
       }
-
-      expect(decided).toBe(true);
-      expect(stub.notes).toEqual([]);
-      expect(
-        (await deliveryLines(conv.id)).map((l) => [
-          l.level,
-          (l.detail as Record<string, unknown> | null)?.outcome,
-        ]),
-      ).toEqual([["error", "unconfirmed"]]);
+      expect(atFirstLine).toEqual({ own: true, older: true });
+      expect(await marked(memory)).toBe(false);
+      expect((await ledger(own)).status).toBe("PROCESSING");
+      expect((await ledger(older)).status).toBe("DEAD");
     });
 
     // A replay's row goes back to DEAD carrying its mark in one statement, so a line for the operator

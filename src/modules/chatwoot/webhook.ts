@@ -6186,25 +6186,18 @@ async function processDelivery(
           // the failure path decide again where they find a row undecided.
           const decideOwnDoubt = async (): Promise<void> => {
             if (answerDelivery !== "unconfirmed") return;
-            if (n.message?.id != null && n.conversationId !== null)
-              await decideDoubtfulRows({
-                tenantId: params.tenantId,
-                instanceId: params.instanceId,
-                conversationId: n.conversationId,
-                conversationRowId: mirror.conversationRowId,
-                messageIds: [n.message.id, ...alsoAnswered],
-                exceptRowId: params.deliveryRowId,
-                base,
-              });
-            await decideUnconfirmedRow(
-              {
-                tenantId: params.tenantId,
-                conversationRowId: mirror.conversationRowId,
-                deliveryRowId: params.deliveryRowId,
-                base,
-              },
-              ["PROCESSING", "DEAD"],
-            ).catch((err) => {
+            await decideDoubtfulRows({
+              tenantId: params.tenantId,
+              instanceId: params.instanceId,
+              conversationId: n.conversationId ?? 0,
+              conversationRowId: mirror.conversationRowId,
+              messageIds:
+                n.message?.id != null && n.conversationId !== null
+                  ? [n.message.id, ...alsoAnswered]
+                  : [],
+              ownRowId: params.deliveryRowId,
+              base,
+            }).catch((err) => {
               logger.warn(
                 "chatwoot: could not decide this delivery's row after a send that could not be confirmed (conv=%s): %s",
                 convLabel,
@@ -7200,7 +7193,7 @@ async function processDelivery(
         });
         return count === 1;
       }
-      await db.chatwootWebhookDelivery.updateMany({
+      const { count } = await db.chatwootWebhookDelivery.updateMany({
         where: {
           id: params.deliveryRowId,
           ...(turnAnswered
@@ -7214,9 +7207,13 @@ async function processDelivery(
         },
         data: { status: "PROCESSED", processedAt: new Date() },
       });
+      // NOTE: refused only for a row a doubtful send marked that is no longer this attempt's claim. A
+      // replay then reports nothing recovered: its row is back on the loss list.
+      if (count === 0 && claimFrom === "DEAD") return "refused" as const;
       return true;
     },
   );
+  if (closed === "refused") return "skipped";
   // A write that fails here throws, leaving the delivery to report itself failed.
   if (!closed)
     await decideUnconfirmedRow(

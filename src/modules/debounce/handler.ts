@@ -1164,6 +1164,12 @@ export async function coalesceAndRunTurn(
         conversationRowId: convDbId,
         messageIds: pending.map((m) => m.id),
         base,
+      }).catch((err) => {
+        logger.warn(
+          { err },
+          "debounce flush: could not mark the burst's deliveries as waiting on a send that could not be confirmed (conv=%d)",
+          conversationId,
+        );
       });
     },
     stillWanted: ctx.stillWanted,

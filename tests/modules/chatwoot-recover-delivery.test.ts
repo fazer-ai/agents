@@ -3559,44 +3559,51 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   });
 
   // The same row, when its recovery gives up before it could state the role: the evidence still says
-  // observer, so the loss is the memory's and is said, whatever the mark says about a reply.
-  test("a marked row with no role, whose evidence says observer, still says its memory was lost", async () => {
-    const convId = 9066;
-    const messageId = 9566;
-    const conv = await suDb.conversation.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootConversationId: convId,
-        status: "open",
-        assigneeType: "User",
-        assigneeId: 9,
-        inboxId: observedInboxDbId,
-        threadId: threadOf(convId),
-        lastEventAt: new Date((SENT_AT - 600) * 1000),
-        contactInboxId: 71_000 + convId,
-      },
-      select: { id: true },
-    });
-    const rowId = await seedDeadDelivery({
-      conversationId: convId,
-      inboundMessageId: messageId,
-      routeAgentBotId: OBSERVER_BOT_ID,
-      routeObserved: null,
-    });
-    await suDb.chatwootWebhookDelivery.update({
-      where: { id: rowId },
-      data: { sendUnconfirmedAt: new Date() },
-    });
-    await announceUnanswered(tenantId, rowId, appDb, {
-      readConversation: false,
-    });
-    expect(
-      (await deliveryLines(conv.id)).map(
-        (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-      ),
-    ).toEqual(["memory_unrecovered"]);
-  });
+  // observer, so the loss is the memory's, said under the observer, marked or not.
+  test.each([
+    ["a marked", 9066, true],
+    ["an unmarked", 9069, false],
+  ] as const)(
+    "%s row with no role, whose evidence says observer, still says its memory was lost",
+    async (_label, convId, mark) => {
+      const messageId = convId + 500;
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "open",
+          assigneeType: "User",
+          assigneeId: 9,
+          inboxId: observedInboxDbId,
+          threadId: threadOf(convId),
+          lastEventAt: new Date((SENT_AT - 600) * 1000),
+          contactInboxId: 71_000 + convId,
+        },
+        select: { id: true },
+      });
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeAgentBotId: OBSERVER_BOT_ID,
+        routeObserved: null,
+      });
+      if (mark)
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: rowId },
+          data: { sendUnconfirmedAt: new Date() },
+        });
+      await announceUnanswered(tenantId, rowId, appDb, {
+        readConversation: false,
+      });
+      expect(
+        (await deliveryLines(conv.id)).map((l) => ({
+          outcome: (l.detail as Record<string, unknown> | null)?.outcome,
+          agentId: l.agentId,
+        })),
+      ).toEqual([{ outcome: "memory_unrecovered", agentId: watcherAgentDbId }]);
+    },
+  );
 
   // A responder's doubtful send decides every row of the message, a row that never stated its role
   // included. Its replay posts nothing when the evidence says observer, so the decision does not stop
@@ -3807,6 +3814,80 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       });
     }
   });
+
+  // The role the live conversation proved is written on the row before the message read, so a recovery
+  // whose reads keep failing leaves it for the announcer: the loss it says is the observer's memory,
+  // filed under the observer, and the mark the row carries does not hide it.
+  test.each([
+    ["an unmarked", 9067, false],
+    ["a marked", 9068, true],
+  ] as const)(
+    "%s row with no role, proved an observer's by the live conversation before its reads failed, is announced as the observer's memory loss",
+    async (_label, convId, mark) => {
+      const messageId = convId + 500;
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "open",
+          assigneeType: "User",
+          assigneeId: 9,
+          inboxId: null,
+          threadId: threadOf(convId),
+          lastEventAt: new Date((SENT_AT - 600) * 1000),
+          contactInboxId: 71_000 + convId,
+        },
+        select: { id: true },
+      });
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeAgentBotId: OBSERVER_BOT_ID,
+        routeObserved: null,
+      });
+      if (mark)
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: rowId },
+          data: { sendUnconfirmedAt: new Date() },
+        });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
+        conv: { inboxId: OBSERVED_INBOX },
+      });
+      // The conversation reads; the messages do not.
+      const pageless: Stub["makeClient"] = async (...args) =>
+        Object.assign(await stub.makeClient(...args), {
+          getMessages: async () => {
+            throw new Error("connect ECONNREFUSED");
+          },
+        });
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: { ...depsWith(stub), makeClient: pageless },
+      }).catch(() => "threw");
+      expect(
+        (
+          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: rowId },
+            select: { routeObserved: true },
+          })
+        ).routeObserved,
+      ).toBe(true);
+      await announceUnanswered(tenantId, rowId, appDb, {
+        readConversation: false,
+      });
+      const lines = (await deliveryLines(conv.id)).map((l) => ({
+        outcome: (l.detail as Record<string, unknown> | null)?.outcome,
+        agentId: l.agentId,
+      }));
+      expect(lines).toEqual([
+        { outcome: "memory_unrecovered", agentId: watcherAgentDbId },
+      ]);
+    },
+  );
 
   // The decided version: with no mirror inbox the role comes off the live conversation, so the decision
   // is asked again only once that has been read.

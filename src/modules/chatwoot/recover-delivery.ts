@@ -462,6 +462,8 @@ async function runRecovery(params: {
         ? true
         : null),
   };
+  if (row.routeObserved === null && roleRow.routeObserved === true)
+    await stateObservedRole(params.tenantId, row, base);
   // Ended here only where the mirror's inbox answered the role: with no mirror inbox, the live one
   // below is the evidence, and the decision is asked again once it has been read.
   if (
@@ -561,6 +563,7 @@ async function runRecovery(params: {
       ) {
         roleRow = { ...row, routeObserved: true };
         replayPosts = owesAReply(roleRow);
+        await stateObservedRole(params.tenantId, row, base);
       }
     }
     // NOTE: only on a snapshot that parsed and named its inbox: without both, nothing proved the role
@@ -2113,6 +2116,28 @@ async function markedLocked(
   return rows[0]?.marked === true;
 }
 
+// Writes the observer's role the evidence stated onto a row that never stated one, so a later reader
+// (the announcer when this recovery gives up) has it without another Chatwoot read. Best-effort: a row
+// left unstated is read again from the mirror.
+async function stateObservedRole(
+  tenantId: bigint,
+  row: { id: bigint; deliveryId: string },
+  base: PrismaClient,
+): Promise<void> {
+  await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateMany({
+      where: { id: row.id, routeObserved: null },
+      data: { routeObserved: true },
+    }),
+  ).catch((err) => {
+    logger.warn(
+      { err },
+      "chatwoot recovery: could not record the observer's role of %s",
+      row.deliveryId,
+    );
+  });
+}
+
 // The observer's role for a row that never stated one, off the mirror's inbox, as the recovery reads it.
 async function observedByMirror(
   tenantId: bigint,
@@ -2276,15 +2301,12 @@ export async function announceUnanswered(
     // A delivery that owed only the agent's memory leaves nobody unanswered: what was lost is the
     // words in the memory, a degraded turn later and not a customer waiting, so it is a `warn` with its
     // own outcome.
-    // A marked row that never stated its role is an observer's where the evidence says so, as the
-    // recovery read it: what it lost is the memory, which the mark says nothing about.
-    const reply =
-      owesAReply(row) &&
-      !(
-        row.sendUnconfirmedAt !== null &&
-        row.routeObserved === null &&
-        (await observedByMirror(tenantId, row, base))
-      );
+    // A row that never stated its role is an observer's where the mirror's inbox says so, as the
+    // recovery reads it: what it lost is the memory, which a doubtful send's mark says nothing about.
+    const routeObserved =
+      row.routeObserved ??
+      ((await observedByMirror(tenantId, row, base)) ? true : null);
+    const reply = owesAReply({ ...row, routeObserved });
     // Marked by a send that could not be confirmed: nobody is known to be waiting, and the mark carries
     // its own line. A memory loss is told apart from it, since the mark says nothing about memory.
     if (reply && row.sendUnconfirmedAt !== null) return;
@@ -2328,8 +2350,7 @@ export async function announceUnanswered(
             : "memory_unrecovered";
     // An observer's delivery belongs to the observer, named by the bot route the receiver recorded; the
     // inbox names the responder. A route bot no persona carries any more names nobody.
-    const observerBotId =
-      row.routeObserved === true ? row.routeAgentBotId : null;
+    const observerBotId = routeObserved === true ? row.routeAgentBotId : null;
     const [conv, observer] = await runScopedOn(base, sysCtx(tenantId), (db) =>
       Promise.all([
         row.conversationId === null
@@ -2424,7 +2445,7 @@ export async function announceUnanswered(
         source: "inbox",
         conversationId: conv?.id ?? null,
         agentId:
-          row.routeObserved === true
+          routeObserved === true
             ? (observer?.agentId ?? null)
             : (conv?.inbox?.agentId ?? null),
         inboxId: conv?.inboxId ?? null,

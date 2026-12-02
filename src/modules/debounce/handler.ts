@@ -1131,12 +1131,7 @@ export async function coalesceAndRunTurn(
   let answerDelivery: AnswerDelivery | null = null;
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
-  const withWords = inTurn.filter((m) =>
-    turnHadTheWords({
-      hasAudio: m.attachmentTypes.includes("audio"),
-      transcribedText: m.transcribedText,
-    }),
-  );
+  const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
   const outcome = await runLoadedTurn({
     signal: ctx.signal,
     afterThrow: ctx.afterThrow,

@@ -1,5 +1,6 @@
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { type BaseMessage, HumanMessage } from "@langchain/core/messages";
+import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
@@ -989,6 +990,7 @@ export async function runLoadedTurn(
   // Reported as the claim at the send reports it. The claim itself stays at the send.
   const claimLostBeforeInvoke = async (
     wordsHeld: (ids: readonly number[]) => Promise<boolean>,
+    opts: { report?: boolean } = {},
   ): Promise<boolean> => {
     const { loss, decided, dispensedIds } = await peek();
     if (loss === null || decided === "none") return false;
@@ -1000,6 +1002,8 @@ export async function runLoadedTurn(
     if (dispensedIds.length > 0 && !(await wordsHeld(dispensedIds))) {
       return false;
     }
+    // NOTE: A read made only to skip work reports nothing: the read that stands the turn down does.
+    if (opts.report === false) return true;
     target.onLost?.(loss);
     target.onAnsweredElsewhere?.();
     logger.info(
@@ -1028,6 +1032,7 @@ type RunTurnBodyParams = RunLoadedTurnParams & {
   claimAlreadyLost?: () => Promise<boolean>;
   claimLostBeforeInvoke?: (
     wordsHeld: (ids: readonly number[]) => Promise<boolean>,
+    opts?: { report?: boolean },
   ) => Promise<boolean>;
   noteHistoryRead?: (history: readonly BaseMessage[]) => void;
 };
@@ -1092,6 +1097,9 @@ async function runTurnBody(
     params;
   const base = params.base ?? basePrisma;
   const withAuth = withAuthContextSection(params.loaded, params.authContext);
+  // The summaries the other-inbox block finds owed, armed once the turn is past every stand-down ahead
+  // of the model: a billed job armed for a prompt a stood-down turn never sends.
+  const owedSummaries: Array<() => Promise<void>> = [];
   // The other-inbox block reads Chatwoot and can arm billed summaries, so a turn the turn limit is about
   // to refuse does not build it. The gate below still decides; this only reads the same verdict early,
   // and a verdict that cannot be read builds the block as before.
@@ -1119,6 +1127,7 @@ async function runTurnBody(
                 base,
                 makeClient: params.deps?.makeClient,
               }),
+            defer: (arm) => owedSummaries.push(arm),
           },
         );
 
@@ -1209,18 +1218,22 @@ async function runTurnBody(
       return false;
     });
 
-  // NOTE: The WhatsApp read receipt, in the tail both entry points share; a turn here has read the
-  // messages, and the tick promises no reply. Not driven by `lastHandledMessageId`, which also moves
-  // for bursts nobody read. As an outward write it asks, at the write: a real conversation (the
-  // playground is id 0), a channel that can show it, `writeCalledOff`, `botOwnsItNow` (fail-closed),
-  // and `markRead` skips an empty list. Never the reply claim: a receipt observes, it does not
-  // consume. Best-effort. See docs/graph.md, "The read receipt".
-  if (
-    params.conversationId > 0 &&
-    channelCanReadReceipt(loaded.channelType) &&
-    !(await writeCalledOff()) &&
-    (await botOwnsItNow())
-  ) {
+  // The WhatsApp read receipt, in the tail both entry points share, sent once the turn is past every
+  // stand-down ahead of the model: a turn past them reads the messages, and the tick promises no
+  // reply. Not driven by `lastHandledMessageId`, which also moves for bursts nobody read. As an
+  // outward write it asks, at the write: a real conversation (the playground is id 0), a channel that
+  // can show it, `writeCalledOff`, `botOwnsItNow` (fail-closed), and `markRead` skips an empty list.
+  // Never the reply claim: a receipt observes, it does not consume. Best-effort. See docs/graph.md,
+  // "The read receipt".
+  const acknowledgeRead = async (): Promise<void> => {
+    if (
+      params.conversationId <= 0 ||
+      !channelCanReadReceipt(loaded.channelType) ||
+      (await writeCalledOff()) ||
+      !(await botOwnsItNow())
+    ) {
+      return;
+    }
     // NOTE: try/catch, not `.catch()`: a client that predates the method throws TypeError
     // synchronously while invoking, which `.catch()` does not see.
     try {
@@ -1228,7 +1241,7 @@ async function runTurnBody(
     } catch {
       // NOTE: Swallowed on purpose: see above.
     }
-  }
+  };
 
   // The gates before a post (the fences are the asks at the sends). `writeCalledOff` goes
   // first because `shouldPost` can advance the handled watermark, so a retired run would mark a burst
@@ -1301,75 +1314,72 @@ async function runTurnBody(
   );
   const stillWantedFence = ownershipFence.ask;
 
-  const tools = await buildToolset(
-    loaded,
-    {
-      tenantId,
-      instanceId,
-      base,
-      client,
-      conversationId,
-      threadId,
-      checkpointer: params.deps?.checkpointer,
-      // NOTE: The slow-tool ack's send is a wait after the graph's ask at the tool boundary.
-      stillWanted: stillWantedFence,
-      messageId: params.messageId,
-      imageDeps: params.deps?.imageDeps,
-      documentsStorageDir: params.deps?.documentsStorageDir,
-      turnState,
-      handoffState,
-      replyChoice,
-      replyIsAudioWith: (voiceReply) => {
-        audioNow = plannedReplyIsAudio(loaded.ttsConfig, {
-          userSentAudio: params.userSentAudio ?? false,
-          contactVoiceReply: voiceReply,
-          channelType: loaded.channelType,
-        });
-        return audioNow && !replyChoice.textChosen;
+  // Built by `setUpInvoke`, since building it asks every MCP server for its tools.
+  const loadTools = () =>
+    buildToolset(
+      loaded,
+      {
+        tenantId,
+        instanceId,
+        base,
+        client,
+        conversationId,
+        threadId,
+        checkpointer: params.deps?.checkpointer,
+        // NOTE: The slow-tool ack's send is a wait after the graph's ask at the tool boundary.
+        stillWanted: stillWantedFence,
+        messageId: params.messageId,
+        imageDeps: params.deps?.imageDeps,
+        documentsStorageDir: params.deps?.documentsStorageDir,
+        turnState,
+        handoffState,
+        replyChoice,
+        replyIsAudioWith: (voiceReply) => {
+          audioNow = plannedReplyIsAudio(loaded.ttsConfig, {
+            userSentAudio: params.userSentAudio ?? false,
+            contactVoiceReply: voiceReply,
+            channelType: loaded.channelType,
+          });
+          return audioNow && !replyChoice.textChosen;
+        },
+        // NOTE: The gate and the transfer are built below; a tool only runs inside the invoke, after
+        // both exist. A `handoff` verdict takes the reply's own transfer, with the policy's line as the
+        // handoff's closing line.
+        screenCustomerText: async (text) => {
+          const d = await runGuardrail("output", text);
+          if (!guardrailTripped(d)) return "send";
+          if (d.kind !== "handed-off") return "drop";
+          const handed = await ownTransfer(
+            handoffState,
+            () =>
+              handOverForGuardrail("output", {
+                line: d.reply,
+                byOperator: true,
+                silent: d.reply === null,
+              }),
+            (r) => r === "handed",
+          );
+          // NOTE: A transfer that did not land is not a dropped line: the case must not open (nor
+          // `resolveOrigin` close the origin) as if no person had been asked for.
+          if (handed === "failed") return "failed";
+          if (handed !== "handed") return "drop";
+          return "handed";
+        },
       },
-      // NOTE: The gate and the transfer are built below; a tool only runs inside the invoke, after
-      // both exist. A `handoff` verdict takes the reply's own transfer, with the policy's line as the
-      // handoff's closing line.
-      screenCustomerText: async (text) => {
-        const d = await runGuardrail("output", text);
-        if (!guardrailTripped(d)) return "send";
-        if (d.kind !== "handed-off") return "drop";
-        const handed = await ownTransfer(
-          handoffState,
-          () =>
-            handOverForGuardrail("output", {
-              line: d.reply,
-              byOperator: true,
-              silent: d.reply === null,
-            }),
-          (r) => r === "handed",
-        );
-        // NOTE: A transfer that did not land is not a dropped line: the case must not open (nor
-        // `resolveOrigin` close the origin) as if no person had been asked for.
-        if (handed === "failed") return "failed";
-        if (handed !== "handed") return "drop";
-        return "handed";
+      {
+        buildNativeTools,
+        mcp: params.deps?.mcp,
+        flow,
+        makeModel: params.deps?.makeModel,
+        persistUsage: params.deps?.persistUsage,
+        signal: params.signal,
       },
-    },
-    {
-      buildNativeTools,
-      mcp: params.deps?.mcp,
-      flow,
-      makeModel: params.deps?.makeModel,
-      persistUsage: params.deps?.persistUsage,
-      signal: params.signal,
-    },
-  );
+    );
 
   // Whether an unexplained silence was asked once more, for the warn that still fires when
   // the second answer said nothing too.
   let silenceRetried = false;
   let silenceRetryOutcome: SilenceRetryOutcome | null = null;
-  const standingNotices = await approvalNoticesForTurn(
-    tenantId,
-    { conversationId: loaded.conversationDbId, threadId },
-    base,
-  );
   // Whether the fallback model wrote this turn's reply, for the external check's request.
   let fallbackAnswered = false;
   // The model that answered once the fallback took the turn, for the stage's closing line.
@@ -1420,86 +1430,91 @@ async function runTurnBody(
   });
   // What the agent node decided to take out of the thread before a failure threw its update away.
   let unwrittenReplacements: UnwrittenReplacement[] = [];
-  const graph = await buildModelAndGraph(loaded, tools, {
-    // A write after a completed transfer is still reviewed: the graph goes on, and the ownership
-    // fence admits a call once this very turn handed the conversation over. Only the reply, which
-    // nobody reads after a transfer, skips the review.
-    reviewCall: turnReview?.reviewCall,
-    reviewsCall: turnReview?.reviewsCall,
-    reviewTurnReply: turnReview
-      ? (turn, reply, opts) =>
-          handoffState.completed
-            ? Promise.resolve(null)
-            : turnReview.reviewReply(turn, reply, opts)
-      : undefined,
-    turnReviewHalted: turnReview?.halted,
-    // A completed transfer answers the turn (or silences it) and the model's text is dropped,
-    // so nothing is reviewed after one: no bill, no rewrite, no note about a reply nobody reads.
-    // Nor once the turn review decided the output: that decision wins at delivery.
-    reviewReply: grounding
-      ? (turn, reply) =>
-          handoffState.completed || turnReview?.pending()
-            ? Promise.resolve(null)
-            : grounding.review(turn, reply)
-      : undefined,
-    revisionPlan: grounding?.revisionPlan,
-    onReplyRevised: grounding?.revised,
-    onUnwrittenReplacements: (r) => {
-      unwrittenReplacements = r;
-    },
-    // The recovery's own condition below, minus the empty final answer the graph checks itself.
-    recoversReply: () =>
-      !handoffState.completed &&
-      !turnDeliveredToCustomer(turnState, handoffState),
-    standingNotices,
-    // NOTE: Asked by the graph when the silence retry would run. A completed transfer or something
-    // already delivered is not a silence: the same facts `silenceIsUnexplained` reads at the end.
-    retrySilence: () =>
-      loaded.retrySilence &&
-      !handoffState.completed &&
-      !turnDeliveredToCustomer(turnState, handoffState),
-    // NOTE: Written after the invoke: a retry that called tools only declared silence once
-    // `skip_reply` ran and left its mark.
-    onSilenceRetry: ({ outcome }) => {
-      silenceRetried = true;
-      silenceRetryOutcome = outcome;
-    },
-    onJsonHeldBack: () => emitJsonHeldBack(flow),
-    makeModel: params.deps?.makeModel,
-    checkpointer: params.deps?.checkpointer,
-    spokenNotice: () =>
-      spokenNoticeFor(loaded.ttsConfig, audioNow && !replyChoice.textChosen),
-    // NOTE: The one ask inside the invoke, at the tool boundary, so tools do not write onto a
-    // conversation a /reset just cleared. Non-strict, like `writeCalledOff`: it guards a write to the
-    // world, and an unreadable mark is not a withdrawal. See docs/graph.md, "The tool boundary,
-    // when the turn was called off".
-    stillWanted: stillWantedFence,
-    ...telemetry,
-    onHistoryRead: params.noteHistoryRead,
-    // NOTE: To the graph's model call and tool boundary, never to `graph.invoke` (see
-    // BuildAgentGraphParams.signal).
-    signal: params.signal,
-    onModelRetry: (info) => {
-      telemetry.onModelRetry?.(info);
-      turnErrors.modelRetried();
-    },
-    // NOTE: the shared telemetry, plus the turn's own record of which model answered.
-    onModelFallback: (info) => {
-      fallbackAnswered = true;
-      answeredBy = { provider: info.provider, model: info.model };
-      telemetry.onModelFallback?.(info);
-      turnErrors.fallbackAnswered(info);
-    },
-  });
-  const callbacks = buildCallbacks(loaded, {
-    tenantId,
-    threadId,
-    base,
-    persistUsage: params.deps?.persistUsage,
-    // NOTE: Same id as the ExecutionLog turn, so the Langfuse trace correlates 1:1 with our Logs.
-    turnId: flow.turnId,
-    tools,
-  });
+  const loadGraph = (
+    tools: StructuredToolInterface[],
+    standingNotices: Awaited<ReturnType<typeof approvalNoticesForTurn>>,
+  ) =>
+    buildModelAndGraph(loaded, tools, {
+      // A write after a completed transfer is still reviewed: the graph goes on, and the ownership
+      // fence admits a call once this very turn handed the conversation over. Only the reply, which
+      // nobody reads after a transfer, skips the review.
+      reviewCall: turnReview?.reviewCall,
+      reviewsCall: turnReview?.reviewsCall,
+      reviewTurnReply: turnReview
+        ? (turn, reply, opts) =>
+            handoffState.completed
+              ? Promise.resolve(null)
+              : turnReview.reviewReply(turn, reply, opts)
+        : undefined,
+      turnReviewHalted: turnReview?.halted,
+      // A completed transfer answers the turn (or silences it) and the model's text is dropped,
+      // so nothing is reviewed after one: no bill, no rewrite, no note about a reply nobody reads.
+      // Nor once the turn review decided the output: that decision wins at delivery.
+      reviewReply: grounding
+        ? (turn, reply) =>
+            handoffState.completed || turnReview?.pending()
+              ? Promise.resolve(null)
+              : grounding.review(turn, reply)
+        : undefined,
+      revisionPlan: grounding?.revisionPlan,
+      onReplyRevised: grounding?.revised,
+      onUnwrittenReplacements: (r) => {
+        unwrittenReplacements = r;
+      },
+      // The recovery's own condition below, minus the empty final answer the graph checks itself.
+      recoversReply: () =>
+        !handoffState.completed &&
+        !turnDeliveredToCustomer(turnState, handoffState),
+      standingNotices,
+      // NOTE: Asked by the graph when the silence retry would run. A completed transfer or something
+      // already delivered is not a silence: the same facts `silenceIsUnexplained` reads at the end.
+      retrySilence: () =>
+        loaded.retrySilence &&
+        !handoffState.completed &&
+        !turnDeliveredToCustomer(turnState, handoffState),
+      // NOTE: Written after the invoke: a retry that called tools only declared silence once
+      // `skip_reply` ran and left its mark.
+      onSilenceRetry: ({ outcome }) => {
+        silenceRetried = true;
+        silenceRetryOutcome = outcome;
+      },
+      onJsonHeldBack: () => emitJsonHeldBack(flow),
+      makeModel: params.deps?.makeModel,
+      checkpointer: params.deps?.checkpointer,
+      spokenNotice: () =>
+        spokenNoticeFor(loaded.ttsConfig, audioNow && !replyChoice.textChosen),
+      // NOTE: The one ask inside the invoke, at the tool boundary, so tools do not write onto a
+      // conversation a /reset just cleared. Non-strict, like `writeCalledOff`: it guards a write to the
+      // world, and an unreadable mark is not a withdrawal. See docs/graph.md, "The tool boundary,
+      // when the turn was called off".
+      stillWanted: stillWantedFence,
+      ...telemetry,
+      onHistoryRead: params.noteHistoryRead,
+      // NOTE: To the graph's model call and tool boundary, never to `graph.invoke` (see
+      // BuildAgentGraphParams.signal).
+      signal: params.signal,
+      onModelRetry: (info) => {
+        telemetry.onModelRetry?.(info);
+        turnErrors.modelRetried();
+      },
+      // NOTE: the shared telemetry, plus the turn's own record of which model answered.
+      onModelFallback: (info) => {
+        fallbackAnswered = true;
+        answeredBy = { provider: info.provider, model: info.model };
+        telemetry.onModelFallback?.(info);
+        turnErrors.fallbackAnswered(info);
+      },
+    });
+  const callbacksFor = (tools: StructuredToolInterface[]) =>
+    buildCallbacks(loaded, {
+      tenantId,
+      threadId,
+      base,
+      persistUsage: params.deps?.persistUsage,
+      // NOTE: Same id as the ExecutionLog turn, so the Langfuse trace correlates 1:1 with our Logs.
+      turnId: flow.turnId,
+      tools,
+    });
 
   // The graph thread is per contact-inbox; the per-conversation `threadId` stays the
   // flow/debounce/watermark key.
@@ -1524,14 +1539,38 @@ async function runTurnBody(
     conversationDbId: loaded.conversationDbId,
     turnDelivered,
   });
-  // Logs each tool call under this turn's flow group.
-  const toolLogger = new ToolFlowLogger(flow, {
-    logValues: loaded.logToolValues,
-    tools,
-    turnDelivered,
-    handedOff: () => handoffState.completed === true,
-    ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
-  });
+  // Logs each tool call under this turn's flow group, once `setUpInvoke` built the tools.
+  const invokeSetup: {
+    toolLogger?: ToolFlowLogger;
+    acknowledged?: Promise<void>;
+  } = {};
+  // The tools and graph, built once and only by a turn the claim read ahead of the model let through:
+  // building them asks every MCP server for its tools. See docs/graph.md, "The reply claim".
+  let setUp: ReturnType<typeof buildInvoke> | null = null;
+  const setUpInvoke = () => {
+    setUp ??= buildInvoke();
+    return setUp;
+  };
+  const buildInvoke = async () => {
+    const tools = await loadTools();
+    // Read after the discovery, which can be slow, so a document a person sent meanwhile is not
+    // announced as still waiting.
+    const standingNotices = await approvalNoticesForTurn(
+      tenantId,
+      { conversationId: loaded.conversationDbId, threadId },
+      base,
+    );
+    const graph = await loadGraph(tools, standingNotices);
+    const toolLogger = new ToolFlowLogger(flow, {
+      logValues: loaded.logToolValues,
+      tools,
+      turnDelivered,
+      handedOff: () => handoffState.completed === true,
+      ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
+    });
+    invokeSetup.toolLogger = toolLogger;
+    return { graph, callbacks: callbacksFor(tools), toolLogger };
+  };
 
   // One guardrail gate, shared with the proactive path. A trip logs a `guardrail` line and
   // posts a private note, so a blocked or replaced reply is never invisible.
@@ -2086,20 +2125,74 @@ async function runTurnBody(
       const owner = { tenantId, instanceId, contactInboxId, graphThreadId };
       // One deadline across every attempt, armed before the first wait, so a turn that loses
       // the acquiring race does not get a fresh budget.
-      const turnWaitUntil = params.waitForThreadTurn
-        ? turnWaitDeadline()
-        : null;
+      let turnWaitUntil = params.waitForThreadTurn ? turnWaitDeadline() : null;
       // Serialized by the process-local queue, not a transaction-scoped advisory lock: the
       // section spans the checkpointer's separate pool, and a Prisma transaction held across it
       // drains the main pool. Reads and the write are short transactions of their own.
       let closedConversationId: number | null = null;
+      // Whether the claim read ahead of the setup found the burst lost, so the setup is skipped.
+      let lostBeforeSetUp = false;
+      // Per-thread marker (AgentThread keyed by contact-inbox), so a multi-channel contact never gets
+      // a divider from activity on another channel.
+      const key = {
+        tenantId_chatwootInstanceId_contactInboxId: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          contactInboxId,
+        },
+      };
+      const heldInThread = async (ids: readonly number[]) => {
+        const [state, row] = await Promise.all([
+          dividerGraph.getState({
+            configurable: { thread_id: graphThreadId },
+          }),
+          runScopedOn(base, sysCtx(tenantId), (db) =>
+            db.agentThread.findUnique({
+              where: key,
+              select: { recentSyncedMessageIds: true },
+            }),
+          ),
+        ]);
+        return threadHoldsWords(
+          (state.values as { messages?: BaseMessage[] } | undefined)
+            ?.messages ?? [],
+          row?.recentSyncedMessageIds ?? [],
+          ids,
+        );
+      };
       for (;;) {
         // NOTE: Waited out here, outside the `ingest:<thread>` queue: the previous turn's rollback
         // takes that key after releasing the thread, and waiting inside it would starve the rollback,
         // so this turn would load the undone answer or silence token as history.
         if (turnWaitUntil !== null)
           await waitForTurnToClear(owner, base, turnWaitUntil);
-        // NOTE: After the wait: draining before a wait of minutes reads a thread already stale.
+        // NOTE: A burst already claimed elsewhere skips the setup, which asks every MCP server for its
+        // tools. The reads inside the section decide and report, the ownership check first, as when
+        // no setup ran ahead of them.
+        if (!setUp && !lostBeforeSetUp) {
+          // A dispensed member whose words are still a queued ingestion reads as held once the queue
+          // is drained, so the drain runs here only when the words are missing.
+          const heldOnceDrained = async (ids: readonly number[]) => {
+            if (await heldInThread(ids)) return true;
+            await drainPendingIngest(tenantId, graphThreadId, base);
+            return heldInThread(ids);
+          };
+          // NOTE: Only a skip: a read that fails leaves the verdict to the reads in the section.
+          if (
+            await params
+              .claimLostBeforeInvoke?.(heldOnceDrained, { report: false })
+              .catch(() => false)
+          ) {
+            lostBeforeSetUp = true;
+          } else {
+            // The setup is not a wait for the thread, so it does not spend the wait's budget.
+            const setUpStarted = Date.now();
+            await setUpInvoke();
+            if (turnWaitUntil !== null)
+              turnWaitUntil += Date.now() - setUpStarted;
+          }
+        }
+        // NOTE: After the wait and the setup: draining before either reads a thread already stale.
         await drainPendingIngest(tenantId, graphThreadId, base);
         const attempt = await withKeyedQueue(
           `ingest:${graphThreadId}`,
@@ -2114,15 +2207,6 @@ async function runTurnBody(
               calledOff = true;
               return null;
             }
-            // Per-thread marker (AgentThread keyed by contact-inbox), so a multi-channel contact
-            // never gets a divider from activity on another channel.
-            const key = {
-              tenantId_chatwootInstanceId_contactInboxId: {
-                tenantId,
-                chatwootInstanceId: instanceId,
-                contactInboxId,
-              },
-            };
             // NOTE: Claimed for every turn inside the section a compaction rewrite also enters, so the
             // two exclude each other; taken in the row too, for other replicas, and it waits out an
             // append in flight (./thread-claim.ts). Released in the `finally` on every exit.
@@ -2199,29 +2283,10 @@ async function runTurnBody(
                 return null;
               }
             }
-            const heldInThread = async (ids: readonly number[]) => {
-              const [state, row] = await Promise.all([
-                dividerGraph.getState({
-                  configurable: { thread_id: graphThreadId },
-                }),
-                runScopedOn(base, sysCtx(tenantId), (db) =>
-                  db.agentThread.findUnique({
-                    where: key,
-                    select: { recentSyncedMessageIds: true },
-                  }),
-                ),
-              ]);
-              return threadHoldsWords(
-                (state.values as { messages?: BaseMessage[] } | undefined)
-                  ?.messages ?? [],
-                row?.recentSyncedMessageIds ?? [],
-                ids,
-              );
-            };
-            // NOTE: After the wait, where the turn this one waited for has claimed by now, and before
-            // the attendance writes below: a duplicate of a message another conversation's turn answered
-            // must not move this thread back to that conversation. Also before the turn limit, the input
-            // guardrail and the invoke, which can all act or call a model.
+            // NOTE: After the wait and the setup, where the turn this one waited for has claimed by now,
+            // and before the attendance writes below: a duplicate of a message another conversation's
+            // turn answered must not move this thread back to that conversation. Also before the turn
+            // limit, the input guardrail and the invoke, which can all act or call a model.
             if (await params.claimLostBeforeInvoke?.(heldInThread)) {
               claimedElsewhere = true;
               return null;
@@ -2396,15 +2461,26 @@ async function runTurnBody(
       const fallbackGraph = buildThreadStateGraph(
         params.deps?.checkpointer ?? (await getCheckpointer()),
       );
-      const channelNow = (
+      const readChannel = async () =>
         (
-          await fallbackGraph.getState({
-            configurable: { thread_id: graphThreadId },
-          })
-        ).values as { messages?: BaseMessage[] } | undefined
-      )?.messages;
-      // NOTE: The same read as inside the section above, before the hand-back note. Nothing waits on
-      // this thread, so it catches only a reply that already claimed.
+          (
+            await fallbackGraph.getState({
+              configurable: { thread_id: graphThreadId },
+            })
+          ).values as { messages?: BaseMessage[] } | undefined
+        )?.messages;
+      // NOTE: The same read as inside the section above, before the setup and again after it, before
+      // the hand-back note. Nothing waits on this thread, so it catches only a reply that already
+      // claimed, including one that claimed while the setup ran.
+      if (
+        await params.claimLostBeforeInvoke?.(async (ids) =>
+          threadHoldsWords((await readChannel()) ?? [], [], ids),
+        )
+      ) {
+        return "superseded";
+      }
+      await setUpInvoke();
+      const channelNow = await readChannel();
       if (
         await params.claimLostBeforeInvoke?.(async (ids) =>
           threadHoldsWords(channelNow ?? [], [], ids),
@@ -2421,11 +2497,30 @@ async function runTurnBody(
       }
     }
 
+    const { graph, callbacks, toolLogger } = await setUpInvoke();
+
     // The per-conversation turn limit, before any model call: past it the other side is most likely
     // automated, so the turn hands the conversation to a person instead of answering. See
     // docs/graph.md, "Turn limit".
     const turnLimit = await turnLimitGate();
     if (turnLimit) return turnLimit;
+
+    // NOTE: Past every stand-down ahead of the model, so a turn that stood down neither arms a billed
+    // summary nor sends a receipt for messages it leaves to another turn. Not awaited here: a round
+    // trip between the last claim read and the model widens the window a duplicate runs its tools in.
+    // The `finally` awaits it.
+    invokeSetup.acknowledged = Promise.all([
+      ...owedSummaries.map((arm) => arm()),
+      acknowledgeRead(),
+    ]).then(
+      () => {},
+      (err: unknown) => {
+        logger.warn(
+          { err, conv: conversationId },
+          "turn: the read receipt or an owed summary failed",
+        );
+      },
+    );
 
     // Input guardrail, before the agent runs. A trip sends the template or a safe reply, or
     // stays silent; anything short of a trip proceeds, including a screening that could not run.
@@ -3471,7 +3566,7 @@ async function runTurnBody(
         client,
         conversationId,
         format: loaded.toolsUsedNote,
-        called: toolLogger.calledTools(),
+        called: invokeSetup.toolLogger?.calledTools() ?? [],
         flow,
       });
     if (
@@ -3485,7 +3580,7 @@ async function runTurnBody(
         client,
         conversationId,
         format: loaded.turnErrors,
-        items: turnErrors.items(toolLogger.failedTools()),
+        items: turnErrors.items(invokeSetup.toolLogger?.failedTools() ?? []),
         flow,
       });
     const sentMessageIds = recorded.sentIds();
@@ -3510,6 +3605,7 @@ async function runTurnBody(
         },
       });
     status.finished(deliveredBalloons);
+    await invokeSetup.acknowledged;
     // NOTE: A throw below replaces the pending rollback as the outcome, so the caller would see the
     // failure with the refused reply still in the thread. Its own failure is not the turn's.
     if ((handoffFailed || turnLimitHandoffFailed) && queuedRollback)

@@ -581,6 +581,25 @@ describe.skipIf(!dbUp)("the per-conversation turn limit", () => {
     expect(calls.sent).toEqual([]);
   });
 
+  // A turn the limit refuses hands the conversation over without reading the message, so it sends no
+  // read receipt; the same agent under the limit does.
+  test("a turn the limit refuses sends no read receipt", async () => {
+    const over = await seedConversation(8292);
+    await seedDeliveries(over, [
+      minutesAgo(30),
+      minutesAgo(20),
+      minutesAgo(10),
+    ]);
+    const refused = { ...newCalls(), methods: [] as string[] };
+    expect(await turn(8292, refused)).toBe("blocked");
+    expect(refused.methods).not.toContain("markRead");
+
+    await seedConversation(8293);
+    const answered = { ...newCalls(), methods: [] as string[] };
+    expect(await turn(8293, answered)).toBe("posted");
+    expect(answered.methods).toContain("markRead");
+  });
+
   // The other-inbox block reads Chatwoot and can arm billed summaries; a turn the limit refuses never
   // uses it, so it is not built.
   test("a turn the limit refuses does not read the contact's other inboxes", async () => {

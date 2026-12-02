@@ -1898,6 +1898,91 @@ describe.skipIf(!dbUp)("debounce", () => {
     ).toBeNull();
   });
 
+  // The read receipt is the customer's blue tick, and it cannot be taken back: a flush that stands
+  // down before the model, leaving message 1 for its retry, has not read it, and the retry is the one
+  // that acknowledges what it answers.
+  test("a flush that stands down before the model sends no read receipt, and its retry acknowledges what it answers (issue #1928)", async () => {
+    const convId = 19282;
+    await seedConversation(convId);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    const sent: Array<[number, string]> = [];
+    const reads: number[][] = [];
+    let stolen = false;
+    class StealOnRead extends MemorySaver {
+      override async getTuple(
+        ...args: Parameters<MemorySaver["getTuple"]>
+      ): ReturnType<MemorySaver["getTuple"]> {
+        if (!stolen) {
+          stolen = true;
+          await claimReplyBurst({
+            tenantId,
+            conversationDbId: id,
+            toMessageId: 2,
+            maxHandledAllowed: 1,
+            messageIds: [2],
+            initiatedBy: "automatic",
+            base: appDb,
+          });
+        }
+        return super.getTuple(...args);
+      }
+    }
+    const stub = makeStub({
+      pages: [
+        page([
+          { id: 1, content: "oi" },
+          { id: 2, content: "tudo bem?" },
+        ]),
+      ],
+      sent,
+      calls: { getMessages: 0 },
+    });
+    const makeClient = async () =>
+      ({
+        ...((await stub()) as unknown as Record<string, unknown>),
+        markRead: async (_c: number, ids: number[]) => {
+          reads.push([...ids]);
+          return {};
+        },
+      }) as unknown as ChatwootClient;
+    const checkpointer = new StealOnRead();
+
+    const out = await flushDebounceJob({
+      job: jobFor(convId),
+      base: appDb,
+      deps: {
+        makeModel: () => new FakeListChatModel({ responses: ["Oi!"] }),
+        makeClient,
+        checkpointer,
+      },
+    });
+    expect(stolen).toBe(true);
+    expect({ outcome: out.outcome, sent, reads }).toEqual({
+      outcome: "reschedule",
+      sent: [],
+      reads: [],
+    });
+
+    // The retry selects what is still open, message 1, answers it and acknowledges only it.
+    const retry = await flushDebounceJob({
+      job: jobFor(convId),
+      base: appDb,
+      deps: {
+        makeModel: () => new FakeListChatModel({ responses: ["Oi!"] }),
+        makeClient,
+        checkpointer,
+      },
+    });
+    expect({ outcome: retry.outcome, sent, reads }).toEqual({
+      outcome: "done",
+      sent: [[convId, "Oi!"]],
+      reads: [[1]],
+    });
+  });
+
   // A burst a dispensal partly decides runs as before when the claim at the send would lose for a
   // reason the flush does not retry: standing down there would leave the open member unread with no
   // job coming back for it.

@@ -384,6 +384,10 @@ describe("TurnValueLog", () => {
       }),
     ]);
     expect(later.logged()).toBe(false);
+    // The bug it catches: a later read of a history a repair took the call out of clearing the
+    // decision, so a reply beside the removed call was logged with its values.
+    later.read([new AIMessage("seu cadastro: ARG-1")]);
+    expect(later.logged()).toBe(false);
 
     const off = new TurnValueLog(false, S);
     expect(off.logged()).toBe(false);

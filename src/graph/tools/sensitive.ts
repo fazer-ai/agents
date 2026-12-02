@@ -374,9 +374,17 @@ export class TurnValueLog {
   }
   // The turn's whole thread, history included: as each model round reads it (before the history
   // ceiling cuts the window, `onThreadRead`) and once the invoke returned.
+  // A read that found a sensitive call or result stays decided for the rest of the turn: a later
+  // read can hand a history a repair or a rewrite took the call out of.
   read(messages: readonly unknown[]): void {
     this.messages = messages;
+    if (
+      !this.readSensitive &&
+      !guardrailMayLogValues(true, this.names, messages)
+    )
+      this.readSensitive = true;
   }
+  private readSensitive = false;
   // What a model call of the turn was actually handed (the flow logger's `onModelInput`), decided as
   // it is heard: a thread read before the invoke can be overtaken by a concurrent turn's write.
   private heardSensitive = false;
@@ -387,6 +395,7 @@ export class TurnValueLog {
   // Whether the turn has read a sensitive call or result so far, whatever the switch says.
   sensitive = (): boolean =>
     this.heardSensitive ||
+    this.readSensitive ||
     this.called().some((t) => this.names.has(t.name)) ||
     !guardrailMayLogValues(true, this.names, this.messages);
   logged = (): boolean => this.logValues === true && !this.sensitive();

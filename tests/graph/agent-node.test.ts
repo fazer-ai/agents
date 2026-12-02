@@ -2455,6 +2455,44 @@ describe("agentNode history ceiling", () => {
     expect(threads).toEqual([16]);
   });
 
+  // The bug it catches: the thread hook fired after the dangling-call repair, so a call whose name was
+  // the only sign of sensitivity was gone before the turn could see it.
+  test("the thread hook sees a dangling call before the repair takes it out", async () => {
+    const model = new RecordingModel();
+    const calls: number[] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      onThreadRead: (thread) =>
+        calls.push(
+          thread.filter((m) => ((m as AIMessage).tool_calls?.length ?? 0) > 0)
+            .length,
+        ),
+    });
+    await graph.invoke(
+      {
+        messages: [
+          new HumanMessage("oi"),
+          new AIMessage({
+            content: "vou consultar",
+            tool_calls: [{ name: "consultar_cadastro", args: {}, id: "d1" }],
+          }),
+          new HumanMessage("e aí?"),
+        ],
+      },
+      { configurable: { thread_id: "thread-hook-dangling" } },
+    );
+    // The model read the repaired history, with no call left in it.
+    expect(
+      model.seen[0]?.some(
+        (m) => ((m as AIMessage).tool_calls?.length ?? 0) > 0,
+      ),
+    ).toBe(false);
+    expect(calls[0]).toBe(1);
+  });
+
   test("a ceiling the thread already fits under changes nothing and stays silent", async () => {
     const model = new RecordingModel();
     const trims: unknown[] = [];

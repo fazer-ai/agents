@@ -55,6 +55,9 @@ export interface OtherInboxesDeps {
     instanceId: bigint,
   ) => Promise<ChatwootClient>;
   arm?: typeof armOtherInboxSummary;
+  // Takes each summary the block finds owed instead of arming it, for a caller that may still stand
+  // down before using the block. Run, it arms as the read would have.
+  defer?: (arm: () => Promise<void>) => void;
 }
 
 // The listing a turn is already waiting on, per key: two turns of the same contact at once (messages
@@ -356,7 +359,7 @@ export async function withOtherInboxesContext(
   }
 
   const arm = deps.arm ?? armOtherInboxSummary;
-  const armOnce = async (
+  const armNow = async (
     conversationId: number,
     chatwootInboxId: number,
     runAt: Date,
@@ -383,6 +386,39 @@ export async function withOtherInboxesContext(
         conversationId,
       );
     }
+  };
+  // A deferred arm runs later, and a `/reset` of the conversation in between retires its summary job:
+  // it arms only while the boundary is the one this read was made under, and an unreadable boundary
+  // leaves the summary to the next read.
+  const armOnce = async (
+    conversationId: number,
+    chatwootInboxId: number,
+    runAt: Date,
+  ) => {
+    if (!deps.defer) return armNow(conversationId, chatwootInboxId, runAt);
+    const boundary = resets.get(conversationId) ?? null;
+    deps.defer(async () => {
+      const row = await runScopedOn(base, sysCtx(args.tenantId), (db) =>
+        db.conversation.findFirst({
+          where: {
+            tenantId: args.tenantId,
+            chatwootInstanceId: args.instanceId,
+            chatwootConversationId: conversationId,
+          },
+          select: { resetAtMessageId: true },
+        }),
+      ).catch((err: unknown) => {
+        logger.warn(
+          { err },
+          "other-inboxes: could not read the reset boundary of conversation %d; leaving its summary owed",
+          conversationId,
+        );
+        return undefined;
+      });
+      if (row === undefined) return;
+      if ((row?.resetAtMessageId ?? null) !== boundary) return;
+      await armNow(conversationId, chatwootInboxId, runAt);
+    });
   };
 
   const entries = await Promise.all(

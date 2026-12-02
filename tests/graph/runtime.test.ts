@@ -82,6 +82,8 @@ import {
 import { GuardrailHandoffFailedError } from "@/modules/guardrails/handoff";
 import { readGuardrailHealth } from "@/modules/guardrails/health";
 import { selectClosedPrefix } from "@/modules/memory/cut";
+import { resetOtherInboxesCaches } from "@/modules/other-inboxes/context";
+import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
 import { SPOKEN_NOTICE_DEFAULT } from "@/modules/tts/settings-shared";
 import * as turnLimitService from "@/modules/turn-limit/service";
 import { verifyOutboundSignature } from "@/modules/webhooks/outbound/signing";
@@ -9562,6 +9564,749 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       });
       expect(await run(undefined, 1)).toBe("superseded");
       expect(counts.rounds).toBeGreaterThan(rounds);
+    });
+
+    // The turn's setup acts too: a read receipt the customer sees, an MCP server asked for its tools,
+    // a billed summary armed for the other-inbox block. None of it is undone by standing down, so a
+    // redelivery that stands down before the model does none of it.
+    describe("the setup a stood-down turn would not use (issue #1928)", () => {
+      const OTHER_CONV = 19289;
+      const OTHER_INBOX = 98;
+      // The conversation page answers every conversation but the other inbox's, whose transcript is
+      // past the block's full-transcript bound, so the block owes it a summary.
+      function setupChannel(ids: number[]) {
+        const base = channel(ids);
+        const reads: number[][] = [];
+        const client = {
+          ...(base.client as unknown as Record<string, unknown>),
+          getMessages: async (convId: number) =>
+            convId === OTHER_CONV
+              ? {
+                  payload: [
+                    {
+                      id: 501,
+                      content: "x".repeat(700),
+                      message_type: 0,
+                      private: false,
+                      created_at: Math.floor(Date.now() / 1000) - 60,
+                    },
+                  ],
+                }
+              : (
+                  base.client as unknown as {
+                    getMessages: () => Promise<unknown>;
+                  }
+                ).getMessages(),
+          markRead: async (_c: number, ids: number[]) => {
+            reads.push([...ids]);
+            return {};
+          },
+          listContactConversationsByActivity: async () => [
+            {
+              id: OTHER_CONV,
+              inboxId: OTHER_INBOX,
+              status: "open",
+              lastActivityAt: new Date(Date.now() - 60_000),
+            },
+          ],
+          getConversation: async () => ({ inbox_id: OTHER_INBOX }),
+        } as unknown as ChatwootClient;
+        return { client, sent: base.sent, reads };
+      }
+      const summaryJobs = async () =>
+        suDb.schedulerJob.count({
+          where: {
+            tenantId,
+            kind: "OTHER_INBOX_SUMMARY",
+            dedupeKey: summaryDedupeKey(instanceId, OTHER_CONV),
+          },
+        });
+
+      test("a redelivery of an answered message reads no receipt, asks no MCP server and arms no summary", async () => {
+        const convId = 19281;
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true, settings: true },
+        });
+        const contact = await suDb.contact.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootContactId: 19281,
+          },
+        });
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactId: contact.id },
+        });
+        const mcpConn = await suDb.mcpServerConnection.create({
+          data: {
+            tenantId,
+            name: `mcp-1928-${process.pid}`,
+            transport: "streamableHttp",
+            url: "https://mcp.example.com/mcp",
+          },
+        });
+        const selection = await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agent.id,
+            source: "MCP",
+            mcpServerConnectionId: mcpConn.id,
+            enabledTools: ["consultar"],
+            knowledgeBaseIds: [],
+          },
+        });
+        await suDb.agent.update({
+          where: { id: agent.id },
+          data: {
+            settings: {
+              ...(agent.settings as object),
+              otherInboxes: {
+                enabled: true,
+                inboxes: [
+                  { instanceId: Number(instanceId), inboxId: OTHER_INBOX },
+                ],
+                fullTranscriptMaxChars: 500,
+              },
+            },
+          },
+        });
+        let discoveries = 0;
+        const mcp = {
+          connect: async () => {
+            discoveries++;
+            return [];
+          },
+        };
+        const { counts, make } = reactingModels();
+        const ids = [1];
+        const { client, sent, reads } = setupChannel(ids);
+        const checkpointer = new MemorySaver();
+        const run = (messageId: number) =>
+          runAgentTurn({
+            tenantId,
+            instanceId,
+            agentBotId: 9,
+            event: incoming({
+              conversationId: convId,
+              message: {
+                id: messageId,
+                content: `mensagem ${messageId}`,
+                messageType: "incoming",
+                private: false,
+              },
+            }),
+            base: appDb,
+            deps: {
+              makeModel: make,
+              makeClient: async () => client,
+              checkpointer,
+              mcp,
+            },
+          });
+        const state = async () => ({
+          rounds: counts.rounds,
+          sent: [...sent],
+          reads: reads.map((r) => [...r]),
+          discoveries,
+          summaryJobs: await summaryJobs(),
+        });
+        try {
+          resetOtherInboxesCaches();
+          expect(await run(1)).toBe("posted");
+          expect(await state()).toEqual({
+            rounds: 2,
+            sent: [REACTED],
+            reads: [[1]],
+            discoveries: 1,
+            summaryJobs: 1,
+          });
+          // The armed summary is not what the redelivery is asked about: dropped, with the in-process
+          // memory of having armed it, so a redelivery that armed would show.
+          await suDb.schedulerJob.deleteMany({
+            where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          });
+          resetOtherInboxesCaches();
+          expect(await run(1)).toBe("superseded");
+          expect(await state()).toEqual({
+            rounds: 2,
+            sent: [REACTED],
+            reads: [[1]],
+            discoveries: 1,
+            summaryJobs: 0,
+          });
+          // Control: a message nobody answered still gets all three.
+          resetOtherInboxesCaches();
+          ids.push(2);
+          expect(await run(2)).toBe("posted");
+          expect(await state()).toEqual({
+            rounds: 4,
+            sent: [REACTED, REACTED],
+            reads: [[1], [2]],
+            discoveries: 2,
+            summaryJobs: 1,
+          });
+        } finally {
+          resetOtherInboxesCaches();
+          await suDb.schedulerJob.deleteMany({
+            where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          });
+          await suDb.agent.update({
+            where: { id: agent.id },
+            data: { settings: agent.settings as object },
+          });
+          await suDb.agentToolSelection.delete({ where: { id: selection.id } });
+          await suDb.mcpServerConnection.delete({ where: { id: mcpConn.id } });
+        }
+      });
+
+      // The setup asks every MCP server for its tools, which can take a while: what changes during it
+      // (a person taking the conversation, another turn's reply claiming the burst) still stands the
+      // turn down before the model, and before the receipt.
+      async function withMcpSelection<T>(run: () => Promise<T>): Promise<T> {
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        const conn = await suDb.mcpServerConnection.create({
+          data: {
+            tenantId,
+            name: `mcp-1928-slow-${process.pid}`,
+            transport: "streamableHttp",
+            url: "https://mcp.example.com/mcp",
+          },
+        });
+        const selection = await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agent.id,
+            source: "MCP",
+            mcpServerConnectionId: conn.id,
+            enabledTools: ["consultar"],
+            knowledgeBaseIds: [],
+          },
+        });
+        try {
+          return await run();
+        } finally {
+          await suDb.agentToolSelection.delete({ where: { id: selection.id } });
+          await suDb.mcpServerConnection.delete({ where: { id: conn.id } });
+        }
+      }
+      const turnWith = (
+        convId: number,
+        client: ChatwootClient,
+        make: () => BaseChatModel,
+        onDiscover: () => Promise<void>,
+        contactInboxId?: number,
+        messageId = 1,
+      ) =>
+        runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({
+            conversationId: convId,
+            ...(contactInboxId === undefined ? {} : { contactInboxId }),
+            message: {
+              id: messageId,
+              content: `mensagem ${messageId}`,
+              messageType: "incoming",
+              private: false,
+            },
+          }),
+          base: appDb,
+          deps: {
+            makeModel: make,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+            mcp: {
+              connect: async () => {
+                await onDiscover();
+                return [];
+              },
+            },
+          },
+        });
+
+      test("a redelivery on a contact-inbox thread stands down before the setup", async () => {
+        const convId = 19285;
+        const contactInboxId = 19285;
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactInboxId },
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let discoveries = 0;
+        const discover = async () => {
+          discoveries++;
+        };
+        await withMcpSelection(async () => {
+          expect(
+            await turnWith(convId, client, make, discover, contactInboxId),
+          ).toBe("posted");
+          expect(
+            await turnWith(convId, client, make, discover, contactInboxId),
+          ).toBe("superseded");
+        });
+        expect({ discoveries, rounds: counts.rounds, sent, reads }).toEqual({
+          discoveries: 1,
+          rounds: 2,
+          sent: [REACTED],
+          reads: [[1]],
+        });
+      });
+
+      // A message queued for ingestion while the servers answer is still folded in before the model.
+      test("a message queued for ingestion during the setup is folded in before the model", async () => {
+        const convId = 19286;
+        const contactInboxId = 19286;
+        const graphThreadId = contactInboxThreadId(
+          tenantId,
+          instanceId,
+          contactInboxId,
+        );
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactInboxId },
+        });
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        let owedAtModelTime = -1;
+        let ingestedAtModelTime: number[] = [];
+        const model = {
+          invoke: async () => {
+            owedAtModelTime = await suDb.schedulerJob.count({
+              where: {
+                tenantId,
+                kind: "INGEST_MESSAGE",
+                dedupeKey: { contains: graphThreadId },
+              },
+            });
+            ingestedAtModelTime =
+              (
+                await suDb.agentThread.findUnique({
+                  where: {
+                    tenantId_chatwootInstanceId_contactInboxId: {
+                      tenantId,
+                      chatwootInstanceId: instanceId,
+                      contactInboxId,
+                    },
+                  },
+                  select: { recentSyncedMessageIds: true },
+                })
+              )?.recentSyncedMessageIds ?? [];
+            return new AIMessage(REACTED);
+          },
+          bindTools: () => model,
+        };
+        const { client } = setupChannel([2]);
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            () => model as never,
+            async () => {
+              await armIngest({
+                tenantId,
+                instanceId,
+                conversationId: convId,
+                contactInboxId,
+                graphThreadId,
+                messageId: 1,
+                text: "mensagem anterior",
+                role: "customer",
+                agentId: agent.id,
+                compactionEnabled: false,
+                base: appDb,
+              });
+              await suDb.$executeRawUnsafe(
+                `UPDATE scheduler_jobs SET run_at = now() + interval '1 hour'
+                  WHERE tenant_id = ${tenantId} AND kind = 'INGEST_MESSAGE'`,
+              );
+            },
+            contactInboxId,
+            2,
+          ),
+        );
+        expect({ outcome, owedAtModelTime, ingestedAtModelTime }).toEqual({
+          outcome: "posted",
+          owedAtModelTime: 0,
+          ingestedAtModelTime: [1],
+        });
+      });
+
+      // A message dispensed by id whose words are still a queued ingestion is held once the queue is
+      // drained, so its redelivery stands down before the setup too.
+      test("a redelivery of a dispensed message still queued for ingestion stands down before the setup", async () => {
+        const convId = 19288;
+        const contactInboxId = 19288;
+        const graphThreadId = contactInboxThreadId(
+          tenantId,
+          instanceId,
+          contactInboxId,
+        );
+        await dispenseOne(convId, "dispense", contactInboxId);
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        await armIngest({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          contactInboxId,
+          graphThreadId,
+          messageId: 1,
+          text: "mensagem 1",
+          role: "customer",
+          agentId: agent.id,
+          compactionEnabled: false,
+          base: appDb,
+        });
+        await suDb.$executeRawUnsafe(
+          `UPDATE scheduler_jobs SET run_at = now() + interval '1 hour'
+            WHERE tenant_id = ${tenantId} AND kind = 'INGEST_MESSAGE'`,
+        );
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let discoveries = 0;
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            make,
+            async () => {
+              discoveries++;
+            },
+            contactInboxId,
+          ),
+        );
+        expect({
+          outcome,
+          discoveries,
+          rounds: counts.rounds,
+          sent,
+          reads,
+        }).toEqual({
+          outcome: "superseded",
+          discoveries: 0,
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
+
+      // Nothing is awaited between the last claim read and the model but the gates themselves: the
+      // receipt goes out beside the turn, and a slow one does not hold the model back.
+      test("the model runs while the read receipt is still on its way", async () => {
+        const convId = 19287;
+        await seedConversation(convId, null);
+        const { client, sent } = setupChannel([1]);
+        let release = () => {};
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const seen: {
+          receiptPending: boolean;
+          pendingAtModel: boolean | null;
+        } = { receiptPending: false, pendingAtModel: null };
+        // The receipt is held until the model releases it: a turn that awaited it before the model
+        // never gets there.
+        (client as unknown as Record<string, unknown>).markRead = async () => {
+          seen.receiptPending = true;
+          await released;
+          seen.receiptPending = false;
+          return {};
+        };
+        const model = {
+          invoke: async () => {
+            // NOTE: The receipt's own reads come first, so the model can start before it leaves.
+            await until("the read receipt to leave", () => seen.receiptPending);
+            seen.pendingAtModel ??= seen.receiptPending;
+            release();
+            return new AIMessage(REACTED);
+          },
+          bindTools: () => model,
+        };
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: convId }),
+          base: appDb,
+          deps: {
+            makeModel: () => model as never,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+          },
+        });
+        expect({ outcome, ...seen, sent }).toEqual({
+          outcome: "posted",
+          pendingAtModel: true,
+          receiptPending: false,
+          sent: [REACTED],
+        });
+      }, 10_000);
+
+      // A burst claimed by a turn that also handed the conversation to a person reads as taken over,
+      // as it does with no setup ahead of the reads, and the setup it skips stays skipped.
+      test("a claimed burst of a conversation a person took stands down unread, without the setup", async () => {
+        const convId = 19289;
+        const contactInboxId = 19289;
+        await seedConversation(convId, "User", 5, "open");
+        const { id } = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        await suDb.conversation.update({
+          where: { id },
+          data: { contactInboxId },
+        });
+        await claimReplyBurst({
+          tenantId,
+          conversationDbId: id,
+          toMessageId: 1,
+          maxHandledAllowed: 0,
+          messageIds: [1],
+          initiatedBy: "automatic",
+          base: appDb,
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let discoveries = 0;
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            make,
+            async () => {
+              discoveries++;
+            },
+            contactInboxId,
+          ),
+        );
+        expect({
+          outcome,
+          discoveries,
+          rounds: counts.rounds,
+          sent,
+          reads,
+        }).toEqual({
+          outcome: "taken-over-unread",
+          discoveries: 0,
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
+
+      // The read that skips the setup reports nothing: the loss is reported once, by the read that
+      // stands the turn down.
+      test("a burst claimed before the setup reports its loss once", async () => {
+        const convId = 19290;
+        const contactInboxId = 19290;
+        await seedConversation(convId, null);
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        await suDb.conversation.update({
+          where: { id: conv.id },
+          data: { contactInboxId, replyClaimFloorMessageId: 0 },
+        });
+        await suDb.messageReplyClaim.create({
+          data: {
+            tenantId,
+            conversationId: conv.id,
+            messageId: 2,
+            reason: "CLAIMED",
+          },
+        });
+        const threadId = `${tenantId}:${instanceId}:${convId}`;
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        const loaded = await runScopedOn(
+          appDb,
+          { tenantId, userId: null, role: "TENANT_ADMIN" },
+          (db) =>
+            loadAgentConfig(db, {
+              tenantId,
+              instanceId,
+              conversationId: convId,
+              agentId: agent.id,
+              threadId,
+            }),
+        );
+        if (!loaded) throw new Error("the agent did not load");
+        expect(loaded.contactInboxId).toBe(contactInboxId);
+        const { counts, make } = reactingModels();
+        const { client, reads } = setupChannel([1, 2]);
+        const lost: string[] = [];
+        let answeredElsewhere = 0;
+        const outcome = await runLoadedTurn({
+          loaded,
+          authContext: null,
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          agentBotId: 9,
+          threadId,
+          text: "mensagem 1\nmensagem 2",
+          readMessageIds: [1, 2],
+          inputMessageIds: [1, 2],
+          base: appDb,
+          stillWanted: null,
+          claimReply: {
+            conversationDbId: conv.id,
+            toMessageId: 2,
+            messageIds: [1, 2],
+            initiatedBy: "automatic",
+            maxHandledAllowed: null,
+            onLost: (reason) => lost.push(reason),
+            onAnsweredElsewhere: () => {
+              answeredElsewhere++;
+            },
+          },
+          deps: {
+            makeModel: make,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+          },
+        });
+        expect({
+          outcome,
+          lost,
+          answeredElsewhere,
+          rounds: counts.rounds,
+          reads,
+        }).toEqual({
+          outcome: "superseded",
+          lost: ["partial"],
+          answeredElsewhere: 1,
+          rounds: 0,
+          reads: [],
+        });
+      });
+
+      // The claim read ahead of the setup only decides whether to skip it: when the thread cannot be
+      // read there, the turn goes on to the reads that decide.
+      test("a thread that cannot be read ahead of the setup does not fail the turn", async () => {
+        const convId = 19291;
+        const contactInboxId = 19291;
+        await dispenseOne(convId, "dispense", contactInboxId);
+        let failed = 0;
+        class FailsFirstRead extends MemorySaver {
+          override async getTuple(
+            ...args: Parameters<MemorySaver["getTuple"]>
+          ): ReturnType<MemorySaver["getTuple"]> {
+            if (failed === 0) {
+              failed++;
+              throw new Error("checkpointer unavailable (test)");
+            }
+            return super.getTuple(...args);
+          }
+        }
+        const { make } = reactingModels();
+        const { client } = setupChannel([1]);
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: convId, contactInboxId }),
+          base: appDb,
+          deps: {
+            makeModel: make,
+            makeClient: async () => client,
+            checkpointer: new FailsFirstRead(),
+          },
+        });
+        expect({ failed, outcome }).toEqual({
+          failed: 1,
+          outcome: "superseded",
+        });
+      });
+
+      test("a person taking the conversation during the setup stands the direct turn down unread", async () => {
+        const convId = 19283;
+        const contactInboxId = 19283;
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactInboxId },
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            make,
+            async () => {
+              await suDb.conversation.updateMany({
+                where: { tenantId, chatwootConversationId: convId },
+                data: { assigneeType: "User", assigneeId: 5, status: "open" },
+              });
+            },
+            contactInboxId,
+          ),
+        );
+        expect({ outcome, rounds: counts.rounds, sent, reads }).toEqual({
+          outcome: "taken-over-unread",
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
+
+      test("a reply claiming the burst during the setup stands a conversation-keyed turn down", async () => {
+        const convId = 19284;
+        await seedConversation(convId, null);
+        const { id } = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let claimed = false;
+        const outcome = await withMcpSelection(() =>
+          turnWith(convId, client, make, async () => {
+            if (claimed) return;
+            claimed = true;
+            await claimReplyBurst({
+              tenantId,
+              conversationDbId: id,
+              toMessageId: 1,
+              maxHandledAllowed: 0,
+              messageIds: [1],
+              initiatedBy: "automatic",
+              base: appDb,
+            });
+          }),
+        );
+        expect({
+          claimed,
+          outcome,
+          rounds: counts.rounds,
+          sent,
+          reads,
+        }).toEqual({
+          claimed: true,
+          outcome: "superseded",
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
     });
   });
 

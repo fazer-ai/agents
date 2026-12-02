@@ -48,6 +48,7 @@ import {
   runRecoveryJob,
 } from "@/modules/chatwoot/recover-delivery";
 import * as webhookModule from "@/modules/chatwoot/webhook";
+import * as watermarkModule from "@/modules/debounce/watermark";
 import { claimReplyBurst } from "@/modules/debounce/watermark";
 import { JOB_DEATH_LEVEL } from "@/modules/scheduler/lanes";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -2231,6 +2232,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   test.each([
     ["a person answered", 9011, true, false, "PROCESSED"],
     [
+      "a person answered and the open-message read fails",
+      9014,
+      true,
+      "read-fails",
+      "PROCESSED",
+    ],
+    [
       "a person answered and the customer wrote again",
       9013,
       true,
@@ -2240,7 +2248,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     ["nobody answered", 9012, false, false, "DEAD"],
   ] as const)(
     "a delivery whose first attempt took the claim settles when %s",
-    async (_label, convId, personReplied, wroteAgain, expected) => {
+    async (_label, convId, personReplied, variant, expected) => {
+      const wroteAgain = variant === true;
       const messageId = convId + 500;
       const conv = await seedConversation(convId);
       await suDb.conversation.update({
@@ -2286,17 +2295,28 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             }
           : {}),
       });
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: rowId,
-        base: appDb,
-        deps: {
-          makeClient: stub.makeClient,
-          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
-          checkpointer: new MemorySaver(),
-          sleep: async () => {},
-        },
-      });
+      // The open-message read is the post gate's alone: whether a person answered is read off the page.
+      const selection =
+        variant === "read-fails"
+          ? spyOn(watermarkModule, "readSelectionState").mockRejectedValue(
+              new Error("selection read failed"),
+            )
+          : null;
+      try {
+        await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: {
+            makeClient: stub.makeClient,
+            makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+            checkpointer: new MemorySaver(),
+            sleep: async () => {},
+          },
+        });
+      } finally {
+        selection?.mockRestore();
+      }
 
       expect(stub.sent).toEqual([]);
       expect((await ledger(rowId)).status).toBe(expected);

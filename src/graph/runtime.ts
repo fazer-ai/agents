@@ -3679,22 +3679,46 @@ export async function runAgentTurn(
   // A failed re-fetch is non-fatal.
   const triggerId = n.message?.id ?? null;
   const convDbId = loaded.conversationDbId;
-  // What the post gate reads off the page: whether a newer message is still open, and whether a person
-  // already answered this trigger. Null when the page could not be read.
-  const readPostGate =
+  // The page the post gate reads, or null when it could not be read.
+  const readPage =
     triggerId !== null && convDbId !== null
-      ? async (): Promise<{
-          openAbove: boolean;
-          answeredByOther: boolean;
-        } | null> => {
+      ? async (): Promise<ReturnType<typeof parseChatwootMessages> | null> => {
           try {
             const client = await loadChatwootClient(tenantId, instanceId, {
               base,
               makeClient: params.deps?.makeClient,
             });
-            const latest = parseChatwootMessages(
+            return parseChatwootMessages(
               await client.getMessages(conversationId),
             );
+          } catch (e) {
+            logger.warn(
+              "direct turn: supersede re-fetch failed (conv=%s): %s",
+              String(conversationId),
+              e instanceof Error ? e.message : String(e),
+            );
+            return null;
+          }
+        }
+      : undefined;
+  // Whether a person already answered this trigger, asked as the foreign-reply boundary, not as
+  // membership in the open set, where a message another turn claimed is also missing and the claim
+  // decides.
+  const answeredByOtherOn = (
+    latest: ReturnType<typeof parseChatwootMessages>,
+  ): boolean =>
+    triggerId !== null &&
+    triggerId <=
+      foreignReplyBoundary(latest, {
+        managedBotId: loaded.agentBotId,
+        whatsappProvider: loaded.whatsappProvider,
+      });
+  const shouldPost =
+    readPage && convDbId !== null && triggerId !== null
+      ? async (): Promise<PostVerdict> => {
+          const latest = await readPage();
+          if (latest === null) return "post";
+          try {
             // Asked by identity, not by comparing ids: a newer message another turn already
             // answered is not a customer waiting. The flush's own selector, so the two cannot drift.
             const state = await readSelectionState({
@@ -3715,50 +3739,32 @@ export async function runAgentTurn(
               // it is an agent or the echo of our own reply.
               whatsappProvider: loaded.whatsappProvider,
             });
-            // Two questions: is anything newer still open, and did a person already answer
-            // this trigger. The second is asked as the foreign-reply boundary, not as membership in
-            // the open set, where a message another turn claimed is also missing and the claim decides.
-            return {
-              openAbove: open.some((m) => m.id > triggerId),
-              answeredByOther:
-                triggerId <=
-                foreignReplyBoundary(latest, {
-                  managedBotId: loaded.agentBotId,
-                  whatsappProvider: loaded.whatsappProvider,
-                }),
-            };
+            // NOTE: `openAbove` wins when both hold: the newer message's turn still decides the
+            // whole burst, while a person's answer has nobody coming after it.
+            if (open.some((m) => m.id > triggerId)) {
+              logger.info(
+                "direct turn: superseded mid-turn (conv=%s), deferring",
+                String(conversationId),
+              );
+              return "newer-message";
+            }
+            if (answeredByOtherOn(latest)) {
+              logger.info(
+                "direct turn: answered by somebody else (conv=%s), standing down",
+                String(conversationId),
+              );
+              return "answered-by-other";
+            }
           } catch (e) {
             logger.warn(
               "direct turn: supersede re-fetch failed (conv=%s): %s",
               String(conversationId),
               e instanceof Error ? e.message : String(e),
             );
-            return null;
           }
+          return "post";
         }
       : undefined;
-  const shouldPost = readPostGate
-    ? async (): Promise<PostVerdict> => {
-        const gate = await readPostGate();
-        // NOTE: `openAbove` wins when both hold: the newer message's turn still decides the
-        // whole burst, while a person's answer has nobody coming after it.
-        if (gate?.openAbove) {
-          logger.info(
-            "direct turn: superseded mid-turn (conv=%s), deferring",
-            String(conversationId),
-          );
-          return "newer-message";
-        }
-        if (gate?.answeredByOther) {
-          logger.info(
-            "direct turn: answered by somebody else (conv=%s), standing down",
-            String(conversationId),
-          );
-          return "answered-by-other";
-        }
-        return "post";
-      }
-    : undefined;
 
   // Set when the turn stood down before its model on a reply claim already taken.
   const claimStandDown = { onClaim: false };
@@ -3840,8 +3846,8 @@ export async function runAgentTurn(
   const outcome =
     ran === "superseded" &&
     claimStandDown.onClaim &&
-    readPostGate &&
-    (await readPostGate())?.answeredByOther === true
+    readPage !== undefined &&
+    (await readPage().then((page) => page !== null && answeredByOtherOn(page)))
       ? "answered-elsewhere"
       : ran;
   // NOTE: Watermark tail for every outcome but two, read by exclusion (a word not named here

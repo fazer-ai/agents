@@ -1238,10 +1238,10 @@ export async function coalesceAndRunTurn(
         instanceId,
         conversationId,
         conversationRowId: convDbId,
-        // What reached the customer decides, the outcome word only when nothing was reported: a
-        // transfer's closing line answers even when the turn ends taken over, and an empty reply, a
-        // silent guardrail or a human taking over mid-turn consumed the burst deliberately.
-        settlement: settlementOf(outcome, answerDelivery),
+        // What reached the customer decides (`settlementOf`): a transfer's closing line answers even
+        // when the turn ends taken over, and an empty reply, a silent guardrail or a human taking over
+        // mid-turn consumed the burst deliberately.
+        settlement: settlementOf(answerDelivery),
         // NOTE: Independent of the settlement: a burst answered with nothing is in memory like a
         // posted one. Reported by the runtime, since the outcome word straddles the invoke.
         covered: foldedIn,

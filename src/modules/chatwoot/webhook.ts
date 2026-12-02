@@ -6044,16 +6044,14 @@ async function processDelivery(
           // when an answer the turn sent reached the customer (a transfer can send its closing line and
           // still end as taken over), unconfirmed when a refused send may have landed, consumed
           // otherwise. Best-effort, never masking the turn's error.
-          const settleAlsoAnswered = async (
-            outcome: string | null,
-          ): Promise<void> => {
+          const settleAlsoAnswered = async (): Promise<void> => {
             if (alsoAnswered.length === 0 || n.conversationId === null) return;
             await retireCoveredDeliveries({
               tenantId: params.tenantId,
               instanceId: params.instanceId,
               conversationId: n.conversationId,
               conversationRowId: mirror.conversationRowId,
-              settlement: settlementOf(outcome, answerDelivery),
+              settlement: settlementOf(answerDelivery),
               covered: true,
               messageIds: alsoAnswered,
               base,
@@ -6090,12 +6088,12 @@ async function processDelivery(
           }).then(
             async (o) => {
               params.onDirectTurn?.({ kind: "outcome", outcome: o });
-              await settleAlsoAnswered(o);
+              await settleAlsoAnswered();
               return o;
             },
             async (err: unknown) => {
               params.onDirectTurn?.({ kind: "error", error: err });
-              await settleAlsoAnswered(null);
+              await settleAlsoAnswered();
               throw err;
             },
           );
@@ -6150,7 +6148,7 @@ async function processDelivery(
             // reply is with the customer. No `isNewIncoming` check: the enclosing block requires it.
             await settleDelivery(
               n.message.id,
-              settlementOf(outcome, answerDelivery),
+              settlementOf(answerDelivery),
               // NOTE: Not the same reading as the outcome: `graph.invoke` persists the channel, so a silent turn
               // still folded the message in, and guardrails straddle the invoke both ways. The runtime's own
               // answer, repeated because `onFoldedIn`'s write is best-effort and a hardcoded `false` would lie.

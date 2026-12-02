@@ -242,6 +242,15 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "posted-partial",
       ],
+      // NOTE: A transfer whose closing line was refused, on a conversation the mirror still calls the
+      // bot's: the turn ends as posted, and nothing it sent reached the customer.
+      [
+        "a transfer whose closing line was refused",
+        9608,
+        "transfer-line-unsent",
+        "DEAD",
+        "posted",
+      ],
       // NOTE: The same doubt on a transfer's closing line.
       [
         "a transfer whose closing line cannot be confirmed",
@@ -340,7 +349,9 @@ describe.skipIf(!dbUp)(
               model === "reply-unsent" ||
               model === "reply-unconfirmed" ||
               (model === "ack-unsent" && content === REPLY) ||
-              (model === "transfer-unconfirmed" && content === CLOSING)
+              ((model === "transfer-unconfirmed" ||
+                model === "transfer-line-unsent") &&
+                content === CLOSING)
             ) {
               sendRefused = true;
               throw new Error("send failed");
@@ -352,6 +363,7 @@ describe.skipIf(!dbUp)(
           markRead: async () => ({}),
           sendPrivateNote: async () => ({}),
           toggleStatus: async () => {
+            if (model === "transfer-line-unsent") return {};
             await suDb.conversation.updateMany({
               where: { tenantId, chatwootConversationId: convId },
               data: { status: "open", assigneeType: "User", assigneeId: 41 },
@@ -410,7 +422,9 @@ describe.skipIf(!dbUp)(
                 ? new FakeListChatModel({ responses: [REPLY] })
                 : model === "ack-unsent"
                   ? (ackThenReply() as unknown as BaseChatModel)
-                  : model === "transfer" || model === "transfer-unconfirmed"
+                  : model === "transfer" ||
+                      model === "transfer-unconfirmed" ||
+                      model === "transfer-line-unsent"
                     ? (new HandoffThenReplyModel(
                         "Vou te encaminhar!",
                         CLOSING,
@@ -429,7 +443,9 @@ describe.skipIf(!dbUp)(
         expect(sent).toEqual(
           model === "reply"
             ? [REPLY]
-            : model === "reply-unsent" || unconfirmed
+            : model === "reply-unsent" ||
+                unconfirmed ||
+                model === "transfer-line-unsent"
               ? []
               : model === "ack-unsent"
                 ? [ACK]
@@ -478,7 +494,9 @@ describe.skipIf(!dbUp)(
         ).toEqual(
           strandedStatus === "DEAD" && !unconfirmed
             ? [
-                model === "reply-unsent" || model === "ack-unsent"
+                model === "reply-unsent" ||
+                model === "ack-unsent" ||
+                model === "transfer-line-unsent"
                   ? "consumed_late"
                   : "answered_late",
               ]

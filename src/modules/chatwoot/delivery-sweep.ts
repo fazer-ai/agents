@@ -160,18 +160,14 @@ export async function recordTurnCoverage(params: {
 export type DeliverySettlement = "answered" | "consumed" | "unconfirmed";
 
 // The settlement of a turn's messages, from what the runtime reported reaching the customer
-// (`onAnswerDelivery`) before the outcome word: a transfer can send its closing line and still end as
-// taken over, and a send that may have landed is neither answered nor consumed. The outcome decides
-// only when the runtime reported nothing (a turn that threw before its sends has no outcome either).
+// (`onAnswerDelivery`) and not from the outcome word: a transfer can send its closing line and still
+// end as taken over, and it can end as posted without its line having gone out. A send that may have
+// landed is neither answered nor consumed, and nothing reported is nothing sent.
 export function settlementOf(
-  outcome: string | null,
   answer: AnswerDelivery | null,
 ): DeliverySettlement {
   if (answer === "delivered") return "answered";
-  if (answer === "unconfirmed") return "unconfirmed";
-  return outcome === "posted" || outcome === "posted-partial"
-    ? "answered"
-    : "consumed";
+  return answer === "unconfirmed" ? "unconfirmed" : "consumed";
 }
 
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message

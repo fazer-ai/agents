@@ -2144,7 +2144,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     } finally {
       record.mockRestore();
     }
-    expect(removedWhileRecording).toBe(true);
+    expect(removedWhileRecording as boolean | null).toBe(true);
     expect(await answered()).toBe(false);
   });
 

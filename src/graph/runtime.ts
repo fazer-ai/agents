@@ -2031,6 +2031,8 @@ async function runTurnBody(
   // Resolved in the `finally` once both claims are released, on every exit: the refused turn's
   // rollback takes its place in the `ingest:` queue inside the `try` and reads the thread only then.
   let releaseRollback: () => void = () => {};
+  // The queued rollback, awaited before a throw at the end of the `finally` replaces the outcome.
+  let queuedRollback: Promise<RunAgentTurnOutcome> | null = null;
   const claimsReleased = new Promise<void>((resolve) => {
     releaseRollback = resolve;
   });
@@ -3251,7 +3253,9 @@ async function runTurnBody(
     // NOTE: Not awaited, and inside the `try`: the call takes its place in the `ingest:` queue now,
     // before the durable claim is released, and reads the thread once the `finally` released both
     // claims (`claimsReleased`), since `undoRefusedTurn` stands down while `isTurnInFlight` holds.
-    return ended.undo ? rollBack(ended.outcome) : ended.outcome;
+    if (!ended.undo) return ended.outcome;
+    queuedRollback = rollBack(ended.outcome);
+    return queuedRollback;
   } catch (err) {
     turnThrew = true;
     throw err;
@@ -3440,6 +3444,10 @@ async function runTurnBody(
         },
       });
     status.finished(deliveredBalloons);
+    // NOTE: A throw below replaces the pending rollback as the outcome, so the caller would see the
+    // failure with the refused reply still in the thread. Its own failure is not the turn's.
+    if ((handoffFailed || turnLimitHandoffFailed) && queuedRollback)
+      await queuedRollback.catch(() => {});
     // NOTE: Last, so nothing above is skipped by it.
     // biome-ignore lint/correctness/noUnsafeFinally: the throw replaces the settling outcome on purpose
     if (handoffFailed) throw new GuardrailHandoffFailedError(handoffFailed);

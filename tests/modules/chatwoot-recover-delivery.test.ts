@@ -7,7 +7,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { BaseMessage } from "@langchain/core/messages";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -671,18 +672,31 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
     });
     const checkpointer = new MemorySaver();
+    let answered = 0;
     // A reply that is only the silence token: the turn sends nothing and takes the token back out.
-    await recoverStrandedDelivery({
+    const outcome = await recoverStrandedDelivery({
       tenantId,
       deliveryRowId: rowId,
       base: appDb,
       deps: {
         ...depsWith(stub),
-        makeModel: () =>
-          new FakeListChatModel({ responses: [FOLLOWUP_SKIP_SENTINEL] }),
+        makeModel: () => {
+          const answer = async () => {
+            answered += 1;
+            return new AIMessage(FOLLOWUP_SKIP_SENTINEL);
+          };
+          return {
+            invoke: answer,
+            bindTools: () => ({ invoke: answer }),
+          } as unknown as BaseChatModel;
+        },
         checkpointer,
       },
     });
+    // The model answered with the token, so a thread without it is the rollback's doing, not an
+    // invoke that failed before writing one.
+    expect(answered).toBe(1);
+    expect(outcome).toBe("superseded");
     expect(stub.sent).toEqual([]);
     const graphKey = contactInboxThreadId(
       tenantId,

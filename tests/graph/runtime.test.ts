@@ -15595,6 +15595,74 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         expect(log.assigns).toEqual([]);
       });
 
+      // On a contact-inbox thread the refused reply's rollback runs once the durable claim is
+      // released; the failed transfer's throw waits for it, so the caller never reads the failure
+      // while the reply is still in the thread.
+      test("a failed transfer on a contact-inbox thread throws only after the refused reply is out", async () => {
+        await configure("output", {
+          action: "handoff",
+          handoffMessage: "ENCAMINHADO",
+        });
+        const contactInboxId = 97053;
+        const contact = await suDb.contact.create({
+          data: {
+            tenantId: gTenantId,
+            chatwootInstanceId: gInstanceId,
+            chatwootContactId: 87053,
+            name: "C",
+          },
+          select: { id: true },
+        });
+        await suDb.conversation.create({
+          data: {
+            tenantId: gTenantId,
+            chatwootInstanceId: gInstanceId,
+            chatwootConversationId: 7053,
+            contactInboxId,
+            contactId: contact.id,
+            status: "pending",
+            assigneeType: null,
+            threadId: `${gTenantId}:${gInstanceId}:7053`,
+            lastEventAt: new Date(),
+          },
+        });
+        const log = newLog();
+        const saver = new MemorySaver();
+        await expect(
+          runAgentTurn({
+            tenantId: gTenantId,
+            instanceId: gInstanceId,
+            agentBotId: G_BOT,
+            event: incoming({
+              conversationId: 7053,
+              inboxId: G_INBOX,
+              contactInboxId,
+            }),
+            base: appDb,
+            deps: {
+              makeModel: branchingModel(TRIP),
+              makeClient: async () => {
+                const c = await handoffStub(log)();
+                return {
+                  ...c,
+                  toggleStatus: async () => {
+                    throw new Error("chatwoot 500");
+                  },
+                } as unknown as ChatwootClient;
+              },
+              checkpointer: saver,
+            },
+          }),
+        ).rejects.toBeInstanceOf(GuardrailHandoffFailedError);
+        const thread = await threadOf(
+          saver,
+          contactInboxThreadId(gTenantId, gInstanceId, contactInboxId),
+        );
+        // Positive control: the customer's message is there, so the read reached the thread.
+        expect(thread.some(([type]) => type === "human")).toBe(true);
+        expect(thread.filter(([type]) => type === "ai")).toEqual([]);
+      });
+
       // A transfer that did not land sends no line promising a person, and the note says so.
       test("a status change that fails sends no hand-over line", async () => {
         await configure("output", {

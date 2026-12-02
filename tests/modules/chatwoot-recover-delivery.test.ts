@@ -7954,6 +7954,63 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(result).toMatchObject({ outcome: "done" });
     });
 
+    // The sweep returned the row to DEAD while no mark could be written: the job still ends on the
+    // doubtful send and announces nothing, since a hand-over would ask for a second answer.
+    test("an unconfirmed recovery whose row is back on DEAD unmarked announces no loss", async () => {
+      const convId = 9086;
+      const messageId = 9586;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const marking = spyOn(
+        deliverySweepModule,
+        "decideUnconfirmedRow",
+      ).mockImplementation(async () => {
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: rowId },
+          data: { status: "DEAD" },
+        });
+        throw new Error("ledger write failed");
+      });
+      const hooking = spyOn(
+        deliverySweepModule,
+        "decideDoubtfulRows",
+      ).mockRejectedValue(new Error("ledger write failed"));
+      const returning = spyOn(
+        deliverySweepModule,
+        "returnUnconfirmedReplay",
+      ).mockRejectedValue(new Error("ledger write failed"));
+      let result: Awaited<ReturnType<typeof runRecoveryJob>>;
+      try {
+        result = await runRecoveryJob(
+          jobFor({ deliveryRowId: String(rowId) }),
+          appDb,
+          {
+            makeClient: stub.makeClient,
+            makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+            checkpointer: new MemorySaver(),
+            sleep: async () => {},
+          },
+        );
+      } finally {
+        marking.mockRestore();
+        hooking.mockRestore();
+        returning.mockRestore();
+      }
+      expect(result).toMatchObject({ outcome: "done" });
+      expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
+      expect(await marked(rowId)).toBe(false);
+      expect(await deliveryLines(conv.id)).toEqual([]);
+    });
+
     // A handler stalled past the sweep closed the row by id before the replay's send was in doubt, so
     // the row is no longer the replay's. The recovery marks it for the operator and leaves that close
     // alone: it puts a row back only from its own PROCESSING.

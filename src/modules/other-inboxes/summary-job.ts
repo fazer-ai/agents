@@ -197,22 +197,43 @@ export async function runOtherInboxSummary(
     p.instanceId,
   );
   // The inbox the conversation is in NOW, asked before any message is read: the payload's is the one
-  // it was armed under, and the selection was checked against that one above.
+  // it was armed under, and the selection was checked against that one above. Moved to another picked
+  // inbox, it is read under that inbox's provider, which decides how its outgoing rows are attributed,
+  // so a job armed in either inbox serves the conversation. Moved anywhere else, it is not read.
   const live = (await client.getConversation(p.conversationId)) as {
     inbox_id?: unknown;
   } | null;
-  // Moved anywhere, even to another picked inbox, it is not read here: the provider that decides how
-  // its outgoing rows are attributed was loaded for the armed inbox, and the next turn arms it again
-  // under the inbox it is in now.
-  if (Number(live?.inbox_id) !== p.chatwootInboxId) {
-    return { outcome: "done" };
+  const liveInboxId = Number(live?.inbox_id);
+  let { provider, inboxDbId } = loaded;
+  if (liveInboxId !== p.chatwootInboxId) {
+    if (
+      !selectedInboxIds(cfg.otherInboxesConfig, Number(p.instanceId)).has(
+        liveInboxId,
+      )
+    ) {
+      return { outcome: "done" };
+    }
+    const moved = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.inbox.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootInboxId: {
+            tenantId,
+            chatwootInstanceId: p.instanceId,
+            chatwootInboxId: liveInboxId,
+          },
+        },
+        select: { id: true, provider: true },
+      }),
+    );
+    provider = moved?.provider ?? null;
+    inboxDbId = moved?.id ?? null;
   }
   const read = await readOtherConversation({
     client,
     tenantId,
     instanceId: p.instanceId,
     conversationId: p.conversationId,
-    provider: loaded.provider,
+    provider,
     stopAfterChars: null,
     timezone: cfg.timezone,
     resetAtMessageId: loaded.resetAtMessageId,
@@ -278,7 +299,7 @@ export async function runOtherInboxSummary(
     // The inbox comes from the payload's inbox row, not the conversation mirror: a conversation only
     // people handle has no mirror, and its summary's cost still belongs to that inbox on the dashboard.
     buildCallbacks(
-      { ...cfg, inboxDbId: loaded.inboxDbId ?? cfg.inboxDbId },
+      { ...cfg, inboxDbId: inboxDbId ?? cfg.inboxDbId },
       {
         tenantId,
         threadId: chatwootThreadId(tenantId, p.instanceId, p.conversationId),

@@ -2529,13 +2529,11 @@ async function runTurnBody(
             })
           ).values as { messages?: BaseMessage[] } | undefined
         )?.messages;
-      // Asked before the setup, which asks every MCP server for its tools, and again after it,
-      // before the hand-back note and the read receipt and owed summaries below.
-      const early = await standDownBeforeInvoke();
-      if (early) return early;
       // NOTE: The same read as inside the section above, before the setup and again after it, before
       // the hand-back note. Nothing waits on this thread, so it catches only a reply that already
-      // claimed, including one that claimed while the setup ran.
+      // claimed, including one that claimed while the setup ran. It goes ahead of the withdrawal and
+      // ownership reads before the setup, so a duplicate of a claimed message settles as one, and after
+      // them past the setup, so a claim taken while they ran is still seen.
       if (
         await params.claimLostBeforeInvoke?.(async (ids) =>
           threadHoldsWords((await readChannel()) ?? [], [], ids),
@@ -2543,7 +2541,13 @@ async function runTurnBody(
       ) {
         return "superseded";
       }
+      // Asked before the setup, which asks every MCP server for its tools, and again after it,
+      // before the hand-back note and the read receipt and owed summaries below.
+      const early = await standDownBeforeInvoke();
+      if (early) return early;
       await setUpInvoke();
+      const afterSetUp = await standDownBeforeInvoke();
+      if (afterSetUp) return afterSetUp;
       const channelNow = await readChannel();
       if (
         await params.claimLostBeforeInvoke?.(async (ids) =>
@@ -2552,8 +2556,6 @@ async function runTurnBody(
       ) {
         return "superseded";
       }
-      const afterSetUp = await standDownBeforeInvoke();
-      if (afterSetUp) return afterSetUp;
       if (owesHandbackNote(channelNow ?? []) && (await botOwnsItNow())) {
         await fallbackGraph.updateState(
           { configurable: { thread_id: graphThreadId } },

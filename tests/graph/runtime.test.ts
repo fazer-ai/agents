@@ -10396,7 +10396,10 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             ownershipRead?: () => Promise<
               { ours: true } | { ours: false; closed: null }
             >;
-            claim?: { conversationDbId: bigint };
+            claim?: {
+              conversationDbId: bigint;
+              onAnsweredElsewhere?: () => void;
+            };
             waitForThreadTurn?: boolean;
           },
         ) {
@@ -10424,6 +10427,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
                   messageIds: [1],
                   initiatedBy: "automatic",
                   maxHandledAllowed: null,
+                  ...(opts.claim.onAnsweredElsewhere
+                    ? { onAnsweredElsewhere: opts.claim.onAnsweredElsewhere }
+                    : {}),
                 }
               : null,
             waitedBeforeInvoke: opts.waitedBeforeInvoke ?? true,
@@ -10549,6 +10555,80 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           );
           expect(result).toEqual({
             outcome: "stale",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
+
+        // Another turn's reply claim on the burst's message, as the reply that answered it leaves.
+        const claimedElsewhere = async (convId: number) => {
+          const conv = await suDb.conversation.findFirstOrThrow({
+            where: { tenantId, chatwootConversationId: convId },
+            select: { id: true },
+          });
+          await suDb.conversation.update({
+            where: { id: conv.id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          return {
+            conversationDbId: conv.id,
+            claim: () =>
+              suDb.messageReplyClaim.create({
+                data: {
+                  tenantId,
+                  conversationId: conv.id,
+                  messageId: 1,
+                  reason: "CLAIMED",
+                },
+              }),
+          };
+        };
+
+        // A redelivery of a message another turn already answered settles as that duplicate, which
+        // the webhook reports for its own delivery only, even when the run was withdrawn since.
+        test("a withdrawn redelivery of an answered message settles as answered elsewhere", async () => {
+          const convId = 19352;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          await claim();
+          let answeredElsewhere = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => false,
+              claim: {
+                conversationDbId,
+                onAnsweredElsewhere: () => {
+                  answeredElsewhere++;
+                },
+              },
+            }),
+          );
+          expect({ ...result, answeredElsewhere }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            answeredElsewhere: 1,
+          });
+        });
+
+        // The claim read past the setup comes after the withdrawal and ownership reads there, so a
+        // reply that claims the burst while they run is still seen before the receipt and summaries.
+        test("a burst claimed while the reads past the setup run leaves no receipt and no summary", async () => {
+          const convId = 19353;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let asked = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => {
+                asked++;
+                if (asked === 2) await claim();
+                return true;
+              },
+              claim: { conversationDbId },
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "superseded",
             ...nothing,
             discoveries: 1,
           });

@@ -2148,8 +2148,6 @@ async function runTurnBody(
         // so this turn would load the undone answer or silence token as history.
         if (turnWaitUntil !== null)
           await waitForTurnToClear(owner, base, turnWaitUntil);
-        // NOTE: After the wait: draining before a wait of minutes reads a thread already stale.
-        await drainPendingIngest(tenantId, graphThreadId, base);
         // NOTE: A burst already claimed elsewhere stands down before the setup, which asks every MCP
         // server for its tools; the read inside the section, after the setup, is the one that decides.
         if (!setUp) {
@@ -2159,6 +2157,8 @@ async function runTurnBody(
           }
           await setUpInvoke();
         }
+        // NOTE: After the wait and the setup: draining before either reads a thread already stale.
+        await drainPendingIngest(tenantId, graphThreadId, base);
         const attempt = await withKeyedQueue(
           `ingest:${graphThreadId}`,
           async (): Promise<number | null | typeof WAIT_AGAIN> => {

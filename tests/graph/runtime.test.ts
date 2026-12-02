@@ -9801,6 +9801,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         make: () => BaseChatModel,
         onDiscover: () => Promise<void>,
         contactInboxId?: number,
+        messageId = 1,
       ) =>
         runAgentTurn({
           tenantId,
@@ -9810,8 +9811,8 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             conversationId: convId,
             ...(contactInboxId === undefined ? {} : { contactInboxId }),
             message: {
-              id: 1,
-              content: "mensagem 1",
+              id: messageId,
+              content: `mensagem ${messageId}`,
               messageType: "incoming",
               private: false,
             },
@@ -9857,6 +9858,73 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           rounds: 2,
           sent: [REACTED],
           reads: [[1]],
+        });
+      });
+
+      // A message queued for ingestion while the servers answer is still folded in before the model.
+      test("a message queued for ingestion during the setup is folded in before the model", async () => {
+        const convId = 19286;
+        const contactInboxId = 19286;
+        const graphThreadId = contactInboxThreadId(
+          tenantId,
+          instanceId,
+          contactInboxId,
+        );
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactInboxId },
+        });
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        let owedAtModelTime = -1;
+        const model = {
+          invoke: async () => {
+            owedAtModelTime = await suDb.schedulerJob.count({
+              where: {
+                tenantId,
+                kind: "INGEST_MESSAGE",
+                dedupeKey: { contains: graphThreadId },
+              },
+            });
+            return new AIMessage(REACTED);
+          },
+          bindTools: () => model,
+        };
+        const { client } = setupChannel([2]);
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            () => model as never,
+            async () => {
+              await armIngest({
+                tenantId,
+                instanceId,
+                conversationId: convId,
+                contactInboxId,
+                graphThreadId,
+                messageId: 1,
+                text: "mensagem anterior",
+                role: "customer",
+                agentId: agent.id,
+                compactionEnabled: false,
+                base: appDb,
+              });
+              await suDb.$executeRawUnsafe(
+                `UPDATE scheduler_jobs SET run_at = now() + interval '1 hour'
+                  WHERE tenant_id = ${tenantId} AND kind = 'INGEST_MESSAGE'`,
+              );
+            },
+            contactInboxId,
+            2,
+          ),
+        );
+        expect({ outcome, owedAtModelTime }).toEqual({
+          outcome: "posted",
+          owedAtModelTime: 0,
         });
       });
 

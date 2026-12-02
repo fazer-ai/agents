@@ -10630,41 +10630,48 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           let reads = 0;
           let anotherTurn: Promise<void> | null = null;
           let inFlightAtDiscovery = null as boolean | null;
-          let discovered = () => {};
-          const discovery = new Promise<void>((resolve) => {
-            discovered = resolve;
-          });
-          await owingASummary(convId, () =>
-            flushTurn(convId, {
-              stillWanted: async () => true,
-              waitForThreadTurn: true,
-              // The section's read: another turn starts on the thread, and leaves once this turn has
-              // asked its servers. A pass that waited for it first would wait out the turn's ceiling.
-              ownershipRead: async () => {
-                if (reads++ === 0) return { ours: false, closed: null };
-                if (reads === 2) {
-                  markTurnInFlight(graphThreadId);
-                  anotherTurn = discovery.then(() =>
-                    clearTurnInFlight(graphThreadId),
-                  );
-                }
-                return { ours: true };
-              },
-              onDiscover: async () => {
-                inFlightAtDiscovery ??=
-                  anotherTurn !== null &&
-                  reads >= 2 &&
-                  isTurnRunning(graphThreadId);
-                discovered();
-              },
-            }),
-          );
+          let discoveredYet = false;
+          const discovered = () => {
+            discoveredYet = true;
+          };
           try {
-            expect(inFlightAtDiscovery).toBe(true);
+            await owingASummary(convId, () =>
+              flushTurn(convId, {
+                stillWanted: async () => true,
+                waitForThreadTurn: true,
+                // The section's read: another turn starts on the thread, and leaves once this turn has
+                // asked its servers, or after a bounded wait for that, so a pass that waits for it
+                // first fails the assertion below instead of waiting out the turn's ceiling.
+                ownershipRead: async () => {
+                  if (reads++ === 0) return { ours: false, closed: null };
+                  if (reads === 2) {
+                    markTurnInFlight(graphThreadId);
+                    anotherTurn = until(
+                      "this turn to ask its servers",
+                      () => discoveredYet,
+                      {
+                        deadlineMs: 3_000,
+                      },
+                    )
+                      .catch(() => {})
+                      .then(() => clearTurnInFlight(graphThreadId));
+                  }
+                  return { ours: true };
+                },
+                onDiscover: async () => {
+                  inFlightAtDiscovery ??=
+                    anotherTurn !== null &&
+                    reads >= 2 &&
+                    isTurnRunning(graphThreadId);
+                  discovered();
+                },
+              }),
+            );
           } finally {
             discovered();
             await anotherTurn;
           }
+          expect(inFlightAtDiscovery).toBe(true);
         }, 15_000);
 
         // The pass that builds the skipped setup reads nothing ahead of it: reads that keep disagreeing

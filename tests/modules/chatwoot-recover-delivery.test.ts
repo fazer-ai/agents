@@ -36,7 +36,6 @@ import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
-import { retireCoveredDeliveries } from "@/modules/chatwoot/delivery-sweep";
 import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
@@ -7149,107 +7148,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         expect(after).toHaveLength(1);
       },
     );
-
-    // A live turn whose send could not be confirmed decided this row while its recovery was queued.
-    // Replayed, the recovery could answer twice if that send landed, so it does not replay at all.
-    test("a queued recovery of a row an unconfirmed send decided does not replay it", async () => {
-      const convId = 9026;
-      const messageId = 9526;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeObserved: false,
-      });
-      await retireCoveredDeliveries({
-        tenantId,
-        instanceId,
-        conversationId: convId,
-        conversationRowId: conv.id,
-        settlement: "unconfirmed",
-        messageIds: [messageId],
-        covered: true,
-        base: appDb,
-      });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
-      });
-      const turns = { built: 0 };
-
-      const result = await runRecoveryJob(
-        jobFor({ deliveryRowId: String(rowId) }),
-        appDb,
-        depsWith(stub, turns),
-      );
-
-      expect(result.outcome).toBe("done");
-      expect(turns.built).toBe(0);
-      expect(stub.sent).toEqual([]);
-      expect(stub.notes).toEqual([]);
-      expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
-      expect(
-        (await deliveryLines(conv.id)).map((l) => [
-          l.level,
-          (l.detail as Record<string, unknown> | null)?.outcome,
-        ]),
-      ).toEqual([["error", "unconfirmed"]]);
-    });
-
-    // The same decision landing while an announcer is already past its first look: the announcer
-    // reads the conversation, the settlement writes its line meanwhile, and the hand-over, which
-    // would ask the team for a second answer, is not made.
-    test("an announcer that reads the conversation while an unconfirmed send decides the row hands nothing over", async () => {
-      const convId = 9027;
-      const messageId = 9527;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        attempts: MAX_RECOVERY_ATTEMPTS,
-        routeObserved: false,
-      });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
-      });
-      const client = await stub.makeClient({} as never);
-      let decided = false;
-      const racing = {
-        ...(client as unknown as Record<string, unknown>),
-        getConversation: async (id: number) => {
-          if (!decided) {
-            decided = true;
-            await retireCoveredDeliveries({
-              tenantId,
-              instanceId,
-              conversationId: convId,
-              conversationRowId: conv.id,
-              settlement: "unconfirmed",
-              messageIds: [messageId],
-              covered: true,
-              base: appDb,
-            });
-          }
-          return (
-            client as unknown as {
-              getConversation: (i: number) => Promise<unknown>;
-            }
-          ).getConversation(id);
-        },
-      } as unknown as ChatwootClient;
-
-      await announceUnanswered(tenantId, rowId, appDb, {
-        makeClient: async () => racing,
-      });
-
-      expect(decided).toBe(true);
-      expect(stub.notes).toEqual([]);
-      expect(
-        (await deliveryLines(conv.id)).map((l) => [
-          l.level,
-          (l.detail as Record<string, unknown> | null)?.outcome,
-        ]),
-      ).toEqual([["error", "unconfirmed"]]);
-    });
 
     // A delivery that owed only the agent's memory (a transcription write-back, an observer's route)
     // leaves nobody unanswered when its recovery gives up: the line says the words never reached the

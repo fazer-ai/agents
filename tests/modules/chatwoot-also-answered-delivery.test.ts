@@ -251,14 +251,6 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "posted",
       ],
-      // NOTE: The same doubt on a transfer's closing line sent on the failure path, before a throw.
-      [
-        "a transfer whose closing line cannot be confirmed before a throw",
-        9609,
-        "transfer-unconfirmed-throws",
-        "DEAD",
-        "error",
-      ],
       // NOTE: The same doubt on a transfer's closing line.
       [
         "a transfer whose closing line cannot be confirmed",
@@ -315,9 +307,7 @@ describe.skipIf(!dbUp)(
 
         const sent: string[] = [];
         const unconfirmed =
-          model === "reply-unconfirmed" ||
-          model === "transfer-unconfirmed" ||
-          model === "transfer-unconfirmed-throws";
+          model === "reply-unconfirmed" || model === "transfer-unconfirmed";
         // An earlier delivery of the trigger message itself, already reported lost: the trigger's
         // own settlement reaches it too, and an unconfirmed send must not correct it either.
         const sibling = unconfirmed
@@ -362,7 +352,6 @@ describe.skipIf(!dbUp)(
               model === "reply-unconfirmed" ||
               (model === "ack-unsent" && content === REPLY) ||
               ((model === "transfer-unconfirmed" ||
-                model === "transfer-unconfirmed-throws" ||
                 model === "transfer-line-unsent") &&
                 content === CLOSING)
             ) {

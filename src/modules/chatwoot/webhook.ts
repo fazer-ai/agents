@@ -6130,11 +6130,6 @@ async function processDelivery(
                 answer: answerDelivery,
               });
               await settleAlsoAnswered();
-              // A send it could not confirm went out before the throw (a transfer's closing line on
-              // the failure path): the trigger's rows say so too, so one the sweep already reported
-              // lost is decided rather than answered again by its queued recovery.
-              if (answerDelivery === "unconfirmed" && n.message?.id != null)
-                await settleDelivery(n.message.id, "unconfirmed", turnFoldedIn);
               throw err;
             },
           );

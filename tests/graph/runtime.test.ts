@@ -115,6 +115,7 @@ import {
   SendImageThenHandoffModel,
   SendImageThenReplyModel,
   SetVoiceThenHandoffModel,
+  SideEffectModel,
   SkipOnlyModel,
   SkipThenHandoffModel,
   SkipThenImageModel,
@@ -10893,6 +10894,28 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           });
         });
 
+        // Before the setup the claim is also the last read, so a reply that claims the burst while the
+        // withdrawal and ownership are read stops the turn before it asks the MCP servers.
+        test("a burst claimed while the withdrawal ahead of the setup is read asks no MCP server", async () => {
+          const convId = 19365;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let claimed = false;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => {
+                if (!claimed) {
+                  claimed = true;
+                  await claim();
+                }
+                return true;
+              },
+              claim: { conversationDbId },
+            }),
+          );
+          expect(result).toEqual({ outcome: "superseded", ...nothing });
+        });
+
         // The same duplicate, answered and withdrawn while this turn's setup ran.
         test("a redelivery answered and withdrawn during the setup settles as answered elsewhere", async () => {
           const convId = 19354;
@@ -10985,6 +11008,26 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             );
           },
         );
+
+        // The withdrawal is read again after the claim's drain, the last read ahead of the setup.
+        test("a run withdrawn while a contact-inbox thread's claim is read asks no MCP server", async () => {
+          const convId = 19364;
+          await seedConversation(convId, null);
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: convId },
+            data: { contactInboxId: convId },
+          });
+          let asked = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => {
+                asked++;
+                return asked === 1;
+              },
+            }),
+          );
+          expect(result).toEqual({ outcome: "stale", ...nothing });
+        });
 
         // A text-only flush waits for nothing, and its withdrawal still skips the setup.
         test("a withdrawn run on a contact-inbox thread that did not wait asks no MCP server", async () => {
@@ -14472,6 +14515,99 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         expect(notes).toEqual([]);
       });
     });
+
+    // The input screening is a model call, and a withdrawal or a takeover that lands during it stands
+    // a conversation-keyed turn down before the invoke, with no model round of the agent's.
+    test.each([
+      ["a withdrawal", 9491, "stale"],
+      ["a takeover", 9492, "taken-over-unread"],
+    ] as const)(
+      "%s landing during the input screening stands the turn down before the invoke",
+      async (_label, convId, outcome) => {
+        await setGuardrails({
+          enabled: true,
+          provider: "openai",
+          model: GUARD_MODEL,
+          credentialRef: gVaultRef,
+          input: {
+            enabled: true,
+            action: "template",
+            templateMessage: "TEMPLATE-IN",
+            checks: {
+              toxicity: false,
+              unsafeContent: true,
+              competitorMentions: false,
+            },
+          },
+          output: { enabled: false },
+        });
+        await seedConv(convId);
+        const threadId = `${gTenantId}:${gInstanceId}:${convId}`;
+        const loaded = await runScopedOn(
+          appDb,
+          { tenantId: gTenantId, userId: null, role: "TENANT_ADMIN" },
+          (db) =>
+            loadAgentConfig(db, {
+              tenantId: gTenantId,
+              instanceId: gInstanceId,
+              conversationId: convId,
+              agentId: gAgentId,
+              threadId,
+            }),
+        );
+        if (!loaded) throw new Error("the agent did not load");
+        let screened = false;
+        let agentRounds = 0;
+        const sent: Array<[number, string]> = [];
+        const result = await runLoadedTurn({
+          loaded,
+          authContext: null,
+          tenantId: gTenantId,
+          instanceId: gInstanceId,
+          conversationId: convId,
+          agentBotId: G_BOT,
+          threadId,
+          text: "mensagem 1",
+          messageId: 1,
+          readMessageIds: [1],
+          inputMessageIds: [1],
+          base: appDb,
+          stillWanted: async () => !(outcome === "stale" && screened),
+          claimReply: null,
+          waitedBeforeInvoke: true,
+          deps: {
+            makeModel: (cfg: ResolvedModelConfig): BaseChatModel =>
+              cfg.model === GUARD_MODEL
+                ? guardrailModel(async () => {
+                    screened = true;
+                    return {
+                      content: JSON.stringify({
+                        violated: false,
+                        categories: [],
+                        rationale: "",
+                        suggestedReply: null,
+                      }),
+                    };
+                  })
+                : new SideEffectModel(async () => {
+                    agentRounds++;
+                  }),
+            makeClient: guardStub(sent, []),
+            checkpointer: new MemorySaver(),
+            ownershipRead: async () =>
+              outcome === "taken-over-unread" && screened
+                ? { ours: false, closed: null }
+                : { ours: true },
+          },
+        });
+        expect({ result, screened, agentRounds, sent }).toEqual({
+          result: outcome,
+          screened: true,
+          agentRounds: 0,
+          sent: [],
+        });
+      },
+    );
 
     // The input check reads the conversation's thread as context: the second message is
     // judged after the first one and the agent's reply to it, and is the only text judged.

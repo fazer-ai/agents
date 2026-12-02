@@ -948,33 +948,52 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     });
 
     // The reset retires a claimed row while its handler still runs: the arm takes that row over too.
-    test("an arm under the new boundary takes over a retired row whose handler still runs", async () => {
-      await withConversation(async (convId) => {
-        await arm(null);
-        const { id } = await armedRow();
-        await suDb.schedulerJob.update({
-          where: { id },
-          data: { status: "DONE", claimSeq: 7 },
-        });
-        markRunning(id);
-        try {
-          await suDb.conversation.update({
-            where: { id: convId },
-            data: { resetAtMessageId: 4 },
+    // A row armed before the boundary was carried is taken over too once the reset stamped it.
+    test.each([
+      ["armed under the old boundary", { resetAtMessageId: null }],
+      [
+        "armed before the boundary was carried and stamped by the reset",
+        {
+          resetAtMessageId: undefined,
+          cancelledAt: "2026-10-10T15:00:00.000Z",
+        },
+      ],
+    ] as const)(
+      "an arm under the new boundary takes over a retired row %s whose handler still runs",
+      async (_label, stale) => {
+        await withConversation(async (convId) => {
+          await arm(null);
+          const { id, payload } = await armedRow();
+          await suDb.schedulerJob.update({
+            where: { id },
+            data: {
+              status: "DONE",
+              claimSeq: 7,
+              payload: JSON.parse(
+                JSON.stringify({ ...(payload as object), ...stale }),
+              ),
+            },
           });
-          await arm(4);
-        } finally {
-          markSettled(id);
-        }
-        const row = await armedRow();
-        expect({
-          status: row.status,
-          claimSeq: row.claimSeq,
-          boundary: (row.payload as { resetAtMessageId?: unknown })
-            .resetAtMessageId,
-        }).toEqual({ status: "PENDING", claimSeq: 8, boundary: 4 });
-      });
-    });
+          markRunning(id);
+          try {
+            await suDb.conversation.update({
+              where: { id: convId },
+              data: { resetAtMessageId: 4 },
+            });
+            await arm(4);
+          } finally {
+            markSettled(id);
+          }
+          const row = await armedRow();
+          expect({
+            status: row.status,
+            claimSeq: row.claimSeq,
+            boundary: (row.payload as { resetAtMessageId?: unknown })
+              .resetAtMessageId,
+          }).toEqual({ status: "PENDING", claimSeq: 8, boundary: 4 });
+        });
+      },
+    );
 
     // An arm waits for its turn before it locks the job row, so the row it then locks is the one the
     // arm ahead of it committed, and nothing holds that row while it waits.

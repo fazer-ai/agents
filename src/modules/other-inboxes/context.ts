@@ -159,17 +159,26 @@ export async function armOtherInboxSummary(p: {
         where: { tenantId: p.tenantId, kind: "OTHER_INBOX_SUMMARY", dedupeKey },
         select: { id: true, payload: true },
       });
-      const armed = row ? armedBoundary(row.payload) : undefined;
-      if (row === null || armed === undefined || armed === p.resetAtMessageId) {
+      if (row === null) return true;
+      const armed = armedBoundary(row.payload);
+      // A row armed before the boundary was carried has none to compare, and is left as it is unless
+      // a retirement stamped it, which a `/reset` does while its handler may still run.
+      const retired =
+        (row.payload as { cancelledAt?: unknown } | null)?.cancelledAt != null;
+      if ((armed === undefined && !retired) || armed === p.resetAtMessageId) {
         return true;
       }
       // A job armed under a newer boundary, possible only with no mirror row to read: kept.
-      if (boundaryOrder(armed) > boundaryOrder(p.resetAtMessageId)) {
+      if (
+        armed !== undefined &&
+        boundaryOrder(armed) > boundaryOrder(p.resetAtMessageId)
+      ) {
         return false;
       }
-      // A job of an older boundary is taken over in any state: pending, claimed, or retired by the
-      // reset while its handler still runs. Such a run discards what it reads, so the claim token
-      // moves, its outcome is not written, and this arm's run follows it.
+      // A job of an older boundary, or a retired one armed before the boundary was carried, is taken
+      // over in any state: pending, claimed, or retired by the reset while its handler still runs.
+      // Such a run discards what it reads, so the claim token moves, its outcome is not written, and
+      // this arm's run follows it.
       await db.schedulerJob.updateMany({
         where: { id: row.id },
         data: {

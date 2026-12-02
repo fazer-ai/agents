@@ -2247,18 +2247,23 @@ async function runTurnBody(
             await drainPendingIngest(tenantId, graphThreadId, base);
             return heldInThread(ids);
           };
-          skipSetUp =
+          const standingDown = async () =>
             (params.stillWanted !== null &&
               !(await params
                 .stillWanted({ strict: false })
                 .catch(() => true))) ||
             (waitedHere() &&
               params.recheckOwnershipAfterWait !== false &&
-              (await takenOverAfterWait(true))) ||
+              (await takenOverAfterWait(true)));
+          // The withdrawal and ownership are read again after the claim, whose drain can be slow, so
+          // the setup starts on fresh reads of both.
+          skipSetUp =
+            (await standingDown()) ||
             ((await params
               .claimLostBeforeInvoke?.(heldOnceDrained, { report: false })
               .catch(() => false)) ??
-              false);
+              false) ||
+            (await standingDown());
         }
         if (!setUp && !skipSetUp) {
           // The setup is not a wait for the thread, so it does not spend the wait's budget.
@@ -2535,9 +2540,9 @@ async function runTurnBody(
       // `fallbackStandDown` deciding from the reads. Past the setup they go: the withdrawal, the
       // ownership while the run is still wanted, the thread ahead of the claim when the turn would go
       // on (so nothing awaits between the claim and the receipt), then the claim. Before the setup the
-      // claim goes first, so a withdrawal or takeover read last is the freshest the setup starts on,
-      // and is read again when they stand the turn down. A claim's dispensal reads the thread only when
-      // it needs the words.
+      // claim is read first and again last, so a withdrawal, takeover or claim landing during another
+      // read is seen before the setup. A claim's dispensal reads the thread only when it needs the
+      // words.
       const fallbackStandDownPoint = async (
         pastSetUp: boolean,
       ): Promise<
@@ -2580,9 +2585,10 @@ async function runTurnBody(
             : ({ ours: true } as const);
         const takenOver = !posse.ours;
         if (pastSetUp && !withdrawn && !takenOver) await readOnce();
-        if (!claimLost && (pastSetUp || withdrawn || takenOver)) {
-          // NOTE: Before the setup this is a second claim read, and its dispensal is checked against
-          // the thread as it is now, not as the first read found it.
+        if (!claimLost) {
+          // NOTE: Before the setup this is a second claim read, the last before the setup or the
+          // verdict, and its dispensal is checked against the thread as it is now, not as the first
+          // read found it.
           if (!pastSetUp) {
             channelRead = false;
             channel = undefined;

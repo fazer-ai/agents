@@ -298,8 +298,7 @@ describe.skipIf(!dbUp)("the direct turn claims only the words it had", () => {
       },
     });
     // Controle positivo da montagem: o turno direto rodou de fato.
-    expect(outcome as string | null).not.toBeNull();
-    expect(String(outcome)).not.toStartWith("error:");
+    expect(outcome as string | null).toBe("posted");
     const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
       where: { id: delivery.id },
       select: { turnCovered: true },
@@ -317,7 +316,7 @@ describe.skipIf(!dbUp)("the direct turn claims only the words it had", () => {
         content: "ouve isso",
         attachments: [{ id: 9, file_type: "audio" }],
       }),
-    ).not.toBe(true);
+    ).toBe(false);
   });
 
   test("a voice note whose only transcript is a credit line is not claimed", async () => {

@@ -49,6 +49,8 @@ export interface OtherInboxSummaryPayload {
   // The `/reset` boundary of the conversation when the summary was found owed. `undefined` for a
   // payload armed before it was carried, which runs unchecked.
   resetAtMessageId: number | null | undefined;
+  // The inbox of the turn that found it owed. `undefined` for a payload armed before it was carried.
+  requestedFromInboxId: number | null | undefined;
 }
 
 export function parseOtherInboxSummaryPayload(
@@ -74,12 +76,22 @@ export function parseOtherInboxSummaryPayload(
   if (resetAtMessageId === undefined && "resetAtMessageId" in payload) {
     return null;
   }
+  const requested = payload.requestedFromInboxId;
+  const requestedFromInboxId =
+    requested === null
+      ? null
+      : typeof requested === "number" &&
+          Number.isInteger(requested) &&
+          requested > 0
+        ? requested
+        : undefined;
   return {
     instanceId,
     conversationId,
     chatwootInboxId,
     agentId,
     resetAtMessageId,
+    requestedFromInboxId,
   };
 }
 
@@ -209,10 +221,15 @@ export async function runOtherInboxSummary(
   // was armed under: moved, the mirror's inbox can be the one it left.
   let billedFallback = cfg.inboxDbId;
   if (liveInboxId !== p.chatwootInboxId) {
+    // Moved into the inbox of the turn that asked, it is that turn's own memory and not read as
+    // another inbox's, as the block leaves it out. A payload that does not say who asked is not
+    // read on a move.
     if (
       !selectedInboxIds(cfg.otherInboxesConfig, Number(p.instanceId)).has(
         liveInboxId,
-      )
+      ) ||
+      p.requestedFromInboxId === undefined ||
+      liveInboxId === p.requestedFromInboxId
     ) {
       return { outcome: "done" };
     }

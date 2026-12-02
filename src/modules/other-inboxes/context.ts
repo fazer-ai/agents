@@ -116,6 +116,8 @@ export async function armOtherInboxSummary(p: {
   agentId: bigint;
   // The conversation's `/reset` boundary the read that found the summary owed was made under.
   resetAtMessageId: number | null;
+  // The inbox of the turn whose read found it owed, which never reads its own inbox's conversations.
+  requestedFromInboxId: number | null;
   runAt: Date;
   base?: PrismaClient;
 }): Promise<void> {
@@ -126,6 +128,7 @@ export async function armOtherInboxSummary(p: {
     chatwootInboxId: p.chatwootInboxId,
     agentId: String(p.agentId),
     resetAtMessageId: p.resetAtMessageId,
+    requestedFromInboxId: p.requestedFromInboxId,
   };
   await enqueueJobUnlessClaimed({
     tenantId: p.tenantId,
@@ -447,6 +450,7 @@ export async function withOtherInboxesContext(
         chatwootInboxId,
         agentId: cfg.agentId,
         resetAtMessageId: resets.get(conversationId) ?? null,
+        requestedFromInboxId: cfg.chatwootInboxId ?? null,
         runAt,
         base,
       });

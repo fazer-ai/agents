@@ -900,6 +900,8 @@ describe.skipIf(!dbUp)("the contact's conversations in other inboxes", () => {
     expect(armed[0]).toMatchObject({
       conversationId: 10,
       chatwootInboxId: INBOX_B,
+      // The job leaves the conversation alone if it moves into the inbox that asked.
+      requestedFromInboxId: INBOX_A,
     });
     expect(armed[0]?.runAt.getTime()).toBe(NOW);
     expect(out.otherInboxesReport).toMatchObject({ included: 1, pending: 1 });

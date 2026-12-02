@@ -254,7 +254,11 @@ import {
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
 import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
-import { renderAttendantMessage, renderInboundMessage } from "./render";
+import {
+  cleanTranscription,
+  renderAttendantMessage,
+  renderInboundMessage,
+} from "./render";
 import { isRepeatedMessageUpdate, recordOnSuccess } from "./repeated-update";
 import { responderCoversMessage } from "./responder-coverage";
 import {
@@ -544,6 +548,23 @@ async function responderSiblingRemembers(
     return false;
   }
   return true;
+}
+
+// A late update whose transcript the cleaner drops brings no words, and folded in it would write the
+// unheard-audio marker under the message id, which a real transcription arriving later then finds
+// taken. Whatever else the update carries (an image read, a document, a pin) is still folded in.
+function lateTranscriptionHasNothing(
+  n: NormalizedChatwootEvent,
+  lateTranscription: string | null,
+): boolean {
+  if (lateTranscription === null || cleanTranscription(lateTranscription))
+    return false;
+  const rest = incomingRenderable(n);
+  return !renderInboundMessage({
+    ...rest,
+    text: "",
+    attachmentTypes: rest.attachmentTypes.filter((t) => t !== "audio"),
+  }).trim();
 }
 
 // Whether a turn already covered this message, asked of the ledger instead of inferred from who owns
@@ -2391,6 +2412,8 @@ async function ingestUnhandledMessage(args: {
       ? "human_agent"
       : null;
   if (role === null) return "nothing";
+  if (role === "customer" && lateTranscriptionHasNothing(n, lateTranscription))
+    return "nothing";
   // One renderer per direction (../chatwoot/render.ts). The attendant's names the attachment and
   // the words of an audio reply (eager media never runs on outgoing messages); the customer's markers
   // speak from the customer's side, so reused they would have the agent ask its colleague to resend.

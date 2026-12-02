@@ -76,6 +76,9 @@ function lateAudio(
     transcribed: boolean;
     // The words the update carries, when not the default transcription.
     transcript?: string;
+    // Another attachment riding on the same update.
+    extra?: Record<string, unknown>;
+    content?: string;
     conversationId?: number;
     chatwootInboxId?: number;
     // NOTE: The conversation is the bot's and nobody has taken it: `act` is true, on an update too.
@@ -88,7 +91,7 @@ function lateAudio(
   return normalizeChatwootEvent({
     event: "message_updated",
     id: messageId,
-    content: "",
+    content: opts.content ?? "",
     message_type: "incoming",
     private: false,
     ...(opts.createdAt ? { created_at: opts.createdAt.toISOString() } : {}),
@@ -101,6 +104,7 @@ function lateAudio(
           ? { transcribed_text: opts.transcript ?? TRANSCRIPTION }
           : {}),
       },
+      ...(opts.extra ? [opts.extra] : []),
     ],
     conversation: {
       id: convId,
@@ -988,5 +992,52 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       (j) => (j.payload as Record<string, unknown>).messageId === 6090,
     );
     expect(mine).toHaveLength(0);
+  });
+  // A caption is not what the update brings: the renderer shows it only in place of a transcript, and
+  // this note has one, so the update still has nothing to fold in.
+  test("a caption beside a subtitle-credit transcript folds nothing in", async () => {
+    const n = lateAudio(6092, {
+      transcribed: true,
+      transcript: "Legendas pela comunidade Amara.org",
+      content: "ouve isso",
+    });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+
+    await deliver(n);
+
+    const jobs = await ingestJobs();
+    const mine = jobs.filter(
+      (j) => (j.payload as Record<string, unknown>).messageId === 6092,
+    );
+    expect(mine).toHaveLength(0);
+  });
+
+  // What else the update carries still reaches memory: only the dropped transcript is no words.
+  test("a pin beside a subtitle-credit transcript is still folded in", async () => {
+    const n = lateAudio(6091, {
+      transcribed: true,
+      transcript: "Legendas pela comunidade Amara.org",
+      extra: {
+        id: 7091,
+        file_type: "location",
+        coordinates_lat: -23.55,
+        coordinates_long: -46.63,
+        fallback_title: "Loja Centro",
+      },
+    });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+
+    await deliver(n);
+
+    const row = await suDb.schedulerJob.findFirst({
+      where: {
+        tenantId,
+        kind: "INGEST_MESSAGE",
+        payload: { path: ["messageId"], equals: 6091 },
+      },
+      select: { payloadSecret: true },
+    });
+    if (!row?.payloadSecret) throw new Error("no ingest was armed");
+    expect(decryptJson<string>(row.payloadSecret)).toContain("Loja Centro");
   });
 });

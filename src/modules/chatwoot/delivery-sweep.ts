@@ -442,7 +442,7 @@ async function settleConsumed(
 ): Promise<{ count: number; corrected: CorrectedRow[] }> {
   const rows = await db.chatwootWebhookDelivery.findMany({
     where: { ...where, status: { in: ["PROCESSING", "DEAD"] } },
-    select: { id: true, status: true, routeObserved: true },
+    select: { id: true, status: true, routeObserved: true, receivedAt: true },
     orderBy: { id: "asc" },
   });
   if (rows.length === 0) return { count: 0, corrected: [] };
@@ -450,12 +450,20 @@ async function settleConsumed(
   await db.$executeRaw`
     SELECT pg_advisory_xact_lock(hashtextextended(k, 0))
       FROM (SELECT k FROM unnest(${keys}::text[]) WITH ORDINALITY AS t(k, n) ORDER BY n) ordered`;
+  // A row's decision is written after the row was received, so the lookup reads only the delivery lines
+  // since the oldest receipt, the range the (tenant, stage, created_at) index serves. An hour earlier,
+  // since the two stamps may come from different clocks.
+  const since = new Date(
+    Math.min(...rows.map(({ receivedAt }) => receivedAt.getTime())) -
+      60 * 60_000,
+  );
   const decided = new Set(
     (
       await db.$queryRaw<{ id: string }[]>`
         SELECT DISTINCT detail->>'deliveryRowId' AS id
           FROM execution_logs
          WHERE stage = 'delivery'
+           AND created_at >= ${since}
            AND detail->>'outcome' = 'unconfirmed'
            AND detail->>'deliveryRowId' = ANY(${rows.map(({ id }) => String(id))}::text[])`
     ).map(({ id }) => id),
@@ -471,15 +479,16 @@ async function settleConsumed(
   const { count } =
     open.length > 0
       ? await db.chatwootWebhookDelivery.updateMany({
-          where: { id: { in: open }, status: "PROCESSING" },
+          where: { ...where, id: { in: open }, status: "PROCESSING" },
           data: { status: "PROCESSED", processedAt: new Date() },
         })
       : { count: 0 };
   // Every row checked, not only the ones read as DEAD: one the sweep reported lost since the read
-  // was checked all the same, and its correction is not lost.
+  // was checked all the same, and its correction is not lost. The scope is asked again too: a row an
+  // observer's replay claimed and returned meanwhile states its role now.
   const checked = undecided.map(({ id }) => id);
   const corrected = await db.chatwootWebhookDelivery.updateManyAndReturn({
-    where: { status: "DEAD", id: { in: checked } },
+    where: { status: "DEAD", ...where, id: { in: checked } },
     data: { status: "PROCESSED", processedAt: new Date() },
     select: CORRECTED_ROW,
   });

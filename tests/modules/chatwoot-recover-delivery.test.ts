@@ -3602,6 +3602,60 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     }
   });
 
+  // The decided version: with no mirror inbox the role comes off the live conversation, so the decision
+  // is asked again only once that has been read.
+  test("a decided row that names its bot and no role, on a conversation the mirror knows without an inbox, is still replayed as the observer's", async () => {
+    const convId = 9053;
+    const messageId = 9553;
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: convId,
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+        inboxId: null,
+        threadId: threadOf(convId),
+        lastEventAt: new Date((SENT_AT - 600) * 1000),
+        contactInboxId: 71_000 + convId,
+      },
+      select: { id: true },
+    });
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      routeAgentBotId: OBSERVER_BOT_ID,
+      routeObserved: null,
+    });
+    await suDb.executionLog.create({
+      data: {
+        tenantId,
+        turnId: crypto.randomUUID(),
+        conversationId: conv.id,
+        stage: "delivery",
+        level: "error",
+        status: "error",
+        source: "inbox",
+        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+      },
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
+      conv: { inboxId: OBSERVED_INBOX },
+    });
+    expect(
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: depsWith(stub),
+      }),
+    ).toBe("recovered");
+    expect(stub.sent).toEqual([]);
+    expect((await ledger(rowId)).status).toBe("PROCESSED");
+  });
+
   test("a stranded delivery that names its bot and no role, on a conversation the mirror knows without an inbox, is replayed as the observer's after a newer message", async () => {
     // The role comes off the LIVE conversation's inbox, read before the checks only a reply owes.
     const convId = 8982;
@@ -8320,6 +8374,67 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         base: appDb,
       });
       expect((await ledger(rowId)).status).toBe("PROCESSING");
+    });
+
+    // A row read in scope that an observer's replay claims and returns meanwhile states its role by
+    // the time the settlement writes, and an observer's row is not another route's to correct.
+    test("a consumed settlement does not correct a row that stated an observer's role after its read", async () => {
+      const convId = 9054;
+      const messageId = 9554;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: null,
+      });
+      let release: () => void = () => {};
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      let locked: () => void = () => {};
+      const lockTaken = new Promise<void>((r) => {
+        locked = r;
+      });
+      const holder = suDb.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-unanswered:${rowId}`}, 0))`;
+          locked();
+          await held;
+        },
+        { timeout: 30_000 },
+      );
+      await lockTaken;
+      const settled = retireCoveredDeliveries({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        conversationRowId: conv.id,
+        settlement: "consumed",
+        messageIds: [messageId],
+        covered: false,
+        base: appDb,
+      });
+      await until("the settlement waiting on the row's lock", async () => {
+        const rows = await suDb.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n
+            FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
+           WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             AND l.classid::bigint = ((h.k >> 32) & 4294967295)
+             AND l.objid::bigint = (h.k & 4294967295)`;
+        return Number(rows[0]?.n ?? 0) > 0;
+      });
+      // The observer's replay claimed the row, stated its role, and returned it after a failed ingestion.
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { routeObserved: true },
+      });
+      release();
+      await holder;
+      await settled;
+
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      expect(await deliveryLines(conv.id)).toEqual([]);
     });
 
     // A doubtful send closes the live rows like the turn's own, but not one that owes memory only:

@@ -453,7 +453,13 @@ async function runRecovery(params: {
         ? true
         : null),
   };
-  if (params.decidedUnstated && roleRow.routeObserved !== true)
+  // Ended here only where the mirror's inbox answered the role: with no mirror inbox, the live one
+  // below is the evidence, and the decision is asked again once it has been read.
+  if (
+    params.decidedUnstated &&
+    roleRow.routeObserved !== true &&
+    conv?.inbox != null
+  )
     return "superseded";
   let replayPosts = owesAReply(roleRow);
   // NOTE: a conversation with no mirror row is still recovered. The mirror failing is how a first
@@ -548,6 +554,8 @@ async function runRecovery(params: {
         replayPosts = owesAReply(roleRow);
       }
     }
+    if (params.decidedUnstated && roleRow.routeObserved !== true)
+      return "superseded";
     // NOTE: the channel's ceiling, on the row's receipt: the mirror's inbox, or the channel the live
     // conversation names when the mirror has none. A refusal ends with the conversation handed to the
     // team, which works without a mirror row too (`announceFailedTurn` takes the route's persona).

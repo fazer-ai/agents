@@ -2191,6 +2191,9 @@ async function runTurnBody(
       let closedConversationId: number | null = null;
       // Whether a read ahead of the setup found the turn standing down, so the setup is skipped.
       let skipSetUp = false;
+      // Set when the section admitted a turn whose setup was skipped: the next pass builds it with no
+      // read ahead of it, then drains and asks the section again.
+      let setUpOnRetry = false;
       // Whether this turn waited before the section, which is when the ownership gate inside it acts.
       const waitedHere = () =>
         turnWaitUntil !== null || params.waitedBeforeInvoke === true;
@@ -2228,19 +2231,11 @@ async function runTurnBody(
         // so this turn would load the undone answer or silence token as history.
         if (turnWaitUntil !== null)
           await waitForTurnToClear(owner, base, turnWaitUntil);
-        // NOTE: A burst already claimed elsewhere skips the setup, which asks every MCP server for its
-        // tools. The reads inside the section decide and report, the ownership check first, as when
-        // no setup ran ahead of them.
-        // NOTE: A run withdrawn or a conversation a person took during the wait skips the setup too.
-        // Only a skip, as below: the section asks both again and reports.
-        if (!setUp && !skipSetUp && waitedHere()) {
-          skipSetUp =
-            (params.stillWanted !== null &&
-              !(await params.stillWanted({ strict: false }))) ||
-            (params.recheckOwnershipAfterWait !== false &&
-              (await takenOverAfterWait(true)));
-        }
-        if (!setUp && !skipSetUp) {
+        // NOTE: Skipped, since the setup asks every MCP server for its tools, when a read ahead of it
+        // finds the run withdrawn, a person holding the conversation after a wait, or the burst
+        // claimed elsewhere. Only a skip: the reads inside the section decide and report, the
+        // ownership check first, and an unreadable answer here leaves the verdict to them.
+        if (!setUp && !skipSetUp && !setUpOnRetry) {
           // A dispensed member whose words are still a queued ingestion reads as held once the queue
           // is drained, so the drain runs here only when the words are missing.
           const heldOnceDrained = async (ids: readonly number[]) => {
@@ -2248,20 +2243,25 @@ async function runTurnBody(
             await drainPendingIngest(tenantId, graphThreadId, base);
             return heldInThread(ids);
           };
-          // NOTE: Only a skip: a read that fails leaves the verdict to the reads in the section.
-          if (
-            await params
+          skipSetUp =
+            (params.stillWanted !== null &&
+              !(await params
+                .stillWanted({ strict: false })
+                .catch(() => true))) ||
+            (waitedHere() &&
+              params.recheckOwnershipAfterWait !== false &&
+              (await takenOverAfterWait(true))) ||
+            ((await params
               .claimLostBeforeInvoke?.(heldOnceDrained, { report: false })
-              .catch(() => false)
-          ) {
-            skipSetUp = true;
-          } else {
-            // The setup is not a wait for the thread, so it does not spend the wait's budget.
-            const setUpStarted = Date.now();
-            await setUpInvoke();
-            if (turnWaitUntil !== null)
-              turnWaitUntil += Date.now() - setUpStarted;
-          }
+              .catch(() => false)) ??
+              false);
+        }
+        if (!setUp && !skipSetUp) {
+          // The setup is not a wait for the thread, so it does not spend the wait's budget.
+          const setUpStarted = Date.now();
+          await setUpInvoke();
+          if (turnWaitUntil !== null)
+            turnWaitUntil += Date.now() - setUpStarted;
         }
         // NOTE: After the wait and the setup: draining before either reads a thread already stale.
         await drainPendingIngest(tenantId, graphThreadId, base);
@@ -2335,6 +2335,18 @@ async function runTurnBody(
             if (await params.claimLostBeforeInvoke?.(heldInThread)) {
               claimedElsewhere = true;
               return null;
+            }
+            // NOTE: A read ahead of the section skipped the setup and the reads here did not confirm it.
+            // Built here, the setup would run after the drain and these checks, so the hold goes back
+            // and the next pass builds it first, as for any turn.
+            if (!setUp) {
+              const giveBack = graphHold;
+              graphHold = null;
+              graphOwner = null;
+              await clearTurnOwning(owner, base, giveBack);
+              skipSetUp = false;
+              setUpOnRetry = true;
+              return WAIT_AGAIN;
             }
             // Read after the claim: `markTurnOwning` can wait out an append that writes these
             // markers, and a stale row written back walks `lastSyncedMessageId` backwards. Whether

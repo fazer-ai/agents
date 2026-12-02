@@ -10391,6 +10391,11 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           opts: {
             stillWanted: () => Promise<boolean>;
             onDiscover?: () => Promise<void>;
+            waitedBeforeInvoke?: boolean;
+            ownershipRead?: () => Promise<
+              { ours: true } | { ours: false; closed: null }
+            >;
+            claim?: { conversationDbId: bigint };
           },
         ) {
           const loaded = await loadedFor(convId);
@@ -10410,12 +10415,23 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             inputMessageIds: [1],
             base: appDb,
             stillWanted: opts.stillWanted,
-            claimReply: null,
-            waitedBeforeInvoke: true,
+            claimReply: opts.claim
+              ? {
+                  conversationDbId: opts.claim.conversationDbId,
+                  toMessageId: 1,
+                  messageIds: [1],
+                  initiatedBy: "automatic",
+                  maxHandledAllowed: null,
+                }
+              : null,
+            waitedBeforeInvoke: opts.waitedBeforeInvoke ?? true,
             deps: {
               makeModel: make,
               makeClient: async () => client,
               checkpointer: new MemorySaver(),
+              ...(opts.ownershipRead
+                ? { ownershipRead: opts.ownershipRead }
+                : {}),
               mcp: {
                 connect: async () => {
                   discoveries++;
@@ -10573,6 +10589,91 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             );
           },
         );
+
+        // A text-only flush waits for nothing, and its withdrawal still skips the setup.
+        test("a withdrawn run on a contact-inbox thread that did not wait asks no MCP server", async () => {
+          const convId = 19348;
+          await seedConversation(convId, null);
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: convId },
+            data: { contactInboxId: convId },
+          });
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => false,
+              waitedBeforeInvoke: false,
+            }),
+          );
+          expect(result).toEqual({ outcome: "stale", ...nothing });
+        });
+
+        // The read ahead of the setup said a person had the conversation, and the section read it back
+        // as the bot's: the setup still comes before the section's reads, so a reply that claims the
+        // burst while the servers answer stops the turn before its model.
+        // The pass that builds the skipped setup reads nothing ahead of it: reads that keep disagreeing
+        // with the section would otherwise send the turn round the loop for good.
+        test("reads that keep disagreeing with the section give the setup back once", async () => {
+          const convId = 19350;
+          await seedConversation(convId, null);
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: convId },
+            data: { contactInboxId: convId },
+          });
+          let reads = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => true,
+              ownershipRead: async () =>
+                reads++ % 2 === 0
+                  ? { ours: false, closed: null }
+                  : { ours: true },
+            }),
+          );
+          expect({ ...result, reads }).toEqual({
+            outcome: "taken-over-unread",
+            ...nothing,
+            discoveries: 1,
+            reads: 3,
+          });
+        }, 15_000);
+
+        test("a takeover read ahead of the setup that the section does not confirm builds the setup first", async () => {
+          const convId = 19349;
+          await seedConversation(convId, null);
+          const { id } = await suDb.conversation.findFirstOrThrow({
+            where: { tenantId, chatwootConversationId: convId },
+            select: { id: true },
+          });
+          await suDb.conversation.update({
+            where: { id },
+            data: { contactInboxId: convId, replyClaimFloorMessageId: 0 },
+          });
+          let reads = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => true,
+              ownershipRead: async () =>
+                reads++ === 0 ? { ours: false, closed: null } : { ours: true },
+              claim: { conversationDbId: id },
+              onDiscover: async () => {
+                await claimReplyBurst({
+                  tenantId,
+                  conversationDbId: id,
+                  toMessageId: 1,
+                  maxHandledAllowed: 0,
+                  messageIds: [1],
+                  initiatedBy: "automatic",
+                  base: appDb,
+                });
+              },
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
       });
     });
   });

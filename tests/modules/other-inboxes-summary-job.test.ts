@@ -764,6 +764,32 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    // Two arms can enqueue in the opposite order from their reads: one read before the reset landing
+    // after one read past it would leave the job carrying a boundary it then refuses.
+    test("an arm read under a boundary that moved since enqueues nothing", async () => {
+      await withConversation(async (convId) => {
+        await suDb.conversation.update({
+          where: { id: convId },
+          data: { resetAtMessageId: 4 },
+        });
+        await arm(null);
+        expect(
+          await suDb.schedulerJob.count({
+            where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+          }),
+        ).toBe(0);
+        await arm(4);
+        const armed = await armedRow();
+        await arm(null, new Date(NOW + 1));
+        const after = await armedRow();
+        expect({
+          boundary: (after.payload as { resetAtMessageId?: unknown })
+            .resetAtMessageId,
+          runAt: after.runAt.getTime(),
+        }).toEqual({ boundary: 4, runAt: armed.runAt.getTime() });
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

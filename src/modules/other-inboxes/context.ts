@@ -103,9 +103,10 @@ function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
 }
 
-// Arms the summary of one conversation. Never supersedes a run in flight, and leaves a later run
-// already armed under the same `/reset` boundary where it is: the minimum interval put it there. One
-// armed under another boundary is replaced, since the job refuses to run across a moved boundary.
+// Arms the summary of one conversation, only while its `/reset` boundary is still the one the read
+// that found it owed was made under. Never supersedes a run in flight, and leaves a later run armed
+// under the same boundary where it is: the minimum interval put it there. One armed under an older
+// boundary is replaced, since the job refuses to run across a moved boundary.
 export async function armOtherInboxSummary(p: {
   tenantId: bigint;
   instanceId: bigint;
@@ -132,6 +133,22 @@ export async function armOtherInboxSummary(p: {
       resetAtMessageId: p.resetAtMessageId,
     },
     leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
+    // Under the job's row lock: an arm whose read predates a `/reset` neither revives the job nor
+    // replaces one armed under the new boundary. The boundary only moves forward, so an arm made
+    // under it has committed before this reads it.
+    stillWanted: async (db) => {
+      const conv = await db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId: p.tenantId,
+            chatwootInstanceId: p.instanceId,
+            chatwootConversationId: p.conversationId,
+          },
+        },
+        select: { resetAtMessageId: true },
+      });
+      return (conv?.resetAtMessageId ?? null) === p.resetAtMessageId;
+    },
     base: p.base,
   });
 }
@@ -378,7 +395,9 @@ export async function withOtherInboxesContext(
     chatwootInboxId: number,
     runAt: Date,
   ) => {
-    const key = `${args.tenantId}:${summaryDedupeKey(args.instanceId, conversationId)}`;
+    // The boundary is part of the key: an arm read under a `/reset` it did not see holds back no arm
+    // read under the new one.
+    const key = `${args.tenantId}:${summaryDedupeKey(args.instanceId, conversationId)}:${resets.get(conversationId) ?? ""}`;
     const last = armedAt.get(key);
     if (last !== undefined && now() - last < ARM_DEBOUNCE_MS) return;
     remember(armedAt, key, now());

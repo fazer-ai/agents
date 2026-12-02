@@ -7130,7 +7130,8 @@ async function processDelivery(
   // claim. By ID with no CAS on purpose: a turn outliving the sweep's threshold finds its row DEAD,
   // and winning here leaves it true. See docs/chatwoot.md, "Webhook receiver" (the two windows left open).
   // A send that could not be confirmed is the exception: a row the sweep turned DEAD meanwhile stays
-  // on the loss list, so only a row still PROCESSING is closed, and a replay's row goes back to DEAD.
+  // on the loss list, decided, so only a row still PROCESSING is closed, and a replay's row goes back
+  // to DEAD.
   if (turnSendUnconfirmed && claimFrom === "DEAD") {
     if (
       await returnUnconfirmedReplay({
@@ -7143,18 +7144,33 @@ async function processDelivery(
       params.onReplayReturned?.();
     return "processed";
   }
-  await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-    if (turnSendUnconfirmed) {
-      await db.chatwootWebhookDelivery.updateMany({
-        where: { id: params.deliveryRowId, status: "PROCESSING" },
+  const closed = await runScopedOn(
+    base,
+    sysCtx(params.tenantId),
+    async (db) => {
+      if (turnSendUnconfirmed) {
+        const { count } = await db.chatwootWebhookDelivery.updateMany({
+          where: { id: params.deliveryRowId, status: "PROCESSING" },
+          data: { status: "PROCESSED", processedAt: new Date() },
+        });
+        return count === 1;
+      }
+      await db.chatwootWebhookDelivery.update({
+        where: { id: params.deliveryRowId },
         data: { status: "PROCESSED", processedAt: new Date() },
       });
-      return;
-    }
-    await db.chatwootWebhookDelivery.update({
-      where: { id: params.deliveryRowId },
-      data: { status: "PROCESSED", processedAt: new Date() },
-    });
-  });
+      return true;
+    },
+  );
+  if (!closed)
+    await decideUnconfirmedRow(
+      {
+        tenantId: params.tenantId,
+        conversationRowId: mirror.conversationRowId,
+        deliveryRowId: params.deliveryRowId,
+        base,
+      },
+      ["DEAD"],
+    ).catch(() => "failed");
   return "processed";
 }

@@ -307,6 +307,17 @@ export async function retireCoveredDeliveries(
     return count;
   }
 
+  // A deliberate silence is no evidence about a send that may have landed, so a row a doubtful send
+  // decided is not corrected by one. An answer that posted is, and corrects it.
+  const doubtful =
+    params.settlement === "consumed"
+      ? await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+          unconfirmedAmong(db, where),
+        )
+      : [];
+  const notInDoubt =
+    doubtful.length > 0 ? { AND: [{ NOT: { id: { in: doubtful } } }] } : {};
+
   // And the rows that need a closing line, the ones that were DEAD. One UPDATE naming DEAD in
   // its predicate and returning what it moved, because a read first would race the sweep both ways
   // (a correction lost, or written twice). DEAD is corrected, not contradicted: the sweep's verdict
@@ -317,7 +328,7 @@ export async function retireCoveredDeliveries(
     sysCtx(params.tenantId),
     (db) =>
       db.chatwootWebhookDelivery.updateManyAndReturn({
-        where: { ...where, ...keep, status: "DEAD" },
+        where: { ...where, ...notInDoubt, status: "DEAD" },
         data: { status: "PROCESSED", processedAt: new Date() },
         select: {
           deliveryId: true,
@@ -408,6 +419,32 @@ export async function retireCoveredDeliveries(
     }
   }
   return total;
+}
+
+// The DEAD rows in `where` an `unconfirmed` line decided.
+async function unconfirmedAmong(
+  db: Pick<PrismaClient, "chatwootWebhookDelivery" | "executionLog">,
+  where: Prisma.ChatwootWebhookDeliveryWhereInput,
+): Promise<bigint[]> {
+  const dead = await db.chatwootWebhookDelivery.findMany({
+    where: { ...where, status: "DEAD" },
+    select: { id: true },
+  });
+  const out: bigint[] = [];
+  for (const { id } of dead) {
+    const line = await db.executionLog.findFirst({
+      where: {
+        stage: "delivery",
+        AND: [
+          { detail: { path: ["outcome"], equals: "unconfirmed" } },
+          { detail: { path: ["deliveryRowId"], equals: String(id) } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (line !== null) out.push(id);
+  }
+  return out;
 }
 
 // Not a row that owes memory only: its replay posts nothing, so it cannot answer twice, and a decision

@@ -277,6 +277,15 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "error",
       ],
+      // NOTE: ...or between the settlement and an observer read that answers, so the handler goes on to
+      // tx2, which finds the row DEAD and decides it.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, then a sweep",
+        9613,
+        "transfer-unconfirmed-swept",
+        "DEAD",
+        "error",
+      ],
       // NOTE: The same doubt on a transfer's closing line.
       [
         "a transfer whose closing line cannot be confirmed",
@@ -332,13 +341,18 @@ describe.skipIf(!dbUp)(
         });
 
         const sent: string[] = [];
-        const swept = model === "transfer-unconfirmed-unread-swept";
-        const unread = model === "transfer-unconfirmed-unread" || swept;
+        const sweptAnswered = model === "transfer-unconfirmed-swept";
+        const swept =
+          model === "transfer-unconfirmed-unread-swept" || sweptAnswered;
+        const unread =
+          model === "transfer-unconfirmed-unread" ||
+          model === "transfer-unconfirmed-unread-swept";
         const unconfirmed =
           model === "reply-unconfirmed" ||
           model === "transfer-unconfirmed" ||
           model === "transfer-unconfirmed-throws" ||
-          unread;
+          unread ||
+          sweptAnswered;
         // An earlier delivery of the trigger message itself, already reported lost: the trigger's
         // own settlement reaches it too, and an unconfirmed send must not correct it either.
         const sibling = unconfirmed
@@ -385,11 +399,12 @@ describe.skipIf(!dbUp)(
               ((model === "transfer-unconfirmed" ||
                 model === "transfer-unconfirmed-throws" ||
                 unread ||
+                sweptAnswered ||
                 model === "transfer-line-unsent") &&
                 content === CLOSING)
             ) {
               sendRefused = true;
-              if (unconfirmed && !unread && own.id !== null)
+              if (unconfirmed && !unread && !sweptAnswered && own.id !== null)
                 await suDb.chatwootWebhookDelivery.update({
                   where: { id: own.id },
                   data: { status: "DEAD" },
@@ -454,18 +469,19 @@ describe.skipIf(!dbUp)(
         own.id = delivery.id;
         const seen: { outcome: string | null } = { outcome: null };
         const slowTool = model === "ack-unsent" ? await grantSlowTool() : null;
-        const observes = unread
-          ? spyOn(speaksModule, "agentObservesNow").mockImplementation(
-              async () => {
-                if (swept)
-                  await suDb.chatwootWebhookDelivery.update({
-                    where: { id: delivery.id },
-                    data: { status: "DEAD" },
-                  });
-                return "unreadable";
-              },
-            )
-          : null;
+        const observes =
+          unread || sweptAnswered
+            ? spyOn(speaksModule, "agentObservesNow").mockImplementation(
+                async () => {
+                  if (swept)
+                    await suDb.chatwootWebhookDelivery.update({
+                      where: { id: delivery.id },
+                      data: { status: "DEAD" },
+                    });
+                  return sweptAnswered ? "no" : "unreadable";
+                },
+              )
+            : null;
         let threw = false;
         await processChatwootDelivery({
           tenantId,

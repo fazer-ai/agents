@@ -7997,6 +7997,38 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(await deliveryLines(conv.id)).toEqual([]);
     });
 
+    // A deliberate silence (a memory-only replay settling the message as consumed, a gate) is no
+    // evidence about a send that may have landed: a row a doubtful send decided is not corrected by it.
+    test("a consumed settlement does not correct a row an unconfirmed send decided", async () => {
+      const convId = 9044;
+      const messageId = 9544;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const settle = (settlement: "unconfirmed" | "consumed") =>
+        retireCoveredDeliveries({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          conversationRowId: conv.id,
+          settlement,
+          messageIds: [messageId],
+          covered: false,
+          base: appDb,
+        });
+      await settle("unconfirmed");
+      await settle("consumed");
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
+    });
+
     // A row another line already decided (an announcer's) needs no second one: the replay's row goes
     // back to DEAD on that decision, and no later recovery replays it.
     test("a replay's row already decided by another line goes back to DEAD and is not replayed again", async () => {

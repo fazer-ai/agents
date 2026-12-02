@@ -244,12 +244,12 @@ import {
   isNewHumanReplyToCustomer,
   isNewIncomingMessage,
   mayBeNewHumanReply,
+  messageHadTheWords,
   newHumanReplyRoute,
   newHumanReplyShape,
   normalizeChatwootEvent,
   parseLiveConversation,
   shouldBotHandle,
-  turnHadTheWords,
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
@@ -6003,15 +6003,7 @@ async function processDelivery(
             if (
               n.message?.id == null ||
               n.conversationId === null ||
-              !turnHadTheWords({
-                // NOTE: From the FILE TYPES, not `firstAudioAttachment`, which asks whether STT could RUN: an audio
-                // whose url has not landed would read as "no audio" and its words would be claimed. The debounce
-                // path asks the same question.
-                hasAudio: (n.message?.attachments ?? []).some(
-                  (a) => a.fileType === "audio",
-                ),
-                transcribedText: n.message?.transcribedText,
-              })
+              !messageHadTheWords(n)
             )
               return;
             turnFoldedIn = true;

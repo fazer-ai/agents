@@ -4,7 +4,12 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import {
+  incomingRenderable,
+  messageHadTheWords,
+  normalizeChatwootEvent,
+} from "@/modules/chatwoot/normalize";
+import { renderInboundMessage } from "@/modules/chatwoot/render";
 import {
   processChatwootDelivery,
   turnHadTheWords,
@@ -15,31 +20,114 @@ import { seedChatwootInstance } from "../utils/chatwoot";
 // The one question the late-media gate asks of a turn: did its input carry the customer's WORDS, or
 // only the placeholder a voice note is until STT writes back.
 describe("turnHadTheWords", () => {
+  const voice = (transcribedText: string | null | undefined, text = "") => ({
+    attachmentTypes: ["audio"],
+    text,
+    transcribedText,
+  });
+
   test("a message with no audio is the message itself", () => {
-    expect(turnHadTheWords({ hasAudio: false, transcribedText: null })).toBe(
-      true,
-    );
+    expect(
+      turnHadTheWords({ attachmentTypes: [], text: "", transcribedText: null }),
+    ).toBe(true);
   });
 
   test("audio already transcribed carries its words", () => {
-    expect(turnHadTheWords({ hasAudio: true, transcribedText: "alô" })).toBe(
-      true,
-    );
+    expect(turnHadTheWords(voice("alô"))).toBe(true);
   });
 
   // THE CASE THE COLUMN EXISTS NOT TO BREAK: a turn that ran on the placeholder must not claim the
   // message, or the write-back's own ingest is suppressed and the words reach nobody.
   test("audio still waiting on STT does not", () => {
-    expect(turnHadTheWords({ hasAudio: true, transcribedText: null })).toBe(
-      false,
-    );
+    expect(turnHadTheWords(voice(null))).toBe(false);
+    expect(turnHadTheWords(voice(undefined))).toBe(false);
+    // An empty transcription is not words either, and it is what the renderer reads.
+    expect(turnHadTheWords(voice("", "ouve isso"))).toBe(false);
+  });
+});
+
+const AMARA = "Legendas pela comunidade Amara.org";
+
+function incoming(message: Record<string, unknown>) {
+  const n = normalizeChatwootEvent({
+    event: "message_created",
+    id: 4242,
+    private: false,
+    message_type: "incoming",
+    sender: { id: 88, name: "Cliente", type: null },
+    conversation: {
+      id: 77,
+      inbox_id: 9,
+      status: "pending",
+      contact_inbox: { id: 7001 },
+      meta: {},
+      channel: "Channel::Api",
+    },
+    ...message,
+  });
+  if (!n) throw new Error("payload did not normalize");
+  return n;
+}
+
+// The words of a voice note are what the model READ for it, so the question is asked of the turn's
+// input as the renderer builds it: the transcription when there is one, else the text that stands in
+// for it, after the cleaner drops what is not speech.
+describe("a voice note's coverage follows the words the model read", () => {
+  const audio = { id: 7, file_type: "audio" };
+  const SHAPES: Array<[string, Record<string, unknown>]> = [
+    ["text only", { content: "qual o horário?" }],
+    ["audio, no words yet", { content: null, attachments: [audio] }],
+    [
+      "audio, words only in content",
+      { content: "quero remarcar", attachments: [audio] },
+    ],
+    ["audio, whitespace content", { content: "   ", attachments: [audio] }],
+    [
+      "audio, transcribed",
+      { content: "", transcribedText: "alô", attachments: [audio] },
+    ],
+    [
+      "audio, a transcript the cleaner drops",
+      { content: "", transcribedText: AMARA, attachments: [audio] },
+    ],
+    [
+      "audio, a dropped transcript beside a caption",
+      { content: "ouve isso", transcribedText: AMARA, attachments: [audio] },
+    ],
+  ];
+
+  // `transcribedText` goes on the normalized message, where the eager pass writes it.
+  function shaped(message: Record<string, unknown>) {
+    const { transcribedText, ...payload } = message;
+    const n = incoming(payload);
+    if (n.message && typeof transcribedText === "string")
+      n.message.transcribedText = transcribedText;
+    return n;
+  }
+
+  test("words only in the content cover the note", () => {
     expect(
-      turnHadTheWords({ hasAudio: true, transcribedText: undefined }),
+      messageHadTheWords(
+        shaped({ content: "quero remarcar", attachments: [audio] }),
+      ),
+    ).toBe(true);
+  });
+
+  test("a transcript the cleaner drops does not", () => {
+    expect(
+      messageHadTheWords(
+        shaped({ content: "", transcribedText: AMARA, attachments: [audio] }),
+      ),
     ).toBe(false);
-    // An empty transcription is not words either.
-    expect(turnHadTheWords({ hasAudio: true, transcribedText: "" })).toBe(
-      false,
-    );
+  });
+
+  test.each(SHAPES)("agrees with the renderer: %s", (_label, message) => {
+    const n = shaped(message);
+    const rendered = renderInboundMessage(incomingRenderable(n));
+    const heard =
+      !rendered.includes("<mensagem de áudio não audível") &&
+      rendered.trim() !== "";
+    expect(messageHadTheWords(n)).toBe(heard);
   });
 });
 
@@ -216,6 +304,31 @@ describe.skipIf(!dbUp)("the direct turn claims only the words it had", () => {
 
   test("a text message is claimed by the turn that answered it", async () => {
     expect(await directTurn(1, { content: "qual o horário?" })).toBe(true);
+  });
+
+  test("a voice note whose words came as text is claimed", async () => {
+    expect(
+      await directTurn(3, {
+        content: "quero remarcar a consulta",
+        attachments: [{ id: 9, file_type: "audio" }],
+      }),
+    ).toBe(true);
+  });
+
+  test("a voice note whose only transcript is a credit line is not claimed", async () => {
+    expect(
+      await directTurn(4, {
+        content: "",
+        attachments: [
+          {
+            id: 11,
+            file_type: "audio",
+            data_url: "https://chat.words.example/a/11.oga",
+            transcribed_text: AMARA,
+          },
+        ],
+      }),
+    ).not.toBe(true);
   });
 
   test("a voice note whose url has not landed is not claimed", async () => {

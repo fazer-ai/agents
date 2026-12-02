@@ -99,6 +99,15 @@ export function cleanTranscription(s: string): string {
   return AMARA.test(t) ? "" : t;
 }
 
+// The words the model reads for a voice note: its transcription, else the text that came with it,
+// after the cleaner. `renderInboundMessage` renders these, and a turn counts the note as covered
+// exactly when they are non-empty (`turnHadTheWords`), so the two cannot disagree.
+export function audioWords(
+  m: Pick<RenderableMessage, "text" | "transcribedText">,
+): string {
+  return cleanTranscription(m.transcribedText ?? m.text ?? "");
+}
+
 const QUOTE_MAX = 200;
 
 // O PREFIXO É CONTRATO: `unwrapFileMarker` (../playground/sessions.ts) reconhece este marcador por
@@ -253,7 +262,7 @@ export function renderInboundMessage(
   // Whether a branch below already told the model a file could not be read.
   let pediuReenvio = false;
   if (types.has("audio")) {
-    const tr = cleanTranscription(m.transcribedText ?? text);
+    const tr = audioWords(m);
     const late = m.transcriptionUnavailable === true || m.transcriptionLate;
     const audio = tr
       ? `<mensagem-de-audio>${tr}</mensagem-de-audio>`

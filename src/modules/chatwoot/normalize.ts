@@ -10,7 +10,11 @@ import {
   CHATWOOT_SEND_ID_KEY,
 } from "./constants";
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
-import type { RenderableLocation, RenderableMessage } from "./render";
+import {
+  audioWords,
+  type RenderableLocation,
+  type RenderableMessage,
+} from "./render";
 import type {
   NormalizedChatwootAttachment,
   NormalizedChatwootEvent,
@@ -875,23 +879,19 @@ export function awaitsTranscription(n: NormalizedChatwootEvent): boolean {
 // Whether a turn on this message would have its WORDS, narrower than whether a turn ran over it. A
 // voice note is a placeholder until STT writes back, and a flush can invoke in that window
 // (docs/stt.md, "Known limits"); recording that turn as covered would suppress the ingest the
-// write-back arms. `hasAudio` is the FILE TYPE, never STT eligibility: an attachment whose url has
-// not landed is still a placeholder, and "could STT run" would claim its words.
-export function turnHadTheWords(m: {
-  hasAudio: boolean;
-  transcribedText: string | null | undefined;
-}): boolean {
-  return !m.hasAudio || Boolean(m.transcribedText);
+// write-back arms. The words are the ones the renderer gives the model (`audioWords`), so a note whose
+// text stood in for the transcription is covered and one whose transcript the cleaner drops is not.
+// Audio is the FILE TYPE, never STT eligibility: an attachment whose url has not landed is still a
+// placeholder, and "could STT run" would claim its words.
+export function turnHadTheWords(
+  m: Pick<RenderableMessage, "attachmentTypes" | "text" | "transcribedText">,
+): boolean {
+  return !m.attachmentTypes.includes("audio") || audioWords(m) !== "";
 }
 
-// The question above for one webhook message, with the transcription the renderer reads.
+// The question above for one webhook message, asked of what the agent would read for it.
 export function messageHadTheWords(n: NormalizedChatwootEvent): boolean {
-  return turnHadTheWords({
-    hasAudio: (n.message?.attachments ?? []).some(
-      (a) => a.fileType === "audio",
-    ),
-    transcribedText: n.message?.transcribedText,
-  });
+  return turnHadTheWords(incomingRenderable(n));
 }
 
 // THE ONE MAPPING FROM A NORMALIZED EVENT TO WHAT THE AGENT WOULD READ, asked by the turn, by the

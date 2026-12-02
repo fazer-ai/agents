@@ -26,7 +26,6 @@ import {
   armDeliveryRecoveryOn,
   decisionLockKey,
   isRecoverableStrand,
-  rowDecided,
 } from "./recover-delivery";
 import {
   armHumanReplyRecovery,
@@ -495,6 +494,27 @@ async function settleConsumed(
   return { count, corrected };
 }
 
+// Whether an `unconfirmed` line already decided the row.
+async function unconfirmedSaid(
+  db: Pick<PrismaClient, "executionLog">,
+  deliveryRowId: bigint,
+): Promise<boolean> {
+  return (
+    (await db.executionLog.findFirst({
+      where: {
+        stage: "delivery",
+        AND: [
+          { detail: { path: ["outcome"], equals: "unconfirmed" } },
+          {
+            detail: { path: ["deliveryRowId"], equals: String(deliveryRowId) },
+          },
+        ],
+      },
+      select: { id: true },
+    })) !== null
+  );
+}
+
 // Not a row that owes memory only: its replay posts nothing, so it cannot answer twice, and a decision
 // would stop the ingestion it still owes.
 const OWES_A_REPLY = {
@@ -636,7 +656,9 @@ async function writeUnconfirmedLine(
     {
       once: {
         lockKey: decisionLockKey(row.id),
-        already: (db) => rowDecided(db, row.id),
+        // NOTE: an `unconfirmed` line of its own, not any deciding line: a consumed settlement asks for
+        // this outcome, so the doubt is kept even where an announcer already decided the row.
+        already: (db) => unconfirmedSaid(db, row.id),
       },
     },
   );

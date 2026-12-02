@@ -1236,6 +1236,52 @@ describe.skipIf(!dbUp)("a replay that owes memory only", () => {
     expect(stub.sent).toEqual([]);
   });
 
+  // NOTE: A linha que deve só memória e que um envio em dúvida decidiu (uma decisão gravada antes de
+  // esse tipo de linha deixar de ser decidido) continua sendo reprocessada: o replay não posta nada e a
+  // memória continua devida.
+  test("a linha que deve só memória e já foi decidida por um envio em dúvida ainda recupera a memória", async () => {
+    const convId = 9415;
+    const texto = "esqueci de dizer: é para depois de amanhã";
+
+    const { rowId, messageId } = await strandOn(
+      convId,
+      texto,
+      heldByHuman(convId),
+    );
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: { status: "DEAD" },
+    });
+    await suDb.executionLog.create({
+      data: {
+        tenantId,
+        turnId: crypto.randomUUID(),
+        stage: "delivery",
+        level: "error",
+        status: "error",
+        source: "inbox",
+        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+      },
+    });
+    await handBackToBot(convId);
+
+    const stub = stubChatwoot(convId, messageId, texto);
+    const outcome = await recoverStrandedDelivery({
+      tenantId,
+      deliveryRowId: rowId,
+      base: appDb,
+      deps: {
+        makeClient: stub.makeClient,
+        makeModel: () => new FakeListChatModel({ responses: ["Vi sim!"] }),
+        checkpointer: new MemorySaver(),
+        sleep: async () => {},
+      },
+    });
+
+    expect(outcome).toBe("recovered");
+    expect(stub.sent).toEqual([]);
+  });
+
   // NOTE: E A CERCA CONTINUA DE PÉ ONDE ELA FOI FEITA PARA ESTAR: o encalhe comum, de uma conversa
   // que era do bot o tempo todo, é respondido. Sem este caso, a regra acima passaria igual calando o
   // replay inteiro, o defeito oposto e pior: o cliente que ninguém atendeu deixaria de ser atendido.

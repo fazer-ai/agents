@@ -4932,11 +4932,12 @@ async function processDelivery(
     async (db) => {
       // NOTE: A replay's claim takes the lock the row's deciding lines are written under: a turn whose
       // send could not be confirmed can decide the row while the recovery reads Chatwoot, and a replay
-      // would answer twice if that send landed. An observer's replay posts nothing and still owes its
-      // ingestion, so a decision does not stop it.
+      // would answer twice if that send landed. An observer's replay, or one that owes memory only,
+      // posts nothing and still owes its ingestion, so a decision does not stop it.
       if (
         claimFrom === "DEAD" &&
         observer === null &&
+        params.owesMemoryOnly !== true &&
         (await decidedUnderLock(db, params.deliveryRowId))
       )
         return { count: 0 };
@@ -6174,9 +6175,9 @@ async function processDelivery(
               );
             });
           };
-          // A live delivery whose send could not be confirmed decides its own row as soon as the turn
-          // returns, before the tail: a recovery claim of the row (after the sweep) asks for exactly
-          // this. tx2 still closes the row if it is this attempt's claim. Best-effort: tx2 and the
+          // A live delivery whose send could not be confirmed decides its own row as soon as the runtime
+          // reports it, before the turn releases its claim: a recovery claim of the row (after the
+          // sweep) asks for exactly this. tx2 still closes the row if it is this attempt's claim. Best-effort: tx2 and the
           // failure path decide it again when the row has left the claim.
           const decideOwnDoubt = async (): Promise<void> => {
             if (answerDelivery !== "unconfirmed" || claimFrom !== "PENDING")
@@ -6209,9 +6210,10 @@ async function processDelivery(
             onAnsweredElsewhere: () => {
               answeredElsewhere = true;
             },
-            onAnswerDelivery: (d) => {
+            onAnswerDelivery: async (d) => {
               answerDelivery = d;
               turnSendUnconfirmed = d === "unconfirmed";
+              await decideOwnDoubt();
             },
             ...(params.reservation ? { reservation: params.reservation } : {}),
             tenantId: params.tenantId,
@@ -6228,7 +6230,6 @@ async function processDelivery(
                 outcome: o,
                 answer: answerDelivery,
               });
-              await decideOwnDoubt();
               await settleAlsoAnswered();
               return o;
             },
@@ -6238,7 +6239,6 @@ async function processDelivery(
                 error: err,
                 answer: answerDelivery,
               });
-              await decideOwnDoubt();
               await settleAlsoAnswered();
               // A send it could not confirm went out before the throw (a transfer's closing line on
               // the failure path): the trigger's rows say so too, so one the sweep already reported

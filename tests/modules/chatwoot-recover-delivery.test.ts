@@ -3656,6 +3656,64 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
 
+  // ...and where the live conversation cannot be read into a snapshot or an inbox, nothing proved the
+  // role either way: the recovery retries instead of ending on the decision.
+  test("a decided row that names its bot and no role, whose live conversation is unreadable, is retried rather than ended", async () => {
+    const convId = 9055;
+    const messageId = 9555;
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: convId,
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+        inboxId: null,
+        threadId: threadOf(convId),
+        lastEventAt: new Date((SENT_AT - 600) * 1000),
+        contactInboxId: 71_000 + convId,
+      },
+      select: { id: true },
+    });
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      routeAgentBotId: OBSERVER_BOT_ID,
+      routeObserved: null,
+    });
+    await suDb.executionLog.create({
+      data: {
+        tenantId,
+        turnId: crypto.randomUUID(),
+        conversationId: conv.id,
+        stage: "delivery",
+        level: "error",
+        status: "error",
+        source: "inbox",
+        detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+      },
+    });
+    const stub = stubChatwoot({
+      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
+    });
+    // A conversation read that answers, with nothing parseable in it.
+    const degraded: Stub["makeClient"] = async (...args) =>
+      Object.assign(await stub.makeClient(...args), {
+        getConversation: async () => ({}),
+      });
+    expect(
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: { ...depsWith(stub), makeClient: degraded },
+      }),
+    ).toBe("unreachable");
+    expect(stub.sent).toEqual([]);
+    expect((await ledger(rowId)).status).toBe("DEAD");
+  });
+
   test("a stranded delivery that names its bot and no role, on a conversation the mirror knows without an inbox, is replayed as the observer's after a newer message", async () => {
     // The role comes off the LIVE conversation's inbox, read before the checks only a reply owes.
     const convId = 8982;
@@ -8435,6 +8493,50 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
       expect((await ledger(rowId)).status).toBe("DEAD");
       expect(await deliveryLines(conv.id)).toEqual([]);
+    });
+
+    // A row an announcer already decided (`unanswered`) still records a doubtful send of its own, so a
+    // later deliberate silence does not correct it.
+    test("an unconfirmed send on a row an announcer already decided is kept, and a consumed settlement does not correct it", async () => {
+      const convId = 9056;
+      const messageId = 9556;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      await suDb.executionLog.create({
+        data: {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          conversationId: conv.id,
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          source: "inbox",
+          detail: { outcome: "unanswered", deliveryRowId: String(rowId) },
+        },
+      });
+      const settle = (settlement: "unconfirmed" | "consumed") =>
+        retireCoveredDeliveries({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          conversationRowId: conv.id,
+          settlement,
+          messageIds: [messageId],
+          covered: false,
+          base: appDb,
+        });
+      await settle("unconfirmed");
+      await settle("consumed");
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unanswered", "unconfirmed"]);
     });
 
     // A doubtful send closes the live rows like the turn's own, but not one that owes memory only:

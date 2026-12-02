@@ -12,6 +12,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { conversationStamp, messageIdsStamp } from "@/graph/markers";
+import * as threadClaimModule from "@/graph/thread-claim";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import * as speaksModule from "@/modules/agents/speaks";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
@@ -557,6 +558,19 @@ describe.skipIf(!dbUp)(
         // after the turn is where a recovery claim (after the sweep) can arrive.
         const realRetire = sweepModule.retireCoveredDeliveries;
         const atSettlement: { decided: boolean | null } = { decided: null };
+        // ...and when the turn released its durable claim, after which another worker can take the
+        // thread while this one is still finishing.
+        const realRelease = threadClaimModule.clearTurnOwning;
+        const atRelease: { decided: boolean | null } = { decided: null };
+        const releasing = reclaimedEarly
+          ? spyOn(threadClaimModule, "clearTurnOwning").mockImplementation(
+              async (...args) => {
+                if (atRelease.decided === null)
+                  atRelease.decided = await rowDecided(suDb, delivery.id);
+                return realRelease(...args);
+              },
+            )
+          : null;
         const settling = reclaimedEarly
           ? spyOn(sweepModule, "retireCoveredDeliveries").mockImplementation(
               async (args) => {
@@ -612,6 +626,7 @@ describe.skipIf(!dbUp)(
             observes?.mockRestore();
             lossy?.mockRestore();
             settling?.mockRestore();
+            releasing?.mockRestore();
             if (slowTool) await slowTool.revoke();
           });
 
@@ -619,7 +634,10 @@ describe.skipIf(!dbUp)(
         expect(threw).toBe(unread || unstored);
         // NOTE: refused right after the turn and again by tx2, then stored by the failure path.
         if (unstored) expect(refusedOwn).toBe(2);
-        if (reclaimedEarly) expect(atSettlement.decided).toBe(true);
+        if (reclaimedEarly) {
+          expect(atRelease.decided).toBe(true);
+          expect(atSettlement.decided).toBe(true);
+        }
         expect(sent).toEqual(
           model === "reply"
             ? [REPLY]

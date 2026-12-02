@@ -207,10 +207,12 @@ export async function recoverStrandedDelivery(
   // Decided already, most often by a turn whose send could not be confirmed (`decideUnconfirmed` in
   // ./delivery-sweep.ts), where a replay would answer twice if that send landed. A decided row is not
   // replayed: it stays DEAD for the operator, and the job ends on the decision it already has. An
-  // observer's row is the exception (its replay posts nothing and still owes its ingestion), so a row
-  // that never stated its role is decided below, once the evidence states it.
+  // observer's row and one that owes memory only are the exception (the replay posts nothing and
+  // still owes its ingestion), so a row that never stated its role is decided below, once the
+  // evidence states it.
   const decided =
     row.routeObserved !== true &&
+    row.owesMemoryOnly !== true &&
     (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       rowDecided(db, row.id),
     ));
@@ -554,7 +556,13 @@ async function runRecovery(params: {
         replayPosts = owesAReply(roleRow);
       }
     }
-    if (params.decidedUnstated && roleRow.routeObserved !== true)
+    // NOTE: not on a snapshot that did not parse: it named no inbox, so it proved nothing about the
+    // role, and the check below retries it as `unreachable`.
+    if (
+      params.decidedUnstated &&
+      roleRow.routeObserved !== true &&
+      live !== null
+    )
       return "superseded";
     // NOTE: the channel's ceiling, on the row's receipt: the mirror's inbox, or the channel the live
     // conversation names when the mirror has none. A refusal ends with the conversation handed to the

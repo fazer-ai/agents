@@ -482,6 +482,43 @@ async function ledger(rowId: bigint) {
   });
 }
 
+// Every status a ledger row takes while `run` runs, each with whether an `unconfirmed` line already
+// decided the row at that instant, recorded by a trigger on the table and dropped after.
+async function statusesOf<T>(
+  rowId: bigint,
+  run: () => Promise<T>,
+): Promise<{ result: T; seen: { status: string; decided: boolean }[] }> {
+  const audit = `audit_${process.pid}_${rowId}`;
+  await suDb.$executeRawUnsafe(
+    `CREATE TABLE ${audit} (seq bigserial, status text, decided boolean)`,
+  );
+  await suDb.$executeRawUnsafe(`
+    CREATE FUNCTION ${audit}() RETURNS trigger SECURITY DEFINER AS $$
+    BEGIN
+      INSERT INTO ${audit} (status, decided) SELECT NEW.status::text, EXISTS (
+        SELECT 1 FROM execution_logs WHERE stage = 'delivery'
+          AND detail->>'outcome' = 'unconfirmed' AND detail->>'deliveryRowId' = '${rowId}');
+      RETURN NULL;
+    END $$ LANGUAGE plpgsql`);
+  await suDb.$executeRawUnsafe(
+    `CREATE TRIGGER ${audit} AFTER UPDATE OF status ON chatwoot_webhook_deliveries FOR EACH ROW WHEN (NEW.id = ${rowId} AND OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION ${audit}()`,
+  );
+  try {
+    const result = await run();
+    const seen: { status: string; decided: boolean }[] =
+      await suDb.$queryRawUnsafe(
+        `SELECT status, decided FROM ${audit} ORDER BY seq`,
+      );
+    return { result, seen };
+  } finally {
+    await suDb.$executeRawUnsafe(
+      `DROP TRIGGER IF EXISTS ${audit} ON chatwoot_webhook_deliveries`,
+    );
+    await suDb.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${audit}()`);
+    await suDb.$executeRawUnsafe(`DROP TABLE IF EXISTS ${audit}`);
+  }
+}
+
 describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   beforeAll(async () => {
     phantomJobId = await burnSchedulerJobId(suDb);
@@ -800,7 +837,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       await suDb.conversation.deleteMany({
         where: {
           tenantId,
-          chatwootConversationId: { gte: 7310, lte: 7345 },
+          chatwootConversationId: { gte: 7310, lte: 7346 },
         },
       });
       await dropContact(77);
@@ -852,6 +889,64 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(
         lines.map((l) => (l.detail as { outcome?: string }).outcome),
       ).toContain("recovered");
+    });
+
+    // A replay of a conversation the mirror never had creates the row on its way, and a decision the
+    // recovery writes after the delivery path could not is filed under it.
+    test("files the decision of an unmirrored replay under the conversation it mirrored", async () => {
+      const convId = 7346;
+      const messageId = 7846;
+      await dropContact(77);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const real = flowlogModule.writeFlowEvent;
+      let refused = 0;
+      const lossy = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
+        async (ctx, ev, opts) => {
+          if (
+            (ev.detail as Record<string, unknown> | undefined)?.outcome ===
+              "unconfirmed" &&
+            refused < 2
+          ) {
+            refused += 1;
+            return { delivered: false };
+          }
+          return real(ctx, ev, opts);
+        },
+      );
+      let outcome: string;
+      try {
+        outcome = await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: {
+            ...depsWith(stub),
+            makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+          },
+        });
+      } finally {
+        lossy.mockRestore();
+      }
+      const mirrored = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+
+      expect(outcome).toBe("unconfirmed");
+      expect(refused).toBe(2);
+      expect(
+        (await deliveryLines(mirrored.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
     });
 
     test("takes the contact's pairing from its other conversation on the same inbox", async () => {
@@ -2325,25 +2420,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         ...(client as unknown as Record<string, unknown>),
         toggleStatus: async () => ({}),
       } as unknown as ChatwootClient;
-      const audit = `audit_${process.pid}_${convId}`;
-      await suDb.$executeRawUnsafe(
-        `CREATE TABLE ${audit} (seq bigserial, status text, decided boolean)`,
-      );
-      await suDb.$executeRawUnsafe(`
-        CREATE FUNCTION ${audit}() RETURNS trigger SECURITY DEFINER AS $$
-        BEGIN
-          INSERT INTO ${audit} (status, decided) SELECT NEW.status::text, EXISTS (
-            SELECT 1 FROM execution_logs WHERE stage = 'delivery'
-              AND detail->>'outcome' = 'unconfirmed' AND detail->>'deliveryRowId' = '${rowId}');
-          RETURN NULL;
-        END $$ LANGUAGE plpgsql`);
-      await suDb.$executeRawUnsafe(
-        `CREATE TRIGGER ${audit} AFTER UPDATE OF status ON chatwoot_webhook_deliveries FOR EACH ROW WHEN (NEW.id = ${rowId} AND OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION ${audit}()`,
-      );
-      let outcome: string;
-      let seen: { status: string; decided: boolean }[];
-      try {
-        outcome = await recoverStrandedDelivery({
+      const { result: outcome, seen } = await statusesOf(rowId, () =>
+        recoverStrandedDelivery({
           tenantId,
           deliveryRowId: rowId,
           base: appDb,
@@ -2359,17 +2437,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             checkpointer: new MemorySaver(),
             sleep: async () => {},
           },
-        });
-        seen = await suDb.$queryRawUnsafe(
-          `SELECT status, decided FROM ${audit} ORDER BY seq`,
-        );
-      } finally {
-        await suDb.$executeRawUnsafe(
-          `DROP TRIGGER IF EXISTS ${audit} ON chatwoot_webhook_deliveries`,
-        );
-        await suDb.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${audit}()`);
-        await suDb.$executeRawUnsafe(`DROP TABLE IF EXISTS ${audit}`);
-      }
+        }),
+      );
 
       expect(outcome).toBe("unconfirmed");
       expect(seen).toEqual([
@@ -7553,45 +7622,23 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           return real(ctx, ev, opts);
         },
       );
-      const audit = `audit_${process.pid}_${convId}`;
-      await suDb.$executeRawUnsafe(
-        `CREATE TABLE ${audit} (seq bigserial, status text, decided boolean)`,
-      );
-      await suDb.$executeRawUnsafe(`
-        CREATE FUNCTION ${audit}() RETURNS trigger SECURITY DEFINER AS $$
-        BEGIN
-          INSERT INTO ${audit} (status, decided) SELECT NEW.status::text, EXISTS (
-            SELECT 1 FROM execution_logs WHERE stage = 'delivery'
-              AND detail->>'outcome' = 'unconfirmed' AND detail->>'deliveryRowId' = '${rowId}');
-          RETURN NULL;
-        END $$ LANGUAGE plpgsql`);
-      await suDb.$executeRawUnsafe(
-        `CREATE TRIGGER ${audit} AFTER UPDATE OF status ON chatwoot_webhook_deliveries FOR EACH ROW WHEN (NEW.id = ${rowId} AND OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION ${audit}()`,
-      );
-      let result: Awaited<ReturnType<typeof runRecoveryJob>>;
-      let seen: { status: string; decided: boolean }[];
+      let audited: Awaited<ReturnType<typeof statusesOf>>;
       try {
-        result = await runRecoveryJob(
-          jobFor({ deliveryRowId: String(rowId) }),
-          appDb,
-          {
+        audited = await statusesOf(rowId, () =>
+          runRecoveryJob(jobFor({ deliveryRowId: String(rowId) }), appDb, {
             makeClient: stub.makeClient,
             makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
             checkpointer: new MemorySaver(),
             sleep: async () => {},
-          },
-        );
-        seen = await suDb.$queryRawUnsafe(
-          `SELECT status, decided FROM ${audit} ORDER BY seq`,
+          }),
         );
       } finally {
         lossy.mockRestore();
-        await suDb.$executeRawUnsafe(
-          `DROP TRIGGER IF EXISTS ${audit} ON chatwoot_webhook_deliveries`,
-        );
-        await suDb.$executeRawUnsafe(`DROP FUNCTION IF EXISTS ${audit}()`);
-        await suDb.$executeRawUnsafe(`DROP TABLE IF EXISTS ${audit}`);
       }
+      const result = audited.result as Awaited<
+        ReturnType<typeof runRecoveryJob>
+      >;
+      const seen = audited.seen;
 
       expect(refused).toBe(2);
       expect(result.outcome).toBe("done");
@@ -7604,6 +7651,105 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           (l) => (l.detail as Record<string, unknown> | null)?.outcome,
         ),
       ).toEqual(["unconfirmed"]);
+    });
+
+    // No decision could be stored anywhere: the row is not made claimable without one, so it stays
+    // where the delivery path left it rather than going back to DEAD undecided.
+    test("a replay whose decision cannot be stored at all is not put back", async () => {
+      const convId = 9036;
+      const messageId = 9536;
+      await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const real = flowlogModule.writeFlowEvent;
+      let refused = 0;
+      const lossy = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
+        async (ctx, ev, opts) => {
+          if (
+            (ev.detail as Record<string, unknown> | undefined)?.outcome ===
+            "unconfirmed"
+          ) {
+            refused += 1;
+            return { delivered: false };
+          }
+          return real(ctx, ev, opts);
+        },
+      );
+      try {
+        await runRecoveryJob(jobFor({ deliveryRowId: String(rowId) }), appDb, {
+          makeClient: stub.makeClient,
+          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+          checkpointer: new MemorySaver(),
+          sleep: async () => {},
+        });
+      } finally {
+        lossy.mockRestore();
+      }
+
+      // NOTE: the delivery path's settlement and tx2, then the recovery's own.
+      expect(refused).toBe(3);
+      expect(await ledger(rowId)).toEqual({
+        status: "PROCESSING",
+        attempts: 1,
+      });
+    });
+
+    // A handler stalled past the sweep closed the row by id before the replay's settlement, so the
+    // delivery path finds nothing to decide. The recovery, putting it back from PROCESSED, decides it
+    // first.
+    test("a replay whose row a stalled handler closed before its settlement is decided before it is put back", async () => {
+      const convId = 9037;
+      const messageId = 9537;
+      await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        failSendFrom: 1,
+        failReadAfterRefusedSend: true,
+      });
+      const client = await stub.makeClient({} as never);
+      const stalled = {
+        ...(client as unknown as Record<string, unknown>),
+        sendMessage: async (...args: unknown[]) => {
+          await suDb.chatwootWebhookDelivery.update({
+            where: { id: rowId },
+            data: { status: "PROCESSED", processedAt: new Date() },
+          });
+          return (
+            client as unknown as {
+              sendMessage: (...a: unknown[]) => Promise<unknown>;
+            }
+          ).sendMessage(...args);
+        },
+      } as unknown as ChatwootClient;
+
+      const { result, seen } = await statusesOf(rowId, () =>
+        runRecoveryJob(jobFor({ deliveryRowId: String(rowId) }), appDb, {
+          makeClient: async () => stalled,
+          makeModel: () => new FakeListChatModel({ responses: ["Olá!"] }),
+          checkpointer: new MemorySaver(),
+          sleep: async () => {},
+        }),
+      );
+
+      expect(result.outcome).toBe("done");
+      expect(seen).toEqual([
+        { status: "PROCESSING", decided: false },
+        { status: "PROCESSED", decided: false },
+        { status: "DEAD", decided: true },
+      ]);
     });
 
     // A row another line already decided (an announcer's) needs no second one: the replay's row goes

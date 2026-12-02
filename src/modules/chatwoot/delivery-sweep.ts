@@ -511,7 +511,10 @@ async function writeUnconfirmedLine(
       tenantId: params.tenantId,
       turnId: crypto.randomUUID(),
       source: "inbox",
-      conversationId: params.conversationRowId,
+      // NOTE: the mirror's own id when the caller has none: a replay of a never-mirrored conversation
+      // creates the row on its way.
+      conversationId:
+        params.conversationRowId ?? mirror?.conversationRowId ?? null,
       agentId: mirror?.lineAgentId ?? null,
       inboxId: mirror?.inboxId ?? null,
       base: params.base,

@@ -10394,7 +10394,8 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             onDiscover?: () => Promise<void>;
             waitedBeforeInvoke?: boolean;
             ownershipRead?: () => Promise<
-              { ours: true } | { ours: false; closed: null }
+              | { ours: true }
+              | { ours: false; closed: { outcome: "taken_over" } | null }
             >;
             claim?: {
               conversationDbId: bigint;
@@ -10740,6 +10741,65 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             }),
           );
           await expect(run).rejects.toThrow("checkpointer unavailable (test)");
+        });
+
+        // A claim that lands while the withdrawal is read ahead of the setup is still read after it.
+        test("a redelivery answered while the withdrawal ahead of the setup is read settles as answered elsewhere", async () => {
+          const convId = 19359;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let answeredElsewhere = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => {
+                await claim();
+                return false;
+              },
+              claim: {
+                conversationDbId,
+                onAnsweredElsewhere: () => {
+                  answeredElsewhere++;
+                },
+              },
+            }),
+          );
+          expect({ ...result, answeredElsewhere }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            answeredElsewhere: 1,
+          });
+        });
+
+        // A duplicate a person also took over during the setup is reported as the duplicate, and the
+        // takeover writes no `handoff` line the dashboard would count.
+        test("a redelivery answered and taken over during the setup writes no handoff line", async () => {
+          const convId = 19360;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let owned = false;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => true,
+              onDiscover: async () => {
+                await claim();
+                owned = true;
+              },
+              ownershipRead: async () =>
+                owned
+                  ? { ours: false, closed: { outcome: "taken_over" } }
+                  : { ours: true },
+              claim: { conversationDbId },
+            }),
+          );
+          expect({
+            ...result,
+            handoffs: await handoffLines(convId),
+          }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            discoveries: 1,
+            handoffs: 0,
+          });
         });
 
         // The same duplicate, answered and withdrawn while this turn's setup ran.

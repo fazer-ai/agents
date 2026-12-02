@@ -1389,6 +1389,8 @@ export interface ToolsetCtx {
     // Mirror of TurnState.spokeOutsideTheReply: the slow-tool ack below records here that a message
     // already reached the customer from outside the reply path.
     spokeOutsideTheReply?: boolean;
+    // Mirror of TurnState.answeredOutsideTheReply: a tool delivered something the customer asked for.
+    answeredOutsideTheReply?: boolean;
   };
   // Structural mirror of HandoffTurnState in tools/native.ts, for the same reason as turnState.
   // Two fields, not one: the line the model wants delivered, and whether the transfer completed.
@@ -1553,6 +1555,10 @@ export async function buildToolset(
   const spokeToCustomer = (): void => {
     if (ctx.turnState) ctx.turnState.spokeOutsideTheReply = true;
     ctx.onCustomerSend?.();
+  };
+  const answeredCustomer = (): void => {
+    if (ctx.turnState) ctx.turnState.answeredOutsideTheReply = true;
+    spokeToCustomer();
   };
   // A side effect that fails INSIDE a tool that still returns success is invisible in the
   // tool's own flowlog line (the tool legitimately succeeded for the model). This binding lets toolpacks and
@@ -1720,7 +1726,7 @@ export async function buildToolset(
           chatwoot: {
             client: ctx.client,
             conversationId: ctx.conversationId,
-            onSent: spokeToCustomer,
+            onSent: answeredCustomer,
           },
         }
       : {}),

@@ -205,7 +205,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/chatwoot-monitoring-seam.test.ts": 4,
   "tests/modules/chatwoot-observer-route.test.ts": 2,
   "tests/modules/chatwoot-reconcile-sweep.test.ts": 1,
-  "tests/modules/chatwoot-recover-delivery.test.ts": 7,
+  "tests/modules/chatwoot-recover-delivery.test.ts": 9,
   "tests/modules/chatwoot-recover-takeover.test.ts": 1,
   "tests/modules/chatwoot-reset.test.ts": 1,
   "tests/modules/chatwoot-unbound-inbox.test.ts": 1,
@@ -215,7 +215,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/contact-auth-stages-e2e.test.ts": 1,
   "tests/modules/dangling-tool-call-thread.test.ts": 1,
   "tests/modules/debounce-late-visual.test.ts": 1,
-  "tests/modules/debounce.test.ts": 11,
+  "tests/modules/debounce.test.ts": 12,
   "tests/modules/decisions-try.test.ts": 1,
   "tests/modules/delivery-sweep.test.ts": 7,
   // NOTE: The expiry line one request's conversation wrote, read by that conversation.

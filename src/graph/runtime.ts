@@ -216,6 +216,8 @@ import { buildThreadStateGraph, THREAD_STATE_NODE } from "./thread-state";
 import { ToolFlowLogger } from "./tool-flowlog";
 import type { McpLoadDeps } from "./tools/mcp";
 import {
+  type AnswerDelivery,
+  answerDeliveryOf,
   buildNativeTools,
   type HandoffRecord,
   type HandoffTurnState,
@@ -414,9 +416,12 @@ export interface RunLoadedTurnParams {
   // Called as each tool call starts, before it can act. Past the first, the turn may have acted
   // outside the database, so a caller must not run it again on its own; a model call alone has not.
   onToolStart?: () => void;
-  // Called once, on the way out of the turn (a throw included), when something it sent reached the
-  // customer: a reply balloon, a transfer's closing line, an attachment.
-  onReachedCustomer?: () => void;
+  // Called at most once, on the way out of the turn (a throw included), with whether an answer reached
+  // the customer: `delivered` for a reply balloon, a transfer's closing line or an attachment, and
+  // `unconfirmed` when nothing was confirmed but a refused send may still have landed (its
+  // reconciliation read failed). A slow tool's acknowledgement is neither: it says an answer is
+  // coming. Not called when nothing was sent.
+  onAnswerDelivery?: (delivery: AnswerDelivery) => void;
   // A reservation the caller holds on this turn's thread keys (a delivery recovery's), handed to
   // the rewrites of the channel at the end of the turn so they do not read it as another invoke
   // (`TurnReservation` in ./inflight.ts). The caller releases it.
@@ -1955,6 +1960,8 @@ async function runTurnBody(
   let deliveredBalloons: number | null = null;
   // Whether a file reached the customer; an attachment-only turn leaves the balloons null.
   let sentAttachment = false;
+  // A send refused with nothing confirmed and its reconciliation read failed: it may have landed.
+  let sendUnconfirmed = false;
   // The reply is text an earlier message of this turn carried; it rides on the closing line
   // only if it reached the customer.
   let replyRecovered = false;
@@ -2039,12 +2046,11 @@ async function runTurnBody(
       // NOTE: This line leaves before the later gates, so a called-off run stops here; the transfer
       // stays done. A partial send is not raised (the delivery is best-effort), and "superseded"
       // means another turn holds the claim, so nothing was sent.
-      if (
-        delivered === "stale" ||
-        delivered === "superseded" ||
-        delivered.delivered === 0
-      )
+      if (delivered === "stale" || delivered === "superseded") return;
+      if (delivered.delivered === 0) {
+        if (delivered.unproven) sendUnconfirmed = true;
         return;
+      }
       deliveredBalloons = delivered.delivered;
     } catch (e) {
       // NOTE: Best-effort: the transfer succeeded, so an error would stamp lastError on a thread a
@@ -3322,6 +3328,7 @@ async function runTurnBody(
       if (delivered === "stale" || delivered.delivered === 0) {
         // NOTE: An unproven zero is reported, not stood down: the next flush would answer it again.
         if (delivered !== "stale" && delivered.unproven) {
+          sendUnconfirmed = true;
           await notePartialDelivery({
             tenantId,
             instanceId,
@@ -3418,7 +3425,13 @@ async function runTurnBody(
         attachment: sentAttachment,
         spokeOutsideTheReply: turnState.spokeOutsideTheReply,
       });
-      if (reachedCustomer) params.onReachedCustomer?.();
+      const answer = answerDeliveryOf({
+        balloons: deliveredBalloons,
+        attachment: sentAttachment,
+        answeredOutsideTheReply: turnState.answeredOutsideTheReply,
+        sendUnconfirmed,
+      });
+      if (answer !== null) params.onAnswerDelivery?.(answer);
       // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
       // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
       // on.
@@ -3606,6 +3619,9 @@ async function runTurnBody(
 }
 
 export interface RunAgentTurnParams {
+  // The bot the delivery arrived on, when a recovery replays it and another bot may answer now. Its
+  // messages are ours, not a person's answer (a slow tool's acknowledgement it sent before it died).
+  routeAgentBotId?: number | null;
   // See `RunLoadedTurnParams.onFoldedIn`; forwarded verbatim.
   onFoldedIn?: () => void | Promise<void>;
   // See `RunLoadedTurnParams.onToolStart`; forwarded verbatim.
@@ -3614,8 +3630,8 @@ export interface RunAgentTurnParams {
   onAlsoClaimed?: (messageIds: number[]) => void;
   // See `claimReply.onAnsweredElsewhere`; forwarded verbatim.
   onAnsweredElsewhere?: () => void;
-  // See `RunLoadedTurnParams.onReachedCustomer`; forwarded verbatim.
-  onReachedCustomer?: () => void;
+  // See `RunLoadedTurnParams.onAnswerDelivery`; forwarded verbatim.
+  onAnswerDelivery?: (delivery: AnswerDelivery) => void;
   // See `RunLoadedTurnParams.reservation`; forwarded verbatim.
   reservation?: TurnReservation;
   tenantId: bigint;
@@ -3762,17 +3778,46 @@ export async function runAgentTurn(
   // A failed re-fetch is non-fatal.
   const triggerId = n.message?.id ?? null;
   const convDbId = loaded.conversationDbId;
-  const shouldPost =
+  // The page the post gate reads, or null when it could not be read.
+  const readPage =
     triggerId !== null && convDbId !== null
-      ? async (): Promise<PostVerdict> => {
+      ? async (): Promise<ReturnType<typeof parseChatwootMessages> | null> => {
           try {
             const client = await loadChatwootClient(tenantId, instanceId, {
               base,
               makeClient: params.deps?.makeClient,
             });
-            const latest = parseChatwootMessages(
+            return parseChatwootMessages(
               await client.getMessages(conversationId),
             );
+          } catch (e) {
+            logger.warn(
+              "direct turn: supersede re-fetch failed (conv=%s): %s",
+              String(conversationId),
+              e instanceof Error ? e.message : String(e),
+            );
+            return null;
+          }
+        }
+      : undefined;
+  // Whether a person already answered this trigger, asked as the foreign-reply boundary, not as
+  // membership in the open set, where a message another turn claimed is also missing and the claim
+  // decides.
+  const answeredByOtherOn = (
+    latest: ReturnType<typeof parseChatwootMessages>,
+  ): boolean =>
+    triggerId !== null &&
+    triggerId <=
+      foreignReplyBoundary(latest, {
+        managedBotId: loaded.agentBotId,
+        whatsappProvider: loaded.whatsappProvider,
+      });
+  const shouldPost =
+    readPage && convDbId !== null && triggerId !== null
+      ? async (): Promise<PostVerdict> => {
+          const latest = await readPage();
+          if (latest === null) return "post";
+          try {
             // Asked by identity, not by comparing ids: a newer message another turn already
             // answered is not a customer waiting. The flush's own selector, so the two cannot drift.
             const state = await readSelectionState({
@@ -3793,26 +3838,16 @@ export async function runAgentTurn(
               // it is an agent or the echo of our own reply.
               whatsappProvider: loaded.whatsappProvider,
             });
-            // Two questions: is anything newer still open, and did a person already answer
-            // this trigger. The second is asked as the foreign-reply boundary, not as membership in
-            // the open set, where a message another turn claimed is also missing and the claim decides.
-            const openAbove = open.some((m) => m.id > triggerId);
-            const answeredByOther =
-              triggerId <=
-              foreignReplyBoundary(latest, {
-                managedBotId: loaded.agentBotId,
-                whatsappProvider: loaded.whatsappProvider,
-              });
             // NOTE: `openAbove` wins when both hold: the newer message's turn still decides the
             // whole burst, while a person's answer has nobody coming after it.
-            if (openAbove) {
+            if (open.some((m) => m.id > triggerId)) {
               logger.info(
                 "direct turn: superseded mid-turn (conv=%s), deferring",
                 String(conversationId),
               );
               return "newer-message";
             }
-            if (answeredByOther) {
+            if (answeredByOtherOn(latest)) {
               logger.info(
                 "direct turn: answered by somebody else (conv=%s), standing down",
                 String(conversationId),
@@ -3830,11 +3865,28 @@ export async function runAgentTurn(
         }
       : undefined;
 
-  const outcome = await runLoadedTurn({
+  // What on the page counts as a person's answer to a message whose claim a turn already took: not a
+  // reply the channel refused (it reached nobody), not a message the platform posted as a user (a
+  // case opening, say), and not one from the bot this delivery arrived on or the one answering it,
+  // which after a rebind are not the loaded persona.
+  const answersAsAPerson = (
+    m: ReturnType<typeof parseChatwootMessages>[number],
+  ): boolean =>
+    !m.externalError &&
+    !m.platformSent &&
+    !(
+      m.senderType === "agent_bot" &&
+      (m.senderId === agentBotId ||
+        (params.routeAgentBotId != null &&
+          m.senderId === params.routeAgentBotId))
+    );
+  // Set when the turn stood down before its model on a reply claim already taken.
+  const claimStandDown = { onClaim: false };
+  const ran = await runLoadedTurn({
     ...(params.onFoldedIn ? { onFoldedIn: params.onFoldedIn } : {}),
     ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
-    ...(params.onReachedCustomer
-      ? { onReachedCustomer: params.onReachedCustomer }
+    ...(params.onAnswerDelivery
+      ? { onAnswerDelivery: params.onAnswerDelivery }
       : {}),
     ...(params.reservation ? { reservation: params.reservation } : {}),
     // NOTE: The direct entry has nowhere to defer and a customer waiting, so it waits out a turn
@@ -3894,12 +3946,27 @@ export async function runAgentTurn(
             ...(params.onAlsoClaimed
               ? { onAlsoClaimed: params.onAlsoClaimed }
               : {}),
-            ...(params.onAnsweredElsewhere
-              ? { onAnsweredElsewhere: params.onAnsweredElsewhere }
-              : {}),
+            onAnsweredElsewhere: () => {
+              claimStandDown.onClaim = true;
+              params.onAnsweredElsewhere?.();
+            },
           }
         : null,
   });
+  // A claim says a turn took the reply, not that it went out: the turn that took it may have died
+  // before its send, which is the delivery a recovery replays. A person's reply above this message
+  // is what settles it, so the stand-down asks the post gate's foreign-reply question too, on its
+  // own: a newer open message decides whether to post, not whether this one was answered.
+  const outcome =
+    ran === "superseded" &&
+    claimStandDown.onClaim &&
+    readPage !== undefined &&
+    (await readPage().then(
+      (page) =>
+        page !== null && answeredByOtherOn(page.filter(answersAsAPerson)),
+    ))
+      ? "answered-elsewhere"
+      : ran;
   // NOTE: Watermark tail for every outcome but two, read by exclusion (a word not named here
   // advances the mark). Left behind, the first flush after debounce is enabled re-answers the page.
   // "stale" advances too: on this path only /reset calls a run off and the ledger row settles as

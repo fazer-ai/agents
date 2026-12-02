@@ -21,6 +21,7 @@ import {
   runLoadedTurn,
 } from "@/graph/runtime";
 import { readTurnClaim } from "@/graph/thread-claim";
+import type { AnswerDelivery } from "@/graph/tools/native";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
@@ -40,6 +41,7 @@ import {
 import {
   recordTurnCoverage,
   retireCoveredDeliveries,
+  settlementOf,
 } from "@/modules/chatwoot/delivery-sweep";
 import {
   describeClosedGate,
@@ -1125,6 +1127,8 @@ export async function coalesceAndRunTurn(
   // straddles `graph.invoke` both ways). Recorded as coverage there, not settled: a send failing after
   // the invoke would skip the settlement, and closing a row mid-turn hides it from the sweep.
   let foldedIn = false;
+  // Whether an answer reached the customer, reported on the way out of the turn (`settlementOf`).
+  let answerDelivery: AnswerDelivery | null = null;
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
@@ -1146,6 +1150,9 @@ export async function coalesceAndRunTurn(
           base,
         });
       }
+    },
+    onAnswerDelivery: (d) => {
+      answerDelivery = d;
     },
     stillWanted: ctx.stillWanted,
     standDownIfThreadHeld: ctx.standDownIfThreadHeld,
@@ -1226,15 +1233,10 @@ export async function coalesceAndRunTurn(
         instanceId,
         conversationId,
         conversationRowId: convDbId,
-        // "posted" is the only outcome that reached the customer. Every other one here consumed the
-        // burst deliberately — an empty reply, a guardrail going silent, a human taking over
-        // mid-turn — and calling those answered would be the lie the parameter exists to prevent.
-        // `posted-partial` counts as answered for the same reason: part of the reply reached the
-        // customer, so the burst was not merely consumed.
-        settlement:
-          outcome === "posted" || outcome === "posted-partial"
-            ? "answered"
-            : "consumed",
+        // What reached the customer decides (`settlementOf`): a transfer's closing line answers even
+        // when the turn ends taken over, and an empty reply, a silent guardrail or a human taking over
+        // mid-turn consumed the burst deliberately.
+        settlement: settlementOf(answerDelivery),
         // NOTE: Independent of the settlement: a burst answered with nothing is in memory like a
         // posted one. Reported by the runtime, since the outcome word straddles the invoke.
         covered: foldedIn,

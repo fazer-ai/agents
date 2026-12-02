@@ -2,6 +2,7 @@ import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import { broadcastConversationEvent } from "@/api/features/realtime/realtime.service";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
+import type { AnswerDelivery } from "@/graph/tools/native";
 import {
   LEASE_TTL_MS,
   processLeaseId,
@@ -21,7 +22,11 @@ import {
 import { loadChatwootClient } from "./instance";
 import { parseLiveConversation, TURN_BEARING_EVENT } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
+import {
+  armDeliveryRecoveryOn,
+  isRecoverableStrand,
+  rowDecided,
+} from "./recover-delivery";
 import {
   armHumanReplyRecovery,
   namesRecoverableHumanReply,
@@ -151,6 +156,24 @@ export async function recordTurnCoverage(params: {
   });
 }
 
+// How a turn's messages ended for the customer, said by the caller (`retireCoveredDeliveries`).
+// "unconfirmed" settles a live row like the trigger's own (the turn ran and the conversation carries
+// the doubt as its error badge) but corrects no DEAD row: `answered_late` would say an answer landed
+// and `consumed_late` that none was owed, and the loss already reported stays the operator's to
+// check.
+export type DeliverySettlement = "answered" | "consumed" | "unconfirmed";
+
+// The settlement of a turn's messages, from what the runtime reported reaching the customer
+// (`onAnswerDelivery`) and not from the outcome word: a transfer can send its closing line and still
+// end as taken over, and it can end as posted without its line having gone out. A send that may have
+// landed is neither answered nor consumed, and nothing reported is nothing sent.
+export function settlementOf(
+  answer: AnswerDelivery | null,
+): DeliverySettlement {
+  if (answer === "delivered") return "answered";
+  return answer === "unconfirmed" ? "unconfirmed" : "consumed";
+}
+
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
 // and the sweep asks about that message; a per-conversation watermark cannot answer a per-message
 // question, so the turn states it directly. A re-fetched burst can hold messages whose own delivery
@@ -175,8 +198,9 @@ export async function retireCoveredDeliveries(
     // caller knows. "answered" is a reply that posted; "consumed" is every deliberate silence — a gate
     // that took the message, a model that produced nothing, a human who took the conversation
     // mid-turn. Assuming the first would tell an operator their customer was answered when nobody
-    // replied, which is the same class of lie this whole sweep exists to remove.
-    settlement: "answered" | "consumed";
+    // replied, which is the same class of lie this whole sweep exists to remove. "unconfirmed" is a
+    // refused send whose reconciliation read failed, which may have landed: see `DeliverySettlement`.
+    settlement: DeliverySettlement;
     base: PrismaClient;
   },
 ): Promise<number> {
@@ -260,6 +284,19 @@ export async function retireCoveredDeliveries(
       where,
       base: params.base,
     });
+  }
+
+  if (params.settlement === "unconfirmed") {
+    if (count > 0) {
+      logger.info(
+        "chatwoot: a turn whose send could not be confirmed settled %d stranded deliver%s on conversation %d; the ones already reported lost stay DEAD",
+        count,
+        count === 1 ? "y" : "ies",
+        params.conversationId,
+      );
+    }
+    await decideUnconfirmed(params, where);
+    return count;
   }
 
   // And the rows that need a closing line, the ones that were DEAD. One UPDATE naming DEAD in
@@ -363,6 +400,82 @@ export async function retireCoveredDeliveries(
     }
   }
   return total;
+}
+
+// The rows a turn whose send could not be confirmed leaves DEAD. A recovery is queued for each, and
+// replayed it stands down on the reply claim this turn took and finds no other reply, so on its own it
+// would say the message went unanswered and hand the conversation to the team for a second answer.
+// This line decides the row first (`rowDecided`), under the same lock as that one, and asks the
+// operator to check instead. Best-effort: a line that cannot be written leaves the row as it was.
+async function decideUnconfirmed(
+  params: {
+    tenantId: bigint;
+    conversationId: number;
+    conversationRowId: bigint | null;
+    base: PrismaClient;
+  },
+  where: Prisma.ChatwootWebhookDeliveryWhereInput,
+): Promise<void> {
+  try {
+    const dead = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.findMany({
+        where: { ...where, status: "DEAD" },
+        select: {
+          id: true,
+          deliveryId: true,
+          event: true,
+          inboundMessageId: true,
+          chatwootInstanceId: true,
+          conversationId: true,
+          routeObserved: true,
+          routeAgentBotId: true,
+        },
+      }),
+    );
+    for (const row of dead) {
+      const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
+        () => null,
+      );
+      await writeFlowEvent(
+        {
+          tenantId: params.tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: params.conversationRowId,
+          agentId: mirror?.lineAgentId ?? null,
+          inboxId: mirror?.inboxId ?? null,
+          base: params.base,
+        },
+        {
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          detail: {
+            outcome: "unconfirmed",
+            deliveryEvent: row.event,
+            deliveryId: row.deliveryId,
+            deliveryRowId: String(row.id),
+            messageId: row.inboundMessageId,
+            conversationId: params.conversationId,
+          },
+          errorMessage:
+            "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. The delivery stays DEAD.",
+        },
+        {
+          once: {
+            lockKey: `delivery-unanswered:${row.id}`,
+            already: (db) => rowDecided(db, row.id),
+          },
+        },
+      );
+    }
+  } catch (err) {
+    logger.warn(
+      { err },
+      "chatwoot: could not say that the deliveries left DEAD on conversation %d wait on a send that could not be confirmed",
+      params.conversationId,
+    );
+  }
 }
 
 interface StrandedRow {

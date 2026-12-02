@@ -124,7 +124,11 @@ export type RecoveryOutcome =
   | "unreachable"
   // The row cannot be recovered, ever, and stays DEAD. Its message remains in the operator's
   // worklist, which is the honest place for it.
-  | "unrecoverable";
+  | "unrecoverable"
+  // The replayed turn sent something Chatwoot refused and could not be asked about, so it may have
+  // landed. The row stays DEAD and the conversation carries the badge that says so: not retried (it
+  // would answer twice) and not announced as unanswered (the team would answer twice).
+  | "unconfirmed";
 
 export interface RecoverStrandedDeliveryParams {
   tenantId: bigint;
@@ -1212,6 +1216,8 @@ async function runRecovery(params: {
   // status that is not `pending`, a control command consumed), and the gate's decision IS the answer
   // to whether this message is still owed a reply.
   let turnOutcome: string | null = null;
+  // Whether that turn's only send was refused with its reconciliation read failed.
+  let turnUnconfirmed = false;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1236,6 +1242,7 @@ async function runRecovery(params: {
       // NOTE: the role the delivery arrived with, so the replay does not re-derive it from bindings
       // that have moved since.
       routeObserved: observerRouteBotId !== null,
+      routeAgentBotId: row.routeAgentBotId,
       // NOTE: the world the message arrived in, from the row rather than re-read: the replay resolves
       // the route against the binding as it stands now, and this lets that resolution say whether it
       // describes the same world.
@@ -1261,6 +1268,9 @@ async function runRecovery(params: {
         ingestOutcome = o;
       },
       onDirectTurn: (r) => {
+        // NOTE: A turn can throw after a send it could not confirm (a transfer's closing line on the
+        // failure path), and then a retry would answer twice if that send landed.
+        turnUnconfirmed = r.answer === "unconfirmed";
         if (r.kind === "error") turnThrew = true;
         // NOTE: recorded, not judged. `TURN_SETTLED` below is what decides, and it is a POSITIVE list
         // for a reason this hook cannot enforce on its own: an outcome nobody has considered yet
@@ -1271,6 +1281,44 @@ async function runRecovery(params: {
       deps: params.deps,
     });
   } catch (e) {
+    // The turn already reported a send it could not confirm, and something after it threw. A retry
+    // would answer twice if that send landed, so the row goes back to DEAD from wherever the tail
+    // left it (PROCESSING, or PROCESSED when only a later write failed) and the job ends.
+    if (turnUnconfirmed) {
+      let put = await putRowBack({
+        base,
+        tenantId: params.tenantId,
+        rowId: row.id,
+        from: "PROCESSING",
+        sleep: params.deps?.sleep,
+      });
+      // A write that failed says nothing about where the row is, so PROCESSED is tried either way.
+      if (put !== "restored") {
+        const fromProcessed = await putRowBack({
+          base,
+          tenantId: params.tenantId,
+          rowId: row.id,
+          from: "PROCESSED",
+          sleep: params.deps?.sleep,
+        });
+        if (fromProcessed !== "moved" || put === "moved") put = fromProcessed;
+        // NOTE: reads the row before it writes, so a row that is not PROCESSED gets nothing here.
+        if (put === "failed")
+          await announceUnanswered(params.tenantId, row.id, base, {
+            leftProcessed: true,
+            unconfirmed: true,
+            makeClient: params.deps?.makeClient,
+          });
+      }
+      logger.error(
+        "chatwoot recovery: the delivery path threw on %s (conversation %d) after a send it could not confirm; not retried, row put back to DEAD: %s. %s",
+        row.deliveryId,
+        conversationId,
+        put,
+        e instanceof Error ? e.message : String(e),
+      );
+      return "unconfirmed";
+    }
     // The row is on PROCESSING here, which the sweep revisits, so a write that cannot land is
     // recoverable without anyone: the row is declared stranded again thirty minutes later.
     const put = await putRowBack({
@@ -1314,7 +1362,10 @@ async function runRecovery(params: {
   // can have finished before this turn ingested the stranded text. `empty` does not: the row exists
   // because the customer was left waiting. `no-agent` / `agent-unavailable` write their own
   // operator-facing line and must not take the message off that operator's worklist.
-  const turnUnsettled = turnOutcome !== null && !TURN_SETTLED.has(turnOutcome);
+  // A send that may have landed settles nothing either: nothing was confirmed, and replaying would
+  // answer twice if it did land, so the row goes back to the loss list without a retry.
+  const turnUnsettled =
+    turnOutcome !== null && (!TURN_SETTLED.has(turnOutcome) || turnUnconfirmed);
   // And the memory-only replay is unsettled when nothing looked at the message: a route with
   // continuous ingestion must have decided (`queued` remembered it, `nothing` is the gate needing
   // nothing, `no-thread` has nowhere to hold it, `covered` is the responder already having it).
@@ -1348,6 +1399,7 @@ async function runRecovery(params: {
       );
       await announceUnanswered(params.tenantId, row.id, base, {
         leftProcessed: true,
+        unconfirmed: turnUnconfirmed,
         makeClient: params.deps?.makeClient,
       });
     }
@@ -1372,6 +1424,7 @@ async function runRecovery(params: {
     // could not answer) and the memory-only case (an inbox unbound or switched off) are conditions
     // an operator repairs, so they back off toward the dead-letter line. Every SETTLED non-answer is
     // nothing a retry improves, so the job completes and the row stays DEAD on the operator's page.
+    if (turnUnconfirmed) return "unconfirmed";
     return turnThrew || memoryUnsettled ? "unreachable" : "superseded";
   }
 
@@ -1690,12 +1743,15 @@ export async function runRecoveryJob(
   // A retrying outcome decides it too when the scheduler already gave up on this claim: a last
   // attempt past its deadline is dead-lettered while the row is still PROCESSING, so the dead-letter
   // hook found nothing to announce, and nothing runs after this.
+  // An unconfirmed send is said as what it is: the reply may have landed, so the line asks the
+  // operator to check the conversation and nothing hands it over for a second answer.
   if (
     (outcome !== "deferred" && outcome !== "unreachable") ||
     (await schedulerGaveUp(job, base))
   ) {
     await announceUnanswered(job.tenantId, deliveryRowId, base, {
       makeClient: deps?.makeClient,
+      unconfirmed: outcome === "unconfirmed",
     });
   }
   // NOTE: the two retrying outcomes take DIFFERENT roads. BUSY reschedules, which CLEARS the failure
@@ -1935,10 +1991,15 @@ async function supersededLive(params: {
       // which a later reply cannot tell apart from an orphan it left out); the rows a turn ran over
       // are retired by the turn itself (`retireCoveredDeliveries`).
       // The delivery's own route bot is ours as well, also after the inbox was rebound to another.
+      // Nor is a reply the channel refused, which reached nobody, nor a message this platform posted
+      // under a user sender (a case opening).
       const page = rows.filter((m) =>
-        m.senderType !== "agent_bot"
-          ? true
-          : identity.managedBotId !== null && m.senderId !== params.routeBotId,
+        m.externalError || m.platformSent
+          ? false
+          : m.senderType !== "agent_bot"
+            ? true
+            : identity.managedBotId !== null &&
+              m.senderId !== params.routeBotId,
       );
       if (foreignReplyBoundary(page, identity) > params.messageId)
         return "answered";
@@ -1959,9 +2020,14 @@ async function supersededLive(params: {
 // The outcomes that settle a ledger row's story, one of them once per row: a row found superseded is
 // not reported unanswered by a later pass that could not read the conversation, nor the other way
 // round. Keyed on `deliveryRowId`, since Chatwoot's delivery id is unique per instance only.
-const DECIDING_OUTCOMES = ["unanswered", "memory_unrecovered", "superseded"];
+const DECIDING_OUTCOMES = [
+  "unanswered",
+  "memory_unrecovered",
+  "superseded",
+  "unconfirmed",
+];
 
-async function rowDecided(
+export async function rowDecided(
   db: Pick<PrismaClient, "executionLog">,
   deliveryRowId: bigint,
 ): Promise<boolean> {
@@ -1997,6 +2063,10 @@ export async function announceUnanswered(
     leftProcessed?: boolean;
     makeClient?: RuntimeDeps["makeClient"];
     readConversation?: boolean;
+    // The recovery's turn sent a reply it could not confirm: not a known loss and not an answer, so the
+    // line asks for a check, at `error` like every row left DEAD, and the conversation is not handed
+    // over for a second answer.
+    unconfirmed?: boolean;
   } = {},
 ): Promise<void> {
   try {
@@ -2049,9 +2119,11 @@ export async function announceUnanswered(
     const outcome =
       supersededBy !== null
         ? "superseded"
-        : reply
-          ? "unanswered"
-          : "memory_unrecovered";
+        : opts.unconfirmed
+          ? "unconfirmed"
+          : reply
+            ? "unanswered"
+            : "memory_unrecovered";
     // An observer's delivery belongs to the observer, named by the bot route the receiver recorded; the
     // inbox names the responder. A route bot no persona carries any more names nobody.
     const observerBotId =
@@ -2167,11 +2239,13 @@ export async function announceUnanswered(
         errorMessage:
           supersededBy !== null
             ? undefined
-            : !reply
-              ? "The message never reached the agent's memory: its recovery ended without replaying it. Nobody was owed a reply."
-              : opts.leftProcessed
-                ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
-                : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
+            : outcome === "unconfirmed"
+              ? `The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. ${opts.leftProcessed ? "Its recovery could not put the delivery back to DEAD, and nothing revisits it." : "The delivery stays DEAD."}`
+              : !reply
+                ? "The message never reached the agent's memory: its recovery ended without replaying it. Nobody was owed a reply."
+                : opts.leftProcessed
+                  ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
+                  : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
       },
       {
         // Once per ledger row (not `deliveryId`: Chatwoot's id is unique per instance only), checked

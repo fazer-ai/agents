@@ -24,6 +24,7 @@ import {
 import { loadAgentConfig } from "@/graph/prepare";
 import { type RuntimeDeps, runAgentTurn } from "@/graph/runtime";
 import { threadBusyForResetOn, turnOwnsThread } from "@/graph/thread-claim";
+import type { AnswerDelivery } from "@/graph/tools/native";
 import {
   AppError,
   ServiceUnavailableError,
@@ -90,8 +91,10 @@ import {
   stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import {
+  type DeliverySettlement,
   recordTurnCoverage,
   retireCoveredDeliveries,
+  settlementOf,
 } from "@/modules/chatwoot/delivery-sweep";
 import {
   describeClosedGate,
@@ -1743,14 +1746,20 @@ export interface ProcessChatwootParams {
   // callers pass the ROW's value; a reading now belongs to this attempt). Undefined or null means the
   // row cannot say (sparse payload, unmirrored inbox, failed read, older build), never generation zero.
   receiptBindingGeneration?: number | null;
+  // The bot this delivery arrived on, passed by a recovery that may answer as another bot now: that
+  // bot's own messages on the page are not a person's answer (`RunAgentTurnParams.routeAgentBotId`).
+  routeAgentBotId?: number | null;
   // What the DIRECT turn did, opt-in so the `"processed" | "skipped"` contract with every caller stays
   // unchanged. The recovery needs it: `"processed"` is about the ROW, but a recovery exists to ANSWER,
   // and closing a loss on a turn that answered nobody (the model threw, or a newer message won
   // `shouldPost`) is the lie this subsystem is built against. Not called when debounce armed instead:
   // that reply is the flush's. TAGGED, because on a union of object literals the absent key is an
-  // implicit `?: undefined`, so `r.error !== undefined` narrows nothing.
+  // implicit `?: undefined`, so `r.error !== undefined` narrows nothing. `answer` is what the turn
+  // reported reaching the customer (`onAnswerDelivery`), null when nothing was sent.
   onDirectTurn?: (
-    r: { kind: "outcome"; outcome: string } | { kind: "error"; error: unknown },
+    r:
+      | { kind: "outcome"; outcome: string; answer: AnswerDelivery | null }
+      | { kind: "error"; error: unknown; answer: AnswerDelivery | null },
   ) => void;
   // What continuous ingestion answered, for a caller whose work IS the ingestion; opt-in like
   // `onDirectTurn`. Called only where ingestion ran, so "decided" differs from "no route asked" (an
@@ -5797,6 +5806,10 @@ async function processDelivery(
     }
   }
 
+  // Whether the direct turn reported a send it could not confirm. Read by tx2 below, which must not
+  // close a row the sweep reported lost while the turn ran: nothing says the customer was answered.
+  let turnSendUnconfirmed = false;
+
   // Say on the LEDGER that this delivery settled its message (something ran over it, or a gate
   // decided nothing would) at the moment it is decided: by tx2 a process death would leave the row
   // PROCESSING for a sealed message, and the sweep would page about it. Called from each deciding
@@ -5806,7 +5819,7 @@ async function processDelivery(
   // bot whose own delivery of the message is in flight).
   const settleDelivery = async (
     messageId: number,
-    settlement: "answered" | "consumed",
+    settlement: DeliverySettlement,
     // NOTE: Whether a turn folded the message into the thread, which only the caller knows. Ignored on
     // the `this-delivery` scope.
     covered: boolean,
@@ -6049,13 +6062,14 @@ async function processDelivery(
           // The older messages this reply's claim also wrote (a turn that folded one in and then
           // failed leaves its delivery open), settled once the turn is over.
           let alsoAnswered: number[] = [];
-          let reachedCustomer = false;
+          let answerDelivery: AnswerDelivery | null = null;
           // A duplicate: the turn stood down before its model on another turn's reply claim.
           let answeredElsewhere = false;
           // Whatever the turn ended as, a throw included: the claim that wrote them is taken one
           // statement before a send and never given back, so nothing will answer them again. Answered
-          // when something the turn sent reached the customer (a transfer can send its closing line and
-          // still end as taken over), consumed otherwise. Best-effort, never masking the turn's error.
+          // when an answer the turn sent reached the customer (a transfer can send its closing line and
+          // still end as taken over), unconfirmed when a refused send may have landed, consumed
+          // otherwise. Best-effort, never masking the turn's error.
           const settleAlsoAnswered = async (): Promise<void> => {
             if (alsoAnswered.length === 0 || n.conversationId === null) return;
             await retireCoveredDeliveries({
@@ -6063,7 +6077,7 @@ async function processDelivery(
               instanceId: params.instanceId,
               conversationId: n.conversationId,
               conversationRowId: mirror.conversationRowId,
-              settlement: reachedCustomer ? "answered" : "consumed",
+              settlement: settlementOf(answerDelivery),
               covered: true,
               messageIds: alsoAnswered,
               base,
@@ -6076,6 +6090,7 @@ async function processDelivery(
             });
           };
           const outcome = await runAgentTurn({
+            routeAgentBotId: params.routeAgentBotId ?? null,
             onFoldedIn,
             onToolStart: () => {
               toolStarted = true;
@@ -6086,8 +6101,9 @@ async function processDelivery(
             onAnsweredElsewhere: () => {
               answeredElsewhere = true;
             },
-            onReachedCustomer: () => {
-              reachedCustomer = true;
+            onAnswerDelivery: (d) => {
+              answerDelivery = d;
+              turnSendUnconfirmed = d === "unconfirmed";
             },
             ...(params.reservation ? { reservation: params.reservation } : {}),
             tenantId: params.tenantId,
@@ -6099,12 +6115,20 @@ async function processDelivery(
             authContext: gate.authContext,
           }).then(
             async (o) => {
-              params.onDirectTurn?.({ kind: "outcome", outcome: o });
+              params.onDirectTurn?.({
+                kind: "outcome",
+                outcome: o,
+                answer: answerDelivery,
+              });
               await settleAlsoAnswered();
               return o;
             },
             async (err: unknown) => {
-              params.onDirectTurn?.({ kind: "error", error: err });
+              params.onDirectTurn?.({
+                kind: "error",
+                error: err,
+                answer: answerDelivery,
+              });
               await settleAlsoAnswered();
               throw err;
             },
@@ -6160,9 +6184,7 @@ async function processDelivery(
             // reply is with the customer. No `isNewIncoming` check: the enclosing block requires it.
             await settleDelivery(
               n.message.id,
-              outcome === "posted" || outcome === "posted-partial"
-                ? "answered"
-                : "consumed",
+              settlementOf(answerDelivery),
               // NOTE: Not the same reading as the outcome: `graph.invoke` persists the channel, so a silent turn
               // still folded the message in, and guardrails straddle the invoke both ways. The runtime's own
               // answer, repeated because `onFoldedIn`'s write is best-effort and a hardcoded `false` would lie.
@@ -7016,11 +7038,20 @@ async function processDelivery(
   // function with `claimFrom: "DEAD"` (./recover-delivery.ts), so the payload is not kept past the
   // claim. By ID with no CAS on purpose: a turn outliving the sweep's threshold finds its row DEAD,
   // and winning here leaves it true. See docs/chatwoot.md, "Webhook receiver" (the two windows left open).
-  await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.update({
+  // A send that could not be confirmed is the exception: a row the sweep turned DEAD meanwhile stays
+  // on the loss list, so only a row still PROCESSING is closed.
+  await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
+    if (turnSendUnconfirmed) {
+      await db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId, status: "PROCESSING" },
+        data: { status: "PROCESSED", processedAt: new Date() },
+      });
+      return;
+    }
+    await db.chatwootWebhookDelivery.update({
       where: { id: params.deliveryRowId },
       data: { status: "PROCESSED", processedAt: new Date() },
-    }),
-  );
+    });
+  });
   return "processed";
 }

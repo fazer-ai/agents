@@ -992,6 +992,28 @@ describe.skipIf(!dbUp)("the contact's conversations in other inboxes", () => {
     }
   });
 
+  // Nor does an arm read while the conversation was in another picked inbox: here another agent on
+  // the same process, with a listing of its own, finds it in the inbox it moved to.
+  test("an arm for the inbox a conversation moved to is not held back by one for the inbox it left", async () => {
+    const long = Array.from({ length: 30 }, (_, i) =>
+      incoming(i + 1, `TOKEN-BL${i} ${"x".repeat(120)}`),
+    );
+    const picked = config({
+      inboxes: [
+        { instanceId: Number(instanceId), inboxId: INBOX_B },
+        { instanceId: Number(instanceId), inboxId: INBOX_C },
+      ],
+    });
+    const armed: Armed[] = [];
+    await run(picked, fakeChatwoot([conv(10, INBOX_B, 1, long)]), { armed });
+    await run(
+      { ...picked, agentId: 6n },
+      fakeChatwoot([conv(10, INBOX_C, 1, long)]),
+      { armed },
+    );
+    expect(armed.map((a) => a.chatwootInboxId)).toEqual([INBOX_B, INBOX_C]);
+  });
+
   // A `/reset` of that conversation between the read and the deferred arm withdraws what the read
   // found long: the arm does not run.
   test("a deferred summary is not armed once the conversation was reset after the read", async () => {

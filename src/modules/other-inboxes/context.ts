@@ -134,12 +134,9 @@ export async function armOtherInboxSummary(p: {
     runAt: p.runAt,
     rearm: "new-work",
     payload,
-    // Only a later run armed for the same read: one with no boundary (armed before it was carried)
-    // or for the inbox the conversation was in before would refuse to run.
-    leaveLaterRun: (row) =>
-      armedBoundary(row.payload) === p.resetAtMessageId &&
-      (row.payload as { chatwootInboxId?: unknown } | null)?.chatwootInboxId ===
-        p.chatwootInboxId,
+    // Only a later run armed under the same boundary: one armed before the boundary was carried would
+    // run unchecked across a reset.
+    leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
     // An arm whose read predates a `/reset` neither revives the job nor replaces one armed under the
     // new boundary, and one made under the new boundary is not lost to a run of the old. Arms of one
     // conversation take turns on an advisory lock, which holds with or without a job row or a mirror
@@ -435,9 +432,9 @@ export async function withOtherInboxesContext(
     chatwootInboxId: number,
     runAt: Date,
   ) => {
-    // The boundary is part of the key: an arm read under a `/reset` it did not see holds back no arm
-    // read under the new one.
-    const key = `${args.tenantId}:${summaryDedupeKey(args.instanceId, conversationId)}:${resets.get(conversationId) ?? ""}`;
+    // The boundary and the inbox are part of the key: an arm read under a `/reset` it did not see, or
+    // while the conversation was in another inbox, holds back no arm read after.
+    const key = `${args.tenantId}:${summaryDedupeKey(args.instanceId, conversationId)}:${resets.get(conversationId) ?? ""}:${chatwootInboxId}`;
     const last = armedAt.get(key);
     if (last !== undefined && now() - last < ARM_DEBOUNCE_MS) return;
     remember(armedAt, key, now());

@@ -1008,14 +1008,12 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
-    // A later run armed for another read is replaced: one armed before the boundary was carried, and
-    // one armed for the inbox the conversation was in before. Either would refuse to run.
+    // A later run armed before the boundary was carried would run unchecked across a reset: replaced.
     test.each([
       [
         "armed before the boundary was carried",
         { resetAtMessageId: undefined },
       ],
-      ["armed for another inbox", { chatwootInboxId: INBOX_B + 1 }],
     ] as const)("a later run %s is replaced", async (_label, stale) => {
       await withConversation(async () => {
         const later = new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS);

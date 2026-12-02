@@ -10307,6 +10307,273 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           reads: [],
         });
       });
+
+      // The stand-downs ahead of the model that the `ingest:` section does not answer: a run its caller
+      // withdrew, and a conversation a person owns after the turn waited before its invoke. A turn that
+      // stands down on them reads no receipt, asks no MCP server and arms no summary, on a
+      // conversation-keyed thread and on a contact-inbox thread alike.
+      describe("the setup of a turn that stands down on a withdrawal or a takeover (issue #1934)", () => {
+        let discoveries = 0;
+        // The conversation's contact also wrote in another inbox, at a length the block owes a summary.
+        async function owingASummary<T>(
+          convId: number,
+          run: () => Promise<T>,
+        ): Promise<T> {
+          const agent = await suDb.agent.findFirstOrThrow({
+            where: { tenantId, name: "Atendente" },
+            select: { id: true, settings: true },
+          });
+          const contact = await suDb.contact.create({
+            data: {
+              tenantId,
+              chatwootInstanceId: instanceId,
+              chatwootContactId: convId,
+            },
+          });
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: convId },
+            data: { contactId: contact.id },
+          });
+          await suDb.agent.update({
+            where: { id: agent.id },
+            data: {
+              settings: {
+                ...(agent.settings as object),
+                otherInboxes: {
+                  enabled: true,
+                  inboxes: [
+                    { instanceId: Number(instanceId), inboxId: OTHER_INBOX },
+                  ],
+                  fullTranscriptMaxChars: 500,
+                },
+              },
+            },
+          });
+          resetOtherInboxesCaches();
+          discoveries = 0;
+          try {
+            return await withMcpSelection(run);
+          } finally {
+            resetOtherInboxesCaches();
+            await suDb.schedulerJob.deleteMany({
+              where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+            });
+            await suDb.agent.update({
+              where: { id: agent.id },
+              data: { settings: agent.settings as object },
+            });
+          }
+        }
+        const loadedFor = async (convId: number) => {
+          const agent = await suDb.agent.findFirstOrThrow({
+            where: { tenantId, name: "Atendente" },
+            select: { id: true },
+          });
+          const loaded = await runScopedOn(
+            appDb,
+            { tenantId, userId: null, role: "TENANT_ADMIN" },
+            (db) =>
+              loadAgentConfig(db, {
+                tenantId,
+                instanceId,
+                conversationId: convId,
+                agentId: agent.id,
+                threadId: `${tenantId}:${instanceId}:${convId}`,
+              }),
+          );
+          if (!loaded) throw new Error("the agent did not load");
+          return loaded;
+        };
+        // A debounce flush's turn: `stillWanted` is its job's fence, and `waitedBeforeInvoke` says it
+        // read attachments before getting here.
+        async function flushTurn(
+          convId: number,
+          opts: {
+            stillWanted: () => Promise<boolean>;
+            onDiscover?: () => Promise<void>;
+          },
+        ) {
+          const loaded = await loadedFor(convId);
+          const { counts, make } = reactingModels();
+          const { client, sent, reads } = setupChannel([1]);
+          const outcome = await runLoadedTurn({
+            loaded,
+            authContext: null,
+            tenantId,
+            instanceId,
+            conversationId: convId,
+            agentBotId: 9,
+            threadId: `${tenantId}:${instanceId}:${convId}`,
+            text: "mensagem 1",
+            messageId: 1,
+            readMessageIds: [1],
+            inputMessageIds: [1],
+            base: appDb,
+            stillWanted: opts.stillWanted,
+            claimReply: null,
+            waitedBeforeInvoke: true,
+            deps: {
+              makeModel: make,
+              makeClient: async () => client,
+              checkpointer: new MemorySaver(),
+              mcp: {
+                connect: async () => {
+                  discoveries++;
+                  await opts.onDiscover?.();
+                  return [];
+                },
+              },
+            },
+          });
+          return {
+            outcome,
+            discoveries,
+            rounds: counts.rounds,
+            sent,
+            reads,
+            summaryJobs: await summaryJobs(),
+          };
+        }
+        // The `handoff` line a closed ownership gate writes: one per turn, however many reads asked.
+        const handoffLines = async (convId: number) => {
+          await settleFlowEvents();
+          const conv = await suDb.conversation.findFirstOrThrow({
+            where: { tenantId, chatwootConversationId: convId },
+            select: { id: true },
+          });
+          return (
+            await flowLogRows(suDb, {
+              orderBy: { id: "asc" },
+              where: { tenantId, conversationId: conv.id, stage: "handoff" },
+              select: { id: true },
+            })
+          ).length;
+        };
+        const nothing = {
+          discoveries: 0,
+          rounds: 0,
+          sent: [],
+          reads: [],
+          summaryJobs: 0,
+        };
+
+        test("a withdrawn run on a conversation-keyed thread does none of the setup", async () => {
+          const convId = 19341;
+          await seedConversation(convId, null);
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, { stillWanted: async () => false }),
+          );
+          expect(result).toEqual({ outcome: "stale", ...nothing });
+        });
+
+        // The control for the stand-downs below: the same turn, wanted and the bot's, does all of it.
+        test("a wanted run on a conversation-keyed thread does the whole setup", async () => {
+          const convId = 19342;
+          await seedConversation(convId, null);
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, { stillWanted: async () => true }),
+          );
+          expect(result).toEqual({
+            outcome: "posted",
+            discoveries: 1,
+            rounds: 2,
+            sent: [REACTED],
+            reads: [[1]],
+            summaryJobs: 1,
+          });
+        });
+
+        test("a conversation a person owns after the wait does none of the setup", async () => {
+          const convId = 19343;
+          await seedConversation(convId, "User", 5, "open");
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, { stillWanted: async () => true }),
+          );
+          expect(result).toEqual({ outcome: "taken-over-unread", ...nothing });
+          expect(await handoffLines(convId)).toBe(1);
+        });
+
+        // The setup can be slow: what changes during it still stands the turn down before the receipt
+        // and the owed summaries.
+        test("a person taking the conversation during the setup leaves no receipt and no summary", async () => {
+          const convId = 19344;
+          await seedConversation(convId, null);
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => true,
+              onDiscover: async () => {
+                await suDb.conversation.updateMany({
+                  where: { tenantId, chatwootConversationId: convId },
+                  data: { assigneeType: "User", assigneeId: 5, status: "open" },
+                });
+              },
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "taken-over-unread",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
+
+        test("a run withdrawn during the setup leaves no receipt and no summary", async () => {
+          const convId = 19345;
+          await seedConversation(convId, null);
+          let wanted = true;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                wanted = false;
+              },
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "stale",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
+
+        // On a contact-inbox thread the section's gates come before the receipt and the summaries, and
+        // the setup ahead of the section is skipped too.
+        test.each([
+          [
+            "a withdrawn run",
+            null,
+            async (): Promise<boolean> => false,
+            "stale",
+          ],
+          [
+            "a conversation a person owns",
+            "User",
+            async (): Promise<boolean> => true,
+            "taken-over-unread",
+          ],
+        ] as const)(
+          "%s on a contact-inbox thread that waited asks no MCP server",
+          async (_label, assigneeType, stillWanted, outcome) => {
+            const convId = assigneeType === null ? 19346 : 19347;
+            await seedConversation(
+              convId,
+              assigneeType,
+              assigneeType === null ? null : 5,
+              assigneeType === null ? "pending" : "open",
+            );
+            await suDb.conversation.updateMany({
+              where: { tenantId, chatwootConversationId: convId },
+              data: { contactInboxId: convId },
+            });
+            const result = await owingASummary(convId, () =>
+              flushTurn(convId, { stillWanted }),
+            );
+            expect(result).toEqual({ outcome, ...nothing });
+            expect(await handoffLines(convId)).toBe(
+              outcome === "stale" ? 0 : 1,
+            );
+          },
+        );
+      });
     });
   });
 

@@ -13,7 +13,7 @@ import { buildSummaryModel } from "@/modules/memory/summary-model";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { spendCeilingVerdict } from "@/modules/spend-ceiling/service";
-import { SUMMARY_MIN_INTERVAL_MS } from "./context";
+import { armedBoundary, SUMMARY_MIN_INTERVAL_MS } from "./context";
 import { fingerprintMoved, readOtherConversation } from "./read";
 import { selectedInboxIds } from "./settings";
 
@@ -46,6 +46,9 @@ export interface OtherInboxSummaryPayload {
   conversationId: number;
   chatwootInboxId: number;
   agentId: bigint;
+  // The `/reset` boundary of the conversation when the summary was found owed. `undefined` for a
+  // payload armed before it was carried, which runs unchecked.
+  resetAtMessageId: number | null | undefined;
 }
 
 export function parseOtherInboxSummaryPayload(
@@ -66,7 +69,18 @@ export function parseOtherInboxSummaryPayload(
   ) {
     return null;
   }
-  return { instanceId, conversationId, chatwootInboxId, agentId };
+  // A key present but not a boundary is a payload nothing here wrote.
+  const resetAtMessageId = armedBoundary(payload);
+  if (resetAtMessageId === undefined && "resetAtMessageId" in payload) {
+    return null;
+  }
+  return {
+    instanceId,
+    conversationId,
+    chatwootInboxId,
+    agentId,
+    resetAtMessageId,
+  };
 }
 
 export interface OtherInboxSummaryDeps {
@@ -155,6 +169,19 @@ export async function runOtherInboxSummary(
       p.chatwootInboxId,
     )
   ) {
+    return { outcome: "done" };
+  }
+  // A `/reset` that landed after the read that armed this job withdrew what that read found owed. The
+  // reset retires the job before it moves the boundary, so this is an arm that slipped between the two,
+  // and the summary is left to a turn that reads under the new boundary.
+  if (
+    p.resetAtMessageId !== undefined &&
+    p.resetAtMessageId !== loaded.resetAtMessageId
+  ) {
+    logger.info(
+      "other-inboxes: summary of conversation %d skipped, armed before a /reset of it",
+      p.conversationId,
+    );
     return { outcome: "done" };
   }
   const cfg = loaded.cfg;

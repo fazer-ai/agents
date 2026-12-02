@@ -1008,6 +1008,8 @@ describe.skipIf(!dbUp)("the contact's conversations in other inboxes", () => {
       expect(kept).toHaveLength(1);
       await kept[0]?.();
       expect(armed).toHaveLength(1);
+      // And the job carries the boundary it was found owed under, which it asks again when it runs.
+      expect(armed[0]?.resetAtMessageId).toBe(2);
     } finally {
       await suDb.conversation.deleteMany({
         where: { tenantId, chatwootConversationId: 10 },

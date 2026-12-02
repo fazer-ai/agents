@@ -13,7 +13,11 @@ import config from "@/config";
 import { modelSemaphore } from "@/graph/model-limit";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { summarizeTranscript } from "@/modules/memory/summarize";
-import { SUMMARY_MIN_INTERVAL_MS } from "@/modules/other-inboxes/context";
+import {
+  armOtherInboxSummary,
+  SUMMARY_MIN_INTERVAL_MS,
+} from "@/modules/other-inboxes/context";
+import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
 import { runOtherInboxSummary } from "@/modules/other-inboxes/summary-job";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -647,5 +651,152 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
     expect(result).toEqual({ outcome: "done" });
     expect(readMessages).toBe(false);
     expect(model.calls).toHaveLength(0);
+  });
+
+  // A `/reset` retires the conversation's summary job and then moves its boundary, in two statements.
+  // An arm whose read came before the reset and whose enqueue lands between the two puts the job back,
+  // and a job that read only the boundary at its run would bill a summary of the messages after the
+  // reset, which no turn found owed. The job carries the boundary its arm read, and refuses a moved one.
+  describe("a summary armed across a /reset (issue #1934)", () => {
+    const afterReset = [...messages, incoming(5, "TOKEN-POS-RESET")];
+    const dedupeKey = () => summaryDedupeKey(instanceId, CONV);
+    const armedRow = () =>
+      suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "OTHER_INBOX_SUMMARY",
+          dedupeKey: dedupeKey(),
+        },
+      });
+    const runArmed = async (model: UsageReportingModel) => {
+      const row = await armedRow();
+      return runOtherInboxSummary(
+        { ...job(), payload: row.payload as Record<string, unknown> },
+        suDb,
+        {
+          now: () => NOW,
+          loadClient: async () => chatwoot(afterReset),
+          makeModel: () => model,
+          spendCeiling: async () =>
+            ({ state: "under" }) as unknown as Awaited<
+              ReturnType<
+                typeof import("@/modules/spend-ceiling/service").spendCeilingVerdict
+              >
+            >,
+        },
+      );
+    };
+    const arm = (resetAtMessageId: number | null, runAt = new Date(NOW)) =>
+      armOtherInboxSummary({
+        tenantId,
+        instanceId,
+        conversationId: CONV,
+        chatwootInboxId: INBOX_B,
+        agentId,
+        resetAtMessageId,
+        runAt,
+        base: suDb,
+      });
+    async function withConversation(run: (convId: bigint) => Promise<void>) {
+      const inbox = await suDb.inbox.findFirstOrThrow({
+        where: { tenantId, chatwootInboxId: INBOX_B },
+      });
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          inboxId: inbox.id,
+          chatwootConversationId: CONV,
+          status: "open",
+          threadId: `${tenantId}:${instanceId}:${CONV}`,
+          lastEventAt: new Date(),
+        },
+      });
+      try {
+        await run(conv.id);
+      } finally {
+        await suDb.schedulerJob.deleteMany({
+          where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+        });
+        await suDb.conversation.delete({ where: { id: conv.id } });
+      }
+    }
+
+    test("a job armed before the boundary moved calls no model, writes no summary and bills nothing", async () => {
+      await withConversation(async (convId) => {
+        await arm(null);
+        await suDb.conversation.update({
+          where: { id: convId },
+          data: { resetAtMessageId: 4 },
+        });
+        const model = new UsageReportingModel(["RESUMO-NAO-PEDIDO"]);
+        expect(await runArmed(model)).toEqual({ outcome: "done" });
+        expect({
+          calls: model.calls.length,
+          summaries: await suDb.otherInboxSummary.count({
+            where: { tenantId },
+          }),
+          usage: await suDb.llmUsage.count({ where: { tenantId } }),
+        }).toEqual({ calls: 0, summaries: 0, usage: 0 });
+      });
+    });
+
+    // The control: the same run, armed under the boundary it runs under, summarizes what came after it.
+    test("a job armed under the boundary it runs under summarizes past it", async () => {
+      await withConversation(async (convId) => {
+        await suDb.conversation.update({
+          where: { id: convId },
+          data: { resetAtMessageId: 4 },
+        });
+        await arm(4);
+        const model = new UsageReportingModel(["RESUMO-POS"]);
+        expect(await runArmed(model)).toEqual({ outcome: "done" });
+        expect(model.calls).toHaveLength(1);
+        expect(model.calls[0]).toContain("TOKEN-POS-RESET");
+        expect(model.calls[0]).not.toContain("TOKEN-BL1");
+        expect(
+          (
+            await suDb.otherInboxSummary.findFirstOrThrow({
+              where: { tenantId, chatwootConversationId: CONV },
+            })
+          ).summary,
+        ).toBe("RESUMO-POS");
+      });
+    });
+
+    test("a payload whose boundary is not one fails as invalid", async () => {
+      const model = new UsageReportingModel(["R"]);
+      const result = await runOtherInboxSummary(
+        { ...job(), payload: { ...job().payload, resetAtMessageId: "4" } },
+        suDb,
+        { now: () => NOW, makeModel: () => model },
+      );
+      expect({ result, calls: model.calls.length }).toEqual({
+        result: { outcome: "fail", error: "invalid payload" },
+        calls: 0,
+      });
+    });
+
+    // A later run armed under the old boundary is not left in place by an arm under the new one: it
+    // would refuse to run, and the summary the new read found owed would wait for another arm.
+    test("an arm under a new boundary replaces a later run armed under the old one", async () => {
+      await withConversation(async (convId) => {
+        // Later than the wall clock, which is what the arm compares a pending run against.
+        const later = new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS);
+        await arm(null, later);
+        await suDb.conversation.update({
+          where: { id: convId },
+          data: { resetAtMessageId: 4 },
+        });
+        await arm(4, later);
+        const row = await armedRow();
+        expect(
+          (row.payload as { resetAtMessageId?: unknown }).resetAtMessageId,
+        ).toBe(4);
+        // And one under the same boundary still leaves it where the interval put it.
+        await arm(4, new Date());
+        expect((await armedRow()).runAt.getTime()).toBe(later.getTime());
+      });
+    });
   });
 });

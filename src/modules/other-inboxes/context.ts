@@ -104,7 +104,8 @@ function sysCtx(tenantId: bigint): TenantContext {
 }
 
 // Arms the summary of one conversation. Never supersedes a run in flight, and leaves a later run
-// already armed where it is: the minimum interval put it there.
+// already armed under the same `/reset` boundary where it is: the minimum interval put it there. One
+// armed under another boundary is replaced, since the job refuses to run across a moved boundary.
 export async function armOtherInboxSummary(p: {
   tenantId: bigint;
   instanceId: bigint;
@@ -112,6 +113,8 @@ export async function armOtherInboxSummary(p: {
   // The Chatwoot inbox the conversation is in, whose provider decides how its senders are named.
   chatwootInboxId: number;
   agentId: bigint;
+  // The conversation's `/reset` boundary the read that found the summary owed was made under.
+  resetAtMessageId: number | null;
   runAt: Date;
   base?: PrismaClient;
 }): Promise<void> {
@@ -126,10 +129,21 @@ export async function armOtherInboxSummary(p: {
       conversationId: p.conversationId,
       chatwootInboxId: p.chatwootInboxId,
       agentId: String(p.agentId),
+      resetAtMessageId: p.resetAtMessageId,
     },
-    leaveLaterRun: () => true,
+    leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
     base: p.base,
   });
+}
+
+// The boundary a summary job's payload was armed under: `undefined` for a payload armed before the
+// boundary was carried, and for one that is not a valid boundary.
+export function armedBoundary(payload: unknown): number | null | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  if (!("resetAtMessageId" in payload)) return undefined;
+  const v = (payload as { resetAtMessageId: unknown }).resetAtMessageId;
+  if (v === null) return null;
+  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined;
 }
 
 type EntryContent =
@@ -375,6 +389,7 @@ export async function withOtherInboxesContext(
         conversationId,
         chatwootInboxId,
         agentId: cfg.agentId,
+        resetAtMessageId: resets.get(conversationId) ?? null,
         runAt,
         base,
       });

@@ -131,11 +131,24 @@ export async function armOtherInboxSummary(p: {
       agentId: String(p.agentId),
       resetAtMessageId: p.resetAtMessageId,
     },
-    // Only a later run armed under the same boundary, which the job would run: one of another
-    // boundary would refuse, and the summary this arm was asked for would wait for another arm.
-    leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
+    // A later run is replaced only by an arm under a newer boundary, since the job would refuse one
+    // armed under an older one. An arm read before a `/reset` that a later run was armed after
+    // leaves that run where it is and enqueues nothing.
+    leaveLaterRun: (row) =>
+      !boundaryIsNewer(p.resetAtMessageId, armedBoundary(row.payload)),
     base: p.base,
   });
+}
+
+// Whether an arm's boundary is newer than the one a pending job was armed under. No boundary is the
+// oldest, and boundaries compare by message id. A job with no valid boundary is always replaced.
+function boundaryIsNewer(
+  arm: number | null,
+  job: number | null | undefined,
+): boolean {
+  if (job === undefined) return true;
+  if (arm === null) return false;
+  return job === null || arm > job;
 }
 
 // The boundary a summary job's payload was armed under: `undefined` for a payload armed before the

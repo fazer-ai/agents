@@ -30,6 +30,7 @@ import { buildThreadStateGraph } from "@/graph/thread-state";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { buildNativeTools } from "@/graph/tools/native";
 import { markRead } from "@/graph/tools/reads";
+import { markSensitiveTool, SENSITIVE_KWARG } from "@/graph/tools/sensitive";
 import { unmetPreconditionMessage } from "@/modules/agents/tool-preconditions";
 
 // Records the messages handed to the model on each invoke (the only thing agentNode does with it).
@@ -2491,6 +2492,57 @@ describe("agentNode history ceiling", () => {
       ),
     ).toBe(false);
     expect(calls[0]).toBe(1);
+  });
+
+  // The bug it catches: the repair dropping the only sign of sensitivity (the call's name, on a call
+  // made before the tool was marked) and checkpointing the text beside it without the mark.
+  test("a repaired step that asked for a sensitive tool keeps the mark", async () => {
+    const model = {
+      async invoke() {
+        return new AIMessage("ok");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    await buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: saver,
+      tools: [lookup],
+      maxToolCalls: 10,
+    }).invoke(
+      {
+        messages: [
+          new HumanMessage("oi"),
+          new AIMessage({
+            id: "step-1",
+            content: "consultando ARG-PRIVADO-42",
+            tool_calls: [{ name: "consultar_cadastro", args: {}, id: "d2" }],
+          }),
+          new HumanMessage("e aí?"),
+        ],
+      },
+      { configurable: { thread_id: "repair-keeps-mark" } },
+    );
+    const cp = await saver.get({
+      configurable: { thread_id: "repair-keeps-mark" },
+    });
+    const step = (
+      (cp?.channel_values as { messages?: BaseMessage[] } | undefined)
+        ?.messages ?? []
+    ).find((m) => m.id === "step-1") as AIMessage | undefined;
+    expect(step?.tool_calls ?? []).toEqual([]);
+    expect(step?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
   });
 
   test("a ceiling the thread already fits under changes nothing and stays silent", async () => {

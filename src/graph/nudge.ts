@@ -160,6 +160,7 @@ import { turnInputId } from "./turn-input-id";
 
 export { FOLLOWUP_SKIP_SENTINEL, isNudgeSilent };
 
+import { withSensitiveScope } from "@/lib/sensitive-scope";
 import {
   clearTurnOwning,
   markTurnOwning,
@@ -2676,8 +2677,8 @@ async function runAgentNudgeBody(
     if (handbackDeferred || directiveKey !== null) turnValues.read(before);
     closing.generating = true;
     closing.promptAudit = cfg.systemPromptAudit;
-    result = await graph
-      .invoke(
+    result = await withSensitiveScope(turnValues.sensitive, () =>
+      graph.invoke(
         {
           messages: [
             // The deferred note, before the directive, for the reason the reactive turn gives at its
@@ -2698,16 +2699,16 @@ async function runAgentNudgeBody(
           ],
         },
         invokeConfig,
-      )
-      .catch(async (e) => {
-        // NOTE: the transfer can complete and the turn still throw, and this is then the one delivery
-        // that happens BEFORE the post-generation retirement check below, so it asks first: outside
-        // the window it posts an operator note, which a /reset that retired this job during the
-        // failed invoke should not be followed by.
-        reportHeldJson();
-        if (await stillWanted().catch(() => false)) await deliverPromisedLine();
-        throw e;
-      });
+      ),
+    ).catch(async (e) => {
+      // NOTE: the transfer can complete and the turn still throw, and this is then the one delivery
+      // that happens BEFORE the post-generation retirement check below, so it asks first: outside
+      // the window it posts an operator note, which a /reset that retired this job during the
+      // failed invoke should not be followed by.
+      reportHeldJson();
+      if (await stillWanted().catch(() => false)) await deliverPromisedLine();
+      throw e;
+    });
   } finally {
     toolLogger.settle();
     // NOTE: Before the claim is released, so a reactive turn waiting on it counts what a tool already

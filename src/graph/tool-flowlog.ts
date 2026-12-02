@@ -192,7 +192,7 @@ export class ToolFlowLogger extends BaseCallbackHandler {
       handedOff?: () => boolean;
       // Told as each tool call starts, before it can act.
       onToolStart?: () => void;
-      // Handed what each model call of the turn is sent, as it starts.
+      // Handed what each model call of the turn is sent, as it starts, and what it answered, as it ends.
       onModelInput?: (messages: unknown) => void;
     } = {},
   ) {
@@ -209,6 +209,13 @@ export class ToolFlowLogger extends BaseCallbackHandler {
 
   override handleChatModelStart(_llm: Serialized, messages: unknown): void {
     this.onModelInput?.(messages);
+  }
+
+  // And what each one answered, before anything reads or rewrites it: a call left only in
+  // `invalid_tool_calls`, which no tool runs and a review can take out of the thread, still says the
+  // text beside it may quote a sensitive tool's arguments.
+  override handleLLMEnd(output: unknown): void {
+    this.onModelInput?.(output);
   }
 
   override handleToolStart(

@@ -2,6 +2,7 @@ import path, { join } from "node:path";
 import pino from "pino";
 import type { PrettyOptions } from "pino-pretty";
 import config from "@/config";
+import { errorWithoutText, inSensitiveScope } from "@/lib/sensitive-scope";
 import { clipText } from "@/lib/text";
 
 function omitKeys(
@@ -66,13 +67,24 @@ export function configForBootLog(cfg: Record<string, unknown>) {
 // `development`, not in "not production": a compiled binary's virtual FS cannot resolve packages like
 // real-require (and Docker/Coolify capture stdout as JSON anyway), and `bun test` sets NODE_ENV=test,
 // where the worker makes `bun test --parallel` processes die with `the worker thread exited`.
+// An `err` logged while a turn handles a sensitive tool's call or result keeps its class and status
+// only (src/lib/sensitive-scope.ts): a provider's error can quote the prompt it was sent.
+export const logSerializers = {
+  err: (err: unknown) =>
+    inSensitiveScope()
+      ? errorWithoutText(err)
+      : pino.stdSerializers.err(err as Error),
+};
+
 let logger = pino(
   config.env !== "development"
     ? {
         level: config.logLevel,
+        serializers: logSerializers,
       }
     : {
         level: "debug",
+        serializers: logSerializers,
         transport: {
           targets: [
             {

@@ -97,6 +97,7 @@ import { isMcpArgumentRefusal } from "./tools/mcp";
 import { isReadOnlyTool, isReadTool } from "./tools/reads";
 import { isSchemaRefusal } from "./tools/refusal-log";
 import {
+  carriesSensitiveTool,
   markedSensitive,
   sensitiveToolNames,
   stepCallsSensitiveTool,
@@ -632,7 +633,13 @@ function withoutCalls(
 // The history with every unanswered call taken out, and the replacements that write it back. No
 // `REMOVE_ALL_MESSAGES`: like compaction, the repair names the messages it changes. A message with
 // no id cannot be replaced and is left alone; the reducer gives every stored message one.
-function repairDanglingToolCalls(messages: BaseMessage[]): {
+// `sensitiveNames`: a replacement of a step that asked for a sensitive tool keeps the mark, since
+// the text the repair keeps beside the call can repeat its arguments, and the name it removes was the
+// only sign of that on a call made before the tool was marked.
+function repairDanglingToolCalls(
+  messages: BaseMessage[],
+  sensitiveNames: ReadonlySet<string> = new Set(),
+): {
   messages: BaseMessage[];
   replacements: BaseMessage[];
   calls: number;
@@ -647,6 +654,8 @@ function repairDanglingToolCalls(messages: BaseMessage[]): {
     const original = messages[i] as AIMessage;
     if (typeof original.id !== "string") continue;
     const replacement = withoutCalls(original, dropped);
+    if (carriesSensitiveTool(original, sensitiveNames))
+      markedSensitive(replacement);
     repaired[i] = replacement;
     replacements.push(replacement);
     calls += dropped.size;
@@ -1834,6 +1843,7 @@ export function buildAgentGraph({
         gone.size === 0
           ? state.messages
           : state.messages.filter((m) => !gone.has(m.id as string)),
+        sensitiveNames,
       );
       if (repair.replacements.length === 0 && gone.size === 0)
         return await agentNodeBody(state);

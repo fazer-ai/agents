@@ -373,20 +373,29 @@ export class TurnValueLog {
     this.called = fn;
   }
   // The turn's whole thread, history included: as each model round reads it (before the history
-  // ceiling cuts the window, `onThreadRead`) and once the invoke returned.
-  // A read that found a sensitive call or result stays decided for the rest of the turn: a later
-  // read can hand a history a repair or a rewrite took the call out of.
+  // ceiling cuts the window, `onThreadRead`) and once the invoke returned. Scanned when read, and again
+  // only when the names grew since (a toolset built after the read): `sensitive()` is asked by every
+  // check and failure line, and a long thread is not walked for each. A read that found a
+  // sensitive call or result stays decided for the rest of the turn: a later read can hand a history
+  // a repair or a rewrite took the call out of.
   read(messages: readonly unknown[]): void {
     this.messages = messages;
-    if (
-      !this.readSensitive &&
-      !guardrailMayLogValues(true, this.names, messages)
-    )
-      this.readSensitive = true;
+    this.scannedWith = -1;
+    this.readSoFar();
   }
   private readSensitive = false;
-  // What a model call of the turn was actually handed (the flow logger's `onModelInput`), decided as
-  // it is heard: a thread read before the invoke can be overtaken by a concurrent turn's write.
+  private scannedWith = -1;
+  private readSoFar(): boolean {
+    if (!this.readSensitive && this.scannedWith !== this.names.size) {
+      this.scannedWith = this.names.size;
+      if (!guardrailMayLogValues(true, this.names, this.messages))
+        this.readSensitive = true;
+    }
+    return this.readSensitive;
+  }
+  // What a model call of the turn was actually handed, and what it answered (the flow logger's
+  // `onModelInput`), decided as it is heard: a thread read before the invoke can be overtaken by a
+  // concurrent turn's write.
   private heardSensitive = false;
   heard(input: unknown): void {
     if (!this.heardSensitive && carriesSensitiveTool(input, this.names))
@@ -395,9 +404,8 @@ export class TurnValueLog {
   // Whether the turn has read a sensitive call or result so far, whatever the switch says.
   sensitive = (): boolean =>
     this.heardSensitive ||
-    this.readSensitive ||
     this.called().some((t) => this.names.has(t.name)) ||
-    !guardrailMayLogValues(true, this.names, this.messages);
+    this.readSoFar();
   logged = (): boolean => this.logValues === true && !this.sensitive();
 }
 

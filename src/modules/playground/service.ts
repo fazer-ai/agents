@@ -83,6 +83,7 @@ import {
 } from "@/graph/trace";
 import { sumTurnUsage, type TurnTiming, type TurnUsage } from "@/graph/usage";
 import { AppError, NotFoundError } from "@/lib/errors";
+import { withSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { estimateTokens } from "@/lib/token-estimate";
@@ -1277,15 +1278,17 @@ async function runPlaygroundTurnOnce(
         errorTextAllowed: () => !turnValues.sensitive(),
       },
       () =>
-        graph.invoke(
-          { messages: [human] },
-          {
-            recursionLimit: recursionLimitFor(loaded.maxToolCalls),
-            configurable: { thread_id: threadId },
-            // ToolFlowLogger so playground tool calls land in the Logs page (item 3), same as a
-            // real turn does in runLoadedTurn.
-            callbacks: [...callbacks, toolLogger],
-          },
+        withSensitiveScope(turnValues.sensitive, () =>
+          graph.invoke(
+            { messages: [human] },
+            {
+              recursionLimit: recursionLimitFor(loaded.maxToolCalls),
+              configurable: { thread_id: threadId },
+              // ToolFlowLogger so playground tool calls land in the Logs page (item 3), same as a
+              // real turn does in runLoadedTurn.
+              callbacks: [...callbacks, toolLogger],
+            },
+          ),
         ),
     );
   } catch (e) {
@@ -1747,33 +1750,35 @@ async function runPlaygroundFollowupOnce(
   );
   followupValues.calledBy(() => nudgeToolLogger.calledTools());
   try {
-    result = await graph.invoke(
-      // HUMAN turn, not SystemMessage: the agent node prepends the only system prompt; a second
-      // system message makes strict providers (Google) reject the call. See graph.ts agentNode.
-      {
-        messages: [
-          new HumanMessage({
-            content: renderNudge(
-              nudge,
-              true,
-              // Same question production answers, asked the same way and of the same thing: THIS
-              // turn's assembled toolset. An agent with no `skip_reply` bound would answer a
-              // directive naming it with TEXT — a simulation showing a message where production
-              // stays silent.
-              followupSilenceChannel(loadedConfig, tools),
-            ),
-            // NOTE: the turn's id, as on a user turn: a reopened session finds the follow-up's
-            // usage through it.
-            id: turnId,
-            additional_kwargs: playgroundNudgeMarker(),
-          }),
-        ],
-      },
-      {
-        recursionLimit: recursionLimitFor(loadedConfig.maxToolCalls),
-        configurable: { thread_id: threadId },
-        callbacks: [...callbacks, nudgeToolLogger],
-      },
+    result = await withSensitiveScope(followupValues.sensitive, () =>
+      graph.invoke(
+        // HUMAN turn, not SystemMessage: the agent node prepends the only system prompt; a second
+        // system message makes strict providers (Google) reject the call. See graph.ts agentNode.
+        {
+          messages: [
+            new HumanMessage({
+              content: renderNudge(
+                nudge,
+                true,
+                // Same question production answers, asked the same way and of the same thing: THIS
+                // turn's assembled toolset. An agent with no `skip_reply` bound would answer a
+                // directive naming it with TEXT — a simulation showing a message where production
+                // stays silent.
+                followupSilenceChannel(loadedConfig, tools),
+              ),
+              // NOTE: the turn's id, as on a user turn: a reopened session finds the follow-up's
+              // usage through it.
+              id: turnId,
+              additional_kwargs: playgroundNudgeMarker(),
+            }),
+          ],
+        },
+        {
+          recursionLimit: recursionLimitFor(loadedConfig.maxToolCalls),
+          configurable: { thread_id: threadId },
+          callbacks: [...callbacks, nudgeToolLogger],
+        },
+      ),
     );
   } catch (e) {
     if (e instanceof AppError) throw e;

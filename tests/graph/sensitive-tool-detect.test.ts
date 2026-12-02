@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
+import { logSerializers } from "@/api/lib/logger";
 import { ToolFlowLogger } from "@/graph/tool-flowlog";
 import {
   carriesSensitiveTool,
@@ -12,6 +13,8 @@ import {
   TurnValueLog,
   withoutValues,
 } from "@/graph/tools/sensitive";
+import { withSensitiveScope } from "@/lib/sensitive-scope";
+import type { FlowContext } from "@/modules/flowlog/service";
 
 // Which values carry a sensitive tool's call or result. Every form a span or a guardrail
 // can be handed: LangChain's message instances, their serialized checkpoint form, a provider's raw
@@ -385,9 +388,29 @@ describe("TurnValueLog", () => {
     ]);
     expect(later.logged()).toBe(false);
     // The bug it catches: a later read of a history a repair took the call out of clearing the
-    // decision, so a reply beside the removed call was logged with its values.
-    later.read([new AIMessage("seu cadastro: ARG-1")]);
-    expect(later.logged()).toBe(false);
+    // decision, so a reply beside the removed call was logged with its values. Asked only after the
+    // second read, as a turn whose first round wrote no line does.
+    const repaired = new TurnValueLog(true, S);
+    repaired.read([
+      new AIMessage({
+        content: "seu cadastro: ARG-1",
+        tool_calls: [{ name: "lookup_patient", args: {}, id: "c8" }],
+      }),
+    ]);
+    repaired.read([new AIMessage("seu cadastro: ARG-1")]);
+    expect(repaired.logged()).toBe(false);
+    // And a name the toolset adds after a read is still asked of what was read.
+    const names = new Set<string>();
+    const lazy = new TurnValueLog(true, names);
+    lazy.read([
+      new AIMessage({
+        content: "",
+        tool_calls: [{ name: "lookup_patient", args: {}, id: "c7" }],
+      }),
+    ]);
+    expect(lazy.logged()).toBe(true);
+    names.add("lookup_patient");
+    expect(lazy.logged()).toBe(false);
 
     const off = new TurnValueLog(false, S);
     expect(off.logged()).toBe(false);
@@ -427,5 +450,68 @@ describe("TurnValueLog hears what the model is handed", () => {
     );
     expect(tv.sensitive()).toBe(true);
     expect(tv.logged()).toBe(false);
+  });
+});
+
+describe("what a turn hears and what the process log keeps", () => {
+  // The bug it catches: a generation whose call to a sensitive tool lived only in
+  // `invalid_tool_calls`, rewritten by a review before anything read the thread, leaving the turn
+  // unaware that its text could quote the arguments.
+  test("a model's answer with a sensitive call only in invalid_tool_calls makes the turn sensitive", () => {
+    const tv = new TurnValueLog(true, S);
+    const logger = new ToolFlowLogger({} as FlowContext, {
+      logValues: true,
+      onModelInput: (m) => tv.heard(m),
+    });
+    logger.handleLLMEnd({
+      generations: [
+        [
+          {
+            text: "seu cadastro: ARG-1",
+            message: new AIMessage({
+              content: "seu cadastro: ARG-1",
+              invalid_tool_calls: [
+                {
+                  name: "lookup_patient",
+                  args: "{nome",
+                  id: "x1",
+                  error: "bad json",
+                },
+              ],
+            }),
+          },
+        ],
+      ],
+    });
+    expect(tv.logged()).toBe(false);
+  });
+
+  // The bug it catches: a provider's error quoting a sensitive prompt written whole to the server log.
+  test("inside a sensitive scope a logged error keeps its class and status, never its text", () => {
+    const err = Object.assign(new Error("400 bad request: ARG-PRIVADO-7"), {
+      status: 400,
+    });
+    const open = JSON.stringify(logSerializers.err(err));
+    expect(open).toContain("ARG-PRIVADO-7");
+    const hidden = JSON.stringify(
+      withSensitiveScope(
+        () => true,
+        () => logSerializers.err(err),
+      ),
+    );
+    expect(hidden).not.toContain("ARG-PRIVADO-7");
+    expect(hidden).toContain("400");
+    // A scope opened inside a sensitive one stays sensitive.
+    const nested = JSON.stringify(
+      withSensitiveScope(
+        () => true,
+        () =>
+          withSensitiveScope(
+            () => false,
+            () => logSerializers.err(err),
+          ),
+      ),
+    );
+    expect(nested).not.toContain("ARG-PRIVADO-7");
   });
 });

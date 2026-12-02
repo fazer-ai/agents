@@ -10843,6 +10843,56 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           },
         );
 
+        // The claim read again when a withdrawal stops the turn before the setup reads the thread
+        // again too: words recorded since the first read settle a dispensal as answered elsewhere.
+        test("a dispensal whose words reach the thread while the withdrawal is read settles as answered elsewhere", async () => {
+          const convId = 19363;
+          await seedConversation(convId, null);
+          const { conversationDbId } = await claimedElsewhere(convId);
+          await dispenseMessagesFromReply({
+            tenantId,
+            conversationDbId,
+            messageIds: [1],
+            base: appDb,
+          });
+          const checkpointer = new MemorySaver();
+          let answeredElsewhere = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => {
+                await buildThreadStateGraph(checkpointer).updateState(
+                  {
+                    configurable: {
+                      thread_id: `${tenantId}:${instanceId}:${convId}`,
+                    },
+                  },
+                  {
+                    messages: [
+                      new HumanMessage({
+                        id: "ingest:1",
+                        content: "mensagem 1",
+                      }),
+                    ],
+                  },
+                );
+                return false;
+              },
+              claim: {
+                conversationDbId,
+                onAnsweredElsewhere: () => {
+                  answeredElsewhere++;
+                },
+              },
+              checkpointer,
+            }),
+          );
+          expect({ ...result, answeredElsewhere }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            answeredElsewhere: 1,
+          });
+        });
+
         // The same duplicate, answered and withdrawn while this turn's setup ran.
         test("a redelivery answered and withdrawn during the setup settles as answered elsewhere", async () => {
           const convId = 19354;

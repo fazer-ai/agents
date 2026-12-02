@@ -2581,6 +2581,13 @@ async function runTurnBody(
         const takenOver = !posse.ours;
         if (pastSetUp && !withdrawn && !takenOver) await readOnce();
         if (!claimLost && (pastSetUp || withdrawn || takenOver)) {
+          // NOTE: Before the setup this is a second claim read, and its dispensal is checked against
+          // the thread as it is now, not as the first read found it.
+          if (!pastSetUp) {
+            channelRead = false;
+            channel = undefined;
+            readFailure = null;
+          }
           claimLost = await readClaim();
         }
         const verdict = fallbackStandDown({

@@ -299,6 +299,25 @@ describe.skipIf(!dbUp)(
         const sent: string[] = [];
         const unconfirmed =
           model === "reply-unconfirmed" || model === "transfer-unconfirmed";
+        // An earlier delivery of the trigger message itself, already reported lost: the trigger's
+        // own settlement reaches it too, and an unconfirmed send must not correct it either.
+        const sibling = unconfirmed
+          ? await suDb.chatwootWebhookDelivery.create({
+              data: {
+                tenantId,
+                chatwootInstanceId: instanceId,
+                deliveryId: `aa-${process.pid}-sibling-${convId}`,
+                event: "message_created",
+                status: "DEAD",
+                claimedAt: new Date(),
+                conversationId: convId,
+                inboundMessageId: 2,
+                routeAgentBotId: OUR_BOT,
+                routeObserved: false,
+              },
+              select: { id: true },
+            })
+          : null;
         let sendRefused = false;
         const client = {
           getMessages: async () => {
@@ -434,6 +453,16 @@ describe.skipIf(!dbUp)(
           select: { status: true },
         });
         expect(row.status).toBe(unconfirmed ? "DEAD" : "PROCESSED");
+        if (sibling) {
+          expect(
+            (
+              await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+                where: { id: sibling.id },
+                select: { status: true },
+              })
+            ).status,
+          ).toBe("DEAD");
+        }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },
           select: { detail: true },

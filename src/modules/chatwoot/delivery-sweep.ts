@@ -2,6 +2,7 @@ import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import { broadcastConversationEvent } from "@/api/features/realtime/realtime.service";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
+import type { AnswerDelivery } from "@/graph/tools/native";
 import {
   LEASE_TTL_MS,
   processLeaseId,
@@ -157,6 +158,21 @@ export async function recordTurnCoverage(params: {
 // and `consumed_late` that none was owed, and the loss already reported stays the operator's to
 // check.
 export type DeliverySettlement = "answered" | "consumed" | "unconfirmed";
+
+// The settlement of a turn's messages, from what the runtime reported reaching the customer
+// (`onAnswerDelivery`) before the outcome word: a transfer can send its closing line and still end as
+// taken over, and a send that may have landed is neither answered nor consumed. The outcome decides
+// only when the runtime reported nothing (a turn that threw before its sends has no outcome either).
+export function settlementOf(
+  outcome: string | null,
+  answer: AnswerDelivery | null,
+): DeliverySettlement {
+  if (answer === "delivered") return "answered";
+  if (answer === "unconfirmed") return "unconfirmed";
+  return outcome === "posted" || outcome === "posted-partial"
+    ? "answered"
+    : "consumed";
+}
 
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
 // and the sweep asks about that message; a per-conversation watermark cannot answer a per-message

@@ -2227,13 +2227,20 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   // The same person's reply, on a delivery whose first attempt took the reply claim before it died.
   // The replay stands down on that claim before its model, and the claim alone does not say the reply
   // went out: the reply a person wrote is what settles the row, and without it the row stays DEAD.
+  // A newer customer message decides whether to post, not whether this one was answered.
   test.each([
-    ["a person answered", true, "PROCESSED"],
-    ["nobody answered", false, "DEAD"],
+    ["a person answered", 9011, true, false, "PROCESSED"],
+    [
+      "a person answered and the customer wrote again",
+      9013,
+      true,
+      true,
+      "PROCESSED",
+    ],
+    ["nobody answered", 9012, false, false, "DEAD"],
   ] as const)(
     "a delivery whose first attempt took the claim settles when %s",
-    async (_label, personReplied, expected) => {
-      const convId = personReplied ? 9011 : 9012;
+    async (_label, convId, personReplied, wroteAgain, expected) => {
       const messageId = convId + 500;
       const conv = await seedConversation(convId);
       await suDb.conversation.update({
@@ -2254,19 +2261,30 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         conversationId: convId,
         inboundMessageId: messageId,
       });
+      const answered = [
+        { id: messageId, content: "tem alguém?" },
+        ...(personReplied
+          ? [
+              {
+                id: messageId + 1,
+                content: "oi, sou a Ana do suporte",
+                byUser: true,
+              },
+            ]
+          : []),
+      ];
+      // The newer message arrives after the recovery's own freshness read, so it reaches the
+      // stand-down's read and not the recovery's.
       const stub = stubChatwoot({
-        page: pageWith([
-          { id: messageId, content: "tem alguém?" },
-          ...(personReplied
-            ? [
-                {
-                  id: messageId + 1,
-                  content: "oi, sou a Ana do suporte",
-                  byUser: true,
-                },
-              ]
-            : []),
-        ]),
+        page: pageWith(answered),
+        ...(wroteAgain
+          ? {
+              recentAfterFirst: pageWith([
+                ...answered,
+                { id: messageId + 2, content: "e amanhã, tem horário?" },
+              ]),
+            }
+          : {}),
       });
       await recoverStrandedDelivery({
         tenantId,

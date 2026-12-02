@@ -91,8 +91,10 @@ import {
   stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import {
+  type DeliverySettlement,
   recordTurnCoverage,
   retireCoveredDeliveries,
+  settlementOf,
 } from "@/modules/chatwoot/delivery-sweep";
 import {
   describeClosedGate,
@@ -5783,7 +5785,7 @@ async function processDelivery(
   // bot whose own delivery of the message is in flight).
   const settleDelivery = async (
     messageId: number,
-    settlement: "answered" | "consumed",
+    settlement: DeliverySettlement,
     // NOTE: Whether a turn folded the message into the thread, which only the caller knows. Ignored on
     // the `this-delivery` scope.
     covered: boolean,
@@ -6042,17 +6044,16 @@ async function processDelivery(
           // when an answer the turn sent reached the customer (a transfer can send its closing line and
           // still end as taken over), unconfirmed when a refused send may have landed, consumed
           // otherwise. Best-effort, never masking the turn's error.
-          const settleAlsoAnswered = async (): Promise<void> => {
+          const settleAlsoAnswered = async (
+            outcome: string | null,
+          ): Promise<void> => {
             if (alsoAnswered.length === 0 || n.conversationId === null) return;
             await retireCoveredDeliveries({
               tenantId: params.tenantId,
               instanceId: params.instanceId,
               conversationId: n.conversationId,
               conversationRowId: mirror.conversationRowId,
-              settlement:
-                answerDelivery === "delivered"
-                  ? "answered"
-                  : (answerDelivery ?? "consumed"),
+              settlement: settlementOf(outcome, answerDelivery),
               covered: true,
               messageIds: alsoAnswered,
               base,
@@ -6089,12 +6090,12 @@ async function processDelivery(
           }).then(
             async (o) => {
               params.onDirectTurn?.({ kind: "outcome", outcome: o });
-              await settleAlsoAnswered();
+              await settleAlsoAnswered(o);
               return o;
             },
             async (err: unknown) => {
               params.onDirectTurn?.({ kind: "error", error: err });
-              await settleAlsoAnswered();
+              await settleAlsoAnswered(null);
               throw err;
             },
           );
@@ -6149,9 +6150,7 @@ async function processDelivery(
             // reply is with the customer. No `isNewIncoming` check: the enclosing block requires it.
             await settleDelivery(
               n.message.id,
-              outcome === "posted" || outcome === "posted-partial"
-                ? "answered"
-                : "consumed",
+              settlementOf(outcome, answerDelivery),
               // NOTE: Not the same reading as the outcome: `graph.invoke` persists the channel, so a silent turn
               // still folded the message in, and guardrails straddle the invoke both ways. The runtime's own
               // answer, repeated because `onFoldedIn`'s write is best-effort and a hardcoded `false` would lie.

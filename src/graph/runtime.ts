@@ -2028,6 +2028,12 @@ async function runTurnBody(
   // A turn that throws is retried or lost, and a lost one writes the failure note: neither says
   // anything here.
   let turnThrew = false;
+  // Resolved in the `finally` once both claims are released, on every exit: the refused turn's
+  // rollback takes its place in the `ingest:` queue inside the `try` and reads the thread only then.
+  let releaseRollback: () => void = () => {};
+  const claimsReleased = new Promise<void>((resolve) => {
+    releaseRollback = resolve;
+  });
   try {
     // NOTE: Attendance boundary. A new conversation on this thread is claimed inside the `ingest:`
     // section ingestion also takes: the divider is written as its own message and the marker
@@ -2627,6 +2633,7 @@ async function runTurnBody(
         draftBeside: draftWasRecovered
           ? recoveredDraftOf(result.messages as BaseMessage[])
           : null,
+        after: claimsReleased,
         // NOTE: `superseded` only, because only there does a turn come next that must tell the
         // customer. A takeover hands the conversation to a person who sees the act in
         // Chatwoot, and `stale` was called off by the operator.
@@ -3236,52 +3243,56 @@ async function runTurnBody(
         },
       });
     }
-    // NOTE: Not awaited, and inside the `try`: `undoRefusedTurn` stands down while `isTurnInFlight`
-    // holds, and the `finally` clears it before the queued rollback runs. The call still takes its
-    // place in the `ingest:` queue now, before the durable claim is released.
+    // NOTE: Not awaited, and inside the `try`: the call takes its place in the `ingest:` queue now,
+    // before the durable claim is released, and reads the thread once the `finally` released both
+    // claims (`claimsReleased`), since `undoRefusedTurn` stands down while `isTurnInFlight` holds.
     return ended.undo ? rollBack(ended.outcome) : ended.outcome;
   } catch (err) {
     turnThrew = true;
     throw err;
   } finally {
     clearTurnInFlight(threadId);
-    // NOTE: With the turn's own claims, before any await: the unawaited rollback above and the
-    // rewrites below all stand down on `isTurnInFlight`, which counts the caller's reservation.
+    // NOTE: With the turn's own in-flight mark: the queued rollback and the rewrites below stand down
+    // on `isTurnInFlight`, which counts the caller's reservation.
     params.reservation?.release();
-    const reachedCustomer = turnReachedTheCustomer({
-      balloons: deliveredBalloons,
-      attachment: sentAttachment,
-      spokeOutsideTheReply: turnState.spokeOutsideTheReply,
-    });
-    if (reachedCustomer) params.onReachedCustomer?.();
-    // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
-    // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
-    // on and an unawaited rollback reads.
-    if (
-      loaded.conversationDbId !== null &&
-      flow.source === "inbox" &&
-      reachedCustomer
-    )
-      await recordTurnDelivery({
-        tenantId,
-        conversationDbId: loaded.conversationDbId,
-        proactive: false,
-        base,
+    try {
+      const reachedCustomer = turnReachedTheCustomer({
+        balloons: deliveredBalloons,
+        attachment: sentAttachment,
+        spokeOutsideTheReply: turnState.spokeOutsideTheReply,
       });
-    if (graphOwner) {
-      const heldOwner: ThreadOwner = graphOwner;
-      try {
-        await clearTurnOwning(
-          heldOwner,
+      if (reachedCustomer) params.onReachedCustomer?.();
+      // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
+      // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
+      // on.
+      if (
+        loaded.conversationDbId !== null &&
+        flow.source === "inbox" &&
+        reachedCustomer
+      )
+        await recordTurnDelivery({
+          tenantId,
+          conversationDbId: loaded.conversationDbId,
+          proactive: false,
           base,
-          graphHold ?? { epoch: null, heldBefore: false },
-        );
-      } catch (err) {
-        logger.warn(
-          { err, thread: heldOwner.graphThreadId },
-          "failed to release the durable turn claim; its lease will expire",
-        );
+        });
+      if (graphOwner) {
+        const heldOwner: ThreadOwner = graphOwner;
+        try {
+          await clearTurnOwning(
+            heldOwner,
+            base,
+            graphHold ?? { epoch: null, heldBefore: false },
+          );
+        } catch (err) {
+          logger.warn(
+            { err, thread: heldOwner.graphThreadId },
+            "failed to release the durable turn claim; its lease will expire",
+          );
+        }
       }
+    } finally {
+      releaseRollback();
     }
     // NOTE: Last, after both claims are released: `markTurnInFlight(threadId)` and the durable
     // `markTurnOwning` on `graphThreadId`, a different key whenever there is a contact-inbox.

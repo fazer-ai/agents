@@ -1950,6 +1950,98 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     ).toEqual([]);
   });
 
+  // A refused turn that already reached the customer (a transfer's closing line) records the
+  // delivery before it releases its durable claim, an await its queued rollback must not run inside:
+  // there the rollback reads the turn's own claim and keeps the final answer nobody received.
+  test("a refused turn that reached the customer is rolled back after its claims are released", async () => {
+    const contactInboxId = 7468;
+    const contact = await suDb.contact.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootContactId: 88468,
+        name: "C",
+      },
+      select: { id: true },
+    });
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 9468,
+        contactInboxId,
+        contactId: contact.id,
+        status: "pending",
+        threadId: `${tenantId}:${instanceId}:9468`,
+        lastEventAt: new Date(),
+      },
+    });
+    const sent: Array<[number, string]> = [];
+    const client = {
+      sendMessage: async (c: number, content: string) => {
+        sent.push([c, content]);
+        return {};
+      },
+      sendPrivateNote: async () => ({}),
+      // The webhook lands during the turn: by the recheck the row is no longer the bot's.
+      toggleStatus: async (c: number, status: string) => {
+        await suDb.conversation.updateMany({
+          where: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: c,
+          },
+          data: { status },
+        });
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    let n = 0;
+    const answer = async () => {
+      n += 1;
+      return n === 1
+        ? new AIMessage({
+            content: "",
+            tool_calls: [
+              {
+                name: "handoff_to_human",
+                args: { customerMessage: "Vou te passar para um humano." },
+                id: "call_handoff",
+              },
+            ],
+          })
+        : new AIMessage("RESPOSTA-FINAL-NAO-ENTREGUE");
+    };
+    const saver = new MemorySaver();
+    const outcome = await runAgentTurn({
+      tenantId,
+      instanceId,
+      agentBotId: 9,
+      event: incoming({ conversationId: 9468, contactInboxId }),
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          ({
+            invoke: answer,
+            bindTools: () => ({ invoke: answer }),
+          }) as unknown as BaseChatModel,
+        makeClient: async () => client,
+        checkpointer: saver,
+      },
+    });
+    expect(outcome).toBe("taken-over");
+    expect(sent).toEqual([[9468, "Vou te passar para um humano."]]);
+    const thread = await threadOf(
+      saver,
+      contactInboxThreadId(tenantId, instanceId, contactInboxId),
+    );
+    // Positive control: the transfer stays, so the read reached the thread.
+    expect(thread.some(([type]) => type === "tool")).toBe(true);
+    expect(
+      thread.filter(([, c]) => c.includes("RESPOSTA-FINAL-NAO-ENTREGUE")),
+    ).toEqual([]);
+  });
+
   // NOTE: Both of these lose the ownership recheck and return the same "taken-over", but must NOT
   // share the flow-log detail: a human assignee is a real handoff, while a conversation that merely
   // left `pending` with nobody assigned is Chatwoot auto-escalating (usually a slow webhook ack).

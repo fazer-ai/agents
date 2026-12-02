@@ -1843,13 +1843,20 @@ export function buildAgentGraph({
         ],
       };
     } catch (err) {
-      // Each paired with the message as the CHECKPOINT holds it, the state this node was
-      // given, not the dangling-call repaired copy the body read: nothing of the repair was written,
-      // so the stored message is the one the caller finds, and the replacement (built on the
-      // repaired copy) also lands the repair.
+      // Each rebuilt on the message as the CHECKPOINT holds it, the state this node was given, not
+      // the dangling-call repaired copy the body read: nothing of the repair was written, and a
+      // result for a dropped call may land before the caller writes. So only the text goes, and the
+      // next node repairs a call still unanswered when it reads.
       const replacements = unwritten().flatMap((replacement) => {
         const original = state.messages.find((m) => m.id === replacement.id);
-        return original ? [{ original, replacement }] : [];
+        if (!original || typeof original.id !== "string") return [];
+        const copy = textlessCopy(original as AIMessage, original.id);
+        return [
+          {
+            original,
+            replacement: isJsonHeld(replacement) ? markedJsonHeld(copy) : copy,
+          },
+        ];
       });
       if (replacements.length > 0) onUnwrittenReplacements?.(replacements);
       if (jobSignal?.aborted && jobSignal.reason instanceof Error) {

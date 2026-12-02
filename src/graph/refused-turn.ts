@@ -259,12 +259,14 @@ async function exclusiveChannelWrite<T>(
     graphThreadId: string;
     owner?: ThreadOwner | null;
     base?: PrismaClient;
+    after?: Promise<unknown>;
   },
   busy: T,
   write: () => Promise<T>,
 ): Promise<T> {
   const { graphThreadId, owner, base } = params;
   return withKeyedQueue(`ingest:${graphThreadId}`, async () => {
+    if (params.after) await params.after;
     if (isTurnInFlight(graphThreadId)) return busy;
     // Before the Map mark, forced: `claimIngestWrite` asks `isTurnInFlight` itself, so marking
     // first would refuse on account of the caller. Same order as ingest.ts (queue, then claim), which
@@ -331,6 +333,9 @@ export async function undoRefusedTurn(params: {
   // contact inbox can have.
   owner?: ThreadOwner | null;
   base?: PrismaClient;
+  // Awaited inside the write's place in the `ingest:` queue, before anything is asked: a caller that
+  // queues the write while it still holds the thread resolves it once its claims are released.
+  after?: Promise<unknown>;
 }): Promise<RollbackPlan> {
   const { checkpointer, graphThreadId, produced, kind } = params;
   const plan =

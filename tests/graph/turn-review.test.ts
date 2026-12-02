@@ -17,6 +17,7 @@ import {
 import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import {
   isCalledOffToolResult,
+  isJsonHeld,
   isUnranToolResult,
   reportedNoEffect,
   turnWasCalledOff,
@@ -918,9 +919,53 @@ describe("the turn review in the graph", () => {
         drafts,
       }),
     ).toBe(1);
-    // The text is out, and the repair lands with it: the call that ran stays, answered.
+    // Only the text is out: the calls stay as stored, since a result for the one that never ran can
+    // still land before the write, and the next node repairs it if it is still unanswered.
     expect(text(await stored())).toBe("");
-    expect((await stored())?.tool_calls?.map((c) => c.id)).toEqual(["feita"]);
+    expect((await stored())?.tool_calls?.map((c) => c.id)).toEqual([
+      "feita",
+      "perdida",
+    ]);
+  });
+
+  // A draft held back for carrying JSON keeps its mark when the node fails after holding it: the
+  // mark is what stops a recovery from reaching an older draft.
+  test("a JSON draft held back before the node fails is handed over still marked", async () => {
+    const model = new BoundRecordingModel([
+      { text: '{"pedido":"123"}', calls: [{ name: "buscar_pedido" }] },
+      { text: "" },
+      { text: "", throws: true },
+    ]);
+    const unwritten: UnwrittenReplacement[][] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      tools: [buscarPedido],
+      recoversReply: () => true,
+      // The silence that follows the held draft is sent back once, and the redo fails.
+      reviewTurnReply: async () =>
+        model.seen.length === 2
+          ? { instruction: REPLY_NOTE, feedback: REVIEWER_FEEDBACK }
+          : null,
+      onUnwrittenReplacements: (r) => {
+        unwritten.push(r);
+      },
+    });
+    await expect(
+      graph.invoke(
+        { messages: [new HumanMessage("Cadê meu pedido?")] },
+        { configurable: { thread_id: `tr-${Math.random()}` } },
+      ),
+    ).rejects.toThrow("provider error");
+    expect(
+      (unwritten[0] ?? []).map((d) => [
+        text(d.original),
+        text(d.replacement),
+        isJsonHeld(d.replacement),
+      ]),
+    ).toEqual([['{"pedido":"123"}', "", true]]);
   });
 
   // A redo that fails with nothing taken out hands over nothing.

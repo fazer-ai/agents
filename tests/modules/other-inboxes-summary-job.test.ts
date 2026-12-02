@@ -764,6 +764,28 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    // A later run armed under the old boundary is not left in place by an arm under the new one: it
+    // would refuse to run, and the summary the new read found owed would wait for another arm.
+    test("an arm under a new boundary replaces a later run armed under the old one", async () => {
+      await withConversation(async (convId) => {
+        // Later than the wall clock, which is what the arm compares a pending run against.
+        const later = new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS);
+        await arm(null, later);
+        await suDb.conversation.update({
+          where: { id: convId },
+          data: { resetAtMessageId: 4 },
+        });
+        await arm(4, later);
+        const row = await armedRow();
+        expect(
+          (row.payload as { resetAtMessageId?: unknown }).resetAtMessageId,
+        ).toBe(4);
+        // And one under the same boundary still leaves it where the interval put it.
+        await arm(4, new Date());
+        expect((await armedRow()).runAt.getTime()).toBe(later.getTime());
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

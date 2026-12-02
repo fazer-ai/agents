@@ -131,7 +131,9 @@ export async function armOtherInboxSummary(p: {
       agentId: String(p.agentId),
       resetAtMessageId: p.resetAtMessageId,
     },
-    leaveLaterRun: () => true,
+    // Only a later run armed under the same boundary, which the job would run: one of another
+    // boundary would refuse, and the summary this arm was asked for would wait for another arm.
+    leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
     base: p.base,
   });
 }
@@ -378,7 +380,8 @@ export async function withOtherInboxesContext(
     chatwootInboxId: number,
     runAt: Date,
   ) => {
-    const key = `${args.tenantId}:${summaryDedupeKey(args.instanceId, conversationId)}`;
+    // The boundary is part of the key: an arm read before a `/reset` holds back no arm read after it.
+    const key = `${args.tenantId}:${summaryDedupeKey(args.instanceId, conversationId)}:${resets.get(conversationId) ?? ""}`;
     const last = armedAt.get(key);
     if (last !== undefined && now() - last < ARM_DEBOUNCE_MS) return;
     remember(armedAt, key, now());

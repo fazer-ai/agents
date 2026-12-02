@@ -61,3 +61,12 @@ test("the turn a reservation is held for does not count it, and still counts any
   }
   expect(isTurnInFlight(key)).toBe(false);
 });
+
+test("a key named twice is reserved once, so the turn it is held for reads the thread free", () => {
+  const key = "tenant:1:conv:same";
+  const own = reserveTurn(key, key);
+  expect(isTurnInFlight(key)).toBe(true);
+  expect(isTurnInFlight(key, own)).toBe(false);
+  own.release();
+  expect(isTurnInFlight(key)).toBe(false);
+});

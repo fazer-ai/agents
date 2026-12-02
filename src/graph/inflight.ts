@@ -47,7 +47,10 @@ export interface TurnReservation {
   holds(threadId: string): boolean;
 }
 
-export function reserveTurn(...threadIds: string[]): TurnReservation {
+export function reserveTurn(...keys: string[]): TurnReservation {
+  // Once per distinct key: without a contact inbox the graph key IS the conversation key, and
+  // `isTurnInFlight` leaves one reservation out, not two.
+  const threadIds = [...new Set(keys)];
   for (const id of threadIds) markTurnReserved(id);
   let held = true;
   return {

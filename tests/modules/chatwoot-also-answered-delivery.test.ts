@@ -15,7 +15,9 @@ import { conversationStamp, messageIdsStamp } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
 import * as speaksModule from "@/modules/agents/speaks";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import * as sweepModule from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { rowDecided } from "@/modules/chatwoot/recover-delivery";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import * as flowlogModule from "@/modules/flowlog/service";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -296,14 +298,24 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "error",
       ],
-      // NOTE: ...or tx2's decision cannot be stored: the delivery throws instead of reporting itself
-      // processed, and the live delivery's failure path stores it on the second try.
+      // NOTE: ...or the decision cannot be stored, neither right after the turn nor by tx2: the delivery
+      // throws instead of reporting itself processed, and its failure path stores it.
       [
         "a transfer whose closing line cannot be confirmed before a throw, then a sweep and a decision that fails once",
         9615,
         "transfer-unconfirmed-swept-unstored",
         "DEAD",
         "error",
+      ],
+      // NOTE: ...or a turn that returns normally, decides its row and then sees a recovery claim it
+      // (after the sweep) before the settlement: the decision is there before the claim, and neither the
+      // settlement nor tx2 closes the recovery's claim.
+      [
+        "a transfer whose closing line cannot be confirmed, then a recovery's claim before the settlement",
+        9616,
+        "transfer-unconfirmed-reclaimed-early",
+        "DEAD",
+        "taken-over",
       ],
       // NOTE: The same doubt on a transfer's closing line.
       [
@@ -362,6 +374,7 @@ describe.skipIf(!dbUp)(
         const sent: string[] = [];
         const reclaimed = model === "transfer-unconfirmed-reclaimed";
         const unstored = model === "transfer-unconfirmed-swept-unstored";
+        const reclaimedEarly = model === "transfer-unconfirmed-reclaimed-early";
         const sweptAnswered =
           model === "transfer-unconfirmed-swept" || reclaimed || unstored;
         const swept =
@@ -373,6 +386,7 @@ describe.skipIf(!dbUp)(
           model === "reply-unconfirmed" ||
           model === "transfer-unconfirmed" ||
           model === "transfer-unconfirmed-throws" ||
+          reclaimedEarly ||
           unread ||
           sweptAnswered;
         // An earlier delivery of the trigger message itself, already reported lost: the trigger's
@@ -420,6 +434,7 @@ describe.skipIf(!dbUp)(
               (model === "ack-unsent" && content === REPLY) ||
               ((model === "transfer-unconfirmed" ||
                 model === "transfer-unconfirmed-throws" ||
+                reclaimedEarly ||
                 unread ||
                 sweptAnswered ||
                 model === "transfer-line-unsent") &&
@@ -429,7 +444,14 @@ describe.skipIf(!dbUp)(
               if (unconfirmed && !unread && !sweptAnswered && own.id !== null)
                 await suDb.chatwootWebhookDelivery.update({
                   where: { id: own.id },
-                  data: { status: "DEAD" },
+                  // NOTE: the sweep reported the row lost and a recovery claimed it back, with a claim of
+                  // its own, while the turn ran.
+                  data: reclaimedEarly
+                    ? {
+                        status: "PROCESSING",
+                        claimedAt: new Date(Date.now() + 1000),
+                      }
+                    : { status: "DEAD" },
                 });
               throw new Error("send failed");
             }
@@ -522,12 +544,29 @@ describe.skipIf(!dbUp)(
                 if (
                   d?.outcome === "unconfirmed" &&
                   d.deliveryRowId === String(delivery.id) &&
-                  refusedOwn === 0
+                  refusedOwn < 2
                 ) {
                   refusedOwn += 1;
                   return { delivered: false };
                 }
                 return realWrite(ctx, ev, opts);
+              },
+            )
+          : null;
+        // Whether this row was decided when the turn's own settlement of the message ran: the tail
+        // after the turn is where a recovery claim (after the sweep) can arrive.
+        const realRetire = sweepModule.retireCoveredDeliveries;
+        const atSettlement: { decided: boolean | null } = { decided: null };
+        const settling = reclaimedEarly
+          ? spyOn(sweepModule, "retireCoveredDeliveries").mockImplementation(
+              async (args) => {
+                if (
+                  atSettlement.decided === null &&
+                  "messageIds" in args &&
+                  args.messageIds?.includes(2)
+                )
+                  atSettlement.decided = await rowDecided(suDb, delivery.id);
+                return realRetire(args);
               },
             )
           : null;
@@ -552,6 +591,7 @@ describe.skipIf(!dbUp)(
                   ? (ackThenReply() as unknown as BaseChatModel)
                   : model === "transfer" ||
                       model === "transfer-unconfirmed" ||
+                      reclaimedEarly ||
                       model === "transfer-line-unsent"
                     ? (new HandoffThenReplyModel(
                         "Vou te encaminhar!",
@@ -571,12 +611,15 @@ describe.skipIf(!dbUp)(
           .finally(async () => {
             observes?.mockRestore();
             lossy?.mockRestore();
+            settling?.mockRestore();
             if (slowTool) await slowTool.revoke();
           });
 
         expect(seen.outcome).toBe(expected);
         expect(threw).toBe(unread || unstored);
-        if (unstored) expect(refusedOwn).toBe(1);
+        // NOTE: refused right after the turn and again by tx2, then stored by the failure path.
+        if (unstored) expect(refusedOwn).toBe(2);
+        if (reclaimedEarly) expect(atSettlement.decided).toBe(true);
         expect(sent).toEqual(
           model === "reply"
             ? [REPLY]
@@ -625,7 +668,11 @@ describe.skipIf(!dbUp)(
                 select: { status: true },
               })
             ).status,
-          ).toBe((unread && !swept) || reclaimed ? "PROCESSING" : "DEAD");
+          ).toBe(
+            (unread && !swept) || reclaimed || reclaimedEarly
+              ? "PROCESSING"
+              : "DEAD",
+          );
         }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },

@@ -4932,9 +4932,11 @@ async function processDelivery(
     async (db) => {
       // NOTE: A replay's claim takes the lock the row's deciding lines are written under: a turn whose
       // send could not be confirmed can decide the row while the recovery reads Chatwoot, and a replay
-      // would answer twice if that send landed.
+      // would answer twice if that send landed. An observer's replay posts nothing and still owes its
+      // ingestion, so a decision does not stop it.
       if (
         claimFrom === "DEAD" &&
+        observer === null &&
         (await decidedUnderLock(db, params.deliveryRowId))
       )
         return { count: 0 };
@@ -5888,7 +5890,8 @@ async function processDelivery(
     // A replay's own row is claimed from DEAD, and closing it with the rest would take it off the
     // worklist until its recovery puts it back. A failure here leaves it PROCESSING for tx2 to retry.
     const replayInDoubt = claimFrom === "DEAD" && inDoubt;
-    const keepOwn = replayInDoubt || keepOwnRow;
+    // A live handler's own row is left to tx2 too, which closes only this attempt's claim.
+    const keepOwn = inDoubt || keepOwnRow;
     if (keepOwn && scope === "this-delivery") return;
     if (replayInDoubt) {
       await returnUnconfirmedReplay({
@@ -6171,6 +6174,29 @@ async function processDelivery(
               );
             });
           };
+          // A live delivery whose send could not be confirmed decides its own row as soon as the turn
+          // returns, before the tail: a recovery claim of the row (after the sweep) asks for exactly
+          // this. tx2 still closes the row if it is this attempt's claim. Best-effort: tx2 and the
+          // failure path decide it again when the row has left the claim.
+          const decideOwnDoubt = async (): Promise<void> => {
+            if (answerDelivery !== "unconfirmed" || claimFrom !== "PENDING")
+              return;
+            await decideUnconfirmedRow(
+              {
+                tenantId: params.tenantId,
+                conversationRowId: mirror.conversationRowId,
+                deliveryRowId: params.deliveryRowId,
+                base,
+              },
+              ["PROCESSING", "DEAD"],
+            ).catch((err) => {
+              logger.warn(
+                "chatwoot: could not decide this delivery's row after a send that could not be confirmed (conv=%s): %s",
+                convLabel,
+                errMsg(err),
+              );
+            });
+          };
           const outcome = await runAgentTurn({
             routeAgentBotId: params.routeAgentBotId ?? null,
             onFoldedIn,
@@ -6202,6 +6228,7 @@ async function processDelivery(
                 outcome: o,
                 answer: answerDelivery,
               });
+              await decideOwnDoubt();
               await settleAlsoAnswered();
               return o;
             },
@@ -6211,6 +6238,7 @@ async function processDelivery(
                 error: err,
                 answer: answerDelivery,
               });
+              await decideOwnDoubt();
               await settleAlsoAnswered();
               // A send it could not confirm went out before the throw (a transfer's closing line on
               // the failure path): the trigger's rows say so too, so one the sweep already reported

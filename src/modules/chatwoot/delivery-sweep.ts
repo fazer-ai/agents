@@ -245,9 +245,10 @@ export async function retireCoveredDeliveries(
                 },
         };
 
-  // Two writes, not a transaction (nor with the preceding watermark advance): every window
-  // between them leaves a state that is wrong and visible, never a quiet loss, and a transaction
-  // would span `writeFlowEvent`'s alert dispatch to somebody else's endpoint. PROCESSING first: the
+  // Two writes, not a transaction for an answer (nor with the preceding watermark advance): every
+  // window between them leaves a state that is wrong and visible, never a quiet loss, and the lines
+  // below dispatch alerts to somebody else's endpoint (a consumed settlement shares one transaction
+  // for its two writes, and its lines still come after). PROCESSING first: the
   // other order lets the sweep's PROCESSING -> DEAD land between them and leaves the row DEAD for
   // good. PROCESSING only, never PENDING: a burst can contain a message between its insert and its
   // CAS, and retiring it would make that delivery skip its mirror write. Every settlement passes
@@ -255,29 +256,42 @@ export async function retireCoveredDeliveries(
   const answered = params.settlement === "answered";
   const keep =
     params.keepRowId !== undefined ? { NOT: { id: params.keepRowId } } : {};
-  const { count } = await runScopedOn(
-    params.base,
-    sysCtx(params.tenantId),
-    (db) =>
+  // The PROCESSING close on the wide scope names `routeObserved: false`: a role not yet stated is
+  // not `false`, since the receiver writes it just after the claim, and settling such a row could close
+  // an observer's before its ingestion. Nothing strands: the migration stamped `false` on every
+  // worklist row, so a null one is a live delivery whose own tx2 closes it. The DEAD statement does not
+  // ask. A single-row settlement already names its row (the observer's own is that shape).
+  const roleStated =
+    params.deliveryRowId === undefined ? { routeObserved: false } : {};
+  let count: number;
+  let corrected: CorrectedRow[];
+  if (params.settlement === "consumed") {
+    // A deliberate silence is no evidence about a send that may have landed, so a row a doubtful send
+    // decided is neither closed nor corrected by one. The rows are read, locked and checked in one
+    // transaction, and only the ones checked undecided are written, so a decision committing in
+    // between is waited for rather than overwritten.
+    ({ count, corrected } = await runScopedOn(
+      params.base,
+      sysCtx(params.tenantId),
+      (db) => settleConsumed(db, { ...where, ...keep }, roleStated),
+    ));
+  } else {
+    // A doubtful send leaves open a row that owes memory only: its ingestion may still be armed.
+    const owed = params.settlement === "unconfirmed" ? OWES_A_REPLY : {};
+    ({ count } = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateMany({
-        // NOTE: a role not yet stated is not `false`. The receiver writes the role just after the
-        // claim, so settling a PROCESSING row that has said nothing could close an observer's row
-        // before its ingestion. Nothing strands: the migration stamped `false` on every worklist row,
-        // so a null one is a live delivery whose own tx2 closes it. The DEAD statement is unaffected.
         where: {
           ...where,
-          // NOTE: only on the wide scope. A single-row settlement already names its row, and the
-          // observer's own settlement is that shape: requiring `false` there would match nothing and
-          // leave a handled delivery for the sweep to report and replay.
-          ...(params.deliveryRowId === undefined
-            ? { routeObserved: false }
-            : {}),
+          ...roleStated,
           ...keep,
+          ...owed,
           status: "PROCESSING",
         },
         data: { status: "PROCESSED", processedAt: new Date() },
       }),
-  );
+    ));
+    corrected = [];
+  }
 
   // AND, IN A STATEMENT OF ITS OWN, WHETHER A TURN FOLDED THESE MESSAGES INTO THE THREAD — only
   // where the scope speaks for the message, which the union above is what says: a single-row
@@ -312,34 +326,14 @@ export async function retireCoveredDeliveries(
   // correction lost, or written twice). DEAD is corrected, not contradicted: the sweep's verdict is an
   // inference and a turn over the message is direct evidence. The loss line stays; the one below says
   // how it ended.
-  // A deliberate silence is no evidence about a send that may have landed, so a row a doubtful send
-  // decided is not corrected by one. That check and the correction share a transaction holding each
-  // row's decision lock, so a decision committing in between cannot be overwritten.
-  const corrected = await runScopedOn(
-    params.base,
-    sysCtx(params.tenantId),
-    async (db) => {
-      let notInDoubt: Prisma.ChatwootWebhookDeliveryWhereInput = {};
-      if (params.settlement === "consumed") {
-        const doubtful = await unconfirmedAmong(db, where);
-        if (doubtful.length > 0)
-          notInDoubt = { AND: [{ NOT: { id: { in: doubtful } } }] };
-      }
-      return db.chatwootWebhookDelivery.updateManyAndReturn({
-        where: { ...where, ...notInDoubt, status: "DEAD" },
+  if (answered)
+    corrected = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.updateManyAndReturn({
+        where: { ...where, ...keep, status: "DEAD" },
         data: { status: "PROCESSED", processedAt: new Date() },
-        select: {
-          deliveryId: true,
-          inboundMessageId: true,
-          receivedAt: true,
-          chatwootInstanceId: true,
-          conversationId: true,
-          routeObserved: true,
-          routeAgentBotId: true,
-        },
-      });
-    },
-  );
+        select: CORRECTED_ROW,
+      }),
+    );
 
   const total = count + corrected.length;
   if (total > 0) {
@@ -420,31 +414,76 @@ export async function retireCoveredDeliveries(
   return total;
 }
 
-// The DEAD rows in `where` an `unconfirmed` line decided, each read under its decision lock (in id
-// order, so two settlements cannot deadlock) and held until the caller's transaction ends.
-async function unconfirmedAmong(
+const CORRECTED_ROW = {
+  deliveryId: true,
+  inboundMessageId: true,
+  receivedAt: true,
+  chatwootInstanceId: true,
+  conversationId: true,
+  routeObserved: true,
+  routeAgentBotId: true,
+} as const;
+
+type CorrectedRow = Prisma.ChatwootWebhookDeliveryGetPayload<{
+  select: typeof CORRECTED_ROW;
+}>;
+
+// A consumed settlement inside one transaction: the PROCESSING and DEAD rows in `where` are read,
+// their decision locks taken in one statement (in id order, so two settlements cannot deadlock), and
+// only the rows no `unconfirmed` line decided are closed or corrected. A row that changed status
+// since the read keeps its new one.
+async function settleConsumed(
   db: Pick<
     PrismaClient,
     "chatwootWebhookDelivery" | "$executeRaw" | "$queryRaw"
   >,
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
-): Promise<bigint[]> {
-  const dead = await db.chatwootWebhookDelivery.findMany({
-    where: { ...where, status: "DEAD" },
-    select: { id: true },
+  roleStated: { routeObserved?: boolean },
+): Promise<{ count: number; corrected: CorrectedRow[] }> {
+  const rows = await db.chatwootWebhookDelivery.findMany({
+    where: { ...where, status: { in: ["PROCESSING", "DEAD"] } },
+    select: { id: true, status: true, routeObserved: true },
     orderBy: { id: "asc" },
   });
-  if (dead.length === 0) return [];
-  for (const { id } of dead)
-    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${decisionLockKey(id)}, 0))`;
-  const decided = await db.$queryRaw<{ id: string }[]>`
-    SELECT DISTINCT detail->>'deliveryRowId' AS id
-      FROM execution_logs
-     WHERE stage = 'delivery'
-       AND detail->>'outcome' = 'unconfirmed'
-       AND detail->>'deliveryRowId' = ANY(${dead.map(({ id }) => String(id))}::text[])`;
-  const ids = new Set(decided.map(({ id }) => id));
-  return dead.filter(({ id }) => ids.has(String(id))).map(({ id }) => id);
+  if (rows.length === 0) return { count: 0, corrected: [] };
+  const keys = rows.map(({ id }) => decisionLockKey(id));
+  await db.$executeRaw`
+    SELECT pg_advisory_xact_lock(hashtextextended(k, 0))
+      FROM (SELECT k FROM unnest(${keys}::text[]) WITH ORDINALITY AS t(k, n) ORDER BY n) ordered`;
+  const decided = new Set(
+    (
+      await db.$queryRaw<{ id: string }[]>`
+        SELECT DISTINCT detail->>'deliveryRowId' AS id
+          FROM execution_logs
+         WHERE stage = 'delivery'
+           AND detail->>'outcome' = 'unconfirmed'
+           AND detail->>'deliveryRowId' = ANY(${rows.map(({ id }) => String(id))}::text[])`
+    ).map(({ id }) => id),
+  );
+  const undecided = rows.filter(({ id }) => !decided.has(String(id)));
+  const open = undecided
+    .filter(
+      (r) =>
+        r.status === "PROCESSING" &&
+        (roleStated.routeObserved === undefined || r.routeObserved === false),
+    )
+    .map(({ id }) => id);
+  const { count } =
+    open.length > 0
+      ? await db.chatwootWebhookDelivery.updateMany({
+          where: { id: { in: open }, status: "PROCESSING" },
+          data: { status: "PROCESSED", processedAt: new Date() },
+        })
+      : { count: 0 };
+  // Every row checked, not only the ones read as DEAD: one the sweep reported lost since the read
+  // was checked all the same, and its correction is not lost.
+  const checked = undecided.map(({ id }) => id);
+  const corrected = await db.chatwootWebhookDelivery.updateManyAndReturn({
+    where: { status: "DEAD", id: { in: checked } },
+    data: { status: "PROCESSED", processedAt: new Date() },
+    select: CORRECTED_ROW,
+  });
+  return { count, corrected };
 }
 
 // Not a row that owes memory only: its replay posts nothing, so it cannot answer twice, and a decision

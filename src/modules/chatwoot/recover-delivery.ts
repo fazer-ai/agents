@@ -206,13 +206,15 @@ export async function recoverStrandedDelivery(
   if (row?.status !== "DEAD") return "superseded";
   // Decided already, most often by a turn whose send could not be confirmed (`decideUnconfirmed` in
   // ./delivery-sweep.ts), where a replay would answer twice if that send landed. A decided row is not
-  // replayed: it stays DEAD for the operator, and the job ends on the decision it already has.
-  if (
-    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+  // replayed: it stays DEAD for the operator, and the job ends on the decision it already has. An
+  // observer's row is the exception (its replay posts nothing and still owes its ingestion), so a row
+  // that never stated its role is decided below, once the evidence states it.
+  const decided =
+    row.routeObserved !== true &&
+    (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       rowDecided(db, row.id),
-    )
-  )
-    return "superseded";
+    ));
+  if (decided && row.routeObserved === false) return "superseded";
 
   // NOTE: a row the sweep reported without ids is one an older build wrote, and there is nothing to
   // rebuild a body from. It stays DEAD and stays in the worklist. Re-asked here rather than trusted
@@ -257,6 +259,7 @@ export async function recoverStrandedDelivery(
       ...params,
       base,
       row,
+      decidedUnstated: decided,
       instanceId,
       conversationId,
       messageId,
@@ -378,6 +381,8 @@ async function runRecovery(params: {
   base: PrismaClient;
   deps?: RuntimeDeps;
   row: LoadedRow;
+  // A decided row whose role was never stated: replayed only if the evidence says observer.
+  decidedUnstated: boolean;
   instanceId: bigint;
   conversationId: number;
   messageId: number;
@@ -448,6 +453,8 @@ async function runRecovery(params: {
         ? true
         : null),
   };
+  if (params.decidedUnstated && roleRow.routeObserved !== true)
+    return "superseded";
   let replayPosts = owesAReply(roleRow);
   // NOTE: a conversation with no mirror row is still recovered. The mirror failing is how a first
   // message strands, so those are exactly the customers this exists for. Everything below reads the

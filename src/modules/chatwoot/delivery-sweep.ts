@@ -363,26 +363,26 @@ export async function retireCoveredDeliveries(
       params.base,
       sysCtx(params.tenantId),
       async (db) => {
-        const marked = unconfirmed
-          ? await db.chatwootWebhookDelivery.updateManyAndReturn({
-              where: { ...closing, sendUnconfirmedAt: null },
-              data: {
-                status: "PROCESSED",
-                processedAt: new Date(),
-                sendUnconfirmedAt: new Date(),
-              },
-              select: UNCONFIRMED_ROW,
-            })
-          : [];
-        // On an unconfirmed settlement, only the rows already marked: one that entered
-        // PROCESSING after the statement above is left to its own handler's close.
+        // NOTE: one statement on an unconfirmed settlement, the mark and the close together, over the
+        // rows nothing marked yet. One already marked stays PROCESSING for its own handler or the sweep,
+        // whose recovery ends on the mark.
+        if (unconfirmed) {
+          const marked = await db.chatwootWebhookDelivery.updateManyAndReturn({
+            where: { ...closing, sendUnconfirmedAt: null },
+            data: {
+              status: "PROCESSED",
+              processedAt: new Date(),
+              sendUnconfirmedAt: new Date(),
+            },
+            select: UNCONFIRMED_ROW,
+          });
+          return { count: marked.length, newlyMarked: marked };
+        }
         const rest = await db.chatwootWebhookDelivery.updateMany({
-          where: unconfirmed
-            ? { ...closing, sendUnconfirmedAt: { not: null } }
-            : closing,
+          where: closing,
           data: { status: "PROCESSED", processedAt: new Date() },
         });
-        return { count: marked.length + rest.count, newlyMarked: marked };
+        return { count: rest.count, newlyMarked: [] };
       },
     ));
     for (const row of newlyMarked) await writeUnconfirmedLine(params, row);
@@ -577,8 +577,6 @@ async function markDoubt(
 export async function returnUnconfirmedReplay(
   params: Omit<UnconfirmedScope, "conversationId"> & {
     deliveryRowId: bigint;
-    // The replay's own claim: a later attempt that claimed the row meanwhile keeps its claim.
-    claimedAt: Date;
   },
 ): Promise<boolean> {
   const marked = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
@@ -586,7 +584,6 @@ export async function returnUnconfirmedReplay(
       where: {
         id: params.deliveryRowId,
         status: "PROCESSING",
-        claimedAt: params.claimedAt,
         sendUnconfirmedAt: null,
       },
       data: { status: "DEAD", sendUnconfirmedAt: new Date() },
@@ -603,7 +600,6 @@ export async function returnUnconfirmedReplay(
         where: {
           id: params.deliveryRowId,
           status: "PROCESSING",
-          claimedAt: params.claimedAt,
           sendUnconfirmedAt: { not: null },
         },
         data: { status: "DEAD" },

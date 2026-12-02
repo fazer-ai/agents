@@ -45,7 +45,6 @@ import {
 import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
-  announceDeadRecovery,
   announceUnanswered,
   deliveryRecoveryDedupeKey,
   MAX_RECOVERY_AGE_MS,
@@ -484,18 +483,6 @@ async function ledger(rowId: bigint) {
   });
 }
 
-// The claim a seeded PROCESSING row carries, which a replay's own return is fenced by.
-async function claimOf(rowId: bigint): Promise<Date> {
-  const { claimedAt } = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-    where: { id: rowId },
-    select: { claimedAt: true },
-  });
-  if (claimedAt === null) throw new Error("row has no claim");
-  return claimedAt;
-}
-
-// Every status a ledger row takes while `run` runs, each with whether an `unconfirmed` line already
-// decided the row at that instant, recorded by a trigger on the table and dropped after.
 // Whether a send that could not be confirmed marked the row.
 async function marked(rowId: bigint): Promise<boolean> {
   return (
@@ -508,6 +495,8 @@ async function marked(rowId: bigint): Promise<boolean> {
   );
 }
 
+// Every status a ledger row takes while `run` runs, each with whether a send that could not be
+// confirmed already marked the row at that instant, recorded by a trigger on the table and dropped after.
 async function statusesOf<T>(
   rowId: bigint,
   run: () => Promise<T>,
@@ -3569,53 +3558,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
 
-  // The same row, when its recovery gives up before it could state the role: the evidence still says
-  // observer, so the loss is the memory's, said under the observer, marked or not.
-  test.each([
-    ["a marked", 9066, true],
-    ["an unmarked", 9069, false],
-  ] as const)(
-    "%s row with no role, whose evidence says observer, still says its memory was lost",
-    async (_label, convId, mark) => {
-      const messageId = convId + 500;
-      const conv = await suDb.conversation.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootConversationId: convId,
-          status: "open",
-          assigneeType: "User",
-          assigneeId: 9,
-          inboxId: observedInboxDbId,
-          threadId: threadOf(convId),
-          lastEventAt: new Date((SENT_AT - 600) * 1000),
-          contactInboxId: 71_000 + convId,
-        },
-        select: { id: true },
-      });
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeAgentBotId: OBSERVER_BOT_ID,
-        routeObserved: null,
-      });
-      if (mark)
-        await suDb.chatwootWebhookDelivery.update({
-          where: { id: rowId },
-          data: { sendUnconfirmedAt: new Date() },
-        });
-      await announceUnanswered(tenantId, rowId, appDb, {
-        readConversation: false,
-      });
-      expect(
-        (await deliveryLines(conv.id)).map((l) => ({
-          outcome: (l.detail as Record<string, unknown> | null)?.outcome,
-          agentId: l.agentId,
-        })),
-      ).toEqual([{ outcome: "memory_unrecovered", agentId: watcherAgentDbId }]);
-    },
-  );
-
   // A responder's doubtful send decides every row of the message, a row that never stated its role
   // included. Its replay posts nothing when the evidence says observer, so the decision does not stop
   // the ingestion it owes.
@@ -3824,408 +3766,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         data: { enabled: true },
       });
     }
-  });
-
-  // The role the live conversation proved is written on the row before the message read, so a recovery
-  // whose reads keep failing leaves it for the announcer: the loss it says is the observer's memory,
-  // filed under the observer, and the mark the row carries does not hide it.
-  test.each([
-    ["an unmarked", 9067, false],
-    ["a marked", 9068, true],
-  ] as const)(
-    "%s row with no role, proved an observer's by the live conversation before its reads failed, is announced as the observer's memory loss",
-    async (_label, convId, mark) => {
-      const messageId = convId + 500;
-      const conv = await suDb.conversation.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootConversationId: convId,
-          status: "open",
-          assigneeType: "User",
-          assigneeId: 9,
-          inboxId: null,
-          threadId: threadOf(convId),
-          lastEventAt: new Date((SENT_AT - 600) * 1000),
-          contactInboxId: 71_000 + convId,
-        },
-        select: { id: true },
-      });
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeAgentBotId: OBSERVER_BOT_ID,
-        routeObserved: null,
-      });
-      if (mark)
-        await suDb.chatwootWebhookDelivery.update({
-          where: { id: rowId },
-          data: { sendUnconfirmedAt: new Date() },
-        });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
-        conv: { inboxId: OBSERVED_INBOX },
-      });
-      // The conversation reads; the messages do not.
-      const pageless: Stub["makeClient"] = async (...args) =>
-        Object.assign(await stub.makeClient(...args), {
-          getMessages: async () => {
-            throw new Error("connect ECONNREFUSED");
-          },
-        });
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: rowId,
-        base: appDb,
-        deps: { ...depsWith(stub), makeClient: pageless },
-      }).catch(() => "threw");
-      expect(
-        (
-          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-            where: { id: rowId },
-            select: { routeObserved: true },
-          })
-        ).routeObserved,
-      ).toBe(true);
-      await announceUnanswered(tenantId, rowId, appDb, {
-        readConversation: false,
-      });
-      const lines = (await deliveryLines(conv.id)).map((l) => ({
-        outcome: (l.detail as Record<string, unknown> | null)?.outcome,
-        agentId: l.agentId,
-      }));
-      expect(lines).toEqual([
-        { outcome: "memory_unrecovered", agentId: watcherAgentDbId },
-      ]);
-    },
-  );
-
-  // The decided version: with no mirror inbox the role comes off the live conversation, so the decision
-  // is asked again only once that has been read.
-  test("a decided row that names its bot and no role, on a conversation the mirror knows without an inbox, is still replayed as the observer's", async () => {
-    const convId = 9053;
-    const messageId = 9553;
-    await suDb.conversation.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootConversationId: convId,
-        status: "open",
-        assigneeType: "User",
-        assigneeId: 9,
-        inboxId: null,
-        threadId: threadOf(convId),
-        lastEventAt: new Date((SENT_AT - 600) * 1000),
-        contactInboxId: 71_000 + convId,
-      },
-      select: { id: true },
-    });
-    const rowId = await seedDeadDelivery({
-      conversationId: convId,
-      inboundMessageId: messageId,
-      routeAgentBotId: OBSERVER_BOT_ID,
-      routeObserved: null,
-    });
-    await suDb.chatwootWebhookDelivery.update({
-      where: { id: rowId },
-      data: { sendUnconfirmedAt: new Date() },
-    });
-    const stub = stubChatwoot({
-      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
-      conv: { inboxId: OBSERVED_INBOX },
-    });
-    expect(
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: rowId,
-        base: appDb,
-        deps: depsWith(stub),
-      }),
-    ).toBe("recovered");
-    expect(stub.sent).toEqual([]);
-    expect((await ledger(rowId)).status).toBe("PROCESSED");
-  });
-
-  // ...and where the live conversation cannot be read into a snapshot, or names no inbox, nothing
-  // proved the role either way: the recovery retries instead of ending on the decision.
-  test.each([
-    ["nothing parseable", 9055, (_id: number) => ({})],
-    [
-      "an inbox and nothing else parseable",
-      9070,
-      (_id: number) => ({ inbox_id: OBSERVED_INBOX }),
-    ],
-  ] as const)(
-    "a decided row that names its bot and no role, whose live conversation is read with %s, is retried rather than ended",
-    async (_label, convId, answer) => {
-      const messageId = convId + 500;
-      await suDb.conversation.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootConversationId: convId,
-          status: "open",
-          assigneeType: "User",
-          assigneeId: 9,
-          inboxId: null,
-          threadId: threadOf(convId),
-          lastEventAt: new Date((SENT_AT - 600) * 1000),
-          contactInboxId: 71_000 + convId,
-        },
-        select: { id: true },
-      });
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeAgentBotId: OBSERVER_BOT_ID,
-        routeObserved: null,
-      });
-      await suDb.chatwootWebhookDelivery.update({
-        where: { id: rowId },
-        data: { sendUnconfirmedAt: new Date() },
-      });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
-      });
-      // A conversation read that answers, without what the role needs.
-      const degraded: Stub["makeClient"] = async (...args) =>
-        Object.assign(await stub.makeClient(...args), {
-          getConversation: async (id: number) => answer(id),
-        });
-      expect(
-        await recoverStrandedDelivery({
-          tenantId,
-          deliveryRowId: rowId,
-          base: appDb,
-          deps: { ...depsWith(stub), makeClient: degraded },
-        }),
-      ).toBe("unreachable");
-      expect(stub.sent).toEqual([]);
-      expect((await ledger(rowId)).status).toBe("DEAD");
-      expect(
-        (
-          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-            where: { id: rowId },
-            select: { routeObserved: true },
-          })
-        ).routeObserved,
-      ).toBeNull();
-    },
-  );
-
-  // ...and where the live snapshot parsed but named no inbox, the message's own inbox is the last
-  // evidence: an observer's is replayed into its memory, and any other ends on the decision without a
-  // reply.
-  test.each([
-    [
-      "an observed inbox",
-      9057,
-      OBSERVED_INBOX,
-      "recovered",
-      "PROCESSED",
-      false,
-    ],
-    [
-      "an observed inbox after a newer customer message",
-      9075,
-      OBSERVED_INBOX,
-      "recovered",
-      "PROCESSED",
-      true,
-    ],
-    [
-      "the responder's inbox",
-      9072,
-      CHATWOOT_INBOX_ID,
-      "superseded",
-      "DEAD",
-      false,
-    ],
-  ] as const)(
-    "a decided row that names its bot and no role, whose live snapshot names no inbox and whose message names %s, ends on that evidence",
-    async (_label, convId, messageInbox, expected, status, newer) => {
-      const messageId = convId + 500;
-      await suDb.conversation.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootConversationId: convId,
-          status: "open",
-          assigneeType: "User",
-          assigneeId: 9,
-          inboxId: null,
-          threadId: threadOf(convId),
-          lastEventAt: new Date((SENT_AT - 600) * 1000),
-          contactInboxId: 71_000 + convId,
-        },
-        select: { id: true },
-      });
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeAgentBotId: OBSERVER_BOT_ID,
-        routeObserved: null,
-      });
-      await suDb.chatwootWebhookDelivery.update({
-        where: { id: rowId },
-        data: { sendUnconfirmedAt: new Date() },
-      });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi" }], messageInbox),
-        ...(newer
-          ? {
-              recent: pageWith([
-                { id: messageId + 3, content: "ainda aí?", createdAt: SENT_AT },
-              ]),
-            }
-          : {}),
-      });
-      const inboxless: Stub["makeClient"] = async (...args) =>
-        Object.assign(await stub.makeClient(...args), {
-          getConversation: async (id: number) => ({
-            id,
-            status: "pending",
-            meta: { assignee: null },
-          }),
-        });
-      expect(
-        await recoverStrandedDelivery({
-          tenantId,
-          deliveryRowId: rowId,
-          base: appDb,
-          deps: { ...depsWith(stub), makeClient: inboxless },
-        }),
-      ).toBe(expected);
-      expect(stub.sent).toEqual([]);
-      expect((await ledger(rowId)).status).toBe(status);
-      // NOTE: and the role the message proved is written on the row for a later reader.
-      expect(
-        (
-          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-            where: { id: rowId },
-            select: { routeObserved: true },
-          })
-        ).routeObserved,
-      ).toBe(messageInbox === OBSERVED_INBOX ? true : null);
-    },
-  );
-
-  // ...and when that write fails, the attempt throws to be retried rather than ending with the role
-  // lost: the anchored message is evidence no later reader reads again.
-  test("a role only the message proves, whose write fails, fails the attempt", async () => {
-    const convId = 9080;
-    const messageId = 9580;
-    const rowId = await seedDeadDelivery({
-      conversationId: convId,
-      inboundMessageId: messageId,
-      routeAgentBotId: OBSERVER_BOT_ID,
-      routeObserved: null,
-    });
-    await suDb.chatwootWebhookDelivery.update({
-      where: { id: rowId },
-      data: { sendUnconfirmedAt: new Date() },
-    });
-    const stub = stubChatwoot({
-      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
-    });
-    const inboxless: Stub["makeClient"] = async (...args) =>
-      Object.assign(await stub.makeClient(...args), {
-        getConversation: async (id: number) => ({
-          id,
-          status: "pending",
-          meta: { assignee: null },
-        }),
-      });
-    const original = tenancy.runScopedOn;
-    const refusing = spyOn(tenancy, "runScopedOn").mockImplementation(((
-      b: never,
-      ctx: never,
-      fn: (db: unknown) => Promise<unknown>,
-    ) =>
-      original(b, ctx, (db) =>
-        fn(
-          new Proxy(db as object, {
-            get: (t, k) => {
-              const v = Reflect.get(t, k);
-              if (k !== "chatwootWebhookDelivery") return v;
-              return new Proxy(v as object, {
-                get: (d, m) => {
-                  const f = Reflect.get(d, m) as (...a: unknown[]) => unknown;
-                  if (m !== "updateMany") return f.bind(d);
-                  return async (args: {
-                    data?: { routeObserved?: boolean };
-                  }) => {
-                    if (args.data?.routeObserved === true)
-                      throw new Error("ledger write failed");
-                    return f.call(d, args);
-                  };
-                },
-              });
-            },
-          }),
-        ),
-      )) as typeof tenancy.runScopedOn);
-    let threw = false;
-    try {
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: rowId,
-        base: appDb,
-        deps: { ...depsWith(stub), makeClient: inboxless },
-      });
-    } catch {
-      threw = true;
-    } finally {
-      refusing.mockRestore();
-    }
-    expect(threw).toBe(true);
-    expect(stub.sent).toEqual([]);
-    expect((await ledger(rowId)).status).toBe("DEAD");
-  });
-
-  // The same evidence on a conversation with no mirror row, where the replay then stops before its
-  // claim (no pairing to append under): the role the message proved is already on the row, so the
-  // announcer says the observer's memory loss rather than nothing.
-  test("a decided row with no role and no mirror row, proved an observer's by its message, keeps the role past an early stop", async () => {
-    const convId = 9077;
-    const messageId = 9577;
-    const rowId = await seedDeadDelivery({
-      conversationId: convId,
-      inboundMessageId: messageId,
-      routeAgentBotId: OBSERVER_BOT_ID,
-      routeObserved: null,
-    });
-    await suDb.chatwootWebhookDelivery.update({
-      where: { id: rowId },
-      data: { sendUnconfirmedAt: new Date() },
-    });
-    const stub = stubChatwoot({
-      page: pageWith([{ id: messageId, content: "oi" }], OBSERVED_INBOX),
-    });
-    const inboxless: Stub["makeClient"] = async (...args) =>
-      Object.assign(await stub.makeClient(...args), {
-        getConversation: async (id: number) => ({
-          id,
-          status: "pending",
-          meta: { assignee: null },
-        }),
-      });
-    const outcome = await recoverStrandedDelivery({
-      tenantId,
-      deliveryRowId: rowId,
-      base: appDb,
-      deps: { ...depsWith(stub), makeClient: inboxless },
-    });
-    expect(stub.sent).toEqual([]);
-    expect({
-      outcome,
-      routeObserved: (
-        await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-          where: { id: rowId },
-          select: { routeObserved: true },
-        })
-      ).routeObserved,
-    }).toEqual({ outcome: "unrecoverable", routeObserved: true });
   });
 
   test("a stranded delivery that names its bot and no role, on a conversation the mirror knows without an inbox, is replayed as the observer's after a newer message", async () => {
@@ -8332,10 +7872,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         ReturnType<typeof runRecoveryJob>
       >;
 
-      // NOTE: the turn's hook failed, so the recovery's own mark is the one, and the job's check after
-      // it finds the row marked.
+      // NOTE: the turn's hook failed, so the recovery's own mark is the one.
       expect(hooked).toBeGreaterThan(0);
-      expect(marks).toBe(2);
+      expect(marks).toBe(1);
       expect(result.outcome).toBe("done");
       expect(audited.seen).toEqual([
         { status: "PROCESSING", decided: false },
@@ -8404,156 +7943,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         returning.mockRestore();
       }
 
-      // NOTE: the turn's hook, then the recovery's own, then the job's.
+      // NOTE: the turn's hook, then the recovery's own. The failure is said at `error` and the job
+      // ends: the row stays where the delivery path left it, for the sweep.
       expect(hooked).toBeGreaterThan(0);
-      expect(marks).toBe(2);
+      expect(marks).toBe(1);
       expect(await ledger(rowId)).toEqual({
         status: "PROCESSING",
         attempts: 1,
       });
-      // NOTE: and the job does not end: it comes back to mark the row, never to replay it.
-      expect(result).toMatchObject({
-        outcome: "reschedule",
-        payloadPatch: { markOnly: true },
-      });
-    });
-
-    // The mark-only attempt that follows: it marks the row where it is and ends, with no read and no
-    // turn, and comes back again while the mark still cannot be written.
-    test.each([
-      ["stored", 9078, true],
-      ["refused again", 9079, false],
-    ] as const)(
-      "a mark-only recovery attempt whose mark is %s never replays",
-      async (_label, convId, stores) => {
-        const conv = await seedConversation(convId);
-        const rowId = await seedDeadDelivery({
-          conversationId: convId,
-          inboundMessageId: convId + 500,
-          routeObserved: false,
-        });
-        const stub = stubChatwoot({
-          page: pageWith([{ id: convId + 500, content: "oi" }]),
-        });
-        const turns = { built: 0 };
-        const refusing = stores
-          ? null
-          : spyOn(
-              deliverySweepModule,
-              "decideUnconfirmedRow",
-            ).mockRejectedValue(new Error("ledger write failed"));
-        let result: Awaited<ReturnType<typeof runRecoveryJob>>;
-        try {
-          result = await runRecoveryJob(
-            jobFor({ deliveryRowId: String(rowId), markOnly: true }),
-            appDb,
-            depsWith(stub, turns),
-          );
-        } finally {
-          refusing?.mockRestore();
-        }
-        expect(turns.built).toBe(0);
-        expect(stub.sent).toEqual([]);
-        expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 0 });
-        expect(await marked(rowId)).toBe(stores);
-        expect(result).toMatchObject(
-          stores
-            ? { outcome: "done" }
-            : { outcome: "reschedule", payloadPatch: { markOnly: true } },
-        );
-        expect(
-          (await deliveryLines(conv.id)).map(
-            (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-          ),
-        ).toEqual(stores ? ["unconfirmed"] : []);
-      },
-    );
-
-    // Where every fence on the ledger was lost (the mark never written, the mark-only payload replaced by
-    // a re-arm), the reply claim the first attempt took one statement before its send still holds: the
-    // replay stands down on it before its model, sends nothing, and marks the row with that doubt.
-    test("a replay of an unmarked row whose message an earlier send claimed sends nothing", async () => {
-      const convId = 9082;
-      const messageId = convId + 500;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeObserved: false,
-      });
-      await suDb.messageReplyClaim.create({
-        data: {
-          tenantId,
-          conversationId: conv.id,
-          messageId,
-          reason: "CLAIMED",
-        },
-      });
-      const stub = stubChatwoot({
-        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
-      });
-      const turns = { built: 0 };
-      const result = await runRecoveryJob(
-        jobFor({ deliveryRowId: String(rowId) }),
-        appDb,
-        depsWith(stub, turns),
-      );
-      expect(turns.built).toBe(0);
-      expect(stub.sent).toEqual([]);
-      // NOTE: and it ends on the doubt that claim carries: marked, no hand-over, no unanswered line.
-      expect(result).toEqual({ outcome: "done" });
-      expect(stub.notes).toEqual([]);
-      expect(await ledger(rowId)).toEqual({ status: "DEAD", attempts: 1 });
-      expect(await marked(rowId)).toBe(true);
-      expect(
-        (await deliveryLines(conv.id)).map(
-          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-        ),
-      ).toEqual(["unconfirmed"]);
-    });
-
-    // A mark-only job that died still owes the mark: its dead-letter hook marks the row, whose line says
-    // the doubt, and never says the message went unanswered.
-    test("a dead mark-only job marks its row instead of announcing a loss", async () => {
-      const convId = 9081;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: convId + 500,
-        routeObserved: false,
-      });
-      const payload = { deliveryRowId: String(rowId), markOnly: true };
-      const job = await suDb.schedulerJob.create({
-        data: {
-          tenantId,
-          kind: "DELIVERY_RECOVERY",
-          dedupeKey: `mark-only-dead-${process.pid}`,
-          status: "DEAD",
-          runAt: new Date(),
-          payload,
-          lastError: "recovery: gave up",
-        },
-        select: { id: true, claimSeq: true, dedupeKey: true },
-      });
-      await announceDeadRecovery(
-        {
-          id: job.id,
-          tenantId,
-          kind: "DELIVERY_RECOVERY",
-          payload,
-          dedupeKey: job.dedupeKey,
-          attempts: 5,
-          claimSeq: job.claimSeq,
-        },
-        "recovery: gave up",
-        appDb,
-      );
-      expect(await marked(rowId)).toBe(true);
-      expect(
-        (await deliveryLines(conv.id)).map(
-          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-        ),
-      ).toEqual(["unconfirmed"]);
+      expect(result).toMatchObject({ outcome: "done" });
     });
 
     // A handler stalled past the sweep closed the row by id before the replay's send was in doubt, so
@@ -9074,39 +8472,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       );
     });
 
-    // A replay's return and the recovery's put-back change only the claim the replay took: a later
-    // attempt that claimed the row since keeps its claim.
-    test("a replay's return and put-back leave another attempt's claim alone", async () => {
-      const convId = 9073;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: 9573,
-        status: "PROCESSING",
-        routeObserved: false,
-      });
-      const stale = new Date((await claimOf(rowId)).getTime() - 60_000);
-      expect(
-        await returnUnconfirmedReplay({
-          tenantId,
-          conversationRowId: conv.id,
-          deliveryRowId: rowId,
-          claimedAt: stale,
-          base: appDb,
-        }),
-      ).toBe(false);
-      expect(
-        await putRowBack({
-          base: appDb,
-          tenantId,
-          rowId,
-          from: "PROCESSING",
-          claimedAt: stale,
-        }),
-      ).toBe("moved");
-      expect((await ledger(rowId)).status).toBe("PROCESSING");
-    });
-
     // A live row a concurrent settlement already closed still takes its own doubt, without reopening.
     test("a doubtful send marks its own row even when it is already closed", async () => {
       const convId = 9074;
@@ -9157,7 +8522,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         tenantId,
         conversationRowId: conv.id,
         deliveryRowId: rowId,
-        claimedAt: await claimOf(rowId),
         base: appDb,
       });
       expect((await ledger(rowId)).status).toBe("DEAD");
@@ -9249,43 +8613,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       },
     );
 
-    // An observer's row a doubtful send marked still owes the memory: when its recovery gives up, the
-    // memory loss is said, whatever the mark and its line say about the reply.
-    test("a marked observer row whose recovery gave up still says its memory was lost", async () => {
-      const convId = 9063;
-      const messageId = 9563;
-      const conv = await seedConversation(convId);
-      const rowId = await seedDeadDelivery({
-        conversationId: convId,
-        inboundMessageId: messageId,
-        routeObserved: true,
-      });
-      await suDb.chatwootWebhookDelivery.update({
-        where: { id: rowId },
-        data: { sendUnconfirmedAt: new Date() },
-      });
-      await suDb.executionLog.create({
-        data: {
-          tenantId,
-          turnId: crypto.randomUUID(),
-          conversationId: conv.id,
-          stage: "delivery",
-          level: "error",
-          status: "error",
-          source: "inbox",
-          detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
-        },
-      });
-      await announceUnanswered(tenantId, rowId, appDb, {
-        readConversation: false,
-      });
-      expect(
-        (await deliveryLines(conv.id)).map(
-          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
-        ),
-      ).toEqual(["unconfirmed", "memory_unrecovered"]);
-    });
-
     // A replay's row returned while another writer marks it: only the writer whose statement put the
     // mark there writes the operator's line, so the row carries one.
     test("a replay's row marked by another writer during its return gets one line", async () => {
@@ -9342,7 +8669,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           tenantId,
           conversationRowId: conv.id,
           deliveryRowId: rowId,
-          claimedAt: await claimOf(rowId),
           base: appDb,
         });
       } finally {
@@ -9442,7 +8768,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           tenantId,
           conversationRowId: conv.id,
           deliveryRowId: rowId,
-          claimedAt: await claimOf(rowId),
           base: appDb,
         });
       } finally {

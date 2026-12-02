@@ -1732,12 +1732,6 @@ export interface ProcessChatwootParams {
   // Told when a replay whose send could not be confirmed put its own row back to DEAD: from then on
   // the row is the loss list's again, and another turn may correct it.
   onReplayReturned?: () => void;
-  // Told the claim a replay took (its `claimedAt`), so the recovery's own put-back changes only that
-  // claim and never a later attempt's.
-  onReplayClaimed?: (claimedAt: Date) => void;
-  // Told when a replay stood down on a reply claim already taken for its message: an earlier attempt
-  // took it one statement before a send, and whether that send landed is not known.
-  onStoodDownOnClaim?: () => void;
   // The role the route had WHEN THE DELIVERY ARRIVED, from the ledger's `routeObserved`; only a
   // recovery passes it. Bindings move, and re-deriving could replay a watcher's delivery as the
   // responder, which answers. A live delivery leaves it undefined.
@@ -4728,9 +4722,8 @@ export async function processChatwootDelivery(
           deliveryRowId: params.deliveryRowId,
           base: params.base ?? basePrisma,
         },
-        // NOTE: or DEAD, if the sweep reported it lost between the settlement and the throw, or
-        // PROCESSED, if a concurrent settlement closed it: marked, never reopened.
-        ["DEAD", "PROCESSING", "PROCESSED"],
+        // NOTE: or DEAD, if the sweep reported it lost between the settlement and the throw.
+        ["DEAD", "PROCESSING"],
       ).catch(() => "failed");
     }
     throw err;
@@ -4971,7 +4964,6 @@ async function processDelivery(
     },
   );
   if (claimed.count === 0) return "skipped";
-  if (claimFrom === "DEAD") params.onReplayClaimed?.(claimedAt);
 
   const command = isNewIncoming ? controlCommand(n) : null;
   // A command is active only for a test-mode agent, and the question must be answered by the
@@ -5910,7 +5902,6 @@ async function processDelivery(
         tenantId: params.tenantId,
         conversationRowId: mirror.conversationRowId,
         deliveryRowId: params.deliveryRowId,
-        claimedAt,
         base,
       })
         .then((returned) => {
@@ -6225,7 +6216,6 @@ async function processDelivery(
             },
             onAnsweredElsewhere: () => {
               answeredElsewhere = true;
-              if (claimFrom === "DEAD") params.onStoodDownOnClaim?.();
             },
             onAnswerDelivery: async (d) => {
               answerDelivery = d;
@@ -7186,7 +7176,6 @@ async function processDelivery(
         tenantId: params.tenantId,
         conversationRowId: mirror.conversationRowId,
         deliveryRowId: params.deliveryRowId,
-        claimedAt,
         base,
       })
     )

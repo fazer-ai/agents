@@ -65,12 +65,35 @@ function nodesOn(node: PlanNode, relation: string): PlanNode[] {
   return [...own, ...(node.Plans ?? []).flatMap((p) => nodesOn(p, relation))];
 }
 
-async function readsOf(sql: Prisma.Sql): Promise<PlanNode[]> {
-  const rows = await asSuperAdminOn(appDb, (db) =>
-    db.$queryRaw<{ "QUERY PLAN": [{ Plan: PlanNode }] }[]>(
+// The index a read of the table goes through. A bitmap scan names it on its Bitmap Index Scan
+// children, not on the heap node, and the planner takes that form for the same index when the table's
+// statistics shift (other test files writing the shared ledger meanwhile), so reading only the heap
+// node reported a read of the partial index as a walk of the table.
+function indexOf(node: PlanNode): string | undefined {
+  if (node["Index Name"] !== undefined) return node["Index Name"];
+  if (node["Node Type"] !== "Bitmap Heap Scan") return undefined;
+  const names = new Set<string>();
+  const walk = (n: PlanNode): void => {
+    if (n["Node Type"] === "Bitmap Index Scan" && n["Index Name"])
+      names.add(n["Index Name"]);
+    for (const c of n.Plans ?? []) walk(c);
+  };
+  for (const c of node.Plans ?? []) walk(c);
+  return names.size === 1 ? [...names][0] : undefined;
+}
+
+// Planner switches turned off for this one EXPLAIN, to show a plan shape on purpose.
+async function readsOf(
+  sql: Prisma.Sql,
+  off: string[] = [],
+): Promise<PlanNode[]> {
+  const rows = await asSuperAdminOn(appDb, async (db) => {
+    for (const name of off)
+      await db.$executeRaw`SELECT set_config(${name}, 'off', true)`;
+    return db.$queryRaw<{ "QUERY PLAN": [{ Plan: PlanNode }] }[]>(
       Prisma.sql`EXPLAIN (FORMAT JSON) ${sql}`,
-    ),
-  );
+    );
+  });
   const plan = rows[0]?.["QUERY PLAN"][0]?.Plan;
   if (!plan) throw new Error("no plan");
   return nodesOn(plan, "chatwoot_webhook_deliveries");
@@ -142,7 +165,7 @@ describe.skipIf(!dbUp)(
           batch: 500,
         }),
       );
-      expect(reads.map((n) => n["Index Name"])).toEqual([PARTIAL]);
+      expect(reads.map(indexOf)).toEqual([PARTIAL]);
     });
 
     test("the stranded sweep's read, both halves", async () => {
@@ -160,7 +183,7 @@ describe.skipIf(!dbUp)(
             batch: 500,
           }),
         );
-        expect(reads.map((n) => n["Index Name"])).toEqual([PARTIAL]);
+        expect(reads.map(indexOf)).toEqual([PARTIAL]);
       }
     });
 
@@ -172,15 +195,34 @@ describe.skipIf(!dbUp)(
           batch: 500,
         }),
       );
-      expect(reads.map((n) => n["Index Name"])).toEqual([CLAIMED]);
+      expect(reads.map(indexOf)).toEqual([CLAIMED]);
+    });
+
+    // The same index read through a bitmap is still that index, and a walk of the table is still not.
+    test("the dead-claims pass's read, planned as a bitmap scan or as a walk of the table", async () => {
+      const sql = deadClaimsSql({
+        self: crypto.randomUUID(),
+        ttlSeconds: 60,
+        batch: 500,
+      });
+      const bitmap = await readsOf(sql, [
+        "enable_indexscan",
+        "enable_indexonlyscan",
+      ]);
+      expect(bitmap.map((n) => n["Node Type"])).toEqual(["Bitmap Heap Scan"]);
+      expect(bitmap.map(indexOf)).toEqual([CLAIMED]);
+      const walk = await readsOf(sql, [
+        "enable_indexscan",
+        "enable_indexonlyscan",
+        "enable_bitmapscan",
+      ]);
+      expect(walk.map(indexOf)).not.toEqual([CLAIMED]);
     });
 
     test("the sampler's age of the oldest PENDING delivery", async () => {
       const reads = await readsOf(pendingDeliveryAgeSql);
       expect(reads.length).toBeGreaterThan(0);
-      expect(reads.map((n) => n["Index Name"])).toEqual(
-        reads.map(() => PARTIAL),
-      );
+      expect(reads.map(indexOf)).toEqual(reads.map(() => PARTIAL));
     });
   },
 );

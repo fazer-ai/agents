@@ -1,0 +1,375 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test";
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import {
+  AIMessage,
+  type BaseMessage,
+  HumanMessage,
+  ToolMessage,
+} from "@langchain/core/messages";
+import type { ChatResult } from "@langchain/core/outputs";
+import { MemorySaver } from "@langchain/langgraph";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { encryptJson } from "@/api/lib/crypto";
+import { contactInboxThreadId } from "@/graph/checkpointer";
+import {
+  conversationDividerMessage,
+  conversationStamp,
+  MEMORY_HEAD_OPEN,
+} from "@/graph/markers";
+import {
+  setLangfuseDeliveryRetryForTest,
+  shutdownLangfuseClients,
+} from "@/graph/observability";
+import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
+import {
+  carriesSensitiveTool,
+  markedSensitive,
+  SENSITIVE_KWARG,
+} from "@/graph/tools/sensitive";
+import { runCompaction } from "@/modules/memory/compact";
+import { dbProbeFailed } from "@/tests/db-gate";
+import { seedChatwootInstance } from "../utils/chatwoot";
+import { otlpBodyText } from "../utils/otlp-capture";
+
+// Memory compaction flattens the attendance it folds into a transcript the summarizer reads, and the
+// summary may repeat what it read. When the folded stretch holds a sensitive tool's call or result,
+// that transcript is plain text without the mark: the summarizer's trace must go without content, and
+// the head that replaces the stretch must carry the mark on, so a later turn that reads it is still
+// one that read the result. Captured at the OTLP endpoint, with `sendContent` on.
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const RESULT_PRIVATE = "CADASTRO-PRIVADO-5e21";
+const OPEN_TEXT = "HORARIO-ABERTO-77c0";
+
+class SummarizerModel extends BaseChatModel {
+  calls = 0;
+  constructor(private readonly reply: string) {
+    super({});
+  }
+  _llmType() {
+    return "fake-summarizer";
+  }
+  async _generate(_messages: BaseMessage[]): Promise<ChatResult> {
+    this.calls += 1;
+    return {
+      generations: [{ text: this.reply, message: new AIMessage(this.reply) }],
+    };
+  }
+}
+
+let posted: string[] = [];
+const realFetch = globalThis.fetch;
+let tenantId = 0n;
+let instanceId = 0n;
+let agentId = 0n;
+
+describe.skipIf(!dbUp)("memory compaction of a sensitive stretch", () => {
+  beforeAll(async () => {
+    setLangfuseDeliveryRetryForTest({ fetchRetryCount: 0, fetchRetryDelay: 1 });
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("http://lf-")) return realFetch(input, init);
+      posted.push(otlpBodyText(init?.body));
+      return new Response("{}", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    const t = await suDb.tenant.create({
+      data: { name: "MCS", slug: `mcs-${process.pid}` },
+    });
+    tenantId = t.id;
+    const inst = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 12,
+      baseUrl: "https://chat.example.com",
+      adminToken: encryptJson("ADMIN"),
+    });
+    instanceId = inst.id;
+    const lf = await suDb.vaultEntry.create({
+      data: {
+        tenantId,
+        name: "lf",
+        kind: "langfuse",
+        baseUrl: "http://lf-compact.test",
+        secret: encryptJson({ publicKey: "pk-3", secretKey: "sk-3" }),
+      },
+      select: { id: true },
+    });
+    await suDb.tenant.update({
+      where: { id: tenantId },
+      data: {
+        settings: {
+          langfuse: {
+            enabled: true,
+            credentialRef: `vault:${lf.id}`,
+            sendContent: true,
+            debug: false,
+            sampleRate: 1,
+          },
+        },
+      },
+    });
+    const agent = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Atendente",
+        systemPrompt: "Você é prestativa.",
+        modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+        settings: { memory: { compaction: { enabled: true } } },
+      },
+    });
+    agentId = agent.id;
+  });
+
+  afterEach(async () => {
+    await shutdownLangfuseClients();
+    posted = [];
+  });
+
+  afterAll(async () => {
+    globalThis.fetch = realFetch;
+    setLangfuseDeliveryRetryForTest(undefined);
+    if (tenantId) {
+      for (const table of [
+        "attendance_summaries",
+        "execution_logs",
+        "llm_usage",
+        "agent_threads",
+        "conversations",
+        "inboxes",
+        "agents",
+        "vault_entries",
+        "chatwoot_instances",
+      ]) {
+        await suDb.$executeRawUnsafe(
+          `DELETE FROM ${table} WHERE tenant_id = ${tenantId}`,
+        );
+      }
+      await suDb.$executeRawUnsafe(
+        `DELETE FROM tenants WHERE id = ${tenantId}`,
+      );
+    }
+    await suDb.$disconnect();
+    await appDb.$disconnect();
+  });
+
+  async function seedThread(
+    saver: MemorySaver,
+    threadId: string,
+    contactInboxId: number,
+    messages: BaseMessage[],
+  ) {
+    const graph = buildThreadStateGraph(saver);
+    for (const m of messages) {
+      await graph.updateState(
+        { configurable: { thread_id: threadId } },
+        { messages: [m] },
+        THREAD_STATE_NODE,
+      );
+    }
+    await suDb.agentThread.upsert({
+      where: {
+        tenantId_chatwootInstanceId_contactInboxId: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          contactInboxId,
+        },
+      },
+      create: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        contactInboxId,
+        threadId,
+      },
+      update: {},
+    });
+  }
+
+  async function readThread(
+    saver: MemorySaver,
+    threadId: string,
+  ): Promise<BaseMessage[]> {
+    const cp = await saver.get({ configurable: { thread_id: threadId } });
+    return ((cp?.channel_values as { messages?: BaseMessage[] } | undefined)
+      ?.messages ?? []) as BaseMessage[];
+  }
+
+  // One attendance closed by the next one's divider. `sensitive` marks the lookup step and its
+  // answer as graph.ts does for a sensitive tool; the reply quotes the result either way.
+  function attendance(
+    closedId: number,
+    openId: number,
+    sensitive: boolean,
+  ): BaseMessage[] {
+    const mark = <M extends BaseMessage>(m: M): M =>
+      sensitive ? markedSensitive(m) : m;
+    return [
+      new HumanMessage({
+        content: "pode ver meu cadastro?",
+        additional_kwargs: conversationStamp(closedId),
+      }),
+      mark(
+        new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              name: "consultar_cadastro",
+              args: { q: "eu" },
+              id: `c${closedId}`,
+            },
+          ],
+        }),
+      ),
+      mark(
+        new ToolMessage({
+          content: RESULT_PRIVATE,
+          tool_call_id: `c${closedId}`,
+          name: "consultar_cadastro",
+        }),
+      ),
+      new AIMessage(`Seu cadastro: ${RESULT_PRIVATE}. ${OPEN_TEXT}`),
+      conversationDividerMessage(openId, "oi, voltei"),
+      new AIMessage("Oi! Como posso ajudar?"),
+    ];
+  }
+
+  async function compact(
+    saver: MemorySaver,
+    contactInboxId: number,
+    conversationId: number,
+  ) {
+    const model = new SummarizerModel(`Cliente consultou: ${RESULT_PRIVATE}.`);
+    const res = await runCompaction(
+      tenantId,
+      {
+        instanceId,
+        contactInboxId,
+        conversationId,
+        agentId,
+        reason: "new_attendance",
+      },
+      appDb,
+      { checkpointer: saver, makeModel: () => model },
+    );
+    expect(res).toEqual({ outcome: "done" });
+    expect(model.calls).toBe(1);
+    await shutdownLangfuseClients();
+    return posted.join("\n");
+  }
+
+  test("a stretch that read a sensitive result is traced without content and leaves a marked head", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 6101;
+    const threadId = contactInboxThreadId(tenantId, instanceId, contactInboxId);
+    await seedThread(
+      saver,
+      threadId,
+      contactInboxId,
+      attendance(801, 802, true),
+    );
+
+    const exported = await compact(saver, contactInboxId, 801);
+    // The summarizer's trace was sent (so the capture works) and holds neither the transcript nor
+    // the summary that repeats the result.
+    expect(posted.length).toBeGreaterThan(0);
+    expect(exported).not.toContain(RESULT_PRIVATE);
+    expect(exported).not.toContain(OPEN_TEXT);
+
+    const after = await readThread(saver, threadId);
+    expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);
+    expect(String(after[0]?.content)).toContain(RESULT_PRIVATE);
+    expect(after[0]?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+    // And a later turn reading the thread reads it as one that holds a sensitive result.
+    expect(carriesSensitiveTool(after, new Set())).toBe(true);
+  });
+
+  test("the head keeps the mark through a later compaction of a plain attendance", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 6102;
+    const threadId = contactInboxThreadId(tenantId, instanceId, contactInboxId);
+    await seedThread(
+      saver,
+      threadId,
+      contactInboxId,
+      attendance(811, 812, true),
+    );
+    await compact(saver, contactInboxId, 811);
+    posted = [];
+    // The second attendance closes on a third one, with no sensitive call of its own.
+    const graph = buildThreadStateGraph(saver);
+    for (const m of [
+      new HumanMessage({
+        content: "qual o horário?",
+        additional_kwargs: conversationStamp(812),
+      }),
+      new AIMessage("Das 8h às 18h."),
+      conversationDividerMessage(813, "oi de novo"),
+    ]) {
+      await graph.updateState(
+        { configurable: { thread_id: threadId } },
+        { messages: [m] },
+        THREAD_STATE_NODE,
+      );
+    }
+    await compact(saver, contactInboxId, 812);
+
+    const after = await readThread(saver, threadId);
+    expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);
+    // The new head still renders the first summary, which repeats the result.
+    expect(String(after[0]?.content)).toContain(RESULT_PRIVATE);
+    expect(after[0]?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+  });
+
+  test("a plain stretch is traced with its content and leaves an unmarked head", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 6103;
+    const threadId = contactInboxThreadId(tenantId, instanceId, contactInboxId);
+    await seedThread(
+      saver,
+      threadId,
+      contactInboxId,
+      attendance(821, 822, false),
+    );
+
+    const exported = await compact(saver, contactInboxId, 821);
+    expect(exported).toContain(OPEN_TEXT);
+
+    const after = await readThread(saver, threadId);
+    expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);
+    expect(after[0]?.additional_kwargs?.[SENSITIVE_KWARG]).toBeUndefined();
+  });
+});

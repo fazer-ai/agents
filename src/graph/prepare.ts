@@ -2229,6 +2229,9 @@ export interface CallbacksArgs {
   turnId?: string;
   // The toolset bound to the model this turn → trace metadata (names always, schemas in debug mode).
   tools?: StructuredToolInterface[];
+  // Every span is sent without content (TraceContext.redactAll): a call handed text flattened from
+  // messages that carry a sensitive call or result, where the mark no longer travels (compaction).
+  redactAll?: boolean;
 }
 
 // Omitted and explicitly-null are different answers, so this does not use `??`: compaction passes an
@@ -2276,6 +2279,7 @@ export function buildCallbacks(
     availableToolSchemas: toolTrace.availableToolSchemas,
     sensitiveTools: toolTrace.sensitiveTools,
     updateRoot: args.updateRoot,
+    ...(args.redactAll ? { redactAll: true } : {}),
   });
   return langfuse ? [usage, langfuse] : [usage];
 }

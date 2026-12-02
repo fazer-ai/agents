@@ -3259,6 +3259,9 @@ async function runTurnBody(
     // NOTE: With the turn's own in-flight mark: the queued rollback and the rewrites below stand down
     // on `isTurnInFlight`, which counts the caller's reservation.
     params.reservation?.release();
+    // NOTE: With no durable claim there is nothing left to release, and a next turn on this thread
+    // waits on neither the queue nor a claim, so the rollback must not wait on the delivery record.
+    if (!graphOwner) releaseRollback();
     try {
       const reachedCustomer = turnReachedTheCustomer({
         balloons: deliveredBalloons,

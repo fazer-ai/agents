@@ -82,6 +82,7 @@ import { GuardrailHandoffFailedError } from "@/modules/guardrails/handoff";
 import { readGuardrailHealth } from "@/modules/guardrails/health";
 import { selectClosedPrefix } from "@/modules/memory/cut";
 import { SPOKEN_NOTICE_DEFAULT } from "@/modules/tts/settings-shared";
+import * as turnLimitService from "@/modules/turn-limit/service";
 import { verifyOutboundSignature } from "@/modules/webhooks/outbound/signing";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -2063,6 +2064,89 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         thread.filter(([, c]) => c.includes("RESPOSTA-FINAL-NAO-ENTREGUE")),
       ).toHaveLength(otherReplica ? 1 : 0);
     });
+
+  // Without a contact inbox the turn holds no durable claim, and a next turn waits on neither the
+  // queue nor a claim, so the rollback runs as soon as the local hold is released rather than after
+  // the delivery is recorded.
+  test("a refused turn with no durable claim is rolled back before its delivery is recorded", async () => {
+    await seedConversation(9470, null);
+    const saver = new MemorySaver();
+    const answered = async () =>
+      (await threadChannel(saver, 9470)).some(([, c]) =>
+        c.includes("RESPOSTA-FINAL-NAO-ENTREGUE"),
+      );
+    let removedWhileRecording: boolean | null = null;
+    const record = spyOn(
+      turnLimitService,
+      "recordTurnDelivery",
+    ).mockImplementation(async () => {
+      removedWhileRecording = await until(
+        "the rollback, while the delivery is recorded",
+        async () => !(await answered()),
+        { deadlineMs: 1500 },
+      )
+        .then(() => true)
+        .catch(() => false);
+    });
+    const sent: Array<[number, string]> = [];
+    const client = {
+      sendMessage: async (c: number, content: string) => {
+        sent.push([c, content]);
+        return {};
+      },
+      sendPrivateNote: async () => ({}),
+      toggleStatus: async (c: number, status: string) => {
+        await suDb.conversation.updateMany({
+          where: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: c,
+          },
+          data: { status },
+        });
+        return {};
+      },
+    } as unknown as ChatwootClient;
+    let n = 0;
+    const answer = async () => {
+      n += 1;
+      return n === 1
+        ? new AIMessage({
+            content: "",
+            tool_calls: [
+              {
+                name: "handoff_to_human",
+                args: { customerMessage: "Vou te passar para um humano." },
+                id: "call_handoff",
+              },
+            ],
+          })
+        : new AIMessage("RESPOSTA-FINAL-NAO-ENTREGUE");
+    };
+    try {
+      const outcome = await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: incoming({ conversationId: 9470 }),
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            ({
+              invoke: answer,
+              bindTools: () => ({ invoke: answer }),
+            }) as unknown as BaseChatModel,
+          makeClient: async () => client,
+          checkpointer: saver,
+        },
+      });
+      expect(outcome).toBe("taken-over");
+    } finally {
+      record.mockRestore();
+    }
+    expect(removedWhileRecording).toBe(true);
+    expect(await answered()).toBe(false);
+  });
 
   // NOTE: Both of these lose the ownership recheck and return the same "taken-over", but must NOT
   // share the flow-log detail: a human assignee is a real handoff, while a conversation that merely

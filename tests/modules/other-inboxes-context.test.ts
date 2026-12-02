@@ -953,6 +953,68 @@ describe.skipIf(!dbUp)("the contact's conversations in other inboxes", () => {
     expect(armed).toHaveLength(1);
   });
 
+  // A `/reset` of that conversation between the read and the deferred arm withdraws what the read
+  // found long: the arm does not run.
+  test("a deferred summary is not armed once the conversation was reset after the read", async () => {
+    const long = Array.from({ length: 30 }, (_, i) =>
+      incoming(i + 1, `TOKEN-BL${i} ${"x".repeat(120)}`),
+    );
+    const inboxB = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_B },
+    });
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        inboxId: inboxB.id,
+        chatwootConversationId: 10,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:10`,
+        lastEventAt: new Date(),
+      },
+    });
+    const armed: Armed[] = [];
+    const read = async () => {
+      const deferred: Array<() => Promise<void>> = [];
+      await withOtherInboxesContext(
+        config(),
+        { tenantId, instanceId, conversationId: CURRENT_CONV },
+        {
+          base: suDb,
+          now: () => NOW,
+          loadClient: async () =>
+            fakeChatwoot([conv(10, INBOX_B, 1, long)]).client,
+          arm: async (p) => {
+            armed.push(p);
+          },
+          defer: (arm) => deferred.push(arm),
+        },
+      );
+      return deferred;
+    };
+    try {
+      const reset = await read();
+      expect(reset).toHaveLength(1);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 10 },
+        data: { resetAtMessageId: 2 },
+      });
+      await reset[0]?.();
+      expect(armed).toEqual([]);
+
+      // Control: read under the boundary that stands, the same deferral arms.
+      resetOtherInboxesCaches();
+      const kept = await read();
+      expect(kept).toHaveLength(1);
+      await kept[0]?.();
+      expect(armed).toHaveLength(1);
+    } finally {
+      await suDb.conversation.deleteMany({
+        where: { tenantId, chatwootConversationId: 10 },
+      });
+    }
+  });
+
   test("a stored summary goes in; a stale one is re-armed no sooner than the minimum interval", async () => {
     const long = Array.from({ length: 30 }, (_, i) =>
       incoming(i + 1, `TOKEN-BL${i} ${"x".repeat(120)}`),

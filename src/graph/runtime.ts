@@ -1088,8 +1088,8 @@ async function runTurnBody(
     params;
   const base = params.base ?? basePrisma;
   const withAuth = withAuthContextSection(params.loaded, params.authContext);
-  // The summaries the other-inbox block finds owed, armed once the turn passes the claim check ahead of
-  // the model (`prepareInvoke`): a billed job armed for a prompt a stood-down turn never sends.
+  // The summaries the other-inbox block finds owed, armed once the turn is past every stand-down ahead
+  // of the model: a billed job armed for a prompt a stood-down turn never sends.
   const owedSummaries: Array<() => Promise<void>> = [];
   // The other-inbox block reads Chatwoot and can arm billed summaries, so a turn the turn limit is about
   // to refuse does not build it. The gate below still decides; this only reads the same verdict early,
@@ -1209,13 +1209,13 @@ async function runTurnBody(
       return false;
     });
 
-  // The WhatsApp read receipt, in the tail both entry points share, sent once the turn passed the
-  // claim check ahead of the model (`prepareInvoke`): a turn past it reads the messages, and the tick
-  // promises no reply. Not driven by `lastHandledMessageId`, which also moves for bursts nobody read.
-  // As an outward write it asks, at the write: a real conversation (the playground is id 0), a channel
-  // that can show it, `writeCalledOff`, `botOwnsItNow` (fail-closed), and `markRead` skips an empty
-  // list. Never the reply claim: a receipt observes, it does not consume. Best-effort. See
-  // docs/graph.md, "The read receipt".
+  // The WhatsApp read receipt, in the tail both entry points share, sent once the turn is past every
+  // stand-down ahead of the model: a turn past them reads the messages, and the tick promises no
+  // reply. Not driven by `lastHandledMessageId`, which also moves for bursts nobody read. As an
+  // outward write it asks, at the write: a real conversation (the playground is id 0), a channel that
+  // can show it, `writeCalledOff`, `botOwnsItNow` (fail-closed), and `markRead` skips an empty list.
+  // Never the reply claim: a receipt observes, it does not consume. Best-effort. See docs/graph.md,
+  // "The read receipt".
   const acknowledgeRead = async (): Promise<void> => {
     if (
       params.conversationId <= 0 ||
@@ -1305,7 +1305,7 @@ async function runTurnBody(
   );
   const stillWantedFence = ownershipFence.ask;
 
-  // Built by `prepareInvoke`, since building it asks every MCP server for its tools.
+  // Built by `setUpInvoke`, since building it asks every MCP server for its tools.
   const loadTools = () =>
     buildToolset(
       loaded,
@@ -1532,14 +1532,16 @@ async function runTurnBody(
     conversationDbId: loaded.conversationDbId,
     turnDelivered,
   });
-  // Logs each tool call under this turn's flow group, once `prepareInvoke` built the tools.
+  // Logs each tool call under this turn's flow group, once `setUpInvoke` built the tools.
   const invokeSetup: { toolLogger?: ToolFlowLogger } = {};
-  // What runs once a turn passed the claim check ahead of the model, and never on a turn that stood
-  // down there: the summaries the other-inbox block owes, the read receipt, and the tools and graph,
-  // whose build asks every MCP server for its tools. See docs/graph.md, "The reply claim".
-  const prepareInvoke = async () => {
-    await Promise.all(owedSummaries.map((arm) => arm()));
-    await acknowledgeRead();
+  // The tools and graph, built once and only by a turn the claim read ahead of the model let through:
+  // building them asks every MCP server for its tools. See docs/graph.md, "The reply claim".
+  let setUp: ReturnType<typeof buildInvoke> | null = null;
+  const setUpInvoke = () => {
+    setUp ??= buildInvoke();
+    return setUp;
+  };
+  const buildInvoke = async () => {
     const tools = await loadTools();
     const graph = await loadGraph(tools);
     const toolLogger = new ToolFlowLogger(flow, {
@@ -2112,6 +2114,34 @@ async function runTurnBody(
       // section spans the checkpointer's separate pool, and a Prisma transaction held across it
       // drains the main pool. Reads and the write are short transactions of their own.
       let closedConversationId: number | null = null;
+      // Per-thread marker (AgentThread keyed by contact-inbox), so a multi-channel contact never gets
+      // a divider from activity on another channel.
+      const key = {
+        tenantId_chatwootInstanceId_contactInboxId: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          contactInboxId,
+        },
+      };
+      const heldInThread = async (ids: readonly number[]) => {
+        const [state, row] = await Promise.all([
+          dividerGraph.getState({
+            configurable: { thread_id: graphThreadId },
+          }),
+          runScopedOn(base, sysCtx(tenantId), (db) =>
+            db.agentThread.findUnique({
+              where: key,
+              select: { recentSyncedMessageIds: true },
+            }),
+          ),
+        ]);
+        return threadHoldsWords(
+          (state.values as { messages?: BaseMessage[] } | undefined)
+            ?.messages ?? [],
+          row?.recentSyncedMessageIds ?? [],
+          ids,
+        );
+      };
       for (;;) {
         // NOTE: Waited out here, outside the `ingest:<thread>` queue: the previous turn's rollback
         // takes that key after releasing the thread, and waiting inside it would starve the rollback,
@@ -2120,6 +2150,15 @@ async function runTurnBody(
           await waitForTurnToClear(owner, base, turnWaitUntil);
         // NOTE: After the wait: draining before a wait of minutes reads a thread already stale.
         await drainPendingIngest(tenantId, graphThreadId, base);
+        // NOTE: A burst already claimed elsewhere stands down before the setup, which asks every MCP
+        // server for its tools; the read inside the section, after the setup, is the one that decides.
+        if (!setUp) {
+          if (await params.claimLostBeforeInvoke?.(heldInThread)) {
+            claimedElsewhere = true;
+            break;
+          }
+          await setUpInvoke();
+        }
         const attempt = await withKeyedQueue(
           `ingest:${graphThreadId}`,
           async (): Promise<number | null | typeof WAIT_AGAIN> => {
@@ -2133,15 +2172,6 @@ async function runTurnBody(
               calledOff = true;
               return null;
             }
-            // Per-thread marker (AgentThread keyed by contact-inbox), so a multi-channel contact
-            // never gets a divider from activity on another channel.
-            const key = {
-              tenantId_chatwootInstanceId_contactInboxId: {
-                tenantId,
-                chatwootInstanceId: instanceId,
-                contactInboxId,
-              },
-            };
             // NOTE: Claimed for every turn inside the section a compaction rewrite also enters, so the
             // two exclude each other; taken in the row too, for other replicas, and it waits out an
             // append in flight (./thread-claim.ts). Released in the `finally` on every exit.
@@ -2218,29 +2248,10 @@ async function runTurnBody(
                 return null;
               }
             }
-            const heldInThread = async (ids: readonly number[]) => {
-              const [state, row] = await Promise.all([
-                dividerGraph.getState({
-                  configurable: { thread_id: graphThreadId },
-                }),
-                runScopedOn(base, sysCtx(tenantId), (db) =>
-                  db.agentThread.findUnique({
-                    where: key,
-                    select: { recentSyncedMessageIds: true },
-                  }),
-                ),
-              ]);
-              return threadHoldsWords(
-                (state.values as { messages?: BaseMessage[] } | undefined)
-                  ?.messages ?? [],
-                row?.recentSyncedMessageIds ?? [],
-                ids,
-              );
-            };
-            // NOTE: After the wait, where the turn this one waited for has claimed by now, and before
-            // the attendance writes below: a duplicate of a message another conversation's turn answered
-            // must not move this thread back to that conversation. Also before the turn limit, the input
-            // guardrail and the invoke, which can all act or call a model.
+            // NOTE: After the wait and the setup, where the turn this one waited for has claimed by now,
+            // and before the attendance writes below: a duplicate of a message another conversation's
+            // turn answered must not move this thread back to that conversation. Also before the turn
+            // limit, the input guardrail and the invoke, which can all act or call a model.
             if (await params.claimLostBeforeInvoke?.(heldInThread)) {
               claimedElsewhere = true;
               return null;
@@ -2415,15 +2426,26 @@ async function runTurnBody(
       const fallbackGraph = buildThreadStateGraph(
         params.deps?.checkpointer ?? (await getCheckpointer()),
       );
-      const channelNow = (
+      const readChannel = async () =>
         (
-          await fallbackGraph.getState({
-            configurable: { thread_id: graphThreadId },
-          })
-        ).values as { messages?: BaseMessage[] } | undefined
-      )?.messages;
-      // NOTE: The same read as inside the section above, before the hand-back note. Nothing waits on
-      // this thread, so it catches only a reply that already claimed.
+          (
+            await fallbackGraph.getState({
+              configurable: { thread_id: graphThreadId },
+            })
+          ).values as { messages?: BaseMessage[] } | undefined
+        )?.messages;
+      // NOTE: The same read as inside the section above, before the setup and again after it, before
+      // the hand-back note. Nothing waits on this thread, so it catches only a reply that already
+      // claimed, including one that claimed while the setup ran.
+      if (
+        await params.claimLostBeforeInvoke?.(async (ids) =>
+          threadHoldsWords((await readChannel()) ?? [], [], ids),
+        )
+      ) {
+        return "superseded";
+      }
+      await setUpInvoke();
+      const channelNow = await readChannel();
       if (
         await params.claimLostBeforeInvoke?.(async (ids) =>
           threadHoldsWords(channelNow ?? [], [], ids),
@@ -2440,7 +2462,11 @@ async function runTurnBody(
       }
     }
 
-    const { graph, callbacks, toolLogger } = await prepareInvoke();
+    const { graph, callbacks, toolLogger } = await setUpInvoke();
+    // NOTE: Past every stand-down ahead of the model, so a turn that stood down neither arms a billed
+    // summary nor sends a receipt for messages it leaves to another turn.
+    await Promise.all(owedSummaries.map((arm) => arm()));
+    await acknowledgeRead();
 
     // The per-conversation turn limit, before any model call: past it the other side is most likely
     // automated, so the turn hands the conversation to a person instead of answering. See

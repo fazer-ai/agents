@@ -9761,6 +9761,176 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           await suDb.mcpServerConnection.delete({ where: { id: mcpConn.id } });
         }
       });
+
+      // The setup asks every MCP server for its tools, which can take a while: what changes during it
+      // (a person taking the conversation, another turn's reply claiming the burst) still stands the
+      // turn down before the model, and before the receipt.
+      async function withMcpSelection<T>(run: () => Promise<T>): Promise<T> {
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        const conn = await suDb.mcpServerConnection.create({
+          data: {
+            tenantId,
+            name: `mcp-1928-slow-${process.pid}`,
+            transport: "streamableHttp",
+            url: "https://mcp.example.com/mcp",
+          },
+        });
+        const selection = await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId: agent.id,
+            source: "MCP",
+            mcpServerConnectionId: conn.id,
+            enabledTools: ["consultar"],
+            knowledgeBaseIds: [],
+          },
+        });
+        try {
+          return await run();
+        } finally {
+          await suDb.agentToolSelection.delete({ where: { id: selection.id } });
+          await suDb.mcpServerConnection.delete({ where: { id: conn.id } });
+        }
+      }
+      const turnWith = (
+        convId: number,
+        client: ChatwootClient,
+        make: () => BaseChatModel,
+        onDiscover: () => Promise<void>,
+        contactInboxId?: number,
+      ) =>
+        runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({
+            conversationId: convId,
+            ...(contactInboxId === undefined ? {} : { contactInboxId }),
+            message: {
+              id: 1,
+              content: "mensagem 1",
+              messageType: "incoming",
+              private: false,
+            },
+          }),
+          base: appDb,
+          deps: {
+            makeModel: make,
+            makeClient: async () => client,
+            checkpointer: new MemorySaver(),
+            mcp: {
+              connect: async () => {
+                await onDiscover();
+                return [];
+              },
+            },
+          },
+        });
+
+      test("a redelivery on a contact-inbox thread stands down before the setup", async () => {
+        const convId = 19285;
+        const contactInboxId = 19285;
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactInboxId },
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let discoveries = 0;
+        const discover = async () => {
+          discoveries++;
+        };
+        await withMcpSelection(async () => {
+          expect(
+            await turnWith(convId, client, make, discover, contactInboxId),
+          ).toBe("posted");
+          expect(
+            await turnWith(convId, client, make, discover, contactInboxId),
+          ).toBe("superseded");
+        });
+        expect({ discoveries, rounds: counts.rounds, sent, reads }).toEqual({
+          discoveries: 1,
+          rounds: 2,
+          sent: [REACTED],
+          reads: [[1]],
+        });
+      });
+
+      test("a person taking the conversation during the setup stands the direct turn down unread", async () => {
+        const convId = 19283;
+        const contactInboxId = 19283;
+        await seedConversation(convId, null);
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { contactInboxId },
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        const outcome = await withMcpSelection(() =>
+          turnWith(
+            convId,
+            client,
+            make,
+            async () => {
+              await suDb.conversation.updateMany({
+                where: { tenantId, chatwootConversationId: convId },
+                data: { assigneeType: "User", assigneeId: 5, status: "open" },
+              });
+            },
+            contactInboxId,
+          ),
+        );
+        expect({ outcome, rounds: counts.rounds, sent, reads }).toEqual({
+          outcome: "taken-over-unread",
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
+
+      test("a reply claiming the burst during the setup stands a conversation-keyed turn down", async () => {
+        const convId = 19284;
+        await seedConversation(convId, null);
+        const { id } = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        const { counts, make } = reactingModels();
+        const { client, sent, reads } = setupChannel([1]);
+        let claimed = false;
+        const outcome = await withMcpSelection(() =>
+          turnWith(convId, client, make, async () => {
+            if (claimed) return;
+            claimed = true;
+            await claimReplyBurst({
+              tenantId,
+              conversationDbId: id,
+              toMessageId: 1,
+              maxHandledAllowed: 0,
+              messageIds: [1],
+              initiatedBy: "automatic",
+              base: appDb,
+            });
+          }),
+        );
+        expect({
+          claimed,
+          outcome,
+          rounds: counts.rounds,
+          sent,
+          reads,
+        }).toEqual({
+          claimed: true,
+          outcome: "superseded",
+          rounds: 0,
+          sent: [],
+          reads: [],
+        });
+      });
     });
   });
 

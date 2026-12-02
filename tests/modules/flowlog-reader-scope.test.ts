@@ -173,6 +173,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   // that must not fire on it, `silenceRetry` and the warn's detail, and the lines of a turn whose
   // recovered reply a takeover refused, a guardrail replaced, or that was delivered.
   "tests/graph/runtime.test.ts": 47,
+  "tests/graph/sensitive-tool-flowlog.test.ts": 2,
   "tests/graph/side-effect-flowlog.test.ts": 1,
   "tests/graph/skip-handover.test.ts": 1,
   "tests/graph/skip-reply-reason-logged.test.ts": 1,

@@ -16,6 +16,7 @@ import {
   withFenceReporter,
 } from "@/graph/tools/fence-report";
 import { AMBIGUOUS_MCP_NAME, isMcpArgumentRefusal } from "@/graph/tools/mcp";
+import { isSensitiveTool } from "@/graph/tools/sensitive";
 import { sentNothing } from "@/modules/chatwoot/client";
 import { prepareArgs } from "./arguments";
 import {
@@ -265,7 +266,13 @@ export async function applyDecisions(
     if (!isNativeDecisionTool(f.tool)) {
       loggedArgs.set(
         at,
-        argsForLog(args, f.fill ?? {}, fill?.logValues ?? false),
+        // A tool marked sensitive keeps where its values came from, never the values.
+        argsForLog(
+          args,
+          f.fill ?? {},
+          fill?.logValues ?? false,
+          isSensitiveTool(tool),
+        ),
       );
     }
     if (!prepared.ok) {

@@ -230,6 +230,7 @@ import {
 import { NATIVE_TOOL_NAMES, type NativeToolName } from "./tools/catalog";
 import { buildCodeTools } from "./tools/code";
 import { buildDocumentTools, type DocumentSelection } from "./tools/documents";
+import { sanitizeToolName } from "./tools/http";
 import {
   buildMcpContextSection,
   loadMcpToolsForAgent,
@@ -239,6 +240,7 @@ import {
 import { buildRagTools } from "./tools/rag";
 import { logSchemaRefusals } from "./tools/refusal-log";
 import { buildReplyAsTextTool, type ReplyChoice } from "./tools/reply-as-text";
+import { sensitiveDefNames } from "./tools/sensitive";
 import {
   dropDuplicateToolNames,
   droppedToolNamesEvent,
@@ -1409,6 +1411,18 @@ export interface ToolsetCtx {
 
 // The flow line a tool's side effect reports. A failure is an `error` line (warn unless the tool asks
 // for info); `status: "ok"` is the record of one that went through, never an error.
+// The names this agent's sensitive HTTP and code tools reach the model under, for a
+// caller built before the toolset is (the guardrails' value logging).
+export function sensitiveToolNamesOf(cfg: {
+  httpToolDefs: readonly LoadedHttpToolDef[];
+  codeToolDefs: readonly LoadedCodeToolDef[];
+}): Set<string> {
+  return sensitiveDefNames(
+    [...cfg.httpToolDefs, ...cfg.codeToolDefs],
+    sanitizeToolName,
+  );
+}
+
 export function sideEffectFlowEvent(
   e: Parameters<SideEffectErrorReporter>[0],
 ): FlowEvent {
@@ -2260,6 +2274,7 @@ export function buildCallbacks(
     source: args.source,
     availableTools: toolTrace.availableTools,
     availableToolSchemas: toolTrace.availableToolSchemas,
+    sensitiveTools: toolTrace.sensitiveTools,
     updateRoot: args.updateRoot,
   });
   return langfuse ? [usage, langfuse] : [usage];

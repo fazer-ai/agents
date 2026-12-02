@@ -247,6 +247,9 @@ const exportedHttpToolSchema = z.object({
   // Whether a clip of this tool's response is logged at info instead of alerting. Absent or null, an
   // older bundle's case, is false: a tool alerts until its operator says otherwise.
   silenceTruncationAlert: z.boolean().nullable().optional(),
+  // Whether the tool's arguments and result are kept out of the flow log and Langfuse. Carried, since a tool the operator marked would otherwise arrive recording everything;
+  // absent or null, an older bundle's case, is false.
+  sensitive: z.boolean().nullable().optional(),
 });
 // An operator-authored code tool. The body is its wiring, the way an HTTP tool's request is, and it
 // travels so the grant points at something. No credential: the sandbox reaches nothing outside the
@@ -269,6 +272,7 @@ const exportedCodeToolSchema = z.object({
   enabled: z.boolean().optional(),
   // As on an HTTP tool: absent or null is false.
   silenceTruncationAlert: z.boolean().nullable().optional(),
+  sensitive: z.boolean().nullable().optional(),
 });
 const exportedMcpServerSchema = z.object({
   name: z.string(),
@@ -1034,6 +1038,7 @@ export async function exportAgent(
               : null,
           maxResponseChars: r.maxResponseChars,
           silenceTruncationAlert: r.silenceTruncationAlert,
+          sensitive: r.sensitive,
         })),
         codeTools: codeRows.map((r) => ({
           name: r.name,
@@ -1045,6 +1050,7 @@ export async function exportAgent(
           // off for a reason, and the column default would turn it back on at the destination.
           enabled: r.enabled,
           silenceTruncationAlert: r.silenceTruncationAlert,
+          sensitive: r.sensitive,
         })),
         mcpServers: mcpRows.map((r) => ({
           name: r.name,
@@ -2387,6 +2393,7 @@ async function createMissingComponents(
               ? null
               : effectiveMaxResponseChars(tdef.maxResponseChars),
           silenceTruncationAlert: tdef.silenceTruncationAlert ?? false,
+          sensitive: tdef.sensitive ?? false,
           credentialRef,
           enabled: true,
         },
@@ -2534,6 +2541,7 @@ async function createMissingComponents(
           code: tdef.code,
           enabled: tdef.enabled ?? true,
           silenceTruncationAlert: tdef.silenceTruncationAlert ?? false,
+          sensitive: tdef.sensitive ?? false,
         },
       ],
       skipDuplicates: true,

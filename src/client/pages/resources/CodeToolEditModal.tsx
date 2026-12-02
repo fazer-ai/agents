@@ -83,6 +83,7 @@ function emptyForm(t: TFunction) {
     aiFields: [] as AiFieldRow[],
     code: starterCode(t),
     silenceTruncationAlert: false,
+    sensitive: false,
   };
 }
 
@@ -98,6 +99,7 @@ export function formFromCodeTool(tool: CodeTool): CodeToolForm {
     ),
     code: tool.code,
     silenceTruncationAlert: tool.silenceTruncationAlert,
+    sensitive: tool.sensitive,
   };
 }
 
@@ -113,6 +115,7 @@ export function payloadOfCodeTool(form: CodeToolForm) {
     inputSchema: schemaFromAiFields(form.aiFields),
     code: form.code,
     silenceTruncationAlert: form.silenceTruncationAlert,
+    sensitive: form.sensitive,
     // No `enabled` here, and its absence is the point. Which agents may call the tool is decided by
     // the GRANT, on the agent, which is the whole control the console offers for the HTTP tool this
     // kind is the sibling of (`payloadOf` in ToolEditModal sends no `enabled` either). Sending the
@@ -172,6 +175,7 @@ export function CodeToolEditModal({
   const { showToast } = useToast();
   const [form, setForm] = useState(() => emptyForm(t));
   const silenceClipId = useId();
+  const sensitiveId = useId();
   // The CURRENT form, readable from inside a request that started before it: the operator can type
   // during the save, and a refusal about a value they have already replaced belongs in the banner
   // rather than under a box that no longer holds it.
@@ -588,6 +592,37 @@ export function CodeToolEditModal({
                 checked={form.silenceTruncationAlert}
                 onCheckedChange={(v) =>
                   setForm((f) => ({ ...f, silenceTruncationAlert: v }))
+                }
+              />
+            </div>
+            <div className="border-border flex items-center justify-between gap-3 rounded-md border p-3">
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor={sensitiveId}
+                  data-clickable="true"
+                  className="text-text-primary text-sm"
+                >
+                  {t(
+                    "codeTools.sensitive",
+                    "Sensitive data: don't record arguments or result",
+                  )}
+                </label>
+                <HelpPopover
+                  content={t(
+                    "codeTools.sensitiveHelp",
+                    "Turn this on when the tool sends or receives personal data that must not be stored, like a customer's full name and date of birth.\n\nThe logs keep the call (name, status, duration and size) without its arguments or result, even with tool values logging on. In Langfuse, the call and the replies that read its result are sent redacted, even with content sending on.\n\nThe agent still receives the result as usual.",
+                  )}
+                  label={t(
+                    "codeTools.sensitive",
+                    "Sensitive data: don't record arguments or result",
+                  )}
+                />
+              </div>
+              <Switch
+                id={sensitiveId}
+                checked={form.sensitive}
+                onCheckedChange={(v) =>
+                  setForm((f) => ({ ...f, sensitive: v }))
                 }
               />
             </div>

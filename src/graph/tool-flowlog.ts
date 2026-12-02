@@ -7,6 +7,10 @@ import { contentToText } from "@/graph/message-text";
 import { SKIP_REPLY_TOOL, skipReplyReasonOf } from "@/graph/silence";
 import { measureText } from "@/graph/token-count";
 import { HANDOFF_TOOL_NAME } from "@/graph/tools/catalog";
+import {
+  sensitiveFailureCause,
+  sensitiveToolNames,
+} from "@/graph/tools/sensitive";
 import { redactSecretsUnbounded, sanitizeErrorMessage } from "@/lib/redact";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { type DeclaredKeys, describeShape } from "@/modules/flowlog/shape";
@@ -140,14 +144,11 @@ export class ToolFlowLogger extends BaseCallbackHandler {
   private readonly flow: FlowContext;
   // What a tool call leaves in `detail`: the shape of each value by default, which is what keeps the
   // column's documented promise, or the value as sent when the agent has `observability.logToolValues`
-  // on. Resolved ONCE per logger, so a turn cannot log both ways.
-  private readonly describe: (
-    value: unknown,
-    declared: DeclaredKeys,
-  ) => unknown;
-  // Same switch, read on the failure path: `describe` alone cannot carry it, because a failure's
-  // cause is a string the operator has to be able to read, not a shape.
+  // on. The switch is read ONCE per logger, so a turn cannot log both ways; a tool marked sensitive
+  // is logged by shape whatever it says (`valuesFor`).
   private readonly logValues: boolean;
+  // The tools of this turn marked sensitive, by name: the callbacks only see the run's name.
+  private readonly sensitive: ReadonlySet<string>;
   private readonly declaredKeys: Map<string, ReadonlySet<string>>;
   // Whether the TURN has put something in front of the customer, asked when a line is written. Only
   // `skip_reply` carries it: its marker asserts a silence, and no tool name or argument tells a
@@ -156,6 +157,7 @@ export class ToolFlowLogger extends BaseCallbackHandler {
   private readonly turnDelivered?: () => boolean;
   private readonly handedOff?: () => boolean;
   private readonly onToolStart?: () => void;
+  private readonly onModelInput?: (messages: unknown) => void;
   private readonly starts = new Map<
     string,
     { tool: string; at: number; args: unknown }
@@ -190,6 +192,8 @@ export class ToolFlowLogger extends BaseCallbackHandler {
       handedOff?: () => boolean;
       // Told as each tool call starts, before it can act.
       onToolStart?: () => void;
+      // Handed what each model call of the turn is sent, as it starts.
+      onModelInput?: (messages: unknown) => void;
     } = {},
   ) {
     super();
@@ -197,9 +201,14 @@ export class ToolFlowLogger extends BaseCallbackHandler {
     this.turnDelivered = opts.turnDelivered;
     this.handedOff = opts.handedOff;
     this.onToolStart = opts.onToolStart;
+    this.onModelInput = opts.onModelInput;
     this.logValues = opts.logValues === true;
-    this.describe = this.logValues ? (value) => value : describeShape;
+    this.sensitive = sensitiveToolNames(opts.tools);
     this.declaredKeys = declaredKeysByTool(opts.tools ?? []);
+  }
+
+  override handleChatModelStart(_llm: Serialized, messages: unknown): void {
+    this.onModelInput?.(messages);
   }
 
   override handleToolStart(
@@ -219,7 +228,7 @@ export class ToolFlowLogger extends BaseCallbackHandler {
       at: Date.now(),
       args: parseToolInput(
         input,
-        this.describe,
+        this.describeFor(tool),
         this.declaredKeys.get(tool) ?? null,
       ),
     });
@@ -236,8 +245,15 @@ export class ToolFlowLogger extends BaseCallbackHandler {
         ? contentToText(value as MessageContent)
         : (JSON.stringify(value) ?? "");
     const retries = toolRetries(output);
+    const logValues = this.valuesFor(s.tool);
+    // A sensitive tool's failure is its HTTP status or nothing (sensitive.ts, sensitiveFailureCause):
+    // the first line of free text can quote what it was handed, a code tool's especially.
     const cause = failed
-      ? sanitizeErrorMessage(failureCause(value, this.logValues))
+      ? sanitizeErrorMessage(
+          this.sensitive.has(s.tool)
+            ? sensitiveFailureCause(value)
+            : failureCause(value, logValues),
+        )
       : "";
     this.tally(s.tool, failed ? cause : null);
     // NOTE: an integration failure returned as a friendly string (failableTool) is `status: error`
@@ -250,7 +266,7 @@ export class ToolFlowLogger extends BaseCallbackHandler {
       detail: {
         tool: s.tool,
         args: s.args,
-        output: this.describe(value, null),
+        output: this.describeFor(s.tool)(value, null),
         // Logged whatever `logToolValues` says: a size is not customer data, and it is what tells which
         // tool inflated a turn's input.
         resultSize: measureText(resultText),
@@ -266,10 +282,21 @@ export class ToolFlowLogger extends BaseCallbackHandler {
       // The result whole, beside the cut `output`, when the agent keeps full turn detail.
       // Only when values are logged: the size axis never widens the PII one, so a turn that logs
       // shapes keeps no text anywhere.
-      ...(this.logValues && this.flow.fullDetailRetentionDays
+      ...(logValues && this.flow.fullDetailRetentionDays
         ? { full: { kind: "tool_output" as const, text: keptText(value) } }
         : {}),
     });
+  }
+
+  // Whether this tool's values may be logged: the agent's switch, and never for a sensitive tool.
+  private valuesFor(tool: string): boolean {
+    return this.logValues && !this.sensitive.has(tool);
+  }
+
+  private describeFor(
+    tool: string,
+  ): (value: unknown, declared: DeclaredKeys) => unknown {
+    return this.valuesFor(tool) ? (value) => value : describeShape;
   }
 
   // The tools this turn started so far, first call first. A call still running counts: it started.
@@ -366,7 +393,11 @@ export class ToolFlowLogger extends BaseCallbackHandler {
     const s = this.starts.get(runId);
     if (!s) return;
     this.starts.delete(runId);
-    const cause = sanitizeErrorMessage(err);
+    // A thrown error's message can quote what the tool was handed or answered, so a sensitive tool
+    // keeps only its class (sensitive.ts, sensitiveFailureCause).
+    const cause = sanitizeErrorMessage(
+      this.sensitive.has(s.tool) ? sensitiveFailureCause(err) : err,
+    );
     this.tally(s.tool, cause);
     emitFlowEvent(this.flow, {
       stage: "tool",

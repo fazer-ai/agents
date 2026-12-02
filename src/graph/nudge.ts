@@ -181,6 +181,7 @@ import {
   ownTransfer,
   transferUnderClaim,
 } from "./tools/native";
+import { sensitiveToolNames, TurnValueLog } from "./tools/sensitive";
 
 // agentNudge consumption: an inbound domain event (correlated to a conversation thread) is
 // injected into that thread as a NORMALIZED system turn (never the raw external JSON, so injection
@@ -2075,8 +2076,15 @@ async function runAgentNudgeBody(
   const toolLogger = new ToolFlowLogger(flow, {
     logValues: cfg.logToolValues,
     tools,
+    onModelInput: (m) => turnValues.heard(m),
     handedOff: () => handoffState.completed === true,
   });
+  // Whether text this turn wrote may be logged with its values (sensitive.ts, TurnValueLog).
+  const turnValues = new TurnValueLog(
+    cfg.logToolValues,
+    sensitiveToolNames(tools),
+  );
+  turnValues.calledBy(() => toolLogger.calledTools());
   if (cfg.turnErrors !== "off") {
     const format = cfg.turnErrors;
     closing.turnErrors = async () => {
@@ -2196,7 +2204,8 @@ async function runAgentNudgeBody(
       // Same sink as this turn's own callbacks (see the buildCallbacks call above).
       persistUsage: params.deps?.persistUsage,
       langfuseCfg: cfg.langfuseCfg,
-      logValues: cfg.logToolValues,
+      logValues: turnValues.logged,
+      sensitiveRead: turnValues.sensitive,
       proactive: true,
     })("output", text);
 
@@ -2662,6 +2671,8 @@ async function runAgentNudgeBody(
           )?.messages ?? [])
         : [];
     const carriedHandback = handbackDeferred && owesHandbackNote(before);
+    // The thread as it stood, when the line above read it (runtime.ts gives the reason).
+    if (handbackDeferred || directiveKey !== null) turnValues.read(before);
     closing.generating = true;
     closing.promptAudit = cfg.systemPromptAudit;
     result = await graph
@@ -2854,12 +2865,14 @@ async function runAgentNudgeBody(
     // Silence via the explicit sentinel / narrated-emptiness guard (never post that), else strip any
     // stray sentinel occurrence from a real reply so it can't leak into the customer message.
     const drafted = proactiveReply(lastAssistantText(result.messages));
+    turnValues.read(result.messages);
     const hiddenNotes = hiddenNotesThisTurn(result.messages as BaseMessage[]);
     if (hiddenNotes.length > 0)
       emitFlowEvent(flow, {
         stage: "generate",
         status: "ok",
-        detail: hiddenNotesDetail(hiddenNotes, cfg.logToolValues),
+        // A note beside a sensitive call can repeat its arguments, or quote its result.
+        detail: hiddenNotesDetail(hiddenNotes, turnValues.logged()),
       });
     // An approved document is owed to the customer whatever the agent wrote: a silence there would
     // keep the PDF the team just released.

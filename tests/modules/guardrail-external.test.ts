@@ -310,7 +310,10 @@ describe("what the check decides", () => {
     c: GuardrailsConfig,
     secret: string | null,
     answer?: (b: Record<string, unknown>) => unknown,
-    extra: { secretMissing?: boolean; logValues?: boolean } = {},
+    extra: {
+      secretMissing?: boolean;
+      logValues?: boolean | (() => boolean);
+    } = {},
   ) => {
     const reports: GuardrailReport[] = [];
     const check = buildExternalCheck({
@@ -422,6 +425,15 @@ describe("what the check decides", () => {
       expect(JSON.stringify(details[0])).not.toContain("Maria");
       expect(details[0]?.reasonChars).toBe("Maria, 11 99999-0000".length);
       expect(details[1]?.endpointReason).toBe("Maria, 11 99999-0000");
+      // A turn that read a sensitive tool's result says so when the line is written.
+      await run(cfg(), null, block, { logValues: () => false });
+      const late = (
+        emit.mock.calls[2]?.[1] as
+          | { detail?: Record<string, unknown> }
+          | undefined
+      )?.detail;
+      expect(late).toBeDefined();
+      expect(JSON.stringify(late)).not.toContain("Maria");
     } finally {
       emit.mockRestore();
     }

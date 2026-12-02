@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { BaseMessage } from "@langchain/core/messages";
 import { pairedResults } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
+import { valuesLogged } from "@/graph/tools/sensitive";
 import { msgType } from "@/graph/trace";
 import { redactSecretsDeep, scrubbedClip } from "@/lib/redact";
 import { assertSafeOutboundUrl, SsrfError } from "@/lib/ssrf";
@@ -322,7 +323,8 @@ export interface ExternalCheckParams {
   secretMissing?: boolean;
   // `observability.logToolValues`: the endpoint's reason, free text that may quote the customer,
   // reaches the flow line only with it on. Otherwise the line keeps its length.
-  logValues?: boolean;
+  // A getter for a value the turn decides as it goes (a reply that read a sensitive tool's result).
+  logValues?: boolean | (() => boolean);
   flow: FlowContext;
   announce?: GuardrailAnnounce;
   deps?: ExternalCallDeps;
@@ -414,7 +416,7 @@ export function buildExternalCheck(
           latencyMs,
           ...(action ? { action } : {}),
           ...(answer.reason
-            ? p.logValues
+            ? valuesLogged(p.logValues)
               ? { endpointReason: answer.reason }
               : { reasonChars: answer.reason.length }
             : {}),

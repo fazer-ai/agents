@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { markedSensitive } from "@/graph/tools/sensitive";
 import type { TenantContext } from "@/lib/tenancy";
 import { createAlertChannel } from "@/modules/flowlog/channels";
 import { listExecutionLogs } from "@/modules/flowlog/read";
@@ -271,6 +273,56 @@ describe.skipIf(!dbUp)("an observed screening", () => {
     expect(off.rationaleChars).toBe(RATIONALE.length);
     const on = await run(true);
     expect(on.rationale).toBe(RATIONALE);
+  });
+
+  // The bug it catches: an input screening whose context window was cut from a thread holding a
+  // sensitive tool's result logging the rationale whole, before the turn has read anything.
+  test("a context window from a thread with a sensitive result keeps only the rationale's length", async () => {
+    const f = flow();
+    const result = markedSensitive(
+      new ToolMessage({
+        content: "found MARCADOR-CLIENTE-1640",
+        tool_call_id: "c1",
+        name: "gone_since",
+      }),
+    );
+    await buildGuardrailGate({
+      langfuseCfg: null,
+      cfg: cfg({
+        input: {
+          ...cfg().input,
+          contextMessages: 4,
+        },
+      }),
+      apiKey: "k",
+      flow: f,
+      makeModel: trippingChat,
+      logValues: true,
+      inputContext: async () => [new HumanMessage("oi"), result],
+    })("input", CUSTOMER);
+    const got = (await lines(f.turnId))[0]?.detail ?? {};
+    expect(got.rationale).toBeUndefined();
+    expect(got.rationaleChars).toBe(RATIONALE.length);
+  });
+
+  // The bug it catches: a turn that read a sensitive tool's result logging the rationale whole,
+  // because the switch was read when the gate was built rather than when the line is written.
+  test("a late logValues decision is asked when the line is written", async () => {
+    const f = flow();
+    let readSensitive = false;
+    const gate = buildGuardrailGate({
+      langfuseCfg: null,
+      cfg: cfg(),
+      apiKey: "k",
+      flow: f,
+      makeModel: trippingChat,
+      logValues: () => !readSensitive,
+    });
+    readSensitive = true;
+    await gate("input", CUSTOMER);
+    const got = (await lines(f.turnId))[0]?.detail ?? {};
+    expect(JSON.stringify(got)).not.toContain("MARCADOR-CLIENTE-1640");
+    expect(got.rationaleChars).toBe(RATIONALE.length);
   });
 
   // The bug it catches: an approved message writing a trip line just because the action is observe.

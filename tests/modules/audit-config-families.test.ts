@@ -345,6 +345,7 @@ const FENCED: {
           ],
           ["maxResponseChars", () => ({ maxResponseChars: 5000 })],
           ["silenceTruncationAlert", () => ({ silenceTruncationAlert: true })],
+          ["sensitive", () => ({ sensitive: true })],
         ] as const
       ).map(([column, patch]) => [
         column,
@@ -394,6 +395,7 @@ const FENCED: {
           ["code", { code: "return 2;" }],
           ["enabled", { enabled: false }],
           ["silenceTruncationAlert", { silenceTruncationAlert: true }],
+          ["sensitive", { sensitive: true }],
         ] as const
       ).map(([column, patch]) => [
         column,

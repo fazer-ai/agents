@@ -1,10 +1,12 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
+import { sensitiveFailureCause } from "@/graph/tools/sensitive";
 import { GOOGLE_CALENDAR_PROVIDER } from "@/modules/appointments/provider";
 import {
   appointmentBooked,
   cancelAppointment,
 } from "@/modules/appointments/reminders";
+import { describeShape } from "@/modules/flowlog/shape";
 import type { SideEffectErrorReporter } from "@/modules/integrations/toolpacks/types";
 
 // The two closures a TOOL calls to tell the platform that a booking now stands, or no longer does.
@@ -19,6 +21,9 @@ export interface AppointmentBookedNotice {
   // WHO owns the booking, and WHICH tool is reporting it. Both absent means the Calendar toolpack.
   provider?: string;
   tool?: string;
+  // The reporting tool is sensitive (docs/logs.md): a failure is reported without the event id, the
+  // start or the error text, which can quote either.
+  sensitive?: boolean;
   calendarId?: string | null;
   startISO: string;
   credentialRef: string | null;
@@ -48,8 +53,26 @@ export interface AppointmentSideEffects {
   booked: (a: AppointmentBookedNotice) => Promise<void>;
   cancel: (
     eventId: string,
-    opts?: { provider?: string; tool?: string },
+    opts?: { provider?: string; tool?: string; sensitive?: boolean },
   ) => Promise<void>;
+}
+
+type Report = Parameters<SideEffectErrorReporter>[0];
+
+// A sensitive tool's report: the phase and the shape of each value, never the value, and a fixed
+// error text in place of one that can quote it.
+function filed(report: Report, sensitive: boolean | undefined): Report {
+  if (!sensitive) return report;
+  return {
+    ...report,
+    detail: Object.fromEntries(
+      Object.entries(report.detail ?? {}).map(([k, v]) => [
+        k,
+        describeShape(v),
+      ]),
+    ),
+    err: new Error(sensitiveFailureCause(report.err)),
+  };
 }
 
 // The tool a report is filed against. `google_calendar` is the toolpack family name and the
@@ -87,29 +110,47 @@ export function appointmentSideEffects(
         // it holds no record at all. Reported rather than thrown: the appointment is real and
         // already made, and the operator's fix is the start PATH, not the booking.
         if (res.record === "unreadable-start") {
-          logger.warn(
-            "appointment recorded with an unreadable start (event=%s start=%s)",
-            a.eventId,
-            a.startISO,
+          if (a.sensitive) {
+            logger.warn("appointment recorded with an unreadable start");
+          } else {
+            logger.warn(
+              "appointment recorded with an unreadable start (event=%s start=%s)",
+              a.eventId,
+              a.startISO,
+            );
+          }
+          deps.report?.(
+            filed(
+              {
+                tool,
+                phase: "appointment_record",
+                detail: { eventId: a.eventId },
+                err: new Error(`unreadable appointment start: ${a.startISO}`),
+              },
+              a.sensitive,
+            ),
           );
-          deps.report?.({
-            tool,
-            phase: "appointment_record",
-            detail: { eventId: a.eventId },
-            err: new Error(`unreadable appointment start: ${a.startISO}`),
-          });
         }
       } catch (e) {
         logger.warn(
           "appointment booked handling failed: %s",
-          e instanceof Error ? e.message : String(e),
+          a.sensitive
+            ? sensitiveFailureCause(e)
+            : e instanceof Error
+              ? e.message
+              : String(e),
         );
-        deps.report?.({
-          tool,
-          phase: "appointment_booked",
-          detail: { eventId: a.eventId },
-          err: e,
-        });
+        deps.report?.(
+          filed(
+            {
+              tool,
+              phase: "appointment_booked",
+              detail: { eventId: a.eventId },
+              err: e,
+            },
+            a.sensitive,
+          ),
+        );
       }
     },
     async cancel(eventId, opts) {
@@ -123,14 +164,23 @@ export function appointmentSideEffects(
       } catch (e) {
         logger.warn(
           "appointment cancel failed: %s",
-          e instanceof Error ? e.message : String(e),
+          opts?.sensitive
+            ? sensitiveFailureCause(e)
+            : e instanceof Error
+              ? e.message
+              : String(e),
         );
-        deps.report?.({
-          tool: reporter(opts?.tool),
-          phase: "appointment_cancel",
-          detail: { eventId },
-          err: e,
-        });
+        deps.report?.(
+          filed(
+            {
+              tool: reporter(opts?.tool),
+              phase: "appointment_cancel",
+              detail: { eventId },
+              err: e,
+            },
+            opts?.sensitive,
+          ),
+        );
       }
     },
   };

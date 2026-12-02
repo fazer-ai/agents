@@ -1008,6 +1008,42 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    // A later run armed for another read is replaced: one armed before the boundary was carried, and
+    // one armed for the inbox the conversation was in before. Either would refuse to run.
+    test.each([
+      [
+        "armed before the boundary was carried",
+        { resetAtMessageId: undefined },
+      ],
+      ["armed for another inbox", { chatwootInboxId: INBOX_B + 1 }],
+    ] as const)("a later run %s is replaced", async (_label, stale) => {
+      await withConversation(async () => {
+        const later = new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS);
+        await arm(null, later);
+        const { id, payload } = await armedRow();
+        await suDb.schedulerJob.update({
+          where: { id },
+          data: {
+            payload: JSON.parse(
+              JSON.stringify({ ...(payload as object), ...stale }),
+            ),
+          },
+        });
+        await arm(null, new Date());
+        const row = await armedRow();
+        expect({
+          payload: row.payload,
+          due: row.runAt.getTime() <= Date.now(),
+        }).toEqual({
+          payload: expect.objectContaining({
+            resetAtMessageId: null,
+            chatwootInboxId: INBOX_B,
+          }),
+          due: true,
+        });
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

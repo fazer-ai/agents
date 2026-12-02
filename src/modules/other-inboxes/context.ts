@@ -134,8 +134,12 @@ export async function armOtherInboxSummary(p: {
     runAt: p.runAt,
     rearm: "new-work",
     payload,
-    // A later run of an older boundary is taken over below, before this is asked.
-    leaveLaterRun: () => true,
+    // Only a later run armed for the same read: one with no boundary (armed before it was carried)
+    // or for the inbox the conversation was in before would refuse to run.
+    leaveLaterRun: (row) =>
+      armedBoundary(row.payload) === p.resetAtMessageId &&
+      (row.payload as { chatwootInboxId?: unknown } | null)?.chatwootInboxId ===
+        p.chatwootInboxId,
     // An arm whose read predates a `/reset` neither revives the job nor replaces one armed under the
     // new boundary, and one made under the new boundary is not lost to a run of the old. Arms of one
     // conversation take turns on an advisory lock, which holds with or without a job row or a mirror

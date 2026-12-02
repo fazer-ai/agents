@@ -10680,6 +10680,68 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           });
         });
 
+        // Standing down, the thread is read only when the claim needs it, and a read that fails then
+        // is not taken for an empty thread: a dispensal it cannot check fails the turn, which is retried.
+        test("a withdrawal past the setup reads the thread only for a claim that needs its words", async () => {
+          const convId = 19357;
+          await seedConversation(convId, null);
+          let wanted = true;
+          let readsAfter = 0;
+          class CountsWithdrawn extends MemorySaver {
+            override async getTuple(
+              ...args: Parameters<MemorySaver["getTuple"]>
+            ): ReturnType<MemorySaver["getTuple"]> {
+              if (!wanted) readsAfter++;
+              return super.getTuple(...args);
+            }
+          }
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                wanted = false;
+              },
+              checkpointer: new CountsWithdrawn(),
+            }),
+          );
+          expect({ outcome: result.outcome, readsAfter }).toEqual({
+            outcome: "stale",
+            readsAfter: 0,
+          });
+        });
+
+        test("a dispensal the stand-down cannot check against the thread is not read as absent", async () => {
+          const convId = 19358;
+          await seedConversation(convId, null);
+          const { conversationDbId } = await claimedElsewhere(convId);
+          let wanted = true;
+          class FailsOnceWithdrawn extends MemorySaver {
+            override async getTuple(
+              ...args: Parameters<MemorySaver["getTuple"]>
+            ): ReturnType<MemorySaver["getTuple"]> {
+              if (!wanted) throw new Error("checkpointer unavailable (test)");
+              return super.getTuple(...args);
+            }
+          }
+          const run = owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                await dispenseMessagesFromReply({
+                  tenantId,
+                  conversationDbId,
+                  messageIds: [1],
+                  base: appDb,
+                });
+                wanted = false;
+              },
+              claim: { conversationDbId },
+              checkpointer: new FailsOnceWithdrawn(),
+            }),
+          );
+          await expect(run).rejects.toThrow("checkpointer unavailable (test)");
+        });
+
         // The same duplicate, answered and withdrawn while this turn's setup ran.
         test("a redelivery answered and withdrawn during the setup settles as answered elsewhere", async () => {
           const convId = 19354;

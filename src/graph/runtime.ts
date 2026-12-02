@@ -2549,12 +2549,21 @@ async function runTurnBody(
       // Read before the claim and returned after it, so a duplicate whose run was withdrawn during
       // the setup still settles as answered elsewhere.
       const afterSetUp = await standDownBeforeInvoke();
-      // Read ahead of the claim, so nothing awaits between the claim and the receipt. A turn already
-      // standing down does not need it to: unread, the claim is decided without the thread's words.
-      const channelNow = await readChannel().catch((err: unknown) => {
-        if (afterSetUp) return undefined;
-        throw err;
-      });
+      if (afterSetUp) {
+        // Standing down, the thread is read only when the claim needs its words as evidence, and a
+        // read that fails then is not taken for words that are absent.
+        if (
+          await params.claimLostBeforeInvoke?.(async (ids) =>
+            threadHoldsWords((await readChannel()) ?? [], [], ids),
+          )
+        ) {
+          return "superseded";
+        }
+        return afterSetUp;
+      }
+      // Going on, the thread is read ahead of the claim, so nothing awaits between the claim and the
+      // receipt.
+      const channelNow = await readChannel();
       if (
         await params.claimLostBeforeInvoke?.(async (ids) =>
           threadHoldsWords(channelNow ?? [], [], ids),
@@ -2562,7 +2571,6 @@ async function runTurnBody(
       ) {
         return "superseded";
       }
-      if (afterSetUp) return afterSetUp;
       if (owesHandbackNote(channelNow ?? []) && (await botOwnsItNow())) {
         await fallbackGraph.updateState(
           { configurable: { thread_id: graphThreadId } },

@@ -203,6 +203,15 @@ export async function recoverStrandedDelivery(
   // Gone, or already taken back by something else. Not a failure: the claim below would have said
   // the same thing, and saying it here spends no network.
   if (row?.status !== "DEAD") return "superseded";
+  // A turn whose send could not be confirmed already decided this row (`decideUnconfirmed` in
+  // ./delivery-sweep.ts). A replay would answer twice if that send landed, so the row stays DEAD for
+  // the operator to check, and the job ends on the decision it already has.
+  if (
+    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      rowDecided(db, row.id, ["unconfirmed"]),
+    )
+  )
+    return "unconfirmed";
 
   // NOTE: a row the sweep reported without ids is one an older build wrote, and there is nothing to
   // rebuild a body from. It stays DEAD and stays in the worklist. Re-asked here rather than trusted
@@ -2030,6 +2039,7 @@ const DECIDING_OUTCOMES = [
 export async function rowDecided(
   db: Pick<PrismaClient, "executionLog">,
   deliveryRowId: bigint,
+  outcomes: readonly string[] = DECIDING_OUTCOMES,
 ): Promise<boolean> {
   return (
     (await db.executionLog.findFirst({
@@ -2037,7 +2047,7 @@ export async function rowDecided(
         stage: "delivery",
         AND: [
           {
-            OR: DECIDING_OUTCOMES.map((o) => ({
+            OR: outcomes.map((o) => ({
               detail: { path: ["outcome"], equals: o },
             })),
           },
@@ -2186,6 +2196,14 @@ export async function announceUnanswered(
             }),
           );
           if (still?.status !== (opts.leftProcessed ? "PROCESSED" : "DEAD"))
+            return { path: "job", deadLettered: false };
+          // Decided since the check above: a turn whose send could not be confirmed wrote its line
+          // while this one read the conversation, and a hand-over now asks for a second answer.
+          if (
+            await runScopedOn(base, sysCtx(tenantId), (db) =>
+              rowDecided(db, deliveryRowId),
+            )
+          )
             return { path: "job", deadLettered: false };
           return {
             path: "direct",

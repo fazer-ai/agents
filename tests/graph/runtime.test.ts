@@ -10401,6 +10401,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
               onAnsweredElsewhere?: () => void;
             };
             waitForThreadTurn?: boolean;
+            checkpointer?: MemorySaver;
           },
         ) {
           const loaded = await loadedFor(convId);
@@ -10437,7 +10438,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             deps: {
               makeModel: make,
               makeClient: async () => client,
-              checkpointer: new MemorySaver(),
+              checkpointer: opts.checkpointer ?? new MemorySaver(),
               ...(opts.ownershipRead
                 ? { ownershipRead: opts.ownershipRead }
                 : {}),
@@ -10606,6 +10607,75 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           expect({ ...result, answeredElsewhere }).toEqual({
             outcome: "superseded",
             ...nothing,
+            answeredElsewhere: 1,
+          });
+        });
+
+        // A stand-down found past the setup does not depend on reading the thread, which only the
+        // claim and the hand-back note need.
+        test("a run withdrawn during the setup stands down when the thread cannot be read", async () => {
+          const convId = 19355;
+          await seedConversation(convId, null);
+          let wanted = true;
+          class FailsOnceWithdrawn extends MemorySaver {
+            override async getTuple(
+              ...args: Parameters<MemorySaver["getTuple"]>
+            ): ReturnType<MemorySaver["getTuple"]> {
+              if (!wanted) throw new Error("checkpointer unavailable (test)");
+              return super.getTuple(...args);
+            }
+          }
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                wanted = false;
+              },
+              checkpointer: new FailsOnceWithdrawn(),
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "stale",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
+
+        // The duplicate the claim reports needs no thread words either.
+        test("a redelivery answered and withdrawn during the setup settles as answered elsewhere when the thread cannot be read", async () => {
+          const convId = 19356;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let wanted = true;
+          let answeredElsewhere = 0;
+          class FailsOnceWithdrawn extends MemorySaver {
+            override async getTuple(
+              ...args: Parameters<MemorySaver["getTuple"]>
+            ): ReturnType<MemorySaver["getTuple"]> {
+              if (!wanted) throw new Error("checkpointer unavailable (test)");
+              return super.getTuple(...args);
+            }
+          }
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                await claim();
+                wanted = false;
+              },
+              claim: {
+                conversationDbId,
+                onAnsweredElsewhere: () => {
+                  answeredElsewhere++;
+                },
+              },
+              checkpointer: new FailsOnceWithdrawn(),
+            }),
+          );
+          expect({ ...result, answeredElsewhere }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            discoveries: 1,
             answeredElsewhere: 1,
           });
         });

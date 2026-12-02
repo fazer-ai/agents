@@ -2549,7 +2549,12 @@ async function runTurnBody(
       // Read before the claim and returned after it, so a duplicate whose run was withdrawn during
       // the setup still settles as answered elsewhere.
       const afterSetUp = await standDownBeforeInvoke();
-      const channelNow = await readChannel();
+      // Read ahead of the claim, so nothing awaits between the claim and the receipt. A turn already
+      // standing down does not need it to: unread, the claim is decided without the thread's words.
+      const channelNow = await readChannel().catch((err: unknown) => {
+        if (afterSetUp) return undefined;
+        throw err;
+      });
       if (
         await params.claimLostBeforeInvoke?.(async (ids) =>
           threadHoldsWords(channelNow ?? [], [], ids),

@@ -4924,6 +4924,8 @@ async function processDelivery(
       `chatwoot: the binding moved between this delivery's receipt (generation ${receiptGeneration}) and its route resolution (generation ${resolvedGeneration}), which now resolves no runtime (conv=${n.conversationId === null ? "?" : String(n.conversationId)}, bot=${params.agentBotId}); leaving the delivery for the sweep rather than settling it against a world it never arrived in`,
     );
   }
+  // This attempt's claim, so a close can tell it from a recovery's claim of the same row.
+  const claimedAt = new Date();
   const claimed = await runScopedOn(
     base,
     sysCtx(params.tenantId),
@@ -4940,7 +4942,7 @@ async function processDelivery(
         where: { id: params.deliveryRowId, status: claimFrom },
         data: {
           status: "PROCESSING",
-          claimedAt: new Date(),
+          claimedAt,
           // NOTE: Whose claim this is, so a death of this process is settled when its lease lapses rather
           // than after the stranded sweep's window. Null while this process has no fresh
           // lease, which keeps that window.
@@ -7129,9 +7131,8 @@ async function processDelivery(
   // function with `claimFrom: "DEAD"` (./recover-delivery.ts), so the payload is not kept past the
   // claim. By ID with no CAS on purpose: a turn outliving the sweep's threshold finds its row DEAD,
   // and winning here leaves it true. See docs/chatwoot.md, "Webhook receiver" (the two windows left open).
-  // A send that could not be confirmed is the exception: a row the sweep turned DEAD meanwhile stays
-  // on the loss list, decided, so only a row still PROCESSING is closed, and a replay's row goes back
-  // to DEAD.
+  // After a send that could not be confirmed, only this attempt's own claim is closed and the row is
+  // decided otherwise (same doc).
   if (turnSendUnconfirmed && claimFrom === "DEAD") {
     if (
       await returnUnconfirmedReplay({
@@ -7150,7 +7151,7 @@ async function processDelivery(
     async (db) => {
       if (turnSendUnconfirmed) {
         const { count } = await db.chatwootWebhookDelivery.updateMany({
-          where: { id: params.deliveryRowId, status: "PROCESSING" },
+          where: { id: params.deliveryRowId, status: "PROCESSING", claimedAt },
           data: { status: "PROCESSED", processedAt: new Date() },
         });
         return count === 1;
@@ -7162,15 +7163,20 @@ async function processDelivery(
       return true;
     },
   );
-  if (!closed)
-    await decideUnconfirmedRow(
+  if (
+    !closed &&
+    (await decideUnconfirmedRow(
       {
         tenantId: params.tenantId,
         conversationRowId: mirror.conversationRowId,
         deliveryRowId: params.deliveryRowId,
         base,
       },
-      ["DEAD"],
-    ).catch(() => "failed");
+      ["PROCESSING", "DEAD"],
+    )) === "failed"
+  )
+    throw new Error(
+      `chatwoot: delivery row ${params.deliveryRowId} left this turn's claim after a send that could not be confirmed, and the decision that keeps it from being answered again could not be stored`,
+    );
   return "processed";
 }

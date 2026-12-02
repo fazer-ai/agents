@@ -307,27 +307,25 @@ export async function retireCoveredDeliveries(
     return count;
   }
 
+  // And the rows that need a closing line, the ones that were DEAD. The UPDATE names DEAD in its
+  // predicate and returns what it moved, because a read first would race the sweep both ways (a
+  // correction lost, or written twice). DEAD is corrected, not contradicted: the sweep's verdict is an
+  // inference and a turn over the message is direct evidence. The loss line stays; the one below says
+  // how it ended.
   // A deliberate silence is no evidence about a send that may have landed, so a row a doubtful send
-  // decided is not corrected by one. An answer that posted is, and corrects it.
-  const doubtful =
-    params.settlement === "consumed"
-      ? await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-          unconfirmedAmong(db, where),
-        )
-      : [];
-  const notInDoubt =
-    doubtful.length > 0 ? { AND: [{ NOT: { id: { in: doubtful } } }] } : {};
-
-  // And the rows that need a closing line, the ones that were DEAD. One UPDATE naming DEAD in
-  // its predicate and returning what it moved, because a read first would race the sweep both ways
-  // (a correction lost, or written twice). DEAD is corrected, not contradicted: the sweep's verdict
-  // is an inference and a turn over the message is direct evidence. The loss line stays; the one
-  // below says how it ended.
+  // decided is not corrected by one. That check and the correction share a transaction holding each
+  // row's decision lock, so a decision committing in between cannot be overwritten.
   const corrected = await runScopedOn(
     params.base,
     sysCtx(params.tenantId),
-    (db) =>
-      db.chatwootWebhookDelivery.updateManyAndReturn({
+    async (db) => {
+      let notInDoubt: Prisma.ChatwootWebhookDeliveryWhereInput = {};
+      if (params.settlement === "consumed") {
+        const doubtful = await unconfirmedAmong(db, where);
+        if (doubtful.length > 0)
+          notInDoubt = { AND: [{ NOT: { id: { in: doubtful } } }] };
+      }
+      return db.chatwootWebhookDelivery.updateManyAndReturn({
         where: { ...where, ...notInDoubt, status: "DEAD" },
         data: { status: "PROCESSED", processedAt: new Date() },
         select: {
@@ -339,7 +337,8 @@ export async function retireCoveredDeliveries(
           routeObserved: true,
           routeAgentBotId: true,
         },
-      }),
+      });
+    },
   );
 
   const total = count + corrected.length;
@@ -421,30 +420,31 @@ export async function retireCoveredDeliveries(
   return total;
 }
 
-// The DEAD rows in `where` an `unconfirmed` line decided.
+// The DEAD rows in `where` an `unconfirmed` line decided, each read under its decision lock (in id
+// order, so two settlements cannot deadlock) and held until the caller's transaction ends.
 async function unconfirmedAmong(
-  db: Pick<PrismaClient, "chatwootWebhookDelivery" | "executionLog">,
+  db: Pick<
+    PrismaClient,
+    "chatwootWebhookDelivery" | "$executeRaw" | "$queryRaw"
+  >,
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
 ): Promise<bigint[]> {
   const dead = await db.chatwootWebhookDelivery.findMany({
     where: { ...where, status: "DEAD" },
     select: { id: true },
+    orderBy: { id: "asc" },
   });
-  const out: bigint[] = [];
-  for (const { id } of dead) {
-    const line = await db.executionLog.findFirst({
-      where: {
-        stage: "delivery",
-        AND: [
-          { detail: { path: ["outcome"], equals: "unconfirmed" } },
-          { detail: { path: ["deliveryRowId"], equals: String(id) } },
-        ],
-      },
-      select: { id: true },
-    });
-    if (line !== null) out.push(id);
-  }
-  return out;
+  if (dead.length === 0) return [];
+  for (const { id } of dead)
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${decisionLockKey(id)}, 0))`;
+  const decided = await db.$queryRaw<{ id: string }[]>`
+    SELECT DISTINCT detail->>'deliveryRowId' AS id
+      FROM execution_logs
+     WHERE stage = 'delivery'
+       AND detail->>'outcome' = 'unconfirmed'
+       AND detail->>'deliveryRowId' = ANY(${dead.map(({ id }) => String(id))}::text[])`;
+  const ids = new Set(decided.map(({ id }) => id));
+  return dead.filter(({ id }) => ids.has(String(id))).map(({ id }) => id);
 }
 
 // Not a row that owes memory only: its replay posts nothing, so it cannot answer twice, and a decision

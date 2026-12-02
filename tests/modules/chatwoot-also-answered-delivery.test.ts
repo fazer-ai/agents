@@ -17,6 +17,7 @@ import * as speaksModule from "@/modules/agents/speaks";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import * as flowlogModule from "@/modules/flowlog/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
@@ -286,6 +287,24 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "error",
       ],
+      // NOTE: ...or a recovery claims the swept row before tx2: tx2 closes only its own claim, so the
+      // recovery's stays open, and decides the row the recovery is about to replay.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, then a sweep and a recovery's claim",
+        9614,
+        "transfer-unconfirmed-reclaimed",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: ...or tx2's decision cannot be stored: the delivery throws instead of reporting itself
+      // processed, and the live delivery's failure path stores it on the second try.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, then a sweep and a decision that fails once",
+        9615,
+        "transfer-unconfirmed-swept-unstored",
+        "DEAD",
+        "error",
+      ],
       // NOTE: The same doubt on a transfer's closing line.
       [
         "a transfer whose closing line cannot be confirmed",
@@ -341,7 +360,10 @@ describe.skipIf(!dbUp)(
         });
 
         const sent: string[] = [];
-        const sweptAnswered = model === "transfer-unconfirmed-swept";
+        const reclaimed = model === "transfer-unconfirmed-reclaimed";
+        const unstored = model === "transfer-unconfirmed-swept-unstored";
+        const sweptAnswered =
+          model === "transfer-unconfirmed-swept" || reclaimed || unstored;
         const swept =
           model === "transfer-unconfirmed-unread-swept" || sweptAnswered;
         const unread =
@@ -478,10 +500,37 @@ describe.skipIf(!dbUp)(
                       where: { id: delivery.id },
                       data: { status: "DEAD" },
                     });
+                  // A recovery claims the row the sweep reported lost, with a claim of its own.
+                  if (reclaimed)
+                    await suDb.chatwootWebhookDelivery.update({
+                      where: { id: delivery.id },
+                      data: {
+                        status: "PROCESSING",
+                        claimedAt: new Date(Date.now() + 1000),
+                      },
+                    });
                   return sweptAnswered ? "no" : "unreadable";
                 },
               )
             : null;
+        const realWrite = flowlogModule.writeFlowEvent;
+        let refusedOwn = 0;
+        const lossy = unstored
+          ? spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
+              async (ctx, ev, opts) => {
+                const d = ev.detail as Record<string, unknown> | undefined;
+                if (
+                  d?.outcome === "unconfirmed" &&
+                  d.deliveryRowId === String(delivery.id) &&
+                  refusedOwn === 0
+                ) {
+                  refusedOwn += 1;
+                  return { delivered: false };
+                }
+                return realWrite(ctx, ev, opts);
+              },
+            )
+          : null;
         let threw = false;
         await processChatwootDelivery({
           tenantId,
@@ -516,16 +565,18 @@ describe.skipIf(!dbUp)(
           },
         })
           .catch((e) => {
-            if (!unread) throw e;
+            if (!unread && !unstored) throw e;
             threw = true;
           })
           .finally(async () => {
             observes?.mockRestore();
+            lossy?.mockRestore();
             if (slowTool) await slowTool.revoke();
           });
 
         expect(seen.outcome).toBe(expected);
-        expect(threw).toBe(unread);
+        expect(threw).toBe(unread || unstored);
+        if (unstored) expect(refusedOwn).toBe(1);
         expect(sent).toEqual(
           model === "reply"
             ? [REPLY]
@@ -574,7 +625,7 @@ describe.skipIf(!dbUp)(
                 select: { status: true },
               })
             ).status,
-          ).toBe(unread && !swept ? "PROCESSING" : "DEAD");
+          ).toBe((unread && !swept) || reclaimed ? "PROCESSING" : "DEAD");
         }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },

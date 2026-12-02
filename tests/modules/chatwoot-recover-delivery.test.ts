@@ -8029,6 +8029,82 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toEqual(["unconfirmed"]);
     });
 
+    // The same two settlements overlapping: the decision's transaction is still open when the
+    // consumed settlement reads the row. The settlement waits for that lock, then sees the decision.
+    test("a consumed settlement that overlaps an unconfirmed decision waits for it and does not correct the row", async () => {
+      const convId = 9045;
+      const messageId = 9545;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeObserved: false,
+      });
+      let release: () => void = () => {};
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      let locked: () => void = () => {};
+      const lockTaken = new Promise<void>((r) => {
+        locked = r;
+      });
+      const writer = suDb.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-unanswered:${rowId}`}, 0))`;
+          locked();
+          await held;
+          await tx.executionLog.create({
+            data: {
+              tenantId,
+              turnId: crypto.randomUUID(),
+              conversationId: conv.id,
+              stage: "delivery",
+              level: "error",
+              status: "error",
+              source: "inbox",
+              detail: { outcome: "unconfirmed", deliveryRowId: String(rowId) },
+            },
+          });
+        },
+        { timeout: 30_000 },
+      );
+      await lockTaken;
+      const settled = retireCoveredDeliveries({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        conversationRowId: conv.id,
+        settlement: "consumed",
+        messageIds: [messageId],
+        covered: false,
+        base: appDb,
+      });
+      const waited = await Promise.race([
+        until("the settlement waiting on the decision's lock", async () => {
+          const rows = await suDb.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n
+              FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
+             WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+               AND l.classid::bigint = ((h.k >> 32) & 4294967295)
+               AND l.objid::bigint = (h.k & 4294967295)`;
+          return Number(rows[0]?.n ?? 0) > 0;
+        }).then(() => true),
+        settled.then(() => false),
+      ]);
+      release();
+      await writer;
+      await settled;
+
+      expect(waited).toBe(true);
+      expect((await ledger(rowId)).status).toBe("DEAD");
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
+    });
+
     // A row another line already decided (an announcer's) needs no second one: the replay's row goes
     // back to DEAD on that decision, and no later recovery replays it.
     test("a replay's row already decided by another line goes back to DEAD and is not replayed again", async () => {
@@ -8120,7 +8196,21 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               },
             });
             locked();
-            await Bun.sleep(300);
+            // Held until the announcer's last ask is waiting on it: without the lock the announcer
+            // never waits, this gives up, and the test fails.
+            await until(
+              "the announcer waiting on the decision's lock",
+              async () => {
+                const rows = await suDb.$queryRaw<{ n: bigint }[]>`
+                SELECT count(*) AS n
+                  FROM pg_locks l, (SELECT hashtextextended(${`delivery-unanswered:${rowId}`}, 0) AS k) h
+                 WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND l.classid::bigint = ((h.k >> 32) & 4294967295)
+                   AND l.objid::bigint = (h.k & 4294967295)`;
+                return Number(rows[0]?.n ?? 0) > 0;
+              },
+            );
           },
           { timeout: 30_000 },
         );

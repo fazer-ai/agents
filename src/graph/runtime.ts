@@ -2171,10 +2171,11 @@ async function runTurnBody(
             await drainPendingIngest(tenantId, graphThreadId, base);
             return heldInThread(ids);
           };
+          // NOTE: Only a skip: a read that fails leaves the verdict to the reads in the section.
           if (
-            await params.claimLostBeforeInvoke?.(heldOnceDrained, {
-              report: false,
-            })
+            await params
+              .claimLostBeforeInvoke?.(heldOnceDrained, { report: false })
+              .catch(() => false)
           ) {
             lostBeforeSetUp = true;
           } else {

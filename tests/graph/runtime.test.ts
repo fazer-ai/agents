@@ -10198,6 +10198,44 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
         });
       });
 
+      // The claim read ahead of the setup only decides whether to skip it: when the thread cannot be
+      // read there, the turn goes on to the reads that decide.
+      test("a thread that cannot be read ahead of the setup does not fail the turn", async () => {
+        const convId = 19291;
+        const contactInboxId = 19291;
+        await dispenseOne(convId, "dispense", contactInboxId);
+        let failed = 0;
+        class FailsFirstRead extends MemorySaver {
+          override async getTuple(
+            ...args: Parameters<MemorySaver["getTuple"]>
+          ): ReturnType<MemorySaver["getTuple"]> {
+            if (failed === 0) {
+              failed++;
+              throw new Error("checkpointer unavailable (test)");
+            }
+            return super.getTuple(...args);
+          }
+        }
+        const { make } = reactingModels();
+        const { client } = setupChannel([1]);
+        const outcome = await runAgentTurn({
+          tenantId,
+          instanceId,
+          agentBotId: 9,
+          event: incoming({ conversationId: convId, contactInboxId }),
+          base: appDb,
+          deps: {
+            makeModel: make,
+            makeClient: async () => client,
+            checkpointer: new FailsFirstRead(),
+          },
+        });
+        expect({ failed, outcome }).toEqual({
+          failed: 1,
+          outcome: "superseded",
+        });
+      });
+
       test("a person taking the conversation during the setup stands the direct turn down unread", async () => {
         const convId = 19283;
         const contactInboxId = 19283;

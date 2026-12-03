@@ -1411,6 +1411,55 @@ describe("GuardrailsTab chat model base URL", () => {
     ]);
   });
 
+  // The bug it catches: correcting the invalid URL one keystroke at a time locked the field at the
+  // first prefix that parsed (`https://g`), showing the credential's URL over the half-typed draft,
+  // which removing the credential later put in effect.
+  test("a URL corrected under a credential stays editable until the operator leaves the field", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+          baseURL: "not-a-url",
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    const field = baseUrlField() as HTMLInputElement;
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "https://g" } });
+    const typing = baseUrlField() as HTMLInputElement;
+    const midway = [typing.value, typing.disabled];
+    fireEvent.change(typing, { target: { value: LOCAL } });
+    fireEvent.blur(baseUrlField() as HTMLInputElement);
+    const left = baseUrlField() as HTMLInputElement;
+    expect([midway, [left.value, left.disabled, saved?.baseURL]]).toEqual([
+      ["https://g", false],
+      [CRED, true, LOCAL],
+    ]);
+  });
+
+  // The bug it catches: under Decisions with turn review off, a factual-grounding reviewer with a
+  // model of its own on the same keyless compatible provider runs on the guardrails endpoint, and
+  // the health issue for a missing one pointed at this card while its Base URL field was hidden.
+  test("the endpoint shows when factual grounding inherits it from a keyless model", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          classifier: "decisions",
+          factualGrounding: {
+            ...GUARDRAILS_DEFAULTS.factualGrounding,
+            enabled: true,
+            provider: "openai-compatible",
+            model: "local-judge",
+          },
+        })}
+      />,
+    );
+    expect(baseUrlField() !== undefined).toBe(true);
+  });
+
   // The bug it catches: a URL loaded for one provider kept after a switch, or the credential's
   // URL written into the field the operator never typed in.
   test("switching provider clears the stored endpoint and never stores the credential's", () => {

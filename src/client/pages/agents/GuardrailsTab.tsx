@@ -391,7 +391,11 @@ export function GuardrailsTab({
   const chatBaseUrl = (g.baseURL ?? "").trim();
   const chatBaseUrlBad = chatBaseUrl !== "" && !isValidHttpUrl(chatBaseUrl);
   const chatBaseUrlInvalid = chatShown && chatBaseUrlBad;
-  const chatBaseUrlLocked = !!guardrailsCredBaseUrl && !chatBaseUrlInvalid;
+  // While the operator is in the field, a correction is a draft: it locks under the credential's
+  // endpoint only once they leave it, never at the first prefix that parses (`https://g`).
+  const [editingBaseUrl, setEditingBaseUrl] = useState(false);
+  const chatBaseUrlLocked =
+    !!guardrailsCredBaseUrl && !chatBaseUrlInvalid && !editingBaseUrl;
   // The endpoint the field goes back to when it leaves the screen with a draft the server would
   // refuse: the stored one, or the last http(s) one typed.
   const ownGoodBaseUrl = useRef(g.baseURL);
@@ -1144,6 +1148,8 @@ export function GuardrailsTab({
                         const baseURL = e.target.value;
                         setG((s) => ({ ...s, baseURL: baseURL || null }));
                       }}
+                      onFocus={() => setEditingBaseUrl(true)}
+                      onBlur={() => setEditingBaseUrl(false)}
                       disabled={chatBaseUrlLocked}
                       placeholder="http://localhost:8000/v1"
                     />

@@ -8,6 +8,7 @@ import {
   type GuardrailDirectionConfig,
   type GuardrailsConfig,
   groundingHasSources,
+  groundingOnChatEndpoint,
   groundingOnChatKey,
   readGuardrailsConfig,
   readStoredTurnRules,
@@ -30,10 +31,12 @@ export function guardrailsChatModelShown(
     (g.classifier !== "decisions" ||
       turnReviewJudges(g) ||
       // Factual grounding runs on these fields too when it inherits them: set to "Same as the
-      // guardrails", or on a model of its own on the same provider with no key of its own.
+      // guardrails", or on a model of its own on the same provider with no key of its own, which
+      // inherits the endpoint even when the parent is keyless and so hands down no key.
       (g.factualGrounding.enabled &&
         (g.factualGrounding.provider === null ||
-          groundingOnChatKey(g, endpoints))))
+          groundingOnChatKey(g, endpoints) ||
+          groundingOnChatEndpoint(g))))
   );
 }
 

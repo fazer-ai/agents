@@ -393,18 +393,24 @@ export function resolveGuardrailsChatModel(
 // (the parent's provider, and no key or URL of its own, which is when `resolveModelOverride` hands
 // it the parent's). Asked apart from the key, since a
 // keyless parent has none to inherit.
-function chatEndpointUsed(g: GuardrailsConfig): boolean {
-  if (!g.enabled) return false;
+// Whether the factual-grounding reviewer dials the guardrails chat model's endpoint: it names the
+// same provider (or none) and no key or URL of its own. Endpoint inheritance, apart from the key's:
+// a keyless parent hands down no key, and still its URL.
+export function groundingOnChatEndpoint(g: GuardrailsConfig): boolean {
   const fg = g.factualGrounding;
-  const groundingOnParent =
-    groundingRuns(g) &&
+  return (
     (fg.provider === null || fg.provider === g.provider) &&
     !fg.credentialRef &&
-    !fg.baseURL;
+    !fg.baseURL
+  );
+}
+
+function chatEndpointUsed(g: GuardrailsConfig): boolean {
+  if (!g.enabled) return false;
   return (
     (g.classifier === "chat" && guardrailsScreen(g)) ||
     turnReviewJudges(g) ||
-    groundingOnParent
+    (groundingRuns(g) && groundingOnChatEndpoint(g))
   );
 }
 

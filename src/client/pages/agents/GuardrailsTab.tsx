@@ -25,6 +25,7 @@ import {
 import { api } from "@/client/lib/api";
 import { credentialCompat } from "@/client/lib/credentialCompat";
 import { providerLabel } from "@/client/lib/providerLabels";
+import { isValidHttpUrl } from "@/client/lib/validation";
 import { MODEL_PROVIDERS } from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
 import { inRange } from "@/lib/number-range";
@@ -369,6 +370,16 @@ export function GuardrailsTab({
       groundingCredBaseUrl,
       groundingShown,
     );
+  const chatShown = guardrailsChatModelShown(g, {
+    parent: guardrailsCredBaseUrl,
+    own: groundingCredBaseUrl,
+  });
+  // A typed endpoint that is not http(s) holds the save, which the server would refuse. It stays
+  // editable under its error even while a credential's endpoint takes over, so it is never hidden.
+  const chatBaseUrl = (g.baseURL ?? "").trim();
+  const chatBaseUrlInvalid =
+    chatShown && chatBaseUrl !== "" && !isValidHttpUrl(chatBaseUrl);
+  const chatBaseUrlLocked = !!guardrailsCredBaseUrl && !chatBaseUrlInvalid;
   // Every name the picker draws: the agent's tools, then any saved name the agent no longer offers.
   const sourceChoices = [
     ...toolNames,
@@ -1009,10 +1020,7 @@ export function GuardrailsTab({
             )}
             {/* Turn review runs on the chat model whichever classifier screens, so its fields stay
                 in reach when screening uses Decisions. */}
-            {guardrailsChatModelShown(g, {
-              parent: guardrailsCredBaseUrl,
-              own: groundingCredBaseUrl,
-            }) && (
+            {chatShown && (
               <>
                 <FormField
                   label={t("editor.provider", "Provider")}
@@ -1029,10 +1037,13 @@ export function GuardrailsTab({
                     value={g.provider}
                     onChange={(e) => {
                       const provider = e.target.value;
+                      // The endpoint belongs to the old provider. A credential's endpoint is
+                      // only shown, never copied into the field, so it is not carried either.
                       setG((s) => ({
                         ...s,
                         provider: provider as GuardrailsConfig["provider"],
                         model: PROVIDER_DEFAULT_MODEL[provider] ?? "",
+                        baseURL: null,
                       }));
                     }}
                   >
@@ -1070,10 +1081,47 @@ export function GuardrailsTab({
                     onChange={(v) => setG((s) => ({ ...s, model: v }))}
                     provider={g.provider}
                     credentialRef={g.credentialRef || undefined}
-                    baseURL={g.baseURL || undefined}
+                    baseURL={guardrailsCredBaseUrl ?? (g.baseURL || undefined)}
                     aria-label={t("editor.model", "Model")}
                   />
                 </FormField>
+                {(g.provider === "openai-compatible" ||
+                  !!guardrailsCredBaseUrl ||
+                  chatBaseUrl !== "") && (
+                  <FormField
+                    label={t("editor.baseURL", "Base URL")}
+                    description={
+                      chatBaseUrlLocked
+                        ? t(
+                            "editor.baseURLFromCredential",
+                            "Defined by the selected credential.",
+                          )
+                        : t(
+                            "editor.guardrails.baseURLHint",
+                            "The address of an OpenAI-compatible server. With no API key, requests go to it with none.",
+                          )
+                    }
+                    error={
+                      chatBaseUrlInvalid
+                        ? t("common.invalidUrl", "Must be a valid http(s) URL.")
+                        : null
+                    }
+                  >
+                    <Input
+                      value={
+                        chatBaseUrlLocked
+                          ? (guardrailsCredBaseUrl ?? "")
+                          : (g.baseURL ?? "")
+                      }
+                      onChange={(e) => {
+                        const baseURL = e.target.value;
+                        setG((s) => ({ ...s, baseURL: baseURL || null }));
+                      }}
+                      disabled={chatBaseUrlLocked}
+                      placeholder="http://localhost:8000/v1"
+                    />
+                  </FormField>
+                )}
               </>
             )}
           </Section>
@@ -1989,7 +2037,9 @@ export function GuardrailsTab({
         onDiscard={onDiscard}
         // The reviewer's endpoint checks, as every own-model section holds its save on them, and a
         // turn-review rule the server would refuse.
-        saveDisabled={groundingBlocksSave || rulesBlockSave}
+        saveDisabled={
+          groundingBlocksSave || rulesBlockSave || chatBaseUrlInvalid
+        }
       />
     </div>
   );

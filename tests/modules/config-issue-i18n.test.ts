@@ -34,6 +34,8 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   vision: true,
   decisions: true,
   guardrails: true,
+  guardrailsNoEndpoint: true,
+  guardrailsBadEndpoint: true,
   guardrailsFailing: true,
   turnReview: true,
   groundingKey: true,

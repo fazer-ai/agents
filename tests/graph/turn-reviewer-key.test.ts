@@ -7,9 +7,9 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
-// The turn reviewer runs on the guardrails chat model's key under the screening gate's rule: with no
-// key resolved there is no model, whatever endpoint is saved, and the review writes
-// `credential_not_found`.
+// The turn reviewer runs on the guardrails chat model under the screening gate's rule
+// (`resolveGuardrailsChatModel`): a configured credential that did not resolve is no model and the
+// review writes `credential_not_found`; an OpenAI-compatible endpoint with no credential runs keyless.
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -106,27 +106,61 @@ describe.skipIf(!dbUp)("the turn reviewer's key at turn prep", () => {
     await su?.$disconnect();
   });
 
-  // The bug it catches: an OpenAI-compatible chat model with an endpoint and no key read as a
-  // reviewer that runs, unlike the screening gate on the same model.
-  test("a compatible endpoint with no key is no reviewer, and a resolved key is one", async () => {
-    const keyless = await agentWith("Sem chave", {
+  // The bug it catches: a keyless OpenAI-compatible chat model refused as `credential_not_found`
+  // while the screening gate and every other keyless reader run it, and a configured credential
+  // that is gone read as keyless.
+  test("a compatible endpoint with no credential reviews keyless, and a gone credential is a missing key", async () => {
+    const compatible = {
       provider: "openai-compatible",
       model: "modelo-local",
       baseURL: "http://modelo.local/v1",
+    };
+    const keyless = await agentWith("Sem chave", compatible);
+    const gone = await agentWith("Chave apagada", {
+      ...compatible,
+      credentialRef: "vault:999999999",
+    });
+    const undialable = await agentWith("URL inválida", {
+      ...compatible,
+      baseURL: "llama:8080",
     });
     const keyed = await agentWith("Com chave", {
       provider: "openai",
       model: "gpt-4o-mini",
       credentialRef: `vault:${keyId}`,
     });
-    expect((await load(keyless))?.turnReviewer).toMatchObject({
-      runnable: false,
-      reason: "credential_not_found",
+    const withEndpoint = (
+      await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: "gateway-key",
+          secret: encryptJson("sk-gateway"),
+          baseUrl: "http://gateway.local/v1",
+        },
+        select: { id: true },
+      })
+    ).id;
+    const credentialHost = await agentWith("Endpoint da credencial", {
+      ...compatible,
+      credentialRef: `vault:${withEndpoint}`,
     });
-    expect((await load(keyed))?.turnReviewer).toMatchObject({
-      runnable: true,
-      apiKey: "sk-test",
-    });
+    expect([
+      (await load(keyless))?.turnReviewer,
+      (await load(gone))?.turnReviewer,
+      (await load(undialable))?.turnReviewer,
+      (await load(keyed))?.turnReviewer,
+      (await load(credentialHost))?.turnReviewer,
+    ]).toMatchObject([
+      { runnable: true, apiKey: "", baseURL: "http://modelo.local/v1" },
+      { runnable: false, reason: "credential_not_found" },
+      { runnable: false, reason: "endpoint_unusable" },
+      { runnable: true, apiKey: "sk-test" },
+      {
+        runnable: true,
+        apiKey: "sk-gateway",
+        baseURL: "http://gateway.local/v1",
+      },
+    ]);
   });
 
   // The bug it catches: rules alone, with the model reviewer off, still resolving its key on every

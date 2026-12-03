@@ -9,6 +9,7 @@ import {
   readModelFallbackConfig,
 } from "@/graph/fallback-settings";
 import { modelConfigSchema } from "@/graph/model-config";
+import { modelEndpointVerdict } from "@/graph/model-endpoint";
 import { resolveModelOverride } from "@/graph/model-override";
 import {
   choiceCheckOverridden,
@@ -76,6 +77,9 @@ export type ConfigIssueKey =
   | "vision"
   | "decisions"
   | "guardrails"
+  // The guardrails chat model needs an endpoint it does not have, or has one that is not http(s).
+  | "guardrailsNoEndpoint"
+  | "guardrailsBadEndpoint"
   | "guardrailsFailing"
   | "turnReview"
   | "groundingKey"
@@ -275,6 +279,13 @@ export interface ConfigHealthInput {
   turnReviewCredentialRef?: string;
   // The same key, when it is the factual-grounding reviewer that runs on it under Decisions.
   groundingChatCredentialRef?: string;
+  // The guardrails chat model, when a configured check runs on it, with the endpoint it dials
+  // (its credential's, which outranks the typed one). Built by `guardrailsHealthInput`.
+  guardrailsChatModel?: {
+    provider: string;
+    credentialRef: string;
+    baseURL: string;
+  };
   // What the screen actually DID, read back from the execution log (modules/guardrails/health.ts):
   // how many analyses could not run in the recent window, and when the last one was. Configuration
   // alone cannot see this half. A model id the vendor retired, a parameter it rejects on every call
@@ -398,26 +409,6 @@ function endpointCouldStillArrive(
   return inherits && Boolean(agent.credentialRef);
 }
 
-// Whether the endpoint this model would DIAL is missing or undialable. Only `openai-compatible`
-// (required) and `openrouter` (optional) read `baseURL` in `createChatModel`. The schema accepts
-// `llama:8080`, and `isValidHttpUrl` accepts "" on purpose, so emptiness is judged here.
-function endpointVerdict(
-  provider: string,
-  baseURL: string,
-): "missing" | "invalid" | null {
-  const stated = baseURL.trim();
-  if (provider === "openai-compatible") {
-    if (!stated) return "missing";
-    return isValidHttpUrl(stated) ? null : "invalid";
-  }
-  if (provider === "openrouter") {
-    // Optional: no endpoint is the DEFAULT and is correct. One that was typed still has to work,
-    // because `cfg.baseURL || OPENROUTER_BASE_URL` hands the typed value straight to the client.
-    return stated && !isValidHttpUrl(stated) ? "invalid" : null;
-  }
-  return null;
-}
-
 // The warnings that still apply to a voice agent: it has no chat model and answers no
 // message, so only what its knowledge bases need and the prompt's size. Its ElevenLabs key is checked
 // with ElevenLabs on the editor's Voice card, where the answer can say what the key lacks.
@@ -467,7 +458,7 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
   ) {
     issues.push({ ...modelTarget });
   } else if (chatModelUsed) {
-    const endpoint = endpointVerdict(
+    const endpoint = modelEndpointVerdict(
       input.modelProvider,
       input.modelBaseURL ?? "",
     );
@@ -937,6 +928,24 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
     { key: "guardrails", tab: "guardrails", sectionId: "gr-model" },
     guardrailsCred,
   );
+  // The endpoint the chat model dials, by the rule the runtime resolves it with
+  // (`resolveGuardrailsChatModel`). Waits while the vault is unread and a credential is set: its
+  // endpoint wins over the typed one.
+  const chat = input.guardrailsChatModel;
+  if (input.guardrailsEnabled && chat) {
+    const endpoint = modelEndpointVerdict(chat.provider, chat.baseURL);
+    const owed = vault.known === null && Boolean(chat.credentialRef);
+    if (endpoint !== null && !owed) {
+      issues.push({
+        key:
+          endpoint === "invalid"
+            ? "guardrailsBadEndpoint"
+            : "guardrailsNoEndpoint",
+        tab: "guardrails",
+        sectionId: "gr-model",
+      });
+    }
+  }
   // Each active model checked on its own: with Decisions screening, a good classification key says
   // nothing about the chat key the turn reviewer runs on.
   push(

@@ -1279,3 +1279,168 @@ describe("GuardrailsTab turn review rules", () => {
     expect(form?.turnReview.rules[0]?.unlessTool).toBe("handoff_to_human");
   });
 });
+
+describe("GuardrailsTab chat model base URL", () => {
+  const LOCAL = "http://127.0.0.1:18870/v1";
+  const CRED = "http://127.0.0.1:18871/v1";
+  let previousFetch: typeof globalThis.fetch;
+  let modelLists: { baseURL?: string; credentialRef?: string }[] = [];
+  beforeAll(() => {
+    previousFetch = globalThis.fetch;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (String(input).includes("/models/list")) {
+        modelLists.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ models: [] }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ entries: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof globalThis.fetch;
+  });
+  afterEach(() => {
+    cleanup();
+    modelLists = [];
+  });
+  afterAll(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  let saved: GuardrailsConfig | null = null;
+  function Stateful({
+    initial,
+    credBaseUrl = null,
+  }: {
+    initial: GuardrailsConfig;
+    credBaseUrl?: string | null;
+  }) {
+    const [g, setG] = useState(initial);
+    saved = g;
+    return (
+      <GuardrailsTab
+        agentId="7"
+        guardrails={g}
+        setGuardrails={setG as never}
+        refusals={NO_REFUSALS}
+        dirty
+        saving={false}
+        onSave={() => {}}
+        onDiscard={() => {}}
+        guardrailsCredBaseUrl={credBaseUrl}
+      />
+    );
+  }
+  const modelCard = () => document.getElementById("gr-model") as HTMLElement;
+  const baseUrlField = () =>
+    within(modelCard()).queryAllByLabelText("Base URL")[0] as
+      | HTMLInputElement
+      | undefined;
+  const chat = (over: Partial<GuardrailsConfig> = {}): GuardrailsConfig => ({
+    ...structuredClone(GUARDRAILS_DEFAULTS),
+    enabled: true,
+    output: { ...GUARDRAILS_DEFAULTS.output, enabled: true },
+    ...over,
+  });
+  const saveDisabled = () =>
+    (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+      .disabled;
+
+  // The bug it catches: a keyless compatible guardrails model the console cannot finish, since
+  // nothing in the tab sets its endpoint.
+  test("a compatible model takes its endpoint in the card, stored as typed", () => {
+    render(<Stateful initial={chat({ provider: "openai-compatible" })} />);
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: `${LOCAL}/` },
+    });
+    expect([saved?.baseURL, saveDisabled()]).toEqual([`${LOCAL}/`, false]);
+  });
+
+  test("a keyed vendor with nothing stored draws no Base URL", () => {
+    render(<Stateful initial={chat({ provider: "openai" })} />);
+    expect(baseUrlField() === undefined).toBe(true);
+  });
+
+  // The bug it catches: the model list asked of the typed host while the field shows, and the
+  // runtime dials, the credential's.
+  test("a credential's endpoint is shown read-only, and the model list asks that host", async () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+          baseURL: LOCAL,
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    const field = baseUrlField() as HTMLInputElement;
+    await waitFor(() => expect(modelLists.length > 0).toBe(true));
+    expect([
+      field.value,
+      field.disabled,
+      modelLists.map((b) => b.baseURL),
+      !!within(modelCard()).queryByText("Defined by the selected credential."),
+    ]).toEqual([CRED, true, [CRED], true]);
+  });
+
+  // The bug it catches: an invalid URL hidden under a credential's, which the server then refuses
+  // on every save with nothing on screen to fix.
+  test("an endpoint that is not http(s) stays editable under its error while a credential takes over", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+          baseURL: "not-a-url",
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    const field = baseUrlField() as HTMLInputElement;
+    const before = [field.value, field.disabled, saveDisabled()];
+    fireEvent.change(field, { target: { value: "" } });
+    const after = baseUrlField() as HTMLInputElement;
+    expect([before, [after.value, after.disabled, saveDisabled()]]).toEqual([
+      ["not-a-url", false, true],
+      [CRED, true, false],
+    ]);
+  });
+
+  // The bug it catches: a URL loaded for one provider kept after a switch, or the credential's
+  // URL written into the field the operator never typed in.
+  test("switching provider clears the stored endpoint and never stores the credential's", () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: LOCAL })}
+      />,
+    );
+    fireEvent.change(
+      within(modelCard()).getAllByLabelText("Provider")[0] as HTMLElement,
+      {
+        target: { value: "openrouter" },
+      },
+    );
+    const first = saved?.baseURL;
+    cleanup();
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    fireEvent.change(
+      within(modelCard()).getAllByLabelText("Provider")[0] as HTMLElement,
+      {
+        target: { value: "openrouter" },
+      },
+    );
+    expect([first, saved?.baseURL]).toEqual([null, null]);
+  });
+});

@@ -24,6 +24,9 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   decisions: "blocking",
   // Fail-open: the analysis is skipped and every message is delivered as if it had been screened.
   guardrails: "blocking",
+  // The same: the chat model the checks run on cannot be dialed, so they are skipped.
+  guardrailsNoEndpoint: "blocking",
+  guardrailsBadEndpoint: "blocking",
   // The same consequence, observed rather than deduced: those turns already went out unscreened.
   guardrailsFailing: "blocking",
   // Fail-open the same way: with no key the review never runs, so calls run and replies go out

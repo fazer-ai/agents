@@ -125,6 +125,7 @@ import {
   guardrailsKeyUsed,
   readGuardrailsConfig,
   resolveGroundingReviewer,
+  resolveGuardrailsChatModel,
   turnReviewJudges,
 } from "@/modules/guardrails/settings";
 import type { TurnReviewFeedback } from "@/modules/guardrails/turn-review";
@@ -706,20 +707,11 @@ export async function loadAgentConfig(
   let turnReviewer: GroundingReviewerModel | null = null;
   if (turnReviewJudges(guardrails)) {
     const parent = await resolveReviewerKey(guardrails.credentialRef);
-    turnReviewer = parent.key
-      ? {
-          runnable: true,
-          provider: guardrails.provider,
-          model: guardrails.model,
-          baseURL: parent.baseUrl ?? guardrails.baseURL,
-          apiKey: parent.key,
-        }
-      : {
-          runnable: false,
-          reason: "credential_not_found",
-          provider: guardrails.provider,
-          model: guardrails.model,
-        };
+    turnReviewer = resolveGuardrailsChatModel(
+      guardrails,
+      parent.key,
+      parent.baseUrl,
+    );
   }
   let guardrailsExternalSecret: string | null = null;
   let guardrailsExternalSecretMissing = false;

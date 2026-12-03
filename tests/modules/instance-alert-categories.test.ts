@@ -3,10 +3,14 @@ import {
   ALERT_CATEGORIES,
   categoryOfSignal,
   channelTakesSignal,
-  compactSelection,
   DEFAULT_ALERT_CATEGORIES,
+  editableSelection,
   expandSelection,
+  selectionTakes,
   signalsOfCategory,
+  storedSelection,
+  toggleCategory,
+  toggleSignal,
 } from "@/modules/instance-health/categories";
 import {
   SIGNALS,
@@ -111,17 +115,56 @@ describe("what a channel hears", () => {
   }
 });
 
-describe("selection round trip", () => {
-  test("whole categories fold back into categories and the rest stays as signals (catches an edit that widens or narrows a channel)", () => {
-    const set = new Set([
-      ...signalsOfCategory("database"),
-      "event_loop_p99_ms",
-      schedulerDoneSignal(kind),
-    ]);
-    const sel = compactSelection(set);
-    expect(sel.categories.sort()).toEqual(["database", "process"]);
-    expect(sel.signals).toEqual([schedulerDoneSignal(kind)]);
-    expect([...expandSelection(sel)].sort()).toEqual([...set].sort());
+describe("editing a selection", () => {
+  test("a single signal stays single when another category is checked (catches a signal widened into its category)", () => {
+    let sel = editableSelection({
+      categories: [],
+      signals: ["event_loop_p99_ms"],
+    });
+    sel = toggleCategory(sel, "database");
+    expect(storedSelection(sel)).toEqual({
+      categories: ["database"],
+      signals: ["event_loop_p99_ms"],
+    });
+  });
+
+  test("checking a category folds its single signals into it, unchecking drops them (catches a leftover signal after unchecking)", () => {
+    let sel = editableSelection({
+      categories: [],
+      signals: ["pool_waiters:main"],
+    });
+    sel = toggleCategory(sel, "database");
+    expect(storedSelection(sel)).toEqual({
+      categories: ["database"],
+      signals: [],
+    });
+    sel = toggleCategory(sel, "database");
+    expect(storedSelection(sel)).toEqual({ categories: [], signals: [] });
+  });
+
+  test("unchecking one signal of a whole category keeps the rest as single signals (catches the category's other signals lost)", () => {
+    let sel = editableSelection({ categories: ["model"], signals: [] });
+    sel = toggleSignal(sel, "model_permit_waiters");
+    expect(storedSelection(sel)).toEqual({
+      categories: [],
+      signals: ["model_permit_oldest_ms"],
+    });
+    expect(selectionTakes(sel, "model_permit_waiters")).toBe(false);
+    sel = toggleSignal(sel, "model_permit_waiters");
+    expect(selectionTakes(sel, "model_permit_waiters")).toBe(true);
+  });
+
+  test("a channel stored with nothing opens as every category, and one read without categories opens as its signals (catches an older server's answer breaking the form)", () => {
+    expect(
+      storedSelection(editableSelection({ categories: [], signals: [] }))
+        .categories,
+    ).toEqual([...ALERT_CATEGORIES]);
+    expect(
+      storedSelection(editableSelection({ signals: ["event_loop_p99_ms"] })),
+    ).toEqual({
+      categories: [],
+      signals: ["event_loop_p99_ms"],
+    });
   });
 
   test("a stored list expands to exactly its signals (catches a channel stored before categories gaining signals)", () => {

@@ -195,7 +195,7 @@ let spikeMinutes: number | null = null;
 let historyMs = 3_600_000;
 // What the dialog sent, and the stored selection the listed channel carries.
 let channelWrites: { method: string; body: Record<string, unknown> }[] = [];
-let channelSelection: { categories: string[]; signals: string[] } = {
+let channelSelection: { categories?: string[]; signals: string[] } = {
   categories: [],
   signals: [],
 };
@@ -1232,7 +1232,8 @@ describe("instance health screen", () => {
     const process = dialog.querySelector<HTMLInputElement>(
       '[data-testid="instance-alert-category-process"] input',
     );
-    expect(process?.checked).toBe(true);
+    expect(process?.checked).toBe(false);
+    expect(process?.indeterminate).toBe(true);
     const chatwoot = dialog.querySelector<HTMLInputElement>(
       '[data-testid="instance-alert-category-chatwoot"] input',
     );
@@ -1247,5 +1248,34 @@ describe("instance health screen", () => {
     expect(channelWrites[0]?.method).toBe("PATCH");
     expect("categories" in (channelWrites[0]?.body ?? {})).toBe(false);
     expect("signals" in (channelWrites[0]?.body ?? {})).toBe(false);
+  });
+
+  test("checking a category on a channel of single signals keeps them single (catches a signal widened into its whole category)", async () => {
+    channelSelection = { categories: [], signals: ["event_loop_p99_ms"] };
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const database = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-database"] input',
+    ) as HTMLInputElement;
+    fireEvent.click(database);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(channelWrites.length).toBe(1);
+    });
+    expect(channelWrites[0]?.body.categories).toEqual(["database"]);
+    expect(channelWrites[0]?.body.signals).toEqual(["event_loop_p99_ms"]);
+  });
+
+  test("a channel listed without categories, as a server before them answers, still shows and opens (catches the screen failing on an older answer)", async () => {
+    channelSelection = { signals: ["event_loop_p99_ms"] };
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const process = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-process"] input',
+    );
+    expect(process?.indeterminate).toBe(true);
+    expect(Boolean(screen.queryByText(/1 individual signal/))).toBe(true);
   });
 });

@@ -42856,7 +42856,7 @@
                     }
                   },
                   "signals": {
-                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
+                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals; an empty list with no categories means every signal.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -42914,7 +42914,7 @@
                     }
                   },
                   "signals": {
-                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
+                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals; an empty list with no categories means every signal.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -42972,7 +42972,7 @@
                     }
                   },
                   "signals": {
-                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
+                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals; an empty list with no categories means every signal.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -43174,14 +43174,14 @@
                     "type": "string"
                   },
                   "categories": {
-                    "description": "Replaces the categories (process, model, replies, chatwoot, jobs, database, job_rates). Categories and signals both empty means every signal.",
+                    "description": "Categories (process, model, replies, chatwoot, jobs, database, job_rates). The selection is replaced as a whole: sending only categories clears the single signals, sending only signals clears the categories, and both empty means every signal.",
                     "type": "array",
                     "items": {
                       "type": "string"
                     }
                   },
                   "signals": {
-                    "description": "Replaces the single signals taken besides the categories.",
+                    "description": "Single signals taken besides the categories; see categories for how the selection is replaced.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -43227,14 +43227,14 @@
                     "type": "string"
                   },
                   "categories": {
-                    "description": "Replaces the categories (process, model, replies, chatwoot, jobs, database, job_rates). Categories and signals both empty means every signal.",
+                    "description": "Categories (process, model, replies, chatwoot, jobs, database, job_rates). The selection is replaced as a whole: sending only categories clears the single signals, sending only signals clears the categories, and both empty means every signal.",
                     "type": "array",
                     "items": {
                       "type": "string"
                     }
                   },
                   "signals": {
-                    "description": "Replaces the single signals taken besides the categories.",
+                    "description": "Single signals taken besides the categories; see categories for how the selection is replaced.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -43280,14 +43280,14 @@
                     "type": "string"
                   },
                   "categories": {
-                    "description": "Replaces the categories (process, model, replies, chatwoot, jobs, database, job_rates). Categories and signals both empty means every signal.",
+                    "description": "Categories (process, model, replies, chatwoot, jobs, database, job_rates). The selection is replaced as a whole: sending only categories clears the single signals, sending only signals clears the categories, and both empty means every signal.",
                     "type": "array",
                     "items": {
                       "type": "string"
                     }
                   },
                   "signals": {
-                    "description": "Replaces the single signals taken besides the categories.",
+                    "description": "Single signals taken besides the categories; see categories for how the selection is replaced.",
                     "type": "array",
                     "items": {
                       "type": "string"

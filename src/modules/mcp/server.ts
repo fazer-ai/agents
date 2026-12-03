@@ -4067,7 +4067,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
     server.registerTool(
       "instance_alert_channel_create",
       {
-        description: `Create an instance alert channel (Discord or webhook). What it alerts on: categories (${ALERT_CATEGORIES.join(", ")}) and/or single signal keys; a signal is sent when its category or its key is listed. With neither, it starts with every category but job_rates (the per-kind rates, which are for reading, not paging); with only signals, exactly those. url (destination) and secret (optional HMAC signing secret) are write-only: never returned or audited, the URL shown masked. With url it is created enabled unless enabled is false; without, disabled, and fillAt is a console link to set the URL. Previews and creates NOTHING unless dry_run is false. SUPER_ADMIN only.`,
+        description: `Create an instance alert channel (Discord or webhook). What it alerts on: categories (${ALERT_CATEGORIES.join(", ")}) and/or single signal keys; a signal is sent when its category or its key is listed. With neither, it starts with every category but job_rates (the per-kind rates, which are for reading, not paging); with only signals, exactly those; with both empty, every signal. url (destination) and secret (optional HMAC signing secret) are write-only: never returned or audited, the URL shown masked. With url it is created enabled unless enabled is false; without, disabled, and fillAt is a console link to set the URL. Previews and creates NOTHING unless dry_run is false. SUPER_ADMIN only.`,
         inputSchema: {
           name: z.string(),
           type: z.enum(["discord", "webhook"]),
@@ -4094,7 +4094,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
     server.registerTool(
       "instance_alert_channel_update",
       {
-        description: `Rename, enable/disable, change what it alerts on (categories: ${ALERT_CATEGORIES.join(", ")}; signals: single signal keys outside them; each replaces its list, and both empty means every signal), or set url and secret (null clears it; both write-only, shown masked) of an instance alert channel. Previews and applies NOTHING unless dry_run is false. SUPER_ADMIN only.`,
+        description: `Rename, enable/disable, change what it alerts on (categories: ${ALERT_CATEGORIES.join(", ")}; signals: single signal keys outside them; the selection is replaced as a whole, so passing only one clears the other, and both empty means every signal), or set url and secret (null clears it; both write-only, shown masked) of an instance alert channel. Previews and applies NOTHING unless dry_run is false. SUPER_ADMIN only.`,
         inputSchema: {
           id: z.string(),
           name: z.string().optional(),

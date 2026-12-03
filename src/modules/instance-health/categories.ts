@@ -61,20 +61,83 @@ export function expandSelection(sel: ChannelSelection): Set<string> {
   );
 }
 
-// The stored form of a set of signals: each category the set covers whole goes by its name, the rest
-// as signals. Empty in, empty out, which the callers refuse before saving.
-export function compactSelection(set: Iterable<string>): {
+// A selection being edited (the console's form): the categories chosen whole and the single signals
+// chosen besides them, kept apart so a single signal is never widened into its category.
+export interface EditableSelection {
+  categories: ReadonlySet<AlertCategory>;
+  signals: ReadonlySet<string>;
+}
+
+function categoryCovers(sel: EditableSelection, signal: string): boolean {
+  const category = categoryOfSignal(signal);
+  return category !== undefined && sel.categories.has(category);
+}
+
+// A stored selection opened for editing. Both empty is every signal, so every category.
+export function editableSelection(stored: {
+  categories?: readonly string[];
+  signals: readonly string[];
+}): EditableSelection {
+  const storedCategories = stored.categories ?? [];
+  if (storedCategories.length === 0 && stored.signals.length === 0) {
+    return { categories: new Set(ALERT_CATEGORIES), signals: new Set() };
+  }
+  const categories = new Set(storedCategories.filter(isAlertCategory));
+  const sel = { categories, signals: new Set<string>() };
+  return {
+    categories,
+    signals: new Set(stored.signals.filter((s) => !categoryCovers(sel, s))),
+  };
+}
+
+export function selectionTakes(
+  sel: EditableSelection,
+  signal: string,
+): boolean {
+  return sel.signals.has(signal) || categoryCovers(sel, signal);
+}
+
+// Checking a category takes it whole (its single signals fold into it); unchecking drops it and them.
+export function toggleCategory(
+  sel: EditableSelection,
+  category: AlertCategory,
+): EditableSelection {
+  const categories = new Set(sel.categories);
+  const own = new Set(signalsOfCategory(category));
+  const signals = new Set([...sel.signals].filter((s) => !own.has(s)));
+  if (categories.has(category)) categories.delete(category);
+  else categories.add(category);
+  return { categories, signals };
+}
+
+// A signal unchecked out of a whole category leaves the rest of that category as single signals.
+export function toggleSignal(
+  sel: EditableSelection,
+  signal: string,
+): EditableSelection {
+  const categories = new Set(sel.categories);
+  const signals = new Set(sel.signals);
+  const category = categoryOfSignal(signal);
+  if (category !== undefined && categories.has(category)) {
+    categories.delete(category);
+    for (const s of signalsOfCategory(category)) {
+      if (s !== signal) signals.add(s);
+    }
+  } else if (signals.has(signal)) {
+    signals.delete(signal);
+  } else {
+    signals.add(signal);
+  }
+  return { categories, signals };
+}
+
+// The selection as the API stores it, in the order the lists are declared.
+export function storedSelection(sel: EditableSelection): {
   categories: AlertCategory[];
   signals: string[];
 } {
-  const chosen = new Set(set);
-  const categories = ALERT_CATEGORIES.filter((c) =>
-    signalsOfCategory(c).every((s) => chosen.has(s)),
-  );
-  const signals = SIGNALS.map((s) => s.name).filter(
-    (n) =>
-      chosen.has(n) &&
-      !categories.includes(categoryOfSignal(n) as AlertCategory),
-  );
-  return { categories, signals };
+  return {
+    categories: ALERT_CATEGORIES.filter((c) => sel.categories.has(c)),
+    signals: SIGNALS.map((s) => s.name).filter((n) => sel.signals.has(n)),
+  };
 }

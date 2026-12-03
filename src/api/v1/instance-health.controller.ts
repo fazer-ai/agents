@@ -163,7 +163,7 @@ export const instanceHealthController = new Elysia({
         signals: t.Optional(
           t.Array(t.String(), {
             description:
-              "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
+              "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals; an empty list with no categories means every signal.",
           }),
         ),
         secret: t.Optional(
@@ -213,13 +213,13 @@ export const instanceHealthController = new Elysia({
         ),
         categories: t.Optional(
           t.Array(t.String(), {
-            description: `Replaces the categories (${ALERT_CATEGORIES.join(", ")}). Categories and signals both empty means every signal.`,
+            description: `Categories (${ALERT_CATEGORIES.join(", ")}). The selection is replaced as a whole: sending only categories clears the single signals, sending only signals clears the categories, and both empty means every signal.`,
           }),
         ),
         signals: t.Optional(
           t.Array(t.String(), {
             description:
-              "Replaces the single signals taken besides the categories.",
+              "Single signals taken besides the categories; see categories for how the selection is replaced.",
           }),
         ),
         secret: t.Optional(

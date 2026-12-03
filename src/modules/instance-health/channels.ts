@@ -382,11 +382,11 @@ export function checkInstanceAlertChannelUpdate(
   patch: InstanceAlertChannelUpdate,
 ): InstanceAlertChannelUpdate {
   const parsed = parseInput(instanceAlertChannelUpdateSchema, patch);
-  if (parsed.categories !== undefined) {
-    parsed.categories = assertCategories(parsed.categories);
-  }
-  if (parsed.signals !== undefined) {
-    parsed.signals = assertSignals(parsed.signals);
+  // The selection is replaced as a whole: naming one half clears the other, so a client that sends
+  // only `signals` gets exactly those, as before categories existed.
+  if (parsed.categories !== undefined || parsed.signals !== undefined) {
+    parsed.categories = assertCategories(parsed.categories ?? []);
+    parsed.signals = assertSignals(parsed.signals ?? []);
   }
   if (Object.values(parsed).every((v) => v === undefined)) {
     throw new AppError(

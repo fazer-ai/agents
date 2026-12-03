@@ -2078,6 +2078,39 @@ describe.skipIf(!dbUp)("instance alert channel categories", () => {
     ]);
   });
 
+  test("an update naming only signals replaces the whole selection, by the service and in the MCP preview alike (catches a v1 client's narrowing left with the default categories)", async () => {
+    const c = await createInstanceAlertChannel(
+      FLEET,
+      { name: "ops", type: "webhook", url: outboundUrl("/x") },
+      appDb,
+    );
+    const preview = await instanceAlertChannelUpdate(
+      fleetToken,
+      { id: c.id, signals: ["event_loop_p99_ms"] },
+      { base: appDb },
+    );
+    if (!preview.ok) throw new Error(preview.error);
+    expect((preview.data.after as { categories: string[] }).categories).toEqual(
+      [],
+    );
+    const after = await updateInstanceAlertChannel(
+      FLEET,
+      BigInt(c.id),
+      { signals: ["event_loop_p99_ms"] },
+      appDb,
+    );
+    expect(after.categories).toEqual([]);
+    expect(after.signals).toEqual(["event_loop_p99_ms"]);
+    const back = await updateInstanceAlertChannel(
+      FLEET,
+      BigInt(c.id),
+      { categories: ["database"] },
+      appDb,
+    );
+    expect(back.categories).toEqual(["database"]);
+    expect(back.signals).toEqual([]);
+  });
+
   test("the evaluator writes a firing only to the channels whose selection takes it (catches a category channel hearing the rates)", async () => {
     const def = await createInstanceAlertChannel(
       FLEET,

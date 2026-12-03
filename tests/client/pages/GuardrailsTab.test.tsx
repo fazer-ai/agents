@@ -1612,6 +1612,32 @@ describe("GuardrailsTab chat model base URL", () => {
     expect(saved?.baseURL).toBe("llama:8080");
   });
 
+  // The bug it catches: clearing a stored OpenRouter endpoint to type its replacement unmounted the
+  // field, since it showed only while it held text, and the new address could not be typed.
+  test("a cleared endpoint stays on screen while the operator types its replacement", () => {
+    const GW = "https://gw.example/api/v1";
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openrouter",
+          baseURL: "https://openrouter.ai/api/v1",
+        })}
+      />,
+    );
+    fireEvent.focus(baseUrlField() as HTMLInputElement);
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "" },
+    });
+    const cleared = baseUrlField() !== undefined;
+    if (cleared) {
+      fireEvent.change(baseUrlField() as HTMLInputElement, {
+        target: { value: GW },
+      });
+      fireEvent.blur(baseUrlField() as HTMLInputElement);
+    }
+    expect([cleared, saved?.baseURL]).toEqual([true, GW]);
+  });
+
   // The bug it catches: a URL stored before the http(s) check held every save of the tab, though
   // the server takes it back unchanged; only a value the operator typed holds it.
   test("a stored legacy URL keeps its error without holding the save, a newly typed one holds it", () => {

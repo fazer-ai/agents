@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import en from "@/client/locales/en.json";
+import ptBR from "@/client/locales/pt-BR.json";
 import { playgroundGuardrailsUsable } from "@/client/pages/agents/guardrailsFormState";
 import { computeConfigIssues } from "@/modules/agents/config-health";
 import { assertSettingsClosedValues } from "@/modules/agents/service";
@@ -406,5 +408,24 @@ describe("the playground's Run guardrails reads the same rule", () => {
       },
     });
     expect(usable(g)).toBe(true);
+  });
+});
+
+// The bug it catches: the endpoint issues promised that messages go out unchecked or are held,
+// which is untrue when Decisions screens and the reviewer on this model only observes: it holds
+// nothing. They say which checks cannot run, and nothing about delivery.
+describe("the endpoint issues claim no delivery outcome", () => {
+  test("neither locale says messages go out unchecked or are held", () => {
+    const texts = [en, ptBR].flatMap((bag) => {
+      const issues = (
+        bag as unknown as {
+          editor: { configIssue: Record<string, string> };
+        }
+      ).editor.configIssue;
+      return [issues.guardrailsNoEndpoint, issues.guardrailsBadEndpoint];
+    });
+    expect(
+      texts.filter((t) => /unchecked|hold|sem checagem|segurar/i.test(t ?? "")),
+    ).toEqual([]);
   });
 });

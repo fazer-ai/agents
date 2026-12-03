@@ -1130,7 +1130,10 @@ export function GuardrailsTab({
                 </FormField>
                 {(g.provider === "openai-compatible" ||
                   !!guardrailsCredBaseUrl ||
-                  chatBaseUrl !== "") && (
+                  chatBaseUrl !== "" ||
+                  // Kept while the operator is in it: clearing the address to type another one
+                  // must not take the field away.
+                  editingBaseUrl) && (
                   <FormField
                     label={t("editor.baseURL", "Base URL")}
                     description={

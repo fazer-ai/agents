@@ -1136,7 +1136,7 @@ export async function coalesceAndRunTurn(
   // Whether an answer reached the customer, reported on the way out of the turn (`settlementOf`).
   let answerDelivery: AnswerDelivery | null = null;
   // The operator lines of the burst's marks, written once the turn has released its claim.
-  let doubtLines: () => Promise<void> = async () => {};
+  let doubtLines: () => Promise<number> = async () => 0;
   // Whether the job's record of the doubt and the burst's marks were written: two writes, so rows held
   // by another transaction do not keep the job's record from landing. One that failed is tried again
   // once the turn is over, since the dead letter reads the job's record.
@@ -1249,7 +1249,35 @@ export async function coalesceAndRunTurn(
   }).catch(async (e: unknown) => {
     if (answerDelivery === "unconfirmed" && !doubtRecorded())
       await recordDoubt();
-    await doubtLines();
+    // NOTE: a burst whose rows were all closed before the turn has no row to carry the operator's
+    // line, and this run may still end on a retry that never dies: the burst says it instead.
+    if ((await doubtLines()) === 0 && answerDelivery === "unconfirmed")
+      await writeFlowEvent(
+        {
+          tenantId,
+          turnId,
+          source: "inbox",
+          conversationId: loaded.conversationDbId,
+          agentId: loaded.agentId,
+          inboxId: loaded.inboxDbId,
+          threadId,
+          base,
+        },
+        {
+          stage: "delivery",
+          level: "error",
+          status: "error",
+          detail: { outcome: "unconfirmed", messages: pending.length },
+          errorMessage: UNCONFIRMED_BURST_MESSAGE,
+        },
+      ).catch((le: unknown) =>
+        logger.error(
+          "%s: could not write the line of a send it could not confirm (conv=%s): %s",
+          ctx.label,
+          String(conversationId),
+          err(le),
+        ),
+      );
     // A send it could not confirm went out before the throw (a transfer's closing line on the failure
     // path): the burst's rows say so, so one the sweep already reported lost is decided rather than
     // answered again by its queued recovery. Best-effort, never masking the turn's error.
@@ -2921,6 +2949,10 @@ function debounceFlushHandler(
 // retry is coming and the customer is waiting on nobody. This is the only place on this path where
 // that can be said: the handler's catch runs on attempt 1 too, and cannot know whether another
 // attempt exists.
+// What the operator reads where a flush's reply may have landed.
+const UNCONFIRMED_BURST_MESSAGE =
+  "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again.";
+
 export async function announceDeadDebounceFlush(
   job: ClaimedJob,
   error: string,
@@ -3033,7 +3065,7 @@ async function writeDeathLine(
         status: "error",
         detail: { outcome: doubtful ? "unconfirmed" : "unanswered", runs },
         errorMessage: doubtful
-          ? "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again."
+          ? UNCONFIRMED_BURST_MESSAGE
           : `The customer's message went unanswered: the turn failed on all ${runs} runs.`,
       },
     );

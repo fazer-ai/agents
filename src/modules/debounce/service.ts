@@ -424,6 +424,12 @@ export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
         : null;
       const lastCandidate = Math.max(prevLast ?? 0, params.lastMessageId ?? 0);
       const lastMessageId = lastCandidate > 0 ? lastCandidate : null;
+      // An arm that leaves the burst's newest message where it was (an older delivery arriving late) is
+      // the same burst, so a doubtful send recorded for it stays.
+      const sendUnconfirmed =
+        prevLast !== null &&
+        prevLast === lastMessageId &&
+        readSendUnconfirmed(existing?.payload);
       const reactionArmed =
         params.reaction === true ||
         (stillLive && readReactionArmed(existing.payload));
@@ -485,6 +491,7 @@ export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
         ...(mediaWaitSince !== null ? { mediaWaitSince } : {}),
         ...(mediaOnly ? { mediaOnly: true } : {}),
         ...(lateMedia ? { lateMedia: true } : {}),
+        ...(sendUnconfirmed ? { sendUnconfirmed: true } : {}),
       } satisfies Prisma.InputJsonObject;
       await upsertJobRow(db, {
         tenantId,

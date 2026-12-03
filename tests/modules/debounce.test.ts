@@ -5844,6 +5844,69 @@ describe.skipIf(!dbUp)("debounce", () => {
 
   // The doubt belongs to the burst the claim ran: a claim that moved on or a row a new message re-armed
   // is a newer burst, and the re-arm rebuilds the payload without it.
+  // Every delivery of the burst was closed when it armed the flush, so no row carries the doubt's
+  // line, and the run can still end on a retry that never dies: the burst writes the line itself.
+  test("a flush that throws after a send it cannot confirm, with no open row, still says so", async () => {
+    const convId = 8847;
+    await seedConversation(convId);
+    const job = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: debounceDedupeKey(threadOf(convId)),
+        payload: { threadId: threadOf(convId), agentBotId: 9 },
+        runAt: new Date(),
+        status: "CLAIMED",
+        claimedAt: new Date(),
+        claimSeq: 1,
+      },
+      select: { id: true },
+    });
+    let refused = false;
+    const client = {
+      getMessages: async () => {
+        if (refused) throw new Error("chatwoot unavailable");
+        return page([{ id: 1, content: "quero falar com alguém" }]);
+      },
+      sendMessage: async () => {
+        refused = true;
+        throw new Error("send failed");
+      },
+      toggleStatus: async () => ({}),
+      toggleTyping: async () => ({}),
+    } as unknown as ChatwootClient;
+    const thrown = await flushDebounceJob({
+      job: { ...jobFor(convId), id: job.id, claimSeq: 1 },
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new HandoffThenThrowModel(
+            "Vou te encaminhar para o time.",
+          ) as unknown as BaseChatModel,
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+      },
+    }).then(
+      () => false,
+      () => true,
+    );
+
+    expect(thrown).toBe(true);
+    expect(refused).toBe(true);
+    const convRow = await convRowId(convId);
+    const lines = await flowLogRows(suDb, {
+      where: { tenantId, conversationId: convRow, stage: "delivery" },
+      select: { level: true, detail: true },
+      orderBy: { id: "asc" },
+    });
+    expect(lines.map((l) => ({ level: l.level, detail: l.detail }))).toEqual([
+      { level: "error", detail: { outcome: "unconfirmed", messages: 1 } },
+    ]);
+
+    await clearFlowLog(suDb, { conversationId: convRow });
+    await suDb.schedulerJob.delete({ where: { id: job.id } });
+  });
+
   test("a doubtful send is recorded on the job for its burst whatever closed the run, and a re-arm drops it", async () => {
     const thread = threadOf(8844);
     const job = await suDb.schedulerJob.create({
@@ -5886,6 +5949,27 @@ describe.skipIf(!dbUp)("debounce", () => {
       await unstamp();
     }
     await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 41 });
+    const cfg = {
+      enabled: true,
+      windowSeconds: 15,
+      maxMessagesPerBurst: 20,
+      maxWindowSeconds: 60,
+    };
+    // A retry waiting on its backoff, re-armed by an older message's late delivery: the burst's newest
+    // message stays 41, so it is the same burst and keeps its record.
+    await suDb.schedulerJob.update({
+      where: { id: job.id },
+      data: { status: "PENDING" },
+    });
+    await armDebounce({
+      tenantId,
+      threadId: thread,
+      agentBotId: 9,
+      lastMessageId: 40,
+      cfg,
+      base: appDb,
+    });
+    expect(await doubtOf()).toBe(true);
     // A newer message re-arms the row for a newer burst: the record goes, and a late one of the older
     // burst does not come back.
     await armDebounce({

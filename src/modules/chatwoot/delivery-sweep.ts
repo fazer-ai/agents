@@ -226,7 +226,7 @@ export async function decideDoubtfulRows(params: {
   messageIds: number[];
   ownRowId?: bigint;
   base: PrismaClient;
-}): Promise<() => Promise<void>> {
+}): Promise<() => Promise<number>> {
   const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
     params.ownRowId !== undefined
       ? [
@@ -237,7 +237,7 @@ export async function decideDoubtfulRows(params: {
         ]
       : [];
   if (params.messageIds.length === 0) {
-    if (own.length === 0) return async () => {};
+    if (own.length === 0) return async () => 0;
     const rows = await markDoubtRows(params, { OR: own });
     return () => writeUnconfirmedLines(params, rows);
   }
@@ -583,11 +583,14 @@ async function markDoubtRows(
   );
 }
 
+// Answers how many rows it wrote for, so a caller with none (a burst whose rows were all closed) can
+// say the doubt some other way.
 async function writeUnconfirmedLines(
   params: Omit<UnconfirmedScope, "conversationId">,
   rows: UnconfirmedRowData[],
-): Promise<void> {
+): Promise<number> {
   for (const row of rows) await writeUnconfirmedLine(params, row);
+  return rows.length;
 }
 
 // A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD carrying

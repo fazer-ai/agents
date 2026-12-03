@@ -6185,7 +6185,7 @@ async function processDelivery(
           // row still goes back to DEAD through its settlement. Best-effort: tx2, the settlements and
           // the failure path decide again where they find a row undecided.
           // The operator lines of those marks, written once the turn has released its claim.
-          let doubtLines: () => Promise<void> = async () => {};
+          let doubtLines: () => Promise<unknown> = async () => {};
           const decideOwnDoubt = async (): Promise<void> => {
             if (answerDelivery !== "unconfirmed") return;
             doubtLines = await decideDoubtfulRows({

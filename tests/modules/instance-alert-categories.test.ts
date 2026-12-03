@@ -154,6 +154,15 @@ describe("editing a selection", () => {
     expect(selectionTakes(sel, "model_permit_waiters")).toBe(true);
   });
 
+  test("a signal stored both alone and inside its category can still be unchecked (catches a redundant stored signal that no click removes)", () => {
+    let sel = editableSelection({
+      categories: ["model"],
+      signals: ["model_permit_waiters"],
+    });
+    sel = toggleSignal(sel, "model_permit_waiters");
+    expect(selectionTakes(sel, "model_permit_waiters")).toBe(false);
+  });
+
   test("a channel stored with nothing opens as every category, and one read without categories opens as its signals (catches an older server's answer breaking the form)", () => {
     expect(
       storedSelection(editableSelection({ categories: [], signals: [] }))

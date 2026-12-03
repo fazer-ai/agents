@@ -131,7 +131,10 @@ export async function listProviderModels(
   // ElevenLabs has no usable list endpoint → curated set, no credential needed.
   if (provider === "elevenlabs") return ELEVENLABS_STT_MODELS;
 
-  if (!credentialRef) {
+  // An OpenAI-compatible endpoint authenticates by its address, so it lists with no credential, as
+  // it runs with none (`credential: "none"` in graph/model-override.ts).
+  const keyless = !credentialRef && provider === "openai-compatible";
+  if (!credentialRef && !keyless) {
     throw new AppError(
       "A credential is required to list provider models.",
       400,
@@ -148,8 +151,9 @@ export async function listProviderModels(
   }
 
   // Resolve key inside a scoped transaction; fetch happens after.
-  const apiKey = await resolveKey(base, ctx, credentialRef);
-  if (!apiKey) {
+  const apiKey =
+    (credentialRef ? await resolveKey(base, ctx, credentialRef) : null) ?? "";
+  if (!apiKey && !keyless) {
     // Credential referenced but not usable yet (a pending vault entry with no secret, or a
     // dangling ref): the request is well-formed, the config just isn't complete. Return an empty
     // list (200) instead of a 400 so the editor's model picker degrades quietly while the operator
@@ -358,7 +362,7 @@ export async function listProviderModels(
           allowHttp: true,
         });
         const res = await fetchFn(safeUrl.toString(), {
-          headers: { Authorization: `Bearer ${apiKey}` },
+          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
           signal,
         });
         if (!res.ok) {

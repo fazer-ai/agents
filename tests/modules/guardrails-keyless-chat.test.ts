@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { playgroundGuardrailsUsable } from "@/client/pages/agents/guardrailsFormState";
 import { computeConfigIssues } from "@/modules/agents/config-health";
-import { BEHAVIOR_PATCH_SHAPE } from "@/modules/agents/settings-schema";
+import { assertSettingsClosedValues } from "@/modules/agents/service";
+import {
+  BEHAVIOR_PATCH_ARGS_SHAPE,
+  BEHAVIOR_PATCH_SHAPE,
+} from "@/modules/agents/settings-schema";
 import {
   buildGuardrailGate,
   type GuardrailReport,
@@ -197,23 +201,52 @@ describe("the screening gate on a keyless endpoint", () => {
 });
 
 describe("the write boundary takes the guardrails base URL as given, when it is http(s)", () => {
-  const schema = BEHAVIOR_PATCH_SHAPE.guardrails;
-  const issuesAt = (baseURL: unknown) => {
-    const r = schema.safeParse({ baseURL });
-    return r.success ? [] : r.error.issues.map((i) => i.path.join("."));
+  const refusedAt = (baseURL: unknown, stored: unknown = {}) => {
+    try {
+      assertSettingsClosedValues(
+        { guardrails: { enabled: true, baseURL } },
+        { guardrails: stored },
+      );
+      return null;
+    } catch (e) {
+      return (e as Error).message.split(", got")[0];
+    }
   };
   test("http(s) and null pass, anything else is refused by name", () => {
     expect([
-      issuesAt(LOCAL),
-      issuesAt("https://gw.internal/tenant-a/v1"),
-      issuesAt(null),
-      issuesAt("llama:8080"),
-      issuesAt("ftp://modelo.local/v1"),
-      issuesAt("javascript:alert(1)"),
-    ]).toEqual([[], [], [], ["baseURL"], ["baseURL"], ["baseURL"]]);
+      refusedAt(LOCAL),
+      refusedAt("https://gw.internal/tenant-a/v1"),
+      refusedAt(null),
+      refusedAt("llama:8080"),
+      refusedAt("ftp://modelo.local/v1"),
+      refusedAt("javascript:alert(1)"),
+    ]).toEqual([
+      null,
+      null,
+      null,
+      "settings.guardrails.baseURL expects an http(s) URL",
+      "settings.guardrails.baseURL expects an http(s) URL",
+      "settings.guardrails.baseURL expects an http(s) URL",
+    ]);
+  });
+  // The bug it catches: a value stored before the check, sent back untouched by a client that
+  // edited another field, refused with the whole save.
+  test("a value stored before the check is tolerated while it is sent back unchanged", () => {
+    expect([
+      refusedAt("llama:8080", { baseURL: "llama:8080" }),
+      refusedAt("llama:9090", { baseURL: "llama:8080" }),
+    ]).toEqual([null, "settings.guardrails.baseURL expects an http(s) URL"]);
+  });
+  test("the published argument shape takes any string, so the check runs on the merged block", () => {
+    const r = BEHAVIOR_PATCH_ARGS_SHAPE.guardrails.safeParse({
+      baseURL: "llama:8080",
+    });
+    expect(r.success).toBe(true);
   });
   test("nothing rewrites the URL on the way in", () => {
-    const r = schema.safeParse({ baseURL: "https://gw.internal/tenant-a/v1/" });
+    const r = BEHAVIOR_PATCH_SHAPE.guardrails.safeParse({
+      baseURL: "https://gw.internal/tenant-a/v1/",
+    });
     expect(r.success && (r.data as { baseURL?: string }).baseURL).toBe(
       "https://gw.internal/tenant-a/v1/",
     );
@@ -262,6 +295,44 @@ describe("the configuration health reads the same rule", () => {
     expect(keysOf(keyless({ credentialRef: "vault:404" }))).toEqual([
       "guardrails",
     ]);
+  });
+  // The bug it catches: the endpoint warned about where no check dials it, and not warned about
+  // where a grounding reviewer inherits it.
+  test("the endpoint is checked where a check dials it, grounding included", () => {
+    const grounding = (fg: Partial<GuardrailsConfig["factualGrounding"]>) => ({
+      ...GUARDRAILS_DEFAULTS.factualGrounding,
+      enabled: true,
+      sourceTools: ["search_knowledge"],
+      ...fg,
+    });
+    const noScreening = {
+      input: { ...GUARDRAILS_DEFAULTS.input, enabled: false },
+      output: { ...GUARDRAILS_DEFAULTS.output, enabled: false },
+      baseURL: null,
+    };
+    expect([
+      keysOf(
+        keyless({
+          ...noScreening,
+          factualGrounding: grounding({
+            provider: "anthropic",
+            model: "claude-haiku-5-5",
+            credentialRef: "vault:3",
+          }),
+        }),
+      ),
+      keysOf(
+        keyless({
+          ...noScreening,
+          classifier: "decisions",
+          decisions: {
+            ...GUARDRAILS_DEFAULTS.decisions,
+            credentialRef: "vault:1",
+          },
+          factualGrounding: grounding({}),
+        }),
+      ),
+    ]).toEqual([[], ["guardrailsNoEndpoint"]]);
   });
   test("under Decisions, a keyless turn reviewer raises nothing and a bad endpoint is named", () => {
     const decisions = (over: Partial<GuardrailsConfig> = {}) =>

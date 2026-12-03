@@ -80,6 +80,9 @@ export function ModelPicker({
 }: Props) {
   const { t } = useTranslation();
   const key = cacheKey(provider, credentialRef, baseURL, capability);
+  // An OpenAI-compatible endpoint lists with no credential, at the address it runs on.
+  const keyless =
+    !credentialRef && provider === "openai-compatible" && !!baseURL;
   // An empty field still shows this text, so it has to be the model the runtime would actually
   // use; only chat has a per-provider table here. A caller's placeholder wins even when it is "": the
   // vision and STT tabs pass `X_DEFAULT_MODEL[provider] ?? ""`, and openai-compatible holds "" because
@@ -99,7 +102,7 @@ export function ModelPicker({
   const loader = useCallback(async (): Promise<ComboItem[]> => {
     const cached = readCache(key);
     if (cached) return toItems(cached);
-    if (!credentialRef) return [];
+    if (!credentialRef && !keyless) return [];
     const { data, error } = await api.api.v1.agents.models.list.post({
       provider,
       credentialRef,
@@ -112,7 +115,7 @@ export function ModelPicker({
     // so we must refetch once it's filled instead of serving a stale empty list for the whole TTL.
     if (models.length > 0) modelsCache.set(key, { models, at: Date.now() });
     return toItems(models);
-  }, [key, provider, credentialRef, baseURL, capability]);
+  }, [key, provider, credentialRef, baseURL, capability, keyless]);
 
   return (
     <ComboBox
@@ -121,7 +124,7 @@ export function ModelPicker({
       loader={loader}
       loaderKey={key}
       eager
-      needsCredential={!credentialRef}
+      needsCredential={!credentialRef && !keyless}
       placeholder={shown}
       searchPlaceholder={t("editor.modelPickerSearch", "Search models…")}
       disabled={disabled}

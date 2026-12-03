@@ -1441,6 +1441,56 @@ describe("GuardrailsTab chat model base URL", () => {
         target: { value: "openrouter" },
       },
     );
-    expect([first, saved?.baseURL]).toEqual([null, null]);
+    expect([first, saved?.baseURL, saved?.credentialRef]).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  // The bug it catches: an endpoint shown as the one in effect on an adapter that never sends it,
+  // while the screening goes to the vendor's own host.
+  test("a credential's endpoint is not shown on a provider that does not send it", () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai", credentialRef: "vault:3" })}
+        credBaseUrl={CRED}
+      />,
+    );
+    expect(baseUrlField() === undefined).toBe(true);
+  });
+
+  // The bug it catches: a keyless compatible model that lists no models, since the picker asked
+  // for a credential first.
+  test("a keyless compatible model lists models from the typed endpoint", async () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: LOCAL })}
+      />,
+    );
+    await waitFor(() => expect(modelLists.length > 0).toBe(true));
+    expect(modelLists.map((b) => [b.baseURL, b.credentialRef ?? null])).toEqual(
+      [[LOCAL, null]],
+    );
+  });
+
+  // The bug it catches: a draft the server refuses left in a field that leaves the screen, so every
+  // later save of the tab is refused with nothing on screen to fix.
+  test("a refused draft goes back to the last good endpoint when the field leaves the screen", () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: LOCAL })}
+      />,
+    );
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "http//incompleto" },
+    });
+    const typed = saved?.baseURL;
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect([typed, saved?.baseURL, saveDisabled()]).toEqual([
+      "http//incompleto",
+      LOCAL,
+      false,
+    ]);
   });
 });

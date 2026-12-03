@@ -358,6 +358,7 @@
     "settingsExpectedAtLeast": "um número a partir de {{min}}",
     "settingsExpectedAtMost": "um número de no máximo {{max}}",
     "settingsExpectedGreaterThan": "um número maior que {{min}}",
+    "settingsExpectedHttpUrl": "uma URL http(s)",
     "settingsExpectedLessThan": "um número menor que {{max}}",
     "settingsExpectedMaxChars": "um texto de no máximo {{max}} caracteres",
     "settingsExpectedNotEmpty": "um texto que não seja vazio",

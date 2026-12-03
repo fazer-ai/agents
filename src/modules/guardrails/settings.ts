@@ -388,16 +388,23 @@ export function resolveGuardrailsChatModel(
   return { runnable: true, ...who, baseURL, apiKey: key };
 }
 
-// Whether the guardrails chat model is one a configured check runs on: the chat classifier when
-// anything runs on a model, otherwise the reviewers that run on its key beside Decisions.
-function chatModelUsed(
-  g: GuardrailsConfig,
-  endpoints: GroundingKeyEndpoints,
-): boolean {
+// Whether a configured check dials the guardrails chat model's endpoint: the chat classifier's
+// screening, the turn reviewer, or a grounding reviewer with a source that inherits the endpoint
+// (nothing of its own set, or its own model on the same provider with no key or URL of its own,
+// which is when `resolveModelOverride` hands it the parent's). Asked apart from the key, since a
+// keyless parent has none to inherit.
+function chatEndpointUsed(g: GuardrailsConfig): boolean {
   if (!g.enabled) return false;
-  return g.classifier === "chat"
-    ? guardrailsUseModel(g)
-    : chatKeyBesideDecisions(g, endpoints) !== null;
+  const fg = g.factualGrounding;
+  const groundingOnParent =
+    groundingRuns(g) &&
+    (fg.provider === null ||
+      (fg.provider === g.provider && !fg.credentialRef && !fg.baseURL));
+  return (
+    (g.classifier === "chat" && guardrailsScreen(g)) ||
+    turnReviewJudges(g) ||
+    groundingOnParent
+  );
 }
 
 // The guardrails fields of the configuration health input, for the saved agent and the editor
@@ -418,7 +425,7 @@ export function guardrailsHealthInput(
     baseURL: string;
   };
 } {
-  const used = chatModelUsed(g, endpoints);
+  const used = chatEndpointUsed(g);
   return {
     guardrailsEnabled: g.enabled,
     guardrailsCredentialRef: guardrailCredentialRef(g) ?? "",

@@ -1015,6 +1015,12 @@ function describeExpected(issue: z.core.$ZodIssue): Expected {
       key: "errors.settingsExpectedNotEmpty",
     };
   }
+  if (issue.code === "custom" && issue.params?.expected === "httpUrl") {
+    return {
+      message: "an http(s) URL",
+      key: "errors.settingsExpectedHttpUrl",
+    };
+  }
   if (issue.code === "custom" && issue.params?.expected === "regex") {
     return {
       message: "a regular expression that compiles",

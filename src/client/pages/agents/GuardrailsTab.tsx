@@ -26,7 +26,10 @@ import { api } from "@/client/lib/api";
 import { credentialCompat } from "@/client/lib/credentialCompat";
 import { providerLabel } from "@/client/lib/providerLabels";
 import { isValidHttpUrl } from "@/client/lib/validation";
-import { MODEL_PROVIDERS } from "@/graph/model-config";
+import {
+  MODEL_PROVIDERS,
+  PROVIDERS_HONORING_BASE_URL,
+} from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
 import { inRange } from "@/lib/number-range";
 import { DEFAULT_MAX_TOOL_CALLS } from "@/modules/agents/limits";
@@ -374,12 +377,26 @@ export function GuardrailsTab({
     parent: guardrailsCredBaseUrl,
     own: groundingCredBaseUrl,
   });
+  // Only an adapter that sends a base URL dials the credential's endpoint, so only there is it
+  // shown as the one in effect.
+  const chatHonorsBaseUrl = (
+    PROVIDERS_HONORING_BASE_URL as readonly string[]
+  ).includes(g.provider);
+  const chatCredEndpoint = chatHonorsBaseUrl ? guardrailsCredBaseUrl : null;
   // A typed endpoint that is not http(s) holds the save, which the server would refuse. It stays
   // editable under its error even while a credential's endpoint takes over, so it is never hidden.
   const chatBaseUrl = (g.baseURL ?? "").trim();
-  const chatBaseUrlInvalid =
-    chatShown && chatBaseUrl !== "" && !isValidHttpUrl(chatBaseUrl);
-  const chatBaseUrlLocked = !!guardrailsCredBaseUrl && !chatBaseUrlInvalid;
+  const chatBaseUrlBad = chatBaseUrl !== "" && !isValidHttpUrl(chatBaseUrl);
+  const chatBaseUrlInvalid = chatShown && chatBaseUrlBad;
+  const chatBaseUrlLocked = !!chatCredEndpoint && !chatBaseUrlInvalid;
+  // The endpoint the field goes back to when it leaves the screen with a draft the server would
+  // refuse: the stored one, or the last http(s) one typed.
+  const lastGoodBaseUrl = useRef(g.baseURL);
+  if (!chatBaseUrlBad) lastGoodBaseUrl.current = g.baseURL;
+  useEffect(() => {
+    if (!chatShown && chatBaseUrlBad && g.baseURL !== lastGoodBaseUrl.current)
+      setG((s) => ({ ...s, baseURL: lastGoodBaseUrl.current }));
+  }, [chatShown, chatBaseUrlBad, g.baseURL, setG]);
   // Every name the picker draws: the agent's tools, then any saved name the agent no longer offers.
   const sourceChoices = [
     ...toolNames,
@@ -1037,12 +1054,13 @@ export function GuardrailsTab({
                     value={g.provider}
                     onChange={(e) => {
                       const provider = e.target.value;
-                      // The endpoint belongs to the old provider. A credential's endpoint is
-                      // only shown, never copied into the field, so it is not carried either.
+                      // The key and the endpoint belong to the old provider. A credential's
+                      // endpoint is only shown, never copied into the field.
                       setG((s) => ({
                         ...s,
                         provider: provider as GuardrailsConfig["provider"],
                         model: PROVIDER_DEFAULT_MODEL[provider] ?? "",
+                        credentialRef: null,
                         baseURL: null,
                       }));
                     }}
@@ -1081,12 +1099,12 @@ export function GuardrailsTab({
                     onChange={(v) => setG((s) => ({ ...s, model: v }))}
                     provider={g.provider}
                     credentialRef={g.credentialRef || undefined}
-                    baseURL={guardrailsCredBaseUrl ?? (g.baseURL || undefined)}
+                    baseURL={chatCredEndpoint ?? (g.baseURL || undefined)}
                     aria-label={t("editor.model", "Model")}
                   />
                 </FormField>
                 {(g.provider === "openai-compatible" ||
-                  !!guardrailsCredBaseUrl ||
+                  !!chatCredEndpoint ||
                   chatBaseUrl !== "") && (
                   <FormField
                     label={t("editor.baseURL", "Base URL")}
@@ -1104,13 +1122,18 @@ export function GuardrailsTab({
                     error={
                       chatBaseUrlInvalid
                         ? t("common.invalidUrl", "Must be a valid http(s) URL.")
-                        : null
+                        : !chatHonorsBaseUrl
+                          ? t(
+                              "editor.baseURLNotSentByProvider",
+                              "This provider does not send a base URL: the request would go to its own endpoint instead. Pick a credential without one, or use an OpenAI-compatible provider.",
+                            )
+                          : null
                     }
                   >
                     <Input
                       value={
                         chatBaseUrlLocked
-                          ? (guardrailsCredBaseUrl ?? "")
+                          ? (chatCredEndpoint ?? "")
                           : (g.baseURL ?? "")
                       }
                       onChange={(e) => {

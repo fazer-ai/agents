@@ -1242,6 +1242,8 @@ function AgentEditor() {
   const guardrailsStoredRules = useRef<LastWholeTurnRules>([]);
   // The chat model's last http(s) endpoint (GuardrailsTab), beside the draft it belongs to.
   const guardrailsGoodBaseUrl = useRef<string | null>(null);
+  // The chat model's endpoint as the server holds it (GuardrailsTab).
+  const guardrailsStoredBaseUrl = useRef<string | null>(null);
   // The server's refusals of rule patterns, by row of the draft (GuardrailsTab).
   const guardrailsRuleRefusals = useRef<TurnRuleRefusals>(noTurnRuleRefusals());
   const [guardrails, setGuardrails] = useState<GuardrailsConfig>(() =>
@@ -1253,6 +1255,7 @@ function AgentEditor() {
     guardrailsWholeRules.current = storedWholeTurnRules(form.turnReview.rules);
     guardrailsStoredRules.current = guardrailsWholeRules.current;
     guardrailsGoodBaseUrl.current = form.baseURL;
+    guardrailsStoredBaseUrl.current = form.baseURL;
     guardrailsRuleRefusals.current = noTurnRuleRefusals();
     setGuardrails(form);
   }, []);
@@ -5635,6 +5638,7 @@ function AgentEditor() {
                 wholeRules={guardrailsWholeRules}
                 storedRules={guardrailsStoredRules}
                 goodBaseUrl={guardrailsGoodBaseUrl}
+                storedBaseUrl={guardrailsStoredBaseUrl}
                 ruleRefusals={guardrailsRuleRefusals}
                 guardrailsCredBaseUrl={vaultBaseUrl(
                   guardrails.credentialRef ?? "",

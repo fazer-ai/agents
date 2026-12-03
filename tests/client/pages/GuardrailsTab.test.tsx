@@ -1406,7 +1406,7 @@ describe("GuardrailsTab chat model base URL", () => {
     fireEvent.change(field, { target: { value: "" } });
     const after = baseUrlField() as HTMLInputElement;
     expect([before, [after.value, after.disabled, saveDisabled()]]).toEqual([
-      ["not-a-url", false, true],
+      ["not-a-url", false, false],
       [CRED, true, false],
     ]);
   });
@@ -1567,6 +1567,48 @@ describe("GuardrailsTab chat model base URL", () => {
     act(() => show(true));
     fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
     expect(saved?.baseURL).toBe(LOCAL);
+  });
+
+  // The bug it catches: backspacing through the endpoint recorded every prefix that still parsed
+  // (`https://j`) as the one to go back to, so switching the guardrails off mid-edit restored, and
+  // saved, a host the operator never chose.
+  test("a field left mid-edit goes back to the endpoint before the edit, not a prefix of it", () => {
+    const JUDGE = "https://judge.example/v1";
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: JUDGE })}
+      />,
+    );
+    fireEvent.focus(baseUrlField() as HTMLInputElement);
+    for (const value of ["https://j", "https:/"])
+      fireEvent.change(baseUrlField() as HTMLInputElement, {
+        target: { value },
+      });
+    fireEvent.blur(baseUrlField() as HTMLInputElement);
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect(saved?.baseURL).toBe(JUDGE);
+  });
+
+  // The bug it catches: a URL stored before the http(s) check held every save of the tab, though
+  // the server takes it back unchanged; only a value the operator typed holds it.
+  test("a stored legacy URL keeps its error without holding the save, a newly typed one holds it", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          baseURL: " llama:8080 ",
+        })}
+      />,
+    );
+    const card = within(modelCard());
+    const before = [
+      saveDisabled(),
+      !!card.queryByText("Must be a valid http(s) URL."),
+    ];
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "llama:9090" },
+    });
+    expect([before, saveDisabled()]).toEqual([[false, true], true]);
   });
 
   // The bug it catches: a draft the server refuses left in a field that leaves the screen, so every

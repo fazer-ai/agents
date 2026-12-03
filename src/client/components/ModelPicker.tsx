@@ -80,15 +80,17 @@ export function ModelPicker({
   "aria-label": ariaLabel,
 }: Props) {
   const { t } = useTranslation();
-  const key = cacheKey(provider, credentialRef, baseURL, capability);
+  // The address as the runtime dials it: trimmed, and none when blank.
+  const endpoint = baseURL?.trim() || undefined;
+  const key = cacheKey(provider, credentialRef, endpoint, capability);
   // An OpenAI-compatible endpoint lists with no credential, at the address it runs on, once that
   // address is an http(s) URL, for the capabilities the listing serves it under (no vision).
   const keyless =
     capability !== "vision" &&
     !credentialRef &&
     provider === "openai-compatible" &&
-    !!baseURL &&
-    isValidHttpUrl(baseURL);
+    !!endpoint &&
+    isValidHttpUrl(endpoint);
   // An empty field still shows this text, so it has to be the model the runtime would actually
   // use; only chat has a per-provider table here. A caller's placeholder wins even when it is "": the
   // vision and STT tabs pass `X_DEFAULT_MODEL[provider] ?? ""`, and openai-compatible holds "" because
@@ -112,7 +114,7 @@ export function ModelPicker({
     const { data, error } = await api.api.v1.agents.models.list.post({
       provider,
       credentialRef,
-      baseURL,
+      baseURL: endpoint,
       capability,
     });
     if (error || !data) throw new Error("model list failed");
@@ -121,7 +123,7 @@ export function ModelPicker({
     // so we must refetch once it's filled instead of serving a stale empty list for the whole TTL.
     if (models.length > 0) modelsCache.set(key, { models, at: Date.now() });
     return toItems(models);
-  }, [key, provider, credentialRef, baseURL, capability, keyless]);
+  }, [key, provider, credentialRef, endpoint, capability, keyless]);
 
   return (
     <ComboBox

@@ -68,6 +68,43 @@ describe("ModelPicker placeholder", () => {
 describe("ModelPicker keyless listing", () => {
   afterEach(() => cleanup());
 
+  // The bug it catches: a pasted endpoint with a trailing space listed at `/v1%20/models`, and a
+  // blank one asked at all, while the runtime dials the trimmed address.
+  test("lists a keyless endpoint at its trimmed address, and a blank one not at all", async () => {
+    const realFetch = globalThis.fetch;
+    const asked: (string | undefined)[] = [];
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      asked.push(
+        (JSON.parse(String(init?.body ?? "{}")) as { baseURL?: string })
+          .baseURL,
+      );
+      return new Response(JSON.stringify({ models: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof globalThis.fetch;
+    try {
+      for (const baseURL of ["   ", "http://trim.local/v1 "]) {
+        render(
+          <ModelPicker
+            value=""
+            onChange={() => {}}
+            provider="openai-compatible"
+            baseURL={baseURL}
+            capability="chat"
+            aria-label={`model-${baseURL}`}
+          />,
+        );
+      }
+      await until("the padded endpoint's request", () => asked.length >= 1);
+      expect(asked).toEqual(["http://trim.local/v1"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   test("asks a keyless compatible endpoint for chat and transcription, never for vision", async () => {
     const realFetch = globalThis.fetch;
     const asked: string[] = [];

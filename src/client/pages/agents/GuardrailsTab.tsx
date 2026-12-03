@@ -134,6 +134,8 @@ interface GuardrailsTabProps {
   storedRules?: React.MutableRefObject<LastWholeTurnRules>;
   // The chat model's last http(s) endpoint, kept by whoever owns the draft so it outlives the tab.
   goodBaseUrl?: React.MutableRefObject<string | null>;
+  // The chat model's endpoint as the server holds it, beside the draft it belongs to.
+  storedBaseUrl?: React.MutableRefObject<string | null>;
   // The server's refusals of rule patterns by row, kept by the same owner for the same reason.
   ruleRefusals?: React.MutableRefObject<TurnRuleRefusals>;
 }
@@ -244,6 +246,7 @@ export function GuardrailsTab({
   wholeRules,
   storedRules,
   goodBaseUrl,
+  storedBaseUrl,
   ruleRefusals,
 }: GuardrailsTabProps) {
   const { t } = useTranslation();
@@ -396,11 +399,17 @@ export function GuardrailsTab({
   const [editingBaseUrl, setEditingBaseUrl] = useState(false);
   const chatBaseUrlLocked =
     !!guardrailsCredBaseUrl && !chatBaseUrlInvalid && !editingBaseUrl;
+  // A URL stored before the http(s) check keeps its error but not the save, which the server takes
+  // back unchanged (padding aside, as it compares): only a value the operator typed holds it.
+  const ownStoredBaseUrl = useRef(g.baseURL);
+  const chatBaseUrlChanged =
+    chatBaseUrl !== ((storedBaseUrl ?? ownStoredBaseUrl).current ?? "").trim();
   // The endpoint the field goes back to when it leaves the screen with a draft the server would
-  // refuse: the stored one, or the last http(s) one typed.
+  // refuse: the stored one, or the last http(s) one the operator left the field with (a prefix
+  // that parses while typing, `https://j`, is not one).
   const ownGoodBaseUrl = useRef(g.baseURL);
   const lastGoodBaseUrl = goodBaseUrl ?? ownGoodBaseUrl;
-  if (!chatBaseUrlBad) lastGoodBaseUrl.current = g.baseURL;
+  if (!chatBaseUrlBad && !editingBaseUrl) lastGoodBaseUrl.current = g.baseURL;
   useEffect(() => {
     if (!chatShown && chatBaseUrlBad && g.baseURL !== lastGoodBaseUrl.current)
       setG((s) => ({ ...s, baseURL: lastGoodBaseUrl.current }));
@@ -2071,7 +2080,9 @@ export function GuardrailsTab({
         // The reviewer's endpoint checks, as every own-model section holds its save on them, and a
         // turn-review rule the server would refuse.
         saveDisabled={
-          groundingBlocksSave || rulesBlockSave || chatBaseUrlInvalid
+          groundingBlocksSave ||
+          rulesBlockSave ||
+          (chatBaseUrlInvalid && chatBaseUrlChanged)
         }
       />
     </div>

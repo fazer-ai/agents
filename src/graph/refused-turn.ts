@@ -27,6 +27,7 @@ import {
   type ThreadOwner,
 } from "./thread-claim";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "./thread-state";
+import { carriesSensitiveTool, markedSensitive } from "./tools/sensitive";
 
 // What a proactive turn leaves behind when it is refused after it was generated. The graph
 // checkpoints as it runs, so a suppressed send (takeover, `/reset`, agent switched off) leaves the
@@ -369,7 +370,7 @@ export async function undoRefusedTurn(params: {
           : [];
       if (decided.action === "remove") {
         const [first, ...rest] = decided.ids;
-        const note =
+        const written =
           first === undefined
             ? null
             : params.replacement !== undefined
@@ -378,6 +379,18 @@ export async function undoRefusedTurn(params: {
                   turnActedBeforeItsReply(produced, params.inertTools)
                 ? params.undeliveredNote(first)
                 : null;
+        // What takes a removed message's place keeps its sensitive mark: a screening's replacement can
+        // repeat what a draft that asked for a sensitive tool said, and nothing else in the thread
+        // may carry the sign (an unparsed call has no result to carry it).
+        const removedIds = new Set(decided.ids);
+        const note =
+          written &&
+          carriesSensitiveTool(
+            current.filter((m) => removedIds.has(m.id as string)),
+            new Set<string>(),
+          )
+            ? markedSensitive(written)
+            : written;
         await graph.updateState(
           threadCfg,
           {
@@ -444,7 +457,12 @@ export async function writeUnwrittenReplacements(params: {
           (m) => m.id === original.id && isUnchangedSince(m, original),
         ),
       )
-      .map((d) => d.replacement);
+      // The replacement of a message marked sensitive keeps the mark (as `undoRefusedTurn` does).
+      .map((d) =>
+        carriesSensitiveTool(d.original, new Set<string>())
+          ? markedSensitive(d.replacement)
+          : d.replacement,
+      );
     if (still.length > 0)
       await graph.updateState(
         threadCfg,

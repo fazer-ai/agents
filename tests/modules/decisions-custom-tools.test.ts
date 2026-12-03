@@ -7,6 +7,7 @@ import { z } from "zod";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { ASKS_WAIT_MESSAGE } from "@/graph/tools/http";
 import { adoptServerTool } from "@/graph/tools/mcp";
+import { markSensitiveTool } from "@/graph/tools/sensitive";
 import { AppError } from "@/lib/errors";
 import type { ScopedDb } from "@/lib/tenancy";
 import {
@@ -424,6 +425,52 @@ describe("the tick fills a custom tool's arguments and records them", () => {
       expect(r.triggerState.latch).toEqual([ruleStateKey(rule)]);
     });
   }
+
+  test("a sensitive tool's filled values stay out of the line even when the agent logs tool values", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const r = await applyDecisions(
+      {
+        rules: [
+          {
+            when,
+            action: {
+              tool: "abrir_ticket",
+              args: { motivo: "cancelamento" },
+              fill: { telefone: "contact.phone" },
+            },
+          },
+        ],
+      },
+      answers,
+      [
+        markSensitiveTool(
+          customTool(
+            "abrir_ticket",
+            z.object({ motivo: z.string(), telefone: z.string() }),
+            seen,
+          ),
+        ),
+      ],
+      [],
+      new AbortController().signal,
+      async () => true,
+      10,
+      undefined,
+      false,
+      new Set(),
+      {},
+      async () => true,
+      { context: ctx, questions, logValues: true },
+    );
+    expect(seen).toEqual([
+      { motivo: "cancelamento", telefone: "+5511999990001" },
+    ]);
+    // The fixed value is the rule author's and may be an identifier: its shape, never the value.
+    expect(r.actions[0]?.args).toEqual({
+      motivo: "string(12)",
+      telefone: { from: "contact.phone" },
+    });
+  });
 
   test("a number goes into a text argument as its digits", async () => {
     const seen: Record<string, unknown>[] = [];

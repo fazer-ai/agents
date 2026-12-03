@@ -225,8 +225,8 @@ describe("MCP tool descriptions", () => {
   // 73_442 with the rewrite's `reviseWithTools` and `reviseMaxToolCalls`; 73_502 with the cap's range up
   // to `limits.maxToolCalls`; 73_684 with `observability.fullDetailRetentionDays`; 73_987 with the contact gate rule's `effect`;
   // 74_137 with `exclude_events` on the alert channel writes; 74_221 with the tenant's Langfuse
-  // `sample_rate`; 74_270 with `until` and `tz` on metrics_timeseries; plus the 485 of `guardrails.turnReview` measured on Full). Plus the 847 of the turn review's `judge` and `rules`, measured on Full, and 75_701 with `limits.allowJsonReply`.
-  const totals = { desc: 34_050, schema: 75_702 };
+  // `sample_rate`; 74_270 with `until` and `tz` on metrics_timeseries; plus the 485 of `guardrails.turnReview` measured on Full). Plus the 847 of the turn review's `judge` and `rules`, measured on Full, and 75_701 with `limits.allowJsonReply`. Plus the 704 of `sensitive` on the four HTTP and code tool writes, measured on Full.
+  const totals = { desc: 34_050, schema: 76_406 };
 
   // The whole tools/list payload, description and schema, is published on every session before a
   // client knows whether any of it is used. A ceiling on one tool's schema lets a second heavy schema

@@ -137,6 +137,7 @@ describe("buildHttpTools — credentialParamName propagation", () => {
           expectedStatuses: [],
           maxResponseChars: null,
           silenceTruncationAlert: false,
+          sensitive: false,
           appointment: null,
           conversationRefIntegrationId: null,
           outputSchema: {},

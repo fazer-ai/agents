@@ -36,7 +36,10 @@ import { Tooltip } from "@/client/components/Tooltip";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
 import { firstJsonProblem, reindentJson } from "@/client/lib/sampleJson";
-import { dialableBaseUrl } from "@/client/lib/secretTypes";
+import {
+  dialableBaseUrl,
+  secretTypeHasOperatorFields,
+} from "@/client/lib/secretTypes";
 import { templateExtensions } from "@/client/lib/templateEditor";
 import {
   recallToolSample,
@@ -84,6 +87,7 @@ import {
   unmatchedTemplateDelimiter,
   unusableTemplateTokens,
 } from "@/modules/tool-definitions/response-template";
+import { PLACEHOLDER_NAME_SOURCE } from "@/modules/tool-definitions/secret-placeholder";
 import {
   type AiFieldRow,
   AiFieldsPanel,
@@ -126,7 +130,7 @@ function loneTokenName(value: string): string | null {
 
 // Non-anchored token pattern matching the runtime (graph/tools/http.ts PLACEHOLDER): {{name}} with an
 // alphanumeric/underscore name. Drives the inline {{token}} highlighting in the URL/query/headers/body.
-const TOOL_TOKEN_SOURCE = "\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}";
+const TOOL_TOKEN_SOURCE = `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`;
 
 // Context variable names the runtime interpolates (shared with the normalization module so
 // the lists cannot drift; nativeVarItems is held to the same names by test). A {{token}} is "known" (highlighted as a
@@ -295,18 +299,32 @@ export function contextNamesReferencedBy(
   }
   return [...found];
 }
+// `secretNames` is what the selected credential answers to: `secret` for a single-value one, one
+// `secret.<field>` per field of a `multi_field` one, nothing without a credential.
 function isKnownToolToken(
   name: string,
   params: string[],
-  includeSecret: boolean,
+  secretNames: readonly string[],
   contextOnly = false,
 ): boolean {
   if (contextOnly) return NATIVE_VAR_NAMES.has(name);
   return (
     params.includes(name) ||
     KNOWN_VAR_NAMES.has(name) ||
-    (includeSecret && name === "secret")
+    secretNames.includes(name)
   );
+}
+
+// The placeholder names a credential answers to in the editor (see isKnownToolToken).
+export function credentialSecretNames(
+  credentialRef: string,
+  entry: { kind?: string | null; fieldNames?: string[] | null } | null,
+): string[] {
+  if (!credentialRef) return [];
+  if (entry && secretTypeHasOperatorFields(entry.kind)) {
+    return (entry.fieldNames ?? []).map((f) => `secret.${f}`);
+  }
+  return ["secret"];
 }
 
 export function objToKv(obj: Record<string, unknown>): KvRow[] {
@@ -347,6 +365,7 @@ function emptyForm() {
     // NOTE: the tool's ceiling on what the model receives, as typed; empty is the default.
     maxResponseChars: "",
     silenceTruncationAlert: false,
+    sensitive: false,
     ackEnabled: false,
     ackMessage: "",
     // NOTE: the response template, edited as the plain markdown the operator writes; the
@@ -404,6 +423,7 @@ const NOT_RESPONSE_AFFECTING = new Set([
   "expectedStatuses",
   "maxResponseChars",
   "silenceTruncationAlert",
+  "sensitive",
   "ackEnabled",
   "ackMessage",
   "appointment",
@@ -581,6 +601,7 @@ export function payloadOf(form: ToolForm) {
     expectedStatuses: parseExpectedStatuses(form.expectedStatuses),
     maxResponseChars: parseMaxResponseChars(form.maxResponseChars),
     silenceTruncationAlert: form.silenceTruncationAlert,
+    sensitive: form.sensitive,
     ackEnabled: form.ackEnabled,
     ackMessage: form.ackEnabled ? form.ackMessage.trim() || null : null,
     // A written template wins; an empty field falls back to whatever else the column held, which is
@@ -720,6 +741,7 @@ export function formFromTool(tool: Tool) {
     maxResponseChars:
       tool.maxResponseChars == null ? "" : String(tool.maxResponseChars),
     silenceTruncationAlert: tool.silenceTruncationAlert,
+    sensitive: tool.sensitive,
     ackEnabled: tool.ackEnabled,
     ackMessage: tool.ackMessage ?? "",
     ...outputSchemaForm(tool.outputSchema),
@@ -1301,13 +1323,13 @@ function VarItem({
 // the turn and nothing else (an MCP connection's headers).
 function VariablePicker({
   params,
-  includeSecret,
+  secretNames = [],
   onInsert,
   compact,
   contextOnly,
 }: {
   params?: string[];
-  includeSecret?: boolean;
+  secretNames?: readonly string[];
   onInsert: (token: string) => void;
   compact?: boolean;
   contextOnly?: boolean;
@@ -1371,20 +1393,36 @@ function VariablePicker({
               onInsert={onInsert}
             />
           ))}
-          {includeSecret && (
+          {secretNames.length > 0 && (
             <>
               <PickerSectionLabel divider>
                 {t("tools.varsCredential", "Credential")}
               </PickerSectionLabel>
-              <VarItem
-                token="{{secret}}"
-                label={t("tools.varsSecret", "Selected credential")}
-                description={t(
-                  "tools.varsSecretDesc",
-                  "Inserts the credential where auto-injection doesn't reach.",
-                )}
-                onInsert={onInsert}
-              />
+              {secretNames.map((name) =>
+                name === "secret" ? (
+                  <VarItem
+                    key={name}
+                    token="{{secret}}"
+                    label={t("tools.varsSecret", "Selected credential")}
+                    description={t(
+                      "tools.varsSecretDesc",
+                      "Inserts the credential where auto-injection doesn't reach.",
+                    )}
+                    onInsert={onInsert}
+                  />
+                ) : (
+                  <VarItem
+                    key={name}
+                    token={`{{${name}}}`}
+                    label={name.slice("secret.".length)}
+                    description={t(
+                      "tools.varsSecretField",
+                      "A field of the selected credential.",
+                    )}
+                    onInsert={onInsert}
+                  />
+                ),
+              )}
             </>
           )}
         </DropdownMenuPrimitive.Content>
@@ -1409,6 +1447,7 @@ export function ToolEditModal({
   const { t } = useTranslation();
   const ackId = useId();
   const silenceClipId = useId();
+  const sensitiveId = useId();
   const apptAskConfirmId = useId();
   const { showToast } = useToast();
   const [form, setForm] = useState(emptyForm());
@@ -1481,6 +1520,23 @@ export function ToolEditModal({
   const [formError, setFormError] = useState<string | null>(null);
   const [selectedCredential, setSelectedCredential] =
     useState<VaultEntry | null>(null);
+  // What the selected credential answers to in a template: {{secret}}, or {{secret.<field>}} per
+  // field of a multi-field credential. Offered by every Insert variable menu next to the URL,
+  // query, headers and body, and listed under the credential picker.
+  const secretNames = credentialSecretNames(
+    form.credentialRef,
+    selectedCredential,
+  );
+  // `fieldNames: null` on a multi-field entry is a value the server could not decrypt, which is not
+  // the same as a pending entry with no fields yet (`[]`): every call with it fails.
+  const secretFieldList =
+    secretNames.map((n) => `{{${n}}}`).join(", ") ||
+    (selectedCredential?.fieldNames === null
+      ? t(
+          "tools.credentialFieldsUnreadable",
+          "unreadable: the stored value cannot be decrypted, so every call fails until it is filled again",
+        )
+      : t("tools.credentialNoFieldsYet", "none yet"));
   const baselineRef = useRef<string | null>(null);
   // The `updatedAt` of the row this dialog opened, so a save that sends nothing can still say
   // which definition its sample describes. Null on a create, and while the edit fetch is in flight.
@@ -2100,7 +2156,7 @@ export function ToolEditModal({
                     value={form.urlTemplate}
                     onChange={(v) => setForm({ ...form, urlTemplate: v })}
                     isKnownToken={(n) =>
-                      isKnownToolToken(n, aiFieldNames, !!form.credentialRef)
+                      isKnownToolToken(n, aiFieldNames, secretNames)
                     }
                     patternSource={TOOL_TOKEN_SOURCE}
                     invalid={relativeWithoutBase}
@@ -2115,7 +2171,7 @@ export function ToolEditModal({
                   <VariablePicker
                     compact
                     params={aiFieldNames}
-                    includeSecret={!!form.credentialRef}
+                    secretNames={secretNames}
                     onInsert={(tok) =>
                       insertToken(urlRef.current, form.urlTemplate, tok, (v) =>
                         setForm({ ...form, urlTemplate: v }),
@@ -2165,10 +2221,16 @@ export function ToolEditModal({
                         "Will be injected automatically as the {{name}} query parameter.",
                         { name: selectedCredential.paramName },
                       )
-                    : t(
-                        "tools.credentialHint",
-                        "Injected into every request's auth, per the credential's type.",
-                      )
+                    : secretTypeHasOperatorFields(selectedCredential?.kind)
+                      ? t(
+                          "tools.credentialHintFields",
+                          "Sent only where a template names a field. Fields: {{fields}}. Insert one from Insert variable next to the headers, URL, query or body.",
+                          { fields: secretFieldList },
+                        )
+                      : t(
+                          "tools.credentialHint",
+                          "Injected into every request's auth, per the credential's type.",
+                        )
               }
             >
               <CredentialPicker
@@ -2251,7 +2313,7 @@ export function ToolEditModal({
                 onChange={(queryRows) => setForm({ ...form, queryRows })}
                 params={aiFieldNames}
                 aiFields={form.aiFields}
-                includeSecret={!!form.credentialRef}
+                secretNames={secretNames}
                 keyPlaceholder={t("tools.queryKey", "Param")}
                 addLabel={t("tools.addQueryParam", "Add param")}
               />
@@ -2285,7 +2347,7 @@ export function ToolEditModal({
                     value={form.headersRaw}
                     onChange={(v) => setForm({ ...form, headersRaw: v })}
                     isKnownToken={(n) =>
-                      isKnownToolToken(n, aiFieldNames, !!form.credentialRef)
+                      isKnownToolToken(n, aiFieldNames, secretNames)
                     }
                     patternSource={TOOL_TOKEN_SOURCE}
                     multiline
@@ -2296,7 +2358,7 @@ export function ToolEditModal({
                   />
                   <VariablePicker
                     params={aiFieldNames}
-                    includeSecret={!!form.credentialRef}
+                    secretNames={secretNames}
                     onInsert={(tok) =>
                       insertToken(
                         headersRawRef.current,
@@ -2313,7 +2375,7 @@ export function ToolEditModal({
                   onChange={(headerRows) => setForm({ ...form, headerRows })}
                   params={aiFieldNames}
                   aiFields={form.aiFields}
-                  includeSecret={!!form.credentialRef}
+                  secretNames={secretNames}
                   keyPlaceholder={t("tools.headerKey", "Header")}
                   addLabel={t("tools.addHeader", "Add header")}
                 />
@@ -2360,7 +2422,7 @@ export function ToolEditModal({
                       value={form.bodyRaw}
                       onChange={(v) => setForm({ ...form, bodyRaw: v })}
                       isKnownToken={(n) =>
-                        isKnownToolToken(n, aiFieldNames, !!form.credentialRef)
+                        isKnownToolToken(n, aiFieldNames, secretNames)
                       }
                       patternSource={TOOL_TOKEN_SOURCE}
                       multiline
@@ -2371,7 +2433,7 @@ export function ToolEditModal({
                     />
                     <VariablePicker
                       params={aiFieldNames}
-                      includeSecret={!!form.credentialRef}
+                      secretNames={secretNames}
                       onInsert={(tok) =>
                         insertToken(bodyRef.current, form.bodyRaw, tok, (v) =>
                           setForm({ ...form, bodyRaw: v }),
@@ -2385,7 +2447,7 @@ export function ToolEditModal({
                     onChange={(bodyRows) => setForm({ ...form, bodyRows })}
                     params={aiFieldNames}
                     aiFields={form.aiFields}
-                    includeSecret={!!form.credentialRef}
+                    secretNames={secretNames}
                     keyPlaceholder={t("tools.bodyKey", "Field")}
                     addLabel={t("tools.addBodyField", "Add field")}
                   />
@@ -2800,6 +2862,35 @@ export function ToolEditModal({
                   }
                 />
               </div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor={sensitiveId}
+                    data-clickable="true"
+                    className="text-text-primary text-sm"
+                  >
+                    {t(
+                      "tools.sensitive",
+                      "Sensitive data: don't record arguments or result",
+                    )}
+                  </label>
+                  <HelpPopover
+                    content={t(
+                      "tools.sensitiveHelp",
+                      "Turn this on when the tool sends or receives personal data that must not be stored, like a customer's full name and date of birth.\n\nThe logs keep the call (name, status, duration and size) without its arguments or result, even with tool values logging on. In Langfuse, the call and the replies that read its result are sent redacted, even with content sending on.\n\nThe agent still receives the result as usual.",
+                    )}
+                    label={t(
+                      "tools.sensitive",
+                      "Sensitive data: don't record arguments or result",
+                    )}
+                  />
+                </div>
+                <Switch
+                  id={sensitiveId}
+                  checked={form.sensitive}
+                  onCheckedChange={(v) => setForm({ ...form, sensitive: v })}
+                />
+              </div>
             </div>
 
             <div className="border-border flex flex-col gap-3 rounded-md border p-3">
@@ -3153,7 +3244,7 @@ function KvRowItem({
   onValue,
   onRemove,
   params,
-  includeSecret,
+  secretNames,
   aiFields,
   keyPlaceholder,
   contextOnly,
@@ -3163,7 +3254,7 @@ function KvRowItem({
   onValue: (v: string) => void;
   onRemove: () => void;
   params: string[];
-  includeSecret: boolean;
+  secretNames: readonly string[];
   aiFields: AiFieldRow[];
   keyPlaceholder: string;
   contextOnly?: boolean;
@@ -3188,7 +3279,7 @@ function KvRowItem({
           value={row.value}
           onChange={onValue}
           isKnownToken={(n) =>
-            isKnownToolToken(n, params, includeSecret, contextOnly)
+            isKnownToolToken(n, params, secretNames, contextOnly)
           }
           patternSource={TOOL_TOKEN_SOURCE}
           placeholder={t("tools.kvValue", "Value")}
@@ -3198,7 +3289,7 @@ function KvRowItem({
         <VariablePicker
           compact
           params={params}
-          includeSecret={includeSecret}
+          secretNames={secretNames}
           contextOnly={contextOnly}
           onInsert={(tok) => insertToken(ref.current, row.value, tok, onValue)}
         />
@@ -3228,7 +3319,7 @@ export function KvEditor({
   rows,
   onChange,
   params,
-  includeSecret,
+  secretNames,
   aiFields,
   keyPlaceholder,
   addLabel,
@@ -3237,7 +3328,7 @@ export function KvEditor({
   rows: KvRow[];
   onChange: (rows: KvRow[]) => void;
   params: string[];
-  includeSecret: boolean;
+  secretNames: readonly string[];
   aiFields: AiFieldRow[];
   keyPlaceholder: string;
   addLabel: string;
@@ -3250,7 +3341,7 @@ export function KvEditor({
           key={row._id}
           row={row}
           params={params}
-          includeSecret={includeSecret}
+          secretNames={secretNames}
           aiFields={aiFields}
           keyPlaceholder={keyPlaceholder}
           contextOnly={contextOnly}

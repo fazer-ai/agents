@@ -33,6 +33,7 @@ import {
   buildModelAndGraph,
   buildSpeechNormalizer,
   loadAgentConfig,
+  sensitiveToolNamesOf,
 } from "@/graph/prepare";
 import { GROUNDING_DIRECTIVE } from "@/graph/prompt";
 import { rememberWhatWasSent, undoRefusedTurn } from "@/graph/refused-turn";
@@ -62,6 +63,12 @@ import {
 } from "@/graph/tools/mcp";
 import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
 import type { ReplyChoice } from "@/graph/tools/reply-as-text";
+import {
+  isSensitiveTool,
+  markSensitiveTool,
+  sensitiveToolNames,
+  TurnValueLog,
+} from "@/graph/tools/sensitive";
 import { normalizeToolName } from "@/graph/tools/toolName";
 import {
   buildPlaygroundTrace,
@@ -385,7 +392,9 @@ export function applyToolMocks(
     });
     // A mocked source keeps whether the factual-grounding rewrite may call it, as it would in
     // production; the mock never makes a tool that writes read-only.
-    return isReadOnlyTool(tl) ? markReadOnly(mocked) : mocked;
+    const kept = isReadOnlyTool(tl) ? markReadOnly(mocked) : mocked;
+    // And whether it is recorded: the arguments the model hands a mock are as real as production's.
+    return isSensitiveTool(tl) ? markSensitiveTool(kept) : kept;
   });
 }
 
@@ -459,6 +468,8 @@ async function buildPlaygroundGraph(params: {
     dropped: number;
     tokens: number;
   }) => void;
+  // See BuildAgentGraphParams.onThreadRead.
+  onThreadRead?: (thread: readonly BaseMessage[]) => void;
   // This build is for a simulated FOLLOW-UP, whose config was widened with the silence channel. Only
   // that path may take the protocol tool back out when it turns out to be the whole toolset — on a
   // reactive turn an agent granted `skip_reply` and nothing else is the operator's own choice, and
@@ -576,6 +587,7 @@ async function buildPlaygroundGraph(params: {
     onModelFallbackFailed: params.onModelFallbackFailed,
     onModelFallbackUnavailable: params.onModelFallbackUnavailable,
     onHistoryTrim: params.onHistoryTrim,
+    onThreadRead: params.onThreadRead,
     reviewReply: params.reviewReply,
     revisionPlan: params.revisionPlan,
     onReplyRevised: params.onReplyRevised,
@@ -1026,6 +1038,8 @@ async function runPlaygroundTurnOnce(
         reference: loadedConfig.groundingReference,
         flow,
         logValues: loadedConfig.logToolValues,
+        sensitiveTools: sensitiveToolNamesOf(loadedConfig),
+        sensitiveRead: () => turnValues.sensitive(),
         announce: (r) => {
           gTrace.push(traceGuardrail(r));
         },
@@ -1045,6 +1059,8 @@ async function runPlaygroundTurnOnce(
         systemPrompt: loadedConfig.systemPrompt,
         flow,
         logValues: loadedConfig.logToolValues,
+        sensitiveTools: sensitiveToolNamesOf(loadedConfig),
+        sensitiveRead: () => turnValues.sensitive(),
         announce: (r) => {
           gTrace.push(traceGuardrail(r));
         },
@@ -1120,6 +1136,7 @@ async function runPlaygroundTurnOnce(
           model,
           detail: { fallbackUnavailable: reason },
         }),
+      onThreadRead: (thread) => turnValues.read(thread),
       onHistoryTrim: ({ kept, dropped, tokens }) =>
         emitFlowEvent(flow, {
           stage: "generate",
@@ -1156,6 +1173,11 @@ async function runPlaygroundTurnOnce(
       : undefined;
 
   const gTrace: TraceGuardrail[] = [];
+  // Whether text this turn wrote may be logged with its values (sensitive.ts, TurnValueLog).
+  const turnValues = new TurnValueLog(
+    loaded.logToolValues,
+    sensitiveToolNames(tools),
+  );
   const screen = screensThisTurn(params)
     ? buildGuardrailGate({
         cfg: loaded.guardrails,
@@ -1166,7 +1188,9 @@ async function runPlaygroundTurnOnce(
         },
         flow,
         systemPrompt: loaded.systemPrompt,
-        logValues: loaded.logToolValues,
+        logValues: turnValues.logged,
+        sensitiveRead: turnValues.sensitive,
+        sensitiveTools: sensitiveToolNames(tools),
         customerMessage: text,
         inputContext: async () => {
           const st = await graph.getState({
@@ -1238,7 +1262,9 @@ async function runPlaygroundTurnOnce(
   const toolLogger = new ToolFlowLogger(flow, {
     logValues: loaded.logToolValues,
     tools,
+    onModelInput: (m) => turnValues.heard(m),
   });
+  turnValues.calledBy(() => toolLogger.calledTools());
   try {
     result = await withFlowStage(
       flow,
@@ -1247,6 +1273,8 @@ async function runPlaygroundTurnOnce(
         provider: loaded.mc.provider,
         model: loaded.mc.model,
         labelsOf: () => answeredBy,
+        // A model call that read a sensitive tool's result can fail quoting it back.
+        errorTextAllowed: () => !turnValues.sensitive(),
       },
       () =>
         graph.invoke(
@@ -1270,12 +1298,14 @@ async function runPlaygroundTurnOnce(
   // Same sentinel rule as the inbox's reactive path, so a reproduced silence token is not rendered.
   const draftedTurn = customerFacingReply(lastAssistantText(result.messages));
   const raw = draftedTurn.text;
+  turnValues.read(result.messages);
   const hiddenNotes = hiddenNotesThisTurn(result.messages as BaseMessage[]);
   if (hiddenNotes.length > 0)
     emitFlowEvent(flow, {
       stage: "generate",
       status: "ok",
-      detail: hiddenNotesDetail(hiddenNotes, loaded.logToolValues),
+      // A note beside a sensitive call can repeat its arguments, or quote its result.
+      detail: hiddenNotesDetail(hiddenNotes, turnValues.logged()),
     });
   // NOTE: the token must not stay in the THREAD either: the session is multi-turn on one thread and
   // the next turn would imitate it (runtime.ts rolls back the same way). Inline, since the playground
@@ -1336,7 +1366,7 @@ async function runPlaygroundTurnOnce(
         },
         secret: loaded.guardrailsExternalSecret,
         secretMissing: loaded.guardrailsExternalSecretMissing,
-        logValues: loaded.logToolValues,
+        logValues: turnValues.logged,
         flow,
         announce: (r) => {
           gTrace.push(traceGuardrail(r));
@@ -1673,6 +1703,7 @@ async function runPlaygroundFollowupOnce(
           model,
           detail: { fallbackUnavailable: reason },
         }),
+      onThreadRead: (thread) => followupValues.read(thread),
       onHistoryTrim: ({ kept, dropped, tokens }) =>
         emitFlowEvent(flow, {
           stage: "generate",
@@ -1707,7 +1738,14 @@ async function runPlaygroundFollowupOnce(
   const nudgeToolLogger = new ToolFlowLogger(flow, {
     logValues: loaded.logToolValues,
     tools,
+    onModelInput: (m) => followupValues.heard(m),
   });
+  // Whether text this turn wrote may be logged with its values (sensitive.ts, TurnValueLog).
+  const followupValues = new TurnValueLog(
+    loaded.logToolValues,
+    sensitiveToolNames(tools),
+  );
+  followupValues.calledBy(() => nudgeToolLogger.calledTools());
   try {
     result = await graph.invoke(
       // HUMAN turn, not SystemMessage: the agent node prepends the only system prompt; a second
@@ -1745,6 +1783,7 @@ async function runPlaygroundFollowupOnce(
   }
   // Same silence contract as production (runAgentNudge): the skip sentinel / narrated-emptiness is
   // "stayed silent", and a stray sentinel is stripped so it never shows in the simulated reply.
+  followupValues.read(result.messages);
   const draftedNudge = proactiveReply(lastAssistantText(result.messages));
   const drafted = draftedNudge.text;
   // NOTE: production's `takeBackUndeliveredSilence`, inline: a silent follow-up that WROTE something
@@ -1788,7 +1827,8 @@ async function runPlaygroundFollowupOnce(
         },
         flow,
         systemPrompt: loaded.systemPrompt,
-        logValues: loaded.logToolValues,
+        logValues: followupValues.logged,
+        sensitiveRead: followupValues.sensitive,
         makeModel: params.deps?.makeModel,
         langfuseCfg: loaded.langfuseCfg,
         proactive: true,

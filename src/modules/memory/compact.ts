@@ -12,9 +12,14 @@ import { drainPendingIngest } from "@/graph/ingest-drain";
 import { memoryHeadMessage, stampedConversationId } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import { createChatModel } from "@/graph/models";
-import { buildCallbacks, loadAgentConfig } from "@/graph/prepare";
+import {
+  buildCallbacks,
+  loadAgentConfig,
+  sensitiveToolNamesOf,
+} from "@/graph/prepare";
 import { turnOwnsThread } from "@/graph/thread-claim";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
+import { carriesSensitiveTool, markedSensitive } from "@/graph/tools/sensitive";
 import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -409,6 +414,16 @@ export async function runCompaction(
       select: { summary: true },
     }),
   );
+  // Whether the folded stretch, or the head it rewrites, holds a sensitive tool's call or result (its
+  // mark, or a name the agent flags now). The head stays out of the transcript, but a reply in the
+  // stretch can quote what a marked head held. The transcript flattens it into plain text the
+  // summarizer reads and may quote, which no longer carries the mark, so the trace is sent without
+  // content and the head that replaces the stretch carries the mark on (docs/logs.md, "Sensitive tools
+  // win over the switch").
+  const stretchSensitive = carriesSensitiveTool(
+    [...(cut.head ? [cut.head] : []), ...cut.closed],
+    sensitiveToolNamesOf(cfg),
+  );
   let summary: string;
   if (existing) {
     summary = existing.summary;
@@ -438,6 +453,7 @@ export async function runCompaction(
         billedModel: mc,
         source: "inbox",
         base,
+        ...(stretchSensitive ? { redactAll: true } : {}),
       }),
       cfg.maxHistoryTokens,
       {
@@ -545,6 +561,11 @@ export async function runCompaction(
     // hand-back decision reads its evidence, so an empty head is kept when that stamp needs a carrier
     // (see renderEmptyMemoryHead).
     const owedHandback = owesHandbackNote(consumed);
+    // The summaries may repeat a sensitive result the stretch or the older head held, so the head
+    // keeps the mark, across repeated compactions as the hand-back stamp does. `consumed` is that same
+    // head and stretch, checked by id against the thread just read.
+    const headFor = <M extends BaseMessage>(m: M): M =>
+      stretchSensitive ? markedSensitive(m) : m;
     const head =
       renderMemoryHead(rows, cfg.timezone) ??
       (owedHandback ? renderEmptyMemoryHead() : null);
@@ -559,12 +580,14 @@ export async function runCompaction(
         messages: [
           ...(head && survivorId
             ? [
-                memoryHeadMessage(
-                  contentToText(head.content),
-                  survivorId,
-                  // NOTE: asked of the consumed prefix: an older head carries its own stamp, so it
-                  // propagates across repeated compactions.
-                  owedHandback,
+                headFor(
+                  memoryHeadMessage(
+                    contentToText(head.content),
+                    survivorId,
+                    // NOTE: asked of the consumed prefix: an older head carries its own stamp, so it
+                    // propagates across repeated compactions.
+                    owedHandback,
+                  ),
                 ),
               ]
             : []),

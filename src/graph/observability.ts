@@ -13,12 +13,17 @@ import logger from "@/api/lib/logger";
 import config from "@/config";
 import {
   drainLangfuseTracing,
+  markSensitiveSpan,
   registerTurnTrace,
   startInTurnRoute,
   startInTurnTrace,
   type TurnTrace,
   traceIdForTurn,
 } from "@/graph/langfuse-otel";
+import {
+  carriesSensitiveTool,
+  sensitiveToolNames,
+} from "@/graph/tools/sensitive";
 import type { UsageSource } from "@/graph/usage";
 import type { ScopedDb } from "@/lib/tenancy";
 import { readLangfuseSettings } from "@/modules/tenant-settings/service";
@@ -178,6 +183,15 @@ export interface TraceContext {
   // The full OpenAI tool definitions (name + description + JSON-Schema params) — only set when the
   // tenant turns on Langfuse debug mode, since they are heavy.
   availableToolSchemas?: unknown[];
+  // The names of the bound tools marked sensitive. A span of the turn that carries a
+  // call to one of them or its result, in its input or its output, is sent without content, and so
+  // is every later span of the turn except a plain tool's (langfuse-otel.ts, markSensitiveSpan). Read
+  // whatever `sendContent` says: with it off every span is redacted anyway.
+  sensitiveTools?: string[];
+  // Every span this handler starts is sent without content, whatever `sendContent` says: a secondary
+  // call whose prompt was cut from a thread that holds a sensitive call or result, as flattened text
+  // that no longer carries the mark (an input screening's context window).
+  redactAll?: boolean;
   // Lift this run's name/input/output onto the ROOT trace (default true; see buildLangfuseHandler).
   // A SECONDARY model call that shares the turn's trace id must pass false: with true it would
   // overwrite the root's IO with its own, so the trace list would show the speech normalizer's
@@ -192,10 +206,16 @@ export interface TraceContext {
 export function buildToolTraceMetadata(
   tools: StructuredToolInterface[] | undefined,
   debug: boolean | undefined,
-): { availableTools?: string[]; availableToolSchemas?: unknown[] } {
+): {
+  availableTools?: string[];
+  availableToolSchemas?: unknown[];
+  sensitiveTools?: string[];
+} {
   if (!tools || tools.length === 0) return {};
   const availableTools = tools.map((t) => t.name);
-  if (!debug) return { availableTools };
+  const sensitive = [...sensitiveToolNames(tools)];
+  const sensitiveTools = sensitive.length > 0 ? sensitive : undefined;
+  if (!debug) return { availableTools, sensitiveTools };
   const availableToolSchemas = tools.map((t) => {
     try {
       return convertToOpenAITool(t);
@@ -206,7 +226,7 @@ export function buildToolTraceMetadata(
       };
     }
   });
-  return { availableTools, availableToolSchemas };
+  return { availableTools, availableToolSchemas, sensitiveTools };
 }
 
 // The handler's own span bookkeeping, which the turn wiring below hooks into. These members are not
@@ -214,6 +234,7 @@ export function buildToolTraceMetadata(
 // tests/graph/langfuse-otel-export.test.ts exercise every hook through a real run.
 interface HandlerInternals {
   startAndRegisterOtelSpan(params: {
+    type?: string;
     runId: string;
     parentRunId?: string;
     runName: string;
@@ -274,16 +295,76 @@ export function buildLangfuseHandler(
     const start = internals.startAndRegisterOtelSpan.bind(handler);
     const end = internals.handleOtelSpanEnd.bind(handler);
     const rootRuns = new Set<string>();
+    const sensitive = new Set(ctx.sensitiveTools ?? []);
+    // A span is sensitive when it IS a sensitive tool's run, or when what it was handed carries a
+    // call to one or its result (the generation that reads the result, a later turn's history).
+    // What a run was handed, read BEFORE the handler flattens it: the flattened assistant message
+    // keeps its calls and arguments but drops `additional_kwargs`, and with it the mark of a call
+    // whose tool this turn no longer has. Keyed by run, consumed when its span starts.
+    const handedSensitive = new Set<string>();
+    const readRaw = (runId: string, raw: unknown) => {
+      if (carriesSensitiveTool(raw, sensitive)) handedSensitive.add(runId);
+    };
+    const raw = handler as unknown as {
+      handleChatModelStart: (...a: unknown[]) => Promise<void>;
+      handleChainStart: (...a: unknown[]) => Promise<void>;
+    };
+    const chatStart = raw.handleChatModelStart.bind(handler);
+    raw.handleChatModelStart = (...a: unknown[]) => {
+      readRaw(String(a[2]), a[1]);
+      return chatStart(...a);
+    };
+    // And what a generation answered, before `handleLLMEnd` flattens it: a call left only in
+    // `invalid_tool_calls` or a provider's response items is gone from the flattened output.
+    const rawEnd = handler as unknown as {
+      handleLLMEnd: (...a: unknown[]) => Promise<void>;
+    };
+    const llmEnd = rawEnd.handleLLMEnd.bind(handler);
+    rawEnd.handleLLMEnd = (...a: unknown[]) => {
+      if (carriesSensitiveTool(a[0], sensitive)) {
+        const span = internals.runMap.get(String(a[1]))?.otelSpan;
+        if (span) markSensitiveSpan(turn, span);
+      }
+      return llmEnd(...a);
+    };
+    const chainStart = raw.handleChainStart.bind(handler);
+    raw.handleChainStart = (...a: unknown[]) => {
+      readRaw(String(a[2]), a[1]);
+      return chainStart(...a);
+    };
+    const watchStart = (
+      observation: { otelSpan: Span },
+      params: {
+        type?: string;
+        runId: string;
+        runName: string;
+        attributes?: { input?: unknown };
+      },
+    ) => {
+      const handed =
+        handedSensitive.delete(params.runId) || ctx.redactAll === true;
+      // Asked with no sensitive tool bound too: a history can replay a result marked sensitive by a
+      // tool this turn no longer has (sensitive.ts, SENSITIVE_KWARG).
+      if (
+        handed ||
+        (params.type === "tool" && sensitive.has(params.runName)) ||
+        carriesSensitiveTool(params.attributes?.input, sensitive)
+      ) {
+        markSensitiveSpan(turn, observation.otelSpan);
+      }
+    };
     internals.startAndRegisterOtelSpan = (params) => {
       if (params.parentRunId) {
         const child = startInTurnRoute(turn, () => start(params));
         if (updateRoot) liftRunMetadata(child.otelSpan, params.metadata);
+        watchStart(child, params);
         return child;
       }
       internals.traceAttributesMap.set(params.runId, rootAttributes);
       const observation = startInTurnTrace(turn, updateRoot, () =>
         start(params),
       );
+      watchStart(observation, params);
       if (updateRoot) {
         rootRuns.add(params.runId);
         const span = observation.otelSpan;
@@ -315,6 +396,13 @@ export function buildLangfuseHandler(
       return observation;
     };
     internals.handleOtelSpanEnd = (params) => {
+      // The generation that asks for a sensitive tool carries its arguments in its OUTPUT, and it
+      // ends before the tool starts: marked here, before the end reads the span's content.
+      // Asked with no sensitive tool bound too: the state a span returns can replay a marked result.
+      if (carriesSensitiveTool(params.attributes?.output, sensitive)) {
+        const span = internals.runMap.get(params.runId)?.otelSpan;
+        if (span) markSensitiveSpan(turn, span);
+      }
       if (rootRuns.delete(params.runId)) {
         const output = params.attributes?.output;
         const span = internals.runMap.get(params.runId)?.otelSpan;

@@ -43,6 +43,10 @@ const TABLE: [string, boolean, boolean][] = [
   ["google_oauth", false, true],
   // Server-managed blob, same reasoning.
   ["mcp_oauth", false, true],
+  // Operator-defined fields: an object with no single value, read by an HTTP tool one field at a time
+  // (`{{secret.<field>}}`, which asks `resolveCredentialFields`, not the injectable resolver). Neither
+  // an API key nor injectable: every field that reads one string would get nothing out of it.
+  ["multi_field", false, false],
   // Multi-field AND never-outbound: observability reads the pair in-process.
   ["langfuse", false, false],
   // A plain string that must never leave: the stdio loader spawns the process with it. This is the

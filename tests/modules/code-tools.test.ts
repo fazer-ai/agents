@@ -649,6 +649,7 @@ describe.skipIf(!dbUp)("code tools service", () => {
       label: "Validar CPF",
       enabled: true,
       silenceTruncationAlert: false,
+      sensitive: false,
       inputFieldCount: 1,
     });
     expect(rows[1]?.before).toMatchObject({ undisclosedChanged: true });

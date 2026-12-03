@@ -57,6 +57,7 @@ function harness(
     id: string;
     provider?: string;
     tool?: string;
+    sensitive?: boolean;
   }> = [];
   const errors: Array<{ phase: string; message: string; detail?: unknown }> =
     [];
@@ -68,7 +69,12 @@ function harness(
       booked.push(a as unknown as Booked);
     },
     cancelAppointment: async (id, opts) => {
-      cancelled.push({ id, provider: opts?.provider, tool: opts?.tool });
+      cancelled.push({
+        id,
+        provider: opts?.provider,
+        tool: opts?.tool,
+        ...(opts?.sensitive ? { sensitive: true } : {}),
+      });
     },
     onSideEffectError: (e) => {
       errors.push({
@@ -188,6 +194,34 @@ describe("an HTTP tool that declares a booking", () => {
     );
     await h.tool.invoke({});
     expect(h.booked[0]?.tool).toBe("feegow_create_appointment");
+  });
+
+  // A sensitive tool's closures are told so, and report a failure without the id or the start
+  // (appointments/side-effect.ts): the response they come from is the tool's result.
+  test("a sensitive tool tells both closures it is sensitive; a plain one does not", async () => {
+    const book = harness(
+      { appointment: BOOK, sensitive: true },
+      200,
+      '{"data":{"id":"ap_1","start":"2026-09-02T14:00:00-03:00"}}',
+    );
+    await book.tool.invoke({});
+    expect((book.booked[0] as { sensitive?: boolean }).sensitive).toBe(true);
+    const cancel = harness(
+      { appointment: { action: "cancel", idPath: "id" }, sensitive: true },
+      200,
+      '{"id":"ap_1"}',
+    );
+    await cancel.tool.invoke({});
+    expect(cancel.cancelled[0]?.sensitive).toBe(true);
+    const plain = harness(
+      { appointment: BOOK },
+      200,
+      '{"data":{"id":"ap_1","start":"2026-09-02T14:00:00-03:00"}}',
+    );
+    await plain.tool.invoke({});
+    expect(
+      (plain.booked[0] as { sensitive?: boolean }).sensitive,
+    ).toBeUndefined();
   });
 
   // The row can hold a shape the reader refuses — a hand-written API call, a direct DB write, or a

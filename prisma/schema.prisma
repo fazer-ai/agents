@@ -2218,6 +2218,11 @@ model ToolDefinition {
   // the `response_clipped` line is written at info instead of warn, so it stops paging alert
   // channels. Off by default; every other warning of the tool still alerts.
   silenceTruncationAlert       Boolean  @default(false) @map("silence_truncation_alert")
+  // This tool's arguments and result are never recorded: the flow log keeps the line
+  // (name, status, duration, size) without values whatever `observability.logToolValues` says, and the
+  // Langfuse spans that carry its call or result are sent redacted whatever `sendContent` says. The
+  // model still receives the result. See docs/logs.md, "Sensitive tools".
+  sensitive                    Boolean  @default(false)
   createdAt                    DateTime @default(now()) @map("created_at")
   updatedAt                    DateTime @updatedAt @map("updated_at")
 
@@ -2249,6 +2254,8 @@ model CodeToolDefinition {
   enabled                Boolean  @default(true)
   // The same switch as ToolDefinition.silenceTruncationAlert, for a clip of what the body returns.
   silenceTruncationAlert Boolean  @default(false) @map("silence_truncation_alert")
+  // The same switch as ToolDefinition.sensitive.
+  sensitive              Boolean  @default(false)
   createdAt              DateTime @default(now()) @map("created_at")
   updatedAt              DateTime @updatedAt @map("updated_at")
 

@@ -186,6 +186,7 @@ function gate(
   reports: GuardrailReport[] = [],
   f = flow(),
   reviewerModel: typeof RUNS | typeof NO_KEY = RUNS,
+  values: { logValues?: boolean; sensitiveRead?: () => boolean } = {},
 ) {
   return {
     f,
@@ -194,6 +195,7 @@ function gate(
       reviewer: reviewerModel,
       systemPrompt: PROMPT,
       flow: f,
+      ...values,
       announce: (r) => {
         reports.push(r);
       },
@@ -1034,6 +1036,31 @@ describe("the gate", () => {
       expect(line).toMatchObject({ verdict: "violated", action: "observe" });
       expect(line?.rationale).toBeUndefined();
       expect(line?.rationaleChars).toBe(RATIONALE.length);
+    },
+  );
+
+  // The bug it catches: a review reads the window the history ceiling cut, so a reply in it quoting a
+  // result whose marked call fell outside it had its rationale logged whole with logToolValues on.
+  test.skipIf(!dbUp)(
+    "with logToolValues on, a turn that read a sensitive result outside the window logs only the rationale's length",
+    async () => {
+      const run = async (sensitive: boolean) => {
+        const { f, g } = gate(
+          cfg({ action: "observe" }),
+          reviewer([VIOLATED]).make,
+          [],
+          flow(),
+          RUNS,
+          { logValues: true, sensitiveRead: () => sensitive },
+        );
+        await g?.reviewCall(turn(), HANDOFF_CALL);
+        const [line] = await lines(f.turnId as string);
+        return line;
+      };
+      expect((await run(false))?.rationale).toBe(RATIONALE);
+      const hidden = await run(true);
+      expect(hidden?.rationale).toBeUndefined();
+      expect(hidden?.rationaleChars).toBe(RATIONALE.length);
     },
   );
 

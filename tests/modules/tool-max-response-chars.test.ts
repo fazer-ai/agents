@@ -235,6 +235,7 @@ describe("the turn's builder", () => {
             expectedStatuses: [],
             maxResponseChars: 20_000,
             silenceTruncationAlert: false,
+            sensitive: false,
             appointment: null,
             conversationRefIntegrationId: null,
             outputSchema: { mode: "template", template: TEMPLATE },

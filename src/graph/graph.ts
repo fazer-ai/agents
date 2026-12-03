@@ -96,8 +96,17 @@ import {
 import { isMcpArgumentRefusal } from "./tools/mcp";
 import { isReadOnlyTool, isReadTool } from "./tools/reads";
 import { isSchemaRefusal } from "./tools/refusal-log";
+import {
+  carriesSensitiveTool,
+  markedSensitive,
+  SENSITIVE_KWARG,
+  sensitiveToolNames,
+  stepCallsSensitiveTool,
+} from "./tools/sensitive";
 import { unansweredInputs } from "./unanswered-inputs";
 
+// The node that marks history a sensitive tool names before the first model round (buildAgentGraph).
+export const SENSITIVE_HISTORY_NODE = "sensitive_history";
 // The second provider as the graph needs it: the built model plus the two labels that name it on
 // the usage row and the flow trail. Built and bounded by `prepare.buildModelAndGraph`; the node only
 // ever calls it.
@@ -179,6 +188,10 @@ export interface BuildAgentGraphParams {
   // Fired on every model round with the history that round reads, after the ceiling: what the
   // reply that round writes was generated from.
   onHistoryRead?: (history: readonly BaseMessage[]) => void;
+  // Fired on every model round with the WHOLE thread as the checkpoint holds it, before the repair of
+  // dangling calls and the ceiling cut it: whether a reply the round reads quotes a sensitive result is
+  // decided from what the thread holds, not from the window (sensitive.ts, TurnValueLog).
+  onThreadRead?: (thread: readonly BaseMessage[]) => void;
   // Fired on the round that took unanswered tool calls out of the history (see
   // `repairDanglingToolCalls`), with how many. Once per repair: the repaired message is written back
   // to the thread, so no later round or turn finds the same calls again.
@@ -623,7 +636,13 @@ function withoutCalls(
 // The history with every unanswered call taken out, and the replacements that write it back. No
 // `REMOVE_ALL_MESSAGES`: like compaction, the repair names the messages it changes. A message with
 // no id cannot be replaced and is left alone; the reducer gives every stored message one.
-function repairDanglingToolCalls(messages: BaseMessage[]): {
+// `sensitiveNames`: a replacement of a step that asked for a sensitive tool keeps the mark, since
+// the text the repair keeps beside the call can repeat its arguments, and the name it removes was the
+// only sign of that on a call made before the tool was marked.
+function repairDanglingToolCalls(
+  messages: BaseMessage[],
+  sensitiveNames: ReadonlySet<string> = new Set(),
+): {
   messages: BaseMessage[];
   replacements: BaseMessage[];
   calls: number;
@@ -638,6 +657,8 @@ function repairDanglingToolCalls(messages: BaseMessage[]): {
     const original = messages[i] as AIMessage;
     if (typeof original.id !== "string") continue;
     const replacement = withoutCalls(original, dropped);
+    if (carriesSensitiveTool(original, sensitiveNames))
+      markedSensitive(replacement);
     repaired[i] = replacement;
     replacements.push(replacement);
     calls += dropped.size;
@@ -938,6 +959,7 @@ export function buildAgentGraph({
   historyDates,
   onHistoryTrim,
   onHistoryRead,
+  onThreadRead,
   onDanglingToolCalls,
   onUnansweredInputs,
   onContradictedHandoff,
@@ -1110,6 +1132,11 @@ export function buildAgentGraph({
 
   // The replacements the running agent node has decided so far, read by its failure path.
   let unwritten: () => BaseMessage[] = () => [];
+  // Whether a model answer of the running node asked for a sensitive tool, in any form (an unparsed
+  // call in `invalid_tool_calls` included). A review can refuse that draft and keep only a redo or a
+  // rewrite that names no tool, whose text can still repeat the arguments: every assistant message
+  // the node writes then keeps the mark (`markingSensitiveCalls`).
+  let nodeAskedSensitive = false;
   const agentNodeBody = async (state: typeof MessagesAnnotation.State) => {
     // Exactly one system message, and it must be first: prepend the configured prompt and drop
     // any that leaked into the history (a nudge persisted as a SystemMessage). Google rejects a second
@@ -1398,6 +1425,15 @@ export function buildAgentGraph({
     // retry below asks it a second time, with different messages, under the same rules. `bound`
     // replaces the turn's toolset: the raw model, or the sources, for the factual-grounding rewrite.
     const ask = async (
+      msgs: BaseMessage[],
+      bound?: Bound,
+    ): Promise<BaseMessage> => {
+      const answer = await askModel(msgs, bound);
+      if (stepCallsSensitiveTool(answer, sensitiveNames))
+        nodeAskedSensitive = true;
+      return answer;
+    };
+    const askModel = async (
       msgs: BaseMessage[],
       bound?: Bound,
     ): Promise<BaseMessage> => {
@@ -1811,6 +1847,9 @@ export function buildAgentGraph({
   // the provider layer made of the abort ("timeout", or "provider error"); the run is reported with
   // the job's own error instead, which is ours to publish and names the deadline.
   const agentNode = async (state: typeof MessagesAnnotation.State) => {
+    // The thread as the checkpoint holds it, before the repair below takes out a dangling call whose
+    // name may be the only sign that a reply beside it quotes a sensitive tool's arguments.
+    onThreadRead?.(state.messages);
     try {
       // Before anything reads the history, so the budget, the window and the provider all see the
       // repaired one. The replacements go FIRST in the update: the body can replace the same message
@@ -1821,6 +1860,7 @@ export function buildAgentGraph({
         gone.size === 0
           ? state.messages
           : state.messages.filter((m) => !gone.has(m.id as string)),
+        sensitiveNames,
       );
       if (repair.replacements.length === 0 && gone.size === 0)
         return await agentNodeBody(state);
@@ -2051,9 +2091,98 @@ export function buildAgentGraph({
     };
   };
 
-  const builder = new StateGraph(MessagesAnnotation)
-    .addNode("agent", agentNode)
-    .addEdge(START, "agent");
+  // Every answer to a sensitive tool's call carries the mark (sensitive.ts, SENSITIVE_KWARG):
+  // its result, a refusal, a review's veto. A later turn replays them from the checkpoint, and the
+  // mark is what tells the trace to hide them when the toolset no longer names the tool.
+  const sensitiveNames = sensitiveToolNames(tools);
+  const markingSensitiveAnswers =
+    <S extends typeof MessagesAnnotation.State, C>(
+      node: (state: S, config: C) => Promise<{ messages: BaseMessage[] }>,
+    ) =>
+    async (state: S, config: C): Promise<{ messages: BaseMessage[] }> => {
+      const out = await node(state, config);
+      if (sensitiveNames.size === 0) return out;
+      const last = state.messages.at(-1);
+      const calls =
+        last?.getType() === "ai" ? ((last as AIMessage).tool_calls ?? []) : [];
+      const ids = new Set(
+        calls
+          .filter((c) => sensitiveNames.has(c.name) && c.id)
+          .map((c) => c.id as string),
+      );
+      for (const m of out.messages) {
+        if (m.getType() !== "tool") continue;
+        const t = m as ToolMessage;
+        if (sensitiveNames.has(String(t.name)) || ids.has(t.tool_call_id))
+          markedSensitive(t);
+      }
+      return out;
+    };
+
+  // And the step that ASKS for a sensitive tool carries the mark too: it is checkpointed before the
+  // tools node runs, so a turn cut off in between leaves its arguments in the thread with no answer
+  // to carry the mark. Any form of the call counts (a provider block, an unparsed call), since some
+  // never get an answer at all.
+  const markingSensitiveCalls =
+    <S, U extends { messages?: BaseMessage[] }>(
+      node: (state: S) => Promise<U>,
+    ) =>
+    async (state: S): Promise<U> => {
+      nodeAskedSensitive = false;
+      const out = await node(state);
+      if (sensitiveNames.size === 0 || !Array.isArray(out?.messages))
+        return out;
+      for (const m of out.messages) {
+        if (m.getType() !== "ai") continue;
+        if (nodeAskedSensitive || stepCallsSensitiveTool(m, sensitiveNames))
+          markedSensitive(m);
+      }
+      return out;
+    };
+
+  // A step or a result the thread holds unmarked that a tool marked sensitive NOW names (a call made
+  // before the operator switched the flag on) is written back with the mark, by a node of its own
+  // ahead of the first model round: its checkpoint is written before the model is asked, so the
+  // marks survive a round that fails, on every path that runs the graph. A later turn may no longer
+  // have the name (renamed, grant removed) and would read the call as plain history. Only on a graph
+  // that binds a sensitive tool.
+  const markSensitiveHistory = async (
+    state: typeof MessagesAnnotation.State,
+  ) => {
+    const marked = state.messages
+      .filter(
+        (m) =>
+          m.additional_kwargs?.[SENSITIVE_KWARG] !== true &&
+          typeof m.id === "string" &&
+          (m.getType() === "ai"
+            ? stepCallsSensitiveTool(m, sensitiveNames)
+            : m.getType() === "tool" &&
+              sensitiveNames.has(String((m as ToolMessage).name))),
+      )
+      .map(markedSensitive);
+    // Nothing to mark is no update at all: an empty `messages` still counts as a write of the
+    // channel, and the checkpointer would store the whole thread again on every turn.
+    return marked.length > 0 ? { messages: marked } : {};
+  };
+
+  const builder = new StateGraph(MessagesAnnotation).addNode(
+    "agent",
+    markingSensitiveCalls(agentNode),
+  );
+  // A resumed client-tool turn re-enters at `client_tools`, not at START, so it goes back through
+  // the marking node too: a tool switched to sensitive while the turn waited for the browser has
+  // its earlier calls marked before the model reads them.
+  // NOTE: the cast is only for the builder's node-name type, which the conditional `addNode` above
+  // does not widen; the node exists whenever the name is chosen.
+  const afterClientTools = (
+    sensitiveNames.size > 0 ? SENSITIVE_HISTORY_NODE : "agent"
+  ) as "agent";
+  if (sensitiveNames.size > 0)
+    builder
+      .addNode(SENSITIVE_HISTORY_NODE, markSensitiveHistory)
+      .addEdge(START, SENSITIVE_HISTORY_NODE)
+      .addEdge(SENSITIVE_HISTORY_NODE, "agent");
+  else builder.addEdge(START, "agent");
 
   if (hasTools) {
     builder
@@ -2062,151 +2191,155 @@ export function buildAgentGraph({
       // one the next tool added would simply not have.
       .addNode(
         "tools",
-        async (
-          state: typeof MessagesAnnotation.State,
-          config: ToolRunnableConfig,
-        ) => {
-          const refused = await refuseCalledOffCalls(state);
-          if (refused) return refused;
-          // During the factual-grounding rewrite only the calls its round admitted run, and the rest
-          // are refused here, client calls included: one left in the batch would suspend the turn.
-          const aside = revision
-            ? setAsideRevisionCalls(state, revision.admitted)
-            : null;
-          if (revision && aside) {
-            revision.info.toolCalls += aside.ran.length;
-            revision.info.tools.push(...aside.ran);
-            revision.info.refused.push(...aside.refused);
-          }
-          if (aside && !aside.view) return { messages: aside.answers };
-          const asideAnswers = aside?.answers ?? [];
-          const serverView = withServerCallsOnly(
-            aside?.view ?? state,
-            clientNames,
-          );
-          if (!serverView) return { messages: asideAnswers };
-          // A fence that refused a call says so on the call's config, not in its result
-          // (fence-report.ts); heard here, and passed on to a reporter already there.
-          let fenced = false;
-          const outer = fenceReporterOf(config);
-          const heard = noReplyChannel
-            ? withFenceReporter(config, (r: CallReport) => {
-                if (!("committed" in r)) fenced = true;
-                outer?.(r);
-              })
-            : config;
-          const before = noEffectCount?.() ?? 0;
-          const contradicted = setAsideContradictedHandoffs(serverView);
-          // A handoff set aside is a call that did not run, so the turn goes on.
-          if (contradicted)
-            onContradictedHandoff?.({ calls: contradicted.answers.length });
-          // The turn review's veto, on what is left to run. A revision round runs only the sources it
-          // admitted, which are reads, so it has nothing to review.
-          let reviewsRan = false;
-          const judged = contradicted?.view ?? serverView;
-          // A call's place in the step as the model wrote it: the view may have dropped some.
-          const written = (state.messages.at(-1) as AIMessage).tool_calls ?? [];
-          const shown =
-            (judged.messages.at(-1) as AIMessage | undefined)?.tool_calls ?? [];
-          const reviewed =
-            reviewCall && !revision
-              ? await setAsideReviewedCalls(
-                  judged,
-                  (name) =>
-                    isWriteName(name) &&
-                    (reviewsCall?.(name, judged.messages) ?? true),
-                  (turn, call, o) => {
-                    reviewsRan = true;
-                    const index = written.indexOf(
-                      shown[o.index] as (typeof written)[number],
-                    );
-                    return reviewCall(turn, call, {
-                      ...o,
-                      // Each call of the step with its place as written, for a verdict given
-                      // while the step is read whole.
-                      step: o.step.map((c) => {
-                        const at = written.indexOf(c);
-                        return at >= 0 ? { ...c, index: at } : c;
-                      }),
-                      index: index >= 0 ? index : undefined,
-                      instructions: reviewInstructions,
-                      tools: reviewTools,
-                      readTools: reviewReadTools,
-                    });
-                  },
-                  turnLost,
-                  turnReviewHalted,
-                )
+        markingSensitiveAnswers(
+          async (
+            state: typeof MessagesAnnotation.State,
+            config: ToolRunnableConfig,
+          ) => {
+            const refused = await refuseCalledOffCalls(state);
+            if (refused) return refused;
+            // During the factual-grounding rewrite only the calls its round admitted run, and the rest
+            // are refused here, client calls included: one left in the batch would suspend the turn.
+            const aside = revision
+              ? setAsideRevisionCalls(state, revision.admitted)
               : null;
-          // A turn lost between two reviews refuses the whole batch on that read, as called off: a
-          // later read that says wanted again must not run the writes no review saw.
-          if (reviewed === "lost")
-            return refuseBatch(
-              (state.messages.at(-1) as AIMessage).tool_calls ?? [],
-            );
-          // The reviews are awaited model calls, so ownership is read again before anything runs, and
-          // a review that held ends the round with every call refused: the caller hands over next.
-          // A batch halted mid-way reads ownership once: a turn lost during that review is called
-          // off, so a stale turn applies no fallback.
-          if (reviewed === "halted") {
-            const last = state.messages.at(-1) as AIMessage;
-            return refuseBatch(last.tool_calls ?? [], !(await turnLost()));
-          }
-          if (reviewCall && !revision && turnReviewHalted?.()) {
-            const last = state.messages.at(-1) as AIMessage;
-            return refuseBatch(last.tool_calls ?? [], true);
-          }
-          // A batch with no write had no review, so nothing was awaited since the read above.
-          if (reviewsRan) {
-            const late = await refuseCalledOffCalls(state);
-            if (late) return late;
-          }
-          if (!contradicted && !reviewed) {
-            const ran = await runTools(serverView, heard);
-            const last = serverView.messages.at(-1) as AIMessage;
-            const nothingWritten = (noEffectCount?.() ?? 0) > before;
-            if (endsOnWrites(last, ran.messages, fenced || nothingWritten)) {
-              endedOnWrites = true;
-              // The empty terminator the called-off path ends on, for the same reason: the runtime
-              // reads the turn's text off the LAST message, which must not be a tool result.
-              return { messages: [...ran.messages, new AIMessage("")] };
+            if (revision && aside) {
+              revision.info.toolCalls += aside.ran.length;
+              revision.info.tools.push(...aside.ran);
+              revision.info.refused.push(...aside.refused);
             }
-            return asideAnswers.length
-              ? {
-                  messages: inCallOrder(
-                    state,
-                    serverView,
-                    asideAnswers,
-                    ran.messages,
-                  ),
-                }
-              : ran;
-          }
-          // biome-ignore lint/style/noNonNullAssertion: one of the two set something aside.
-          const view = (reviewed ?? contradicted)!.view;
-          const left = (view.messages.at(-1) as AIMessage).tool_calls ?? [];
-          const ran =
-            left.length > 0
-              ? await runTools(view, heard)
-              : { messages: [] as BaseMessage[] };
-          return {
-            messages: inCallOrder(
-              state,
-              view,
-              [
-                ...asideAnswers,
-                ...(contradicted?.answers ?? []),
-                ...(reviewed?.answers ?? []),
-              ],
-              ran.messages,
-            ),
-          };
-        },
+            if (aside && !aside.view) return { messages: aside.answers };
+            const asideAnswers = aside?.answers ?? [];
+            const serverView = withServerCallsOnly(
+              aside?.view ?? state,
+              clientNames,
+            );
+            if (!serverView) return { messages: asideAnswers };
+            // A fence that refused a call says so on the call's config, not in its result
+            // (fence-report.ts); heard here, and passed on to a reporter already there.
+            let fenced = false;
+            const outer = fenceReporterOf(config);
+            const heard = noReplyChannel
+              ? withFenceReporter(config, (r: CallReport) => {
+                  if (!("committed" in r)) fenced = true;
+                  outer?.(r);
+                })
+              : config;
+            const before = noEffectCount?.() ?? 0;
+            const contradicted = setAsideContradictedHandoffs(serverView);
+            // A handoff set aside is a call that did not run, so the turn goes on.
+            if (contradicted)
+              onContradictedHandoff?.({ calls: contradicted.answers.length });
+            // The turn review's veto, on what is left to run. A revision round runs only the sources it
+            // admitted, which are reads, so it has nothing to review.
+            let reviewsRan = false;
+            const judged = contradicted?.view ?? serverView;
+            // A call's place in the step as the model wrote it: the view may have dropped some.
+            const written =
+              (state.messages.at(-1) as AIMessage).tool_calls ?? [];
+            const shown =
+              (judged.messages.at(-1) as AIMessage | undefined)?.tool_calls ??
+              [];
+            const reviewed =
+              reviewCall && !revision
+                ? await setAsideReviewedCalls(
+                    judged,
+                    (name) =>
+                      isWriteName(name) &&
+                      (reviewsCall?.(name, judged.messages) ?? true),
+                    (turn, call, o) => {
+                      reviewsRan = true;
+                      const index = written.indexOf(
+                        shown[o.index] as (typeof written)[number],
+                      );
+                      return reviewCall(turn, call, {
+                        ...o,
+                        // Each call of the step with its place as written, for a verdict given
+                        // while the step is read whole.
+                        step: o.step.map((c) => {
+                          const at = written.indexOf(c);
+                          return at >= 0 ? { ...c, index: at } : c;
+                        }),
+                        index: index >= 0 ? index : undefined,
+                        instructions: reviewInstructions,
+                        tools: reviewTools,
+                        readTools: reviewReadTools,
+                      });
+                    },
+                    turnLost,
+                    turnReviewHalted,
+                  )
+                : null;
+            // A turn lost between two reviews refuses the whole batch on that read, as called off: a
+            // later read that says wanted again must not run the writes no review saw.
+            if (reviewed === "lost")
+              return refuseBatch(
+                (state.messages.at(-1) as AIMessage).tool_calls ?? [],
+              );
+            // The reviews are awaited model calls, so ownership is read again before anything runs, and
+            // a review that held ends the round with every call refused: the caller hands over next.
+            // A batch halted mid-way reads ownership once: a turn lost during that review is called
+            // off, so a stale turn applies no fallback.
+            if (reviewed === "halted") {
+              const last = state.messages.at(-1) as AIMessage;
+              return refuseBatch(last.tool_calls ?? [], !(await turnLost()));
+            }
+            if (reviewCall && !revision && turnReviewHalted?.()) {
+              const last = state.messages.at(-1) as AIMessage;
+              return refuseBatch(last.tool_calls ?? [], true);
+            }
+            // A batch with no write had no review, so nothing was awaited since the read above.
+            if (reviewsRan) {
+              const late = await refuseCalledOffCalls(state);
+              if (late) return late;
+            }
+            if (!contradicted && !reviewed) {
+              const ran = await runTools(serverView, heard);
+              const last = serverView.messages.at(-1) as AIMessage;
+              const nothingWritten = (noEffectCount?.() ?? 0) > before;
+              if (endsOnWrites(last, ran.messages, fenced || nothingWritten)) {
+                endedOnWrites = true;
+                // The empty terminator the called-off path ends on, for the same reason: the runtime
+                // reads the turn's text off the LAST message, which must not be a tool result.
+                return { messages: [...ran.messages, new AIMessage("")] };
+              }
+              return asideAnswers.length
+                ? {
+                    messages: inCallOrder(
+                      state,
+                      serverView,
+                      asideAnswers,
+                      ran.messages,
+                    ),
+                  }
+                : ran;
+            }
+            // biome-ignore lint/style/noNonNullAssertion: one of the two set something aside.
+            const view = (reviewed ?? contradicted)!.view;
+            const left = (view.messages.at(-1) as AIMessage).tool_calls ?? [];
+            const ran =
+              left.length > 0
+                ? await runTools(view, heard)
+                : { messages: [] as BaseMessage[] };
+            return {
+              messages: inCallOrder(
+                state,
+                view,
+                [
+                  ...asideAnswers,
+                  ...(contradicted?.answers ?? []),
+                  ...(reviewed?.answers ?? []),
+                ],
+                ran.messages,
+              ),
+            };
+          },
+        ),
       )
       // NOTE: built on every graph so the edges type-check, and unreachable without client tools:
       // with an empty set no call is ever pending for it.
       .addNode("client_tools", clientToolsNode(clientNames))
-      .addEdge("client_tools", "agent")
+      .addEdge("client_tools", afterClientTools)
       // toolsCondition routes to "tools" when the last AIMessage has tool calls, else to END.
       .addConditionalEdges("agent", toolsCondition)
       .addConditionalEdges(
@@ -2225,7 +2358,7 @@ export function buildAgentGraph({
     // to, `getState` drops it, and a turn still waiting for the browser reads as abandoned.
     builder
       .addNode("client_tools", clientToolsNode(clientNames))
-      .addEdge("client_tools", "agent")
+      .addEdge("client_tools", afterClientTools)
       .addConditionalEdges(
         "agent",
         (state: typeof MessagesAnnotation.State) =>

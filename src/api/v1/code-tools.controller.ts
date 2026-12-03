@@ -82,6 +82,12 @@ export const writeBody = t.Object({
         "Whether a clip of what the body returns stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. A `throw` or a limit still alerts. Default false.",
     }),
   ),
+  sensitive: t.Optional(
+    t.Boolean({
+      description:
+        "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
+    }),
+  ),
 });
 
 const CREATE_REQUIRED = ["name", "label", "description", "code"] as const;

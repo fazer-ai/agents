@@ -4,6 +4,7 @@
 // (`action.fill`, argument name -> field source). Shared by the write boundary, the tick and the
 // editor: pure, no server imports.
 
+import { describeShape } from "@/modules/flowlog/shape";
 import { normalizeToolShapes } from "@/modules/tool-definitions/normalize";
 import type { DecisionQuestion, DecisionQuestionType } from "./config";
 import type { DecisionAnswer } from "./providers";
@@ -355,15 +356,22 @@ export function resolveFill(
 // The arguments of a custom-tool call as the observe line records them: the fixed ones as written,
 // the filled ones as the value only when the agent logs tool values, else by where they came from
 // (`{from: "contact.phone"}`), since a filled value is the contact's or the conversation's data.
+// A sensitive tool's (`sensitive`) keeps where each filled value came from and only the SHAPE of a
+// fixed one: the rule's author may have written an identifier there.
 export function argsForLog(
   args: Record<string, unknown>,
   fill: Record<string, string>,
   logValues: boolean,
+  sensitive = false,
 ): Record<string, unknown> {
-  if (logValues) return args;
+  if (logValues && !sensitive) return args;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
-    out[k] = Object.hasOwn(fill, k) ? { from: fill[k] } : v;
+    out[k] = Object.hasOwn(fill, k)
+      ? { from: fill[k] }
+      : sensitive
+        ? describeShape(v)
+        : v;
   }
   for (const [k, from] of Object.entries(fill)) {
     if (!Object.hasOwn(out, k)) out[k] = { from };

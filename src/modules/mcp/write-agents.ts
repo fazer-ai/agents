@@ -44,7 +44,10 @@ import {
   updateMcpConnection,
 } from "@/modules/mcp-connections/service";
 import { unsupportedBodyShape } from "@/modules/tool-definitions/body-shape";
-import { unusedCredentialWarning } from "@/modules/tool-definitions/credential-wiring";
+import {
+  missingSecretFieldsWarning,
+  unusedCredentialWarning,
+} from "@/modules/tool-definitions/credential-wiring";
 import {
   normalizeToolShapes,
   type ToolShapePatch,
@@ -62,7 +65,9 @@ import {
   assertToolDefinitionPatchValid,
   assertToolNameAvailable,
   assertToolRelativeTemplateResolvable,
+  assertToolSecretPlaceholdersFit,
   createToolDefinition,
+  DEFAULT_HTTP_METHOD,
   deleteToolDefinition,
   getToolDefinition,
   type ToolDefinitionCreate,
@@ -529,6 +534,7 @@ export interface ToolWriteArgs {
   ack_message?: string | null;
   max_response_chars?: number | null;
   silence_truncation_alert?: boolean;
+  sensitive?: boolean;
   conversation_ref_integration_id?: string | number | null;
 }
 
@@ -593,6 +599,7 @@ export async function buildToolPatch(
   }
   if (args.silence_truncation_alert !== undefined)
     patch.silenceTruncationAlert = args.silence_truncation_alert;
+  if (args.sensitive !== undefined) patch.sensitive = args.sensitive;
   if (args.conversation_ref_integration_id !== undefined) {
     patch.conversationRefIntegrationId =
       args.conversation_ref_integration_id === ""
@@ -694,7 +701,15 @@ async function credentialWiringWarning(
     shapes,
     { ackMessage, allowedHosts },
   );
-  return warning ? [warning] : [];
+  // A `{{secret.<field>}}` naming a field the multi-field credential does not have: refused nowhere
+  // (fields are edited on the credential), so this is where the author hears about it.
+  const fields = missingSecretFieldsWarning(
+    facts.fieldNames,
+    shapes,
+    dialableBaseUrl(facts.kind, facts.baseUrl),
+    method,
+  );
+  return [warning, fields].filter((w): w is string => w !== null);
 }
 
 export async function toolCreate(
@@ -751,6 +766,17 @@ export async function toolCreate(
         ctx,
         { ...toolShapesOf(input), ...norm.shapes },
         parsed.conversationRefIntegrationId,
+        base,
+      );
+      // `{{secret}}` / `{{secret.<field>}}` against the credential's kind, as the apply refuses it.
+      await assertToolSecretPlaceholdersFit(
+        ctx,
+        {
+          ...toolShapesOf(input),
+          ...norm.shapes,
+          method: input.method ?? DEFAULT_HTTP_METHOD,
+        },
+        input.credentialRef,
         base,
       );
       // INSIDE the branch, like the two checks above it and for a plainer reason: the apply
@@ -892,6 +918,29 @@ export async function toolUpdate(
           parsed.conversationRefIntegrationId !== undefined
             ? parsed.conversationRefIntegrationId
             : current.conversationRefIntegrationId,
+          base,
+        );
+      }
+      // The same condition the apply judges `{{secret}}` / `{{secret.<field>}}` under.
+      if (
+        built.patch.credentialRef !== undefined ||
+        parsed.method !== undefined ||
+        parsed.urlTemplate !== undefined ||
+        parsed.headers !== undefined ||
+        parsed.query !== undefined ||
+        parsed.body !== undefined ||
+        parsed.inputSchema !== undefined
+      ) {
+        await assertToolSecretPlaceholdersFit(
+          ctx,
+          {
+            ...toolShapesOf(current),
+            ...norm.shapes,
+            method: parsed.method ?? current.method,
+          },
+          built.patch.credentialRef !== undefined
+            ? built.patch.credentialRef
+            : current.credentialRef,
           base,
         );
       }

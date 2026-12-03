@@ -132,6 +132,12 @@ export function importWarningMessage(
         'Tool "{{name}}" asks for the HTTP method {{method}}, which is not one this platform sends, so the tool was not imported. The rest of the agent was.',
         p,
       );
+    case "httpToolSecretUnusable":
+      return t(
+        "editor.importWarning.httpToolSecretUnusable",
+        'Tool "{{name}}" reads its credential in a way the credential it was matched to cannot serve (a single secret from a credential with several fields, or a field from one without fields), so the tool was not imported. The rest of the agent was.',
+        p,
+      );
     case "httpToolUrlTemplateUnusable":
       return t(
         "editor.importWarning.httpToolUrlTemplateUnusable",
@@ -154,6 +160,12 @@ export function importWarningMessage(
       return t(
         "editor.importWarning.httpToolReused",
         'Tool "{{name}}" already existed and was reused; check it is right.',
+        p,
+      );
+    case "httpToolReusedNotSensitive":
+      return t(
+        "editor.importWarning.httpToolReusedNotSensitive",
+        'Tool "{{name}}" was marked sensitive in the bundle, but the tool it reused here is not, so its arguments and result can be recorded when tool values are logged or Langfuse receives content. Turn on Sensitive data in that tool if they should stay out.',
         p,
       );
     case "httpToolRenamed":
@@ -342,6 +354,12 @@ export function importWarningMessage(
       return t(
         "editor.importWarning.codeToolReused",
         'Code tool "{{name}}" already existed and was reused; check it is right.',
+        p,
+      );
+    case "codeToolReusedNotSensitive":
+      return t(
+        "editor.importWarning.codeToolReusedNotSensitive",
+        'Code tool "{{name}}" was marked sensitive in the bundle, but the code tool it reused here is not, so its arguments and result can be recorded when tool values are logged or Langfuse receives content. Turn on Sensitive data in that tool if they should stay out.',
         p,
       );
     case "codeGrantNotFound":

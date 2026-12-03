@@ -30,6 +30,7 @@ import { buildThreadStateGraph } from "@/graph/thread-state";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { buildNativeTools } from "@/graph/tools/native";
 import { markRead } from "@/graph/tools/reads";
+import { markSensitiveTool, SENSITIVE_KWARG } from "@/graph/tools/sensitive";
 import { unmetPreconditionMessage } from "@/modules/agents/tool-preconditions";
 
 // Records the messages handed to the model on each invoke (the only thing agentNode does with it).
@@ -2432,6 +2433,284 @@ describe("agentNode history ceiling", () => {
     expect(trims[0]?.dropped).toBeGreaterThan(0);
     expect(trims[0]?.kept).toBe(seen.length - 1);
     expect(trims[0]?.tokens).toBeGreaterThan(0);
+  });
+
+  // The bug it catches: the turn's value log reading only the window, so a reply in it quoting a
+  // result whose marked call the ceiling dropped is logged as one that read nothing sensitive.
+  test("with a ceiling, the thread hook still hands the whole thread to the turn", async () => {
+    const model = new RecordingModel();
+    const threads: number[] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      maxHistoryTokens: 2_000,
+      onThreadRead: (thread) => threads.push(thread.length),
+    });
+    await graph.invoke(
+      { messages: seed() },
+      { configurable: { thread_id: "ceiling-thread-hook" } },
+    );
+    expect(model.seen[0]?.length).toBeLessThan(17);
+    expect(threads).toEqual([16]);
+  });
+
+  // The bug it catches: the thread hook fired after the dangling-call repair, so a call whose name was
+  // the only sign of sensitivity was gone before the turn could see it.
+  test("the thread hook sees a dangling call before the repair takes it out", async () => {
+    const model = new RecordingModel();
+    const calls: number[] = [];
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: new MemorySaver(),
+      onThreadRead: (thread) =>
+        calls.push(
+          thread.filter((m) => ((m as AIMessage).tool_calls?.length ?? 0) > 0)
+            .length,
+        ),
+    });
+    await graph.invoke(
+      {
+        messages: [
+          new HumanMessage("oi"),
+          new AIMessage({
+            content: "vou consultar",
+            tool_calls: [{ name: "consultar_cadastro", args: {}, id: "d1" }],
+          }),
+          new HumanMessage("e aí?"),
+        ],
+      },
+      { configurable: { thread_id: "thread-hook-dangling" } },
+    );
+    // The model read the repaired history, with no call left in it.
+    expect(
+      model.seen[0]?.some(
+        (m) => ((m as AIMessage).tool_calls?.length ?? 0) > 0,
+      ),
+    ).toBe(false);
+    expect(calls[0]).toBe(1);
+  });
+
+  // The bug it catches: the repair dropping the only sign of sensitivity (the call's name, on a call
+  // made before the tool was marked) and checkpointing the text beside it without the mark.
+  test("a repaired step that asked for a sensitive tool keeps the mark", async () => {
+    const model = {
+      async invoke() {
+        return new AIMessage("ok");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    await buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: saver,
+      tools: [lookup],
+      maxToolCalls: 10,
+    }).invoke(
+      {
+        messages: [
+          new HumanMessage("oi"),
+          new AIMessage({
+            id: "step-1",
+            content: "consultando ARG-PRIVADO-42",
+            tool_calls: [{ name: "consultar_cadastro", args: {}, id: "d2" }],
+          }),
+          new HumanMessage("e aí?"),
+        ],
+      },
+      { configurable: { thread_id: "repair-keeps-mark" } },
+    );
+    const cp = await saver.get({
+      configurable: { thread_id: "repair-keeps-mark" },
+    });
+    const step = (
+      (cp?.channel_values as { messages?: BaseMessage[] } | undefined)
+        ?.messages ?? []
+    ).find((m) => m.id === "step-1") as AIMessage | undefined;
+    expect(step?.tool_calls ?? []).toEqual([]);
+    expect(step?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+  });
+
+  // The bug it catches: a call made before the flag was switched on recognized by name only in the
+  // turn's memory, so once the tool was renamed or its grant removed the next turn exported it.
+  test("an earlier unmarked call and result to a tool now sensitive are written back marked", async () => {
+    const model = {
+      async invoke() {
+        return new AIMessage("ok");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    const config = { configurable: { thread_id: "remark-history" } };
+    await buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer: saver,
+      tools: [lookup],
+      maxToolCalls: 10,
+    }).invoke(
+      {
+        messages: [
+          new HumanMessage("oi"),
+          new AIMessage({
+            id: "old-step",
+            content: "",
+            tool_calls: [{ name: "consultar_cadastro", args: {}, id: "o1" }],
+          }),
+          new ToolMessage({
+            id: "old-result",
+            content: "ARG-PRIVADO-77",
+            tool_call_id: "o1",
+            name: "consultar_cadastro",
+          }),
+          new AIMessage({ id: "old-reply", content: "pronto" }),
+          new HumanMessage("e agora?"),
+        ],
+      },
+      config,
+    );
+    const cp = await saver.get(config);
+    const byId = new Map(
+      (
+        (cp?.channel_values as { messages?: BaseMessage[] } | undefined)
+          ?.messages ?? []
+      ).map((m) => [m.id, m]),
+    );
+    expect(byId.get("old-step")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(
+      true,
+    );
+    expect(byId.get("old-result")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(
+      true,
+    );
+    expect(
+      byId.get("old-reply")?.additional_kwargs?.[SENSITIVE_KWARG],
+    ).toBeUndefined();
+  });
+
+  // The bug it catches: a replay whose model call failed never wrote the marks it found, so once the
+  // grant was gone the next turn read the call and result as plain history. The marks are a step of
+  // their own, checkpointed before the model is asked, so nobody has to write them afterwards.
+  test("the marks found on an earlier call are written even when the model call fails", async () => {
+    const model = {
+      async invoke(): Promise<AIMessage> {
+        throw new Error("provider down");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    const config = { configurable: { thread_id: "remark-on-failure" } };
+    await buildThreadStateGraph(saver).updateState(config, {
+      messages: [
+        new HumanMessage("oi"),
+        new AIMessage({
+          id: "f-step",
+          content: "",
+          tool_calls: [{ name: "consultar_cadastro", args: {}, id: "f1" }],
+        }),
+        new ToolMessage({
+          id: "f-result",
+          content: "ARG-PRIVADO-88",
+          tool_call_id: "f1",
+          name: "consultar_cadastro",
+        }),
+        new AIMessage({ id: "f-reply", content: "pronto" }),
+      ],
+    });
+    await expect(
+      buildAgentGraph({
+        primary: { provider: "openai", model: "test-model" },
+        model: model as unknown as BaseChatModel,
+        systemPrompt: "PROMPT",
+        checkpointer: saver,
+        tools: [lookup],
+        maxToolCalls: 10,
+      }).invoke({ messages: [new HumanMessage("e agora?")] }, config),
+    ).rejects.toThrow();
+    const after = (
+      (await buildThreadStateGraph(saver).getState(config)).values as {
+        messages: BaseMessage[];
+      }
+    ).messages;
+    const byId = new Map(after.map((m) => [m.id, m]));
+    expect(byId.get("f-step")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+    expect(byId.get("f-result")?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(
+      true,
+    );
+    expect(
+      (byId.get("f-step") as AIMessage | undefined)?.tool_calls,
+    ).toHaveLength(1);
+  });
+
+  // The bug it catches: a marking step with nothing to mark still wrote `messages: []`, which counts
+  // as a write of the channel, so every turn of an agent with a sensitive tool stored the whole
+  // thread again.
+  test("a history with nothing to mark is not written again", async () => {
+    const model = {
+      async invoke(): Promise<AIMessage> {
+        throw new Error("provider down");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "lookup",
+        schema: z.object({}),
+      }),
+    );
+    const saver = new MemorySaver();
+    const config = { configurable: { thread_id: "remark-nothing" } };
+    await expect(
+      buildAgentGraph({
+        primary: { provider: "openai", model: "test-model" },
+        model: model as unknown as BaseChatModel,
+        systemPrompt: "PROMPT",
+        checkpointer: saver,
+        tools: [lookup],
+        maxToolCalls: 10,
+      }).invoke({ messages: [new HumanMessage("oi")] }, config),
+    ).rejects.toThrow();
+    const versions: unknown[] = [];
+    for await (const t of saver.list(config))
+      versions.push(t.checkpoint.channel_versions.messages);
+    // Newest first: after the marking step, then the input.
+    expect(versions.length).toBeGreaterThanOrEqual(2);
+    expect(versions[0]).toEqual(versions[1]);
   });
 
   test("a ceiling the thread already fits under changes nothing and stays silent", async () => {

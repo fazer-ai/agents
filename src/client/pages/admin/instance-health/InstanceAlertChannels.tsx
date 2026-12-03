@@ -74,6 +74,7 @@ function ChannelModal({
   const urlId = useId();
   const secretId = useId();
   const enabledId = useId();
+  const helpId = useId();
   const editing = modal.payload?.channel;
   const [name, setName] = useState("");
   const [type, setType] = useState<"discord" | "webhook">("discord");
@@ -318,14 +319,16 @@ function ChannelModal({
               const keys = signalsOfCategory(category);
               const taken = keys.filter((k) => signals.has(k)).length;
               return (
-                <label
+                <div
                   key={category}
                   className="flex items-start gap-2 text-sm"
                   data-testid={`instance-alert-category-${category}`}
                 >
                   <input
+                    id={`${helpId}-${category}-box`}
                     type="checkbox"
                     className="mt-0.5"
+                    aria-describedby={`${helpId}-${category}`}
                     checked={taken === keys.length}
                     ref={(el) => {
                       if (el) {
@@ -335,52 +338,58 @@ function ChannelModal({
                     disabled={loading}
                     onChange={() => toggleCategory(category)}
                   />
-                  <span className="flex flex-col">
-                    <span className="text-text-primary">
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor={`${helpId}-${category}-box`}
+                      className="text-text-primary"
+                    >
                       {categoryLabel(category, t)}
-                    </span>
-                    <span className="text-text-muted text-xs">
+                    </label>
+                    <span
+                      id={`${helpId}-${category}`}
+                      className="text-text-muted text-xs"
+                    >
                       {categoryHelp(category, t)}
                     </span>
-                  </span>
-                </label>
+                  </div>
+                </div>
               );
             })}
           </div>
-          <details className="mt-3">
-            <summary className="text-text-secondary text-sm">
-              {t(
-                "instanceHealth.advancedSignals",
-                "Advanced: choose individual signals",
-              )}
-            </summary>
-            <div className="mt-2 flex flex-col gap-3">
-              {ALERT_CATEGORIES.map((category) => (
-                <div key={category}>
-                  <p className="text-text-secondary mb-1 text-xs font-medium">
-                    {categoryLabel(category, t)}
-                  </p>
-                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                    {signalsOfCategory(category).map((key) => (
-                      <label
-                        key={key}
-                        className="text-text-secondary flex items-center gap-2 text-sm"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={signals.has(key)}
-                          disabled={loading}
-                          onChange={() => toggleSignal(key)}
-                        />
-                        {signalLabel(key, t)}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </details>
         </FormField>
+        <details>
+          <summary className="text-text-secondary text-sm">
+            {t(
+              "instanceHealth.advancedSignals",
+              "Advanced: choose individual signals",
+            )}
+          </summary>
+          <div className="mt-2 flex flex-col gap-3">
+            {ALERT_CATEGORIES.map((category) => (
+              <div key={category}>
+                <p className="text-text-secondary mb-1 text-xs font-medium">
+                  {categoryLabel(category, t)}
+                </p>
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                  {signalsOfCategory(category).map((key) => (
+                    <label
+                      key={key}
+                      className="text-text-secondary flex items-center gap-2 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={signals.has(key)}
+                        disabled={loading}
+                        onChange={() => toggleSignal(key)}
+                      />
+                      {signalLabel(key, t)}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
         <div className="border-border flex items-center justify-between rounded-lg border px-3 py-2">
           <label
             htmlFor={enabledId}

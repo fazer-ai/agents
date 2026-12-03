@@ -2,7 +2,7 @@
 // message into the thread and then failed leaves that delivery open for the recovery. The next
 // message's reply reads the older one, and its claim covers it. The older delivery is settled when
 // that turn is over, whatever it ended as, so the recovery does not replay a message already answered.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
@@ -12,10 +12,14 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { conversationStamp, messageIdsStamp } from "@/graph/markers";
+import * as threadClaimModule from "@/graph/thread-claim";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import * as speaksModule from "@/modules/agents/speaks";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import * as sweepModule from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import * as failureNoteModule from "@/modules/conversations/failure-note";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
@@ -242,6 +246,15 @@ describe.skipIf(!dbUp)(
         "DEAD",
         "posted-partial",
       ],
+      // NOTE: ...on a live row the sweep never reached, whose combined mark after the turn cannot be
+      // stored: tx2 marks the row before it closes it, so it is not closed without the doubt.
+      [
+        "a reply whose send cannot be confirmed and whose first mark fails",
+        9618,
+        "reply-unconfirmed-hook-unstored",
+        "DEAD",
+        "posted-partial",
+      ],
       // NOTE: A transfer whose closing line was refused, on a conversation the mirror still calls the
       // bot's: the turn ends as posted, and nothing it sent reached the customer.
       [
@@ -250,6 +263,68 @@ describe.skipIf(!dbUp)(
         "transfer-line-unsent",
         "DEAD",
         "posted",
+      ],
+      // NOTE: The same doubt on a transfer's closing line sent on the failure path, before a throw.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw",
+        9609,
+        "transfer-unconfirmed-throws",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: The same throw on a live delivery whose observer read then fails: the handler throws to
+      // leave the message for the sweep, so its own row has to still be open for the sweep to find.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw and a failed observer read",
+        9611,
+        "transfer-unconfirmed-unread",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: ...and the sweep reports that row lost between the settlement and the throw.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, a sweep and a failed observer read",
+        9612,
+        "transfer-unconfirmed-unread-swept",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: ...or between the settlement and an observer read that answers, so the handler goes on to
+      // tx2, which finds the row DEAD and decides it.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, then a sweep",
+        9613,
+        "transfer-unconfirmed-swept",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: ...or a recovery claims the swept row before tx2: tx2 closes only its own claim, so the
+      // recovery's stays open, and decides the row the recovery is about to replay.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, then a sweep and a recovery's claim",
+        9614,
+        "transfer-unconfirmed-reclaimed",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: ...or the decision cannot be stored, neither right after the turn nor by tx2: the delivery
+      // throws instead of reporting itself processed, and its failure path stores it.
+      [
+        "a transfer whose closing line cannot be confirmed before a throw, then a sweep and a decision that fails once",
+        9615,
+        "transfer-unconfirmed-swept-unstored",
+        "DEAD",
+        "error",
+      ],
+      // NOTE: ...or a turn that returns normally, decides its row and then sees a recovery claim it
+      // (after the sweep) before the settlement: the decision is there before the claim, and neither the
+      // settlement nor tx2 closes the recovery's claim.
+      [
+        "a transfer whose closing line cannot be confirmed, then a recovery's claim before the settlement",
+        9616,
+        "transfer-unconfirmed-reclaimed-early",
+        "DEAD",
+        "taken-over",
       ],
       // NOTE: The same doubt on a transfer's closing line.
       [
@@ -306,8 +381,25 @@ describe.skipIf(!dbUp)(
         });
 
         const sent: string[] = [];
+        const reclaimed = model === "transfer-unconfirmed-reclaimed";
+        const unstored = model === "transfer-unconfirmed-swept-unstored";
+        const hookUnstored = model === "reply-unconfirmed-hook-unstored";
+        const reclaimedEarly = model === "transfer-unconfirmed-reclaimed-early";
+        const sweptAnswered =
+          model === "transfer-unconfirmed-swept" || reclaimed || unstored;
+        const swept =
+          model === "transfer-unconfirmed-unread-swept" || sweptAnswered;
+        const unread =
+          model === "transfer-unconfirmed-unread" ||
+          model === "transfer-unconfirmed-unread-swept";
         const unconfirmed =
-          model === "reply-unconfirmed" || model === "transfer-unconfirmed";
+          model === "reply-unconfirmed" ||
+          hookUnstored ||
+          model === "transfer-unconfirmed" ||
+          model === "transfer-unconfirmed-throws" ||
+          reclaimedEarly ||
+          unread ||
+          sweptAnswered;
         // An earlier delivery of the trigger message itself, already reported lost: the trigger's
         // own settlement reaches it too, and an unconfirmed send must not correct it either.
         const sibling = unconfirmed
@@ -350,16 +442,34 @@ describe.skipIf(!dbUp)(
             if (
               model === "reply-unsent" ||
               model === "reply-unconfirmed" ||
+              hookUnstored ||
               (model === "ack-unsent" && content === REPLY) ||
               ((model === "transfer-unconfirmed" ||
+                model === "transfer-unconfirmed-throws" ||
+                reclaimedEarly ||
+                unread ||
+                sweptAnswered ||
                 model === "transfer-line-unsent") &&
                 content === CLOSING)
             ) {
               sendRefused = true;
-              if (unconfirmed && own.id !== null)
+              if (
+                unconfirmed &&
+                !unread &&
+                !sweptAnswered &&
+                !hookUnstored &&
+                own.id !== null
+              )
                 await suDb.chatwootWebhookDelivery.update({
                   where: { id: own.id },
-                  data: { status: "DEAD" },
+                  // NOTE: the sweep reported the row lost and a recovery claimed it back, with a claim of
+                  // its own, while the turn ran.
+                  data: reclaimedEarly
+                    ? {
+                        status: "PROCESSING",
+                        claimedAt: new Date(Date.now() + 1000),
+                      }
+                    : { status: "DEAD" },
                 });
               throw new Error("send failed");
             }
@@ -421,6 +531,104 @@ describe.skipIf(!dbUp)(
         own.id = delivery.id;
         const seen: { outcome: string | null } = { outcome: null };
         const slowTool = model === "ack-unsent" ? await grantSlowTool() : null;
+        const observes =
+          unread || sweptAnswered
+            ? spyOn(speaksModule, "agentObservesNow").mockImplementation(
+                async () => {
+                  if (swept)
+                    await suDb.chatwootWebhookDelivery.update({
+                      where: { id: delivery.id },
+                      data: { status: "DEAD" },
+                    });
+                  // A recovery claims the row the sweep reported lost, with a claim of its own.
+                  if (reclaimed)
+                    await suDb.chatwootWebhookDelivery.update({
+                      where: { id: delivery.id },
+                      data: {
+                        status: "PROCESSING",
+                        claimedAt: new Date(Date.now() + 1000),
+                      },
+                    });
+                  return sweptAnswered ? "no" : "unreadable";
+                },
+              )
+            : null;
+        // The turn's combined mark, then tx2's own, refused: the failure path is what marks the row.
+        const realDecide = sweepModule.decideUnconfirmedRow;
+        const realDoubtful = sweepModule.decideDoubtfulRows;
+        let refusedOwn = 0;
+        let refusedHook = 0;
+        const atRetry: { marked: boolean | null } = { marked: null };
+        const lossy = unstored
+          ? spyOn(sweepModule, "decideUnconfirmedRow").mockImplementation(
+              async (params, status) => {
+                if (params.deliveryRowId === delivery.id) {
+                  if (refusedOwn === 0) {
+                    refusedOwn += 1;
+                    throw new Error("mark not stored");
+                  }
+                  atRetry.marked ??= await markedRow(delivery.id);
+                }
+                return realDecide(params, status);
+              },
+            )
+          : null;
+        const lossyHook =
+          unstored || hookUnstored
+            ? spyOn(sweepModule, "decideDoubtfulRows").mockImplementation(
+                async (params) => {
+                  if (params.ownRowId === delivery.id) {
+                    refusedHook += 1;
+                    throw new Error("marks not stored");
+                  }
+                  return realDoubtful(params);
+                },
+              )
+            : null;
+        // Whether this row was decided when the turn's own settlement of the message ran: the tail
+        // after the turn is where a recovery claim (after the sweep) can arrive.
+        const realRetire = sweepModule.retireCoveredDeliveries;
+        const atSettlement: { decided: boolean | null } = { decided: null };
+        // ...and when the turn released its durable claim, after which another worker can take the
+        // thread while this one is still finishing.
+        const realRelease = threadClaimModule.clearTurnOwning;
+        const atRelease: {
+          decided: boolean | null;
+          olderDecided: boolean | null;
+        } = { decided: null, olderDecided: null };
+        const releasing = reclaimedEarly
+          ? spyOn(threadClaimModule, "clearTurnOwning").mockImplementation(
+              async (...args) => {
+                if (atRelease.decided === null) {
+                  atRelease.decided = await markedRow(delivery.id);
+                  atRelease.olderDecided = await markedRow(stranded.id);
+                }
+                return realRelease(...args);
+              },
+            )
+          : null;
+        const settling = reclaimedEarly
+          ? spyOn(sweepModule, "retireCoveredDeliveries").mockImplementation(
+              async (args) => {
+                if (
+                  atSettlement.decided === null &&
+                  "messageIds" in args &&
+                  args.messageIds?.includes(2)
+                )
+                  atSettlement.decided = await markedRow(delivery.id);
+                return realRetire(args);
+              },
+            )
+          : null;
+        let handovers = 0;
+        const announcing = spyOn(
+          failureNoteModule,
+          "announceFailedTurn",
+        ).mockImplementation(async () => {
+          handovers += 1;
+          return "not-lost";
+        });
+        let threw = false;
         await processChatwootDelivery({
           tenantId,
           instanceId,
@@ -435,12 +643,14 @@ describe.skipIf(!dbUp)(
             makeModel: () =>
               model === "reply" ||
               model === "reply-unsent" ||
-              model === "reply-unconfirmed"
+              model === "reply-unconfirmed" ||
+              hookUnstored
                 ? new FakeListChatModel({ responses: [REPLY] })
                 : model === "ack-unsent"
                   ? (ackThenReply() as unknown as BaseChatModel)
                   : model === "transfer" ||
                       model === "transfer-unconfirmed" ||
+                      reclaimedEarly ||
                       model === "transfer-line-unsent"
                     ? (new HandoffThenReplyModel(
                         "Vou te encaminhar!",
@@ -452,11 +662,41 @@ describe.skipIf(!dbUp)(
             makeClient: async () => client,
             checkpointer,
           },
-        }).finally(async () => {
-          if (slowTool) await slowTool.revoke();
-        });
+        })
+          .catch((e) => {
+            if (!unread && !unstored) throw e;
+            threw = true;
+          })
+          .finally(async () => {
+            observes?.mockRestore();
+            lossy?.mockRestore();
+            lossyHook?.mockRestore();
+            settling?.mockRestore();
+            announcing.mockRestore();
+            releasing?.mockRestore();
+            if (slowTool) await slowTool.revoke();
+          });
 
         expect(seen.outcome).toBe(expected);
+        expect(threw).toBe(unread || unstored);
+        // NOTE: a turn whose send may have landed hands nothing over when it throws: the team would be
+        // asked for a second answer.
+        if (unconfirmed) expect(handovers).toBe(0);
+        // NOTE: refused right after the turn and again by tx2, then stored by the failure path.
+        if (unstored) {
+          expect({ refusedHook, refusedOwn }).toEqual({
+            refusedHook: 1,
+            refusedOwn: 1,
+          });
+          expect(atRetry.marked).toBe(false);
+          expect(await markedRow(delivery.id)).toBe(true);
+        }
+        if (reclaimedEarly) {
+          expect(atRelease.decided).toBe(true);
+          // NOTE: and the older message the reply also claimed, already reported lost.
+          expect(atRelease.olderDecided).toBe(true);
+          expect(atSettlement.decided).toBe(true);
+        }
         expect(sent).toEqual(
           model === "reply"
             ? [REPLY]
@@ -496,7 +736,8 @@ describe.skipIf(!dbUp)(
             ).status,
           ).toBe("DEAD");
           // NOTE: the trigger's own row, reported lost while the turn ran, is not closed by the
-          // delivery path's last write either.
+          // delivery path's last write either. Not swept and left by a throw, it is still open, and
+          // decided all the same, so the recovery the sweep arms for it does not answer again.
           expect(
             (
               await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
@@ -504,7 +745,17 @@ describe.skipIf(!dbUp)(
                 select: { status: true },
               })
             ).status,
-          ).toBe("DEAD");
+          ).toBe(
+            (unread && !swept) || reclaimed || reclaimedEarly
+              ? "PROCESSING"
+              : hookUnstored
+                ? "PROCESSED"
+                : "DEAD",
+          );
+          if (hookUnstored) {
+            expect(refusedHook).toBe(1);
+            expect(await markedRow(delivery.id)).toBe(true);
+          }
         }
         const corrections = await flowLogRows(suDb, {
           where: { tenantId, conversationId: conv.id, stage: "delivery" },
@@ -664,5 +915,156 @@ describe.skipIf(!dbUp)(
         duplicate: status(duplicate.id),
       }).toEqual({ winner: "PROCESSING", duplicate: "PROCESSED" });
     });
+
+    // The same duplicate, stalled long enough for the sweep to report its row lost and for the winner's
+    // send, which could not be confirmed, to decide it. Standing down sends nothing, so its last write
+    // does not close a row that waits on that send.
+    test("a duplicate that stands down after another turn's doubtful send decided its row leaves it for the operator", async () => {
+      const convId = 9617;
+      const contactInboxId = 96_000 + convId;
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          contactInboxId,
+          status: "pending",
+          threadId: `${tenantId}:${instanceId}:${convId}`,
+          lastEventAt: new Date(),
+          replyClaimFloorMessageId: 0,
+          lastRepliedMessageId: 2,
+        },
+        select: { id: true },
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId: 2,
+          reason: "CLAIMED",
+        },
+      });
+      const winner = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `aa-${process.pid}-winner-${convId}`,
+          event: "message_created",
+          status: "PROCESSING",
+          claimedAt: new Date(),
+          conversationId: convId,
+          inboundMessageId: 2,
+          routeAgentBotId: OUR_BOT,
+          routeObserved: false,
+        },
+        select: { id: true },
+      });
+      const n = normalizeChatwootEvent({
+        event: "message_created",
+        id: 2,
+        private: false,
+        content: "queria agendar",
+        message_type: "incoming",
+        sender: { id: 77, name: "Cliente", type: null },
+        conversation: {
+          id: convId,
+          inbox_id: INBOX,
+          status: "pending",
+          contact_inbox: { id: contactInboxId },
+          meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+          channel: "Channel::Api",
+          last_activity_at: Math.floor(Date.now() / 1000),
+          updated_at: Math.floor(Date.now() / 1000),
+        },
+      });
+      if (!n) throw new Error("payload did not normalize");
+      deliverySeq += 1;
+      const duplicate = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `aa-${process.pid}-${deliverySeq}`,
+          event: "message_created",
+          status: "PENDING",
+        },
+        select: { id: true },
+      });
+      let modelCalls = 0;
+      let decidedMidTurn = 0;
+      const seen: { outcome: string | null } = { outcome: null };
+      await processChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryRowId: duplicate.id,
+        agentBotId: OUR_BOT,
+        normalized: n,
+        base: appDb,
+        onDirectTurn: (r) => {
+          seen.outcome = r.kind === "outcome" ? r.outcome : "error";
+        },
+        deps: {
+          makeModel: () => {
+            const model = new FakeListChatModel({ responses: [REPLY] });
+            const invoke = model.invoke.bind(model);
+            model.invoke = ((...args: Parameters<typeof invoke>) => {
+              modelCalls += 1;
+              return invoke(...args);
+            }) as typeof model.invoke;
+            return model;
+          },
+          makeClient: async () =>
+            ({
+              getMessages: async () => {
+                decidedMidTurn = (
+                  await suDb.chatwootWebhookDelivery.updateMany({
+                    where: { id: duplicate.id, status: "PROCESSING" },
+                    data: { status: "DEAD", sendUnconfirmedAt: new Date() },
+                  })
+                ).count;
+                return {
+                  payload: [
+                    {
+                      id: 2,
+                      content: "queria agendar",
+                      message_type: 0,
+                      private: false,
+                    },
+                  ],
+                };
+              },
+              sendMessage: async () => ({}),
+              toggleTyping: async () => ({}),
+              markRead: async () => ({}),
+            }) as unknown as ChatwootClient,
+          checkpointer: new MemorySaver(),
+        },
+      });
+      expect({ outcome: seen.outcome, modelCalls }).toEqual({
+        outcome: "superseded",
+        modelCalls: 0,
+      });
+      const rows = await suDb.chatwootWebhookDelivery.findMany({
+        where: { id: { in: [winner.id, duplicate.id] } },
+        select: { id: true, status: true },
+      });
+      const status = (id: bigint) => rows.find((r) => r.id === id)?.status;
+      expect({
+        winner: status(winner.id),
+        duplicate: status(duplicate.id),
+      }).toEqual({ winner: "PROCESSING", duplicate: "DEAD" });
+      expect(decidedMidTurn).toBe(1);
+    });
   },
 );
+
+// Whether the row carries the doubt of a send that could not be confirmed, which is what decides it.
+async function markedRow(rowId: bigint): Promise<boolean> {
+  return (
+    (
+      await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: rowId },
+        select: { sendUnconfirmedAt: true },
+      })
+    ).sendUnconfirmedAt !== null
+  );
+}

@@ -22,11 +22,7 @@ import {
 import { loadChatwootClient } from "./instance";
 import { parseLiveConversation, TURN_BEARING_EVENT } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import {
-  armDeliveryRecoveryOn,
-  isRecoverableStrand,
-  rowDecided,
-} from "./recover-delivery";
+import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
   armHumanReplyRecovery,
   namesRecoverableHumanReply,
@@ -174,6 +170,104 @@ export function settlementOf(
   return answer === "unconfirmed" ? "unconfirmed" : "consumed";
 }
 
+// The rows a settlement speaks for: one route's own row, or every reply-owing route's row of the
+// messages (see the notes inside).
+function coveredWhere(
+  params: CoveredMessages & { instanceId: bigint; conversationId: number },
+): Prisma.ChatwootWebhookDeliveryWhereInput {
+  // The account and the conversation fence every shape, including the single-row one: an id alone
+  // would be enough to find the row, and carrying the other two keeps every write on this path
+  // narrowed the same way, so a wrong id cannot reach across a tenant's other account.
+  const scope = {
+    chatwootInstanceId: params.instanceId,
+    conversationId: params.conversationId,
+  };
+  return params.deliveryRowId !== undefined
+    ? { ...scope, id: params.deliveryRowId }
+    : {
+        ...scope,
+        // NOTE: an observer's row is never another route's to close. The wide scope exists because a
+        // human, command or gate answers the message on any route that could have; the observer
+        // owes the memory instead, and a failed ingestion leaves its row for the sweep. Closed from
+        // here, the row turns terminal before the observer is done and the loss goes silent. The
+        // observer settles its own row, `this-delivery` scoped. An explicit list, not `not: true`:
+        // `NOT (col = true)` is NULL for a NULL row and would settle nothing.
+        OR: [{ routeObserved: null }, { routeObserved: false }],
+        // NOTE: nor a row that owes words rather than an answer (the transcribed `message_updated`):
+        // matched by the wide scope, the creation's settlement would close it before its ingestion
+        // is armed, hiding a later failure from the sweep. It settles its own row through the branch
+        // above. On older rows `inboundMessageId` was only written for creations, so this excludes
+        // nothing they held.
+        event: TURN_BEARING_EVENT,
+        inboundMessageId:
+          params.messageIds !== undefined
+            ? { in: params.messageIds }
+            : {
+                lte: params.upToMessageId,
+                ...(params.afterMessageId !== null
+                  ? { gt: params.afterMessageId }
+                  : {}),
+              },
+      };
+}
+
+// Decides, without closing anything, the DEAD rows of messages a turn's doubtful send covered, and the
+// caller's own row (`ownRowId`, PROCESSING or DEAD), all in one statement before any operator line is
+// written. For the turn's own hook, before it releases its claim: a worker that exits in the turn's
+// tail leaves those rows decided for their queued recoveries. The settlement after the turn still
+// closes the live ones. Throws when the marks cannot be written. Returns the operator lines still to
+// write: a caller holding the turn's claim writes them after releasing it, so the claim waits on the
+// one statement and not on a line per row.
+export async function decideDoubtfulRows(params: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  conversationRowId: bigint | null;
+  messageIds: number[];
+  ownRowId?: bigint;
+  base: PrismaClient;
+}): Promise<() => Promise<number>> {
+  const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
+    params.ownRowId !== undefined
+      ? [
+          {
+            id: params.ownRowId,
+            status: { in: ["PROCESSING", "DEAD", "PROCESSED"] },
+          },
+        ]
+      : [];
+  if (params.messageIds.length === 0) {
+    if (own.length === 0) return async () => 0;
+    const rows = await markDoubtRows(params, { OR: own });
+    return () => writeUnconfirmedLines(params, rows);
+  }
+  const where = coveredWhere({
+    ...params,
+    covered: true,
+    messageIds: params.messageIds,
+  });
+  // The PROCESSING rows too (a delivery stranded mid-turn, which the sweep will report): only the
+  // ones whose role says responder, as the settlement's own close asks. Marked, not closed.
+  const rows = await markDoubtRows(params, {
+    OR: [
+      ...own,
+      {
+        ...where,
+        AND: [
+          ...OWES_A_REPLY.AND,
+          {
+            OR: [
+              { status: { in: ["DEAD"] } },
+              { status: { in: ["PROCESSING"] }, routeObserved: false },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  return () => writeUnconfirmedLines(params, rows);
+}
+
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
 // and the sweep asks about that message; a per-conversation watermark cannot answer a per-message
 // question, so the turn states it directly. A re-fetched burst can hold messages whose own delivery
@@ -201,75 +295,103 @@ export async function retireCoveredDeliveries(
     // replied, which is the same class of lie this whole sweep exists to remove. "unconfirmed" is a
     // refused send whose reconciliation read failed, which may have landed: see `DeliverySettlement`.
     settlement: DeliverySettlement;
+    // A row this call must neither close nor correct: the caller's own while its send is in doubt (a
+    // replay's goes back to DEAD through `returnUnconfirmedReplay`, a live one stays open for tx2 or
+    // the sweep).
+    keepRowId?: bigint;
     base: PrismaClient;
   },
 ): Promise<number> {
-  // The account and the conversation fence every shape, including the single-row one: an id alone
-  // would be enough to find the row, and carrying the other two keeps every write on this path
-  // narrowed the same way, so a wrong id cannot reach across a tenant's other account.
-  const scope = {
-    chatwootInstanceId: params.instanceId,
-    conversationId: params.conversationId,
-  };
-  const where =
-    params.deliveryRowId !== undefined
-      ? { ...scope, id: params.deliveryRowId }
-      : {
-          ...scope,
-          // NOTE: an observer's row is never another route's to close. The wide scope exists because a
-          // human, command or gate answers the message on any route that could have; the observer
-          // owes the memory instead, and a failed ingestion leaves its row for the sweep. Closed from
-          // here, the row turns terminal before the observer is done and the loss goes silent. The
-          // observer settles its own row, `this-delivery` scoped. An explicit list, not `not: true`:
-          // `NOT (col = true)` is NULL for a NULL row and would settle nothing.
-          OR: [{ routeObserved: null }, { routeObserved: false }],
-          // NOTE: nor a row that owes words rather than an answer (the transcribed `message_updated`):
-          // matched by the wide scope, the creation's settlement would close it before its ingestion
-          // is armed, hiding a later failure from the sweep. It settles its own row through the branch
-          // above. On older rows `inboundMessageId` was only written for creations, so this excludes
-          // nothing they held.
-          event: TURN_BEARING_EVENT,
-          inboundMessageId:
-            params.messageIds !== undefined
-              ? { in: params.messageIds }
-              : {
-                  lte: params.upToMessageId,
-                  ...(params.afterMessageId !== null
-                    ? { gt: params.afterMessageId }
-                    : {}),
-                },
-        };
+  const where = coveredWhere(params);
 
-  // Two writes, not a transaction (nor with the preceding watermark advance): every window
-  // between them leaves a state that is wrong and visible, never a quiet loss, and a transaction
-  // would span `writeFlowEvent`'s alert dispatch to somebody else's endpoint. PROCESSING first: the
+  // Two writes, not a transaction for an answer (nor with the preceding watermark advance): every
+  // window between them leaves a state that is wrong and visible, never a quiet loss, and the lines
+  // below dispatch alerts to somebody else's endpoint (a consumed settlement shares one transaction
+  // for its two writes, and its lines still come after). PROCESSING first: the
   // other order lets the sweep's PROCESSING -> DEAD land between them and leaves the row DEAD for
   // good. PROCESSING only, never PENDING: a burst can contain a message between its insert and its
   // CAS, and retiring it would make that delivery skip its mirror write. Every settlement passes
   // here, so the "turn folded the message in" fact for continuous ingestion is written here too.
   const answered = params.settlement === "answered";
-  const { count } = await runScopedOn(
-    params.base,
-    sysCtx(params.tenantId),
-    (db) =>
-      db.chatwootWebhookDelivery.updateMany({
-        // NOTE: a role not yet stated is not `false`. The receiver writes the role just after the
-        // claim, so settling a PROCESSING row that has said nothing could close an observer's row
-        // before its ingestion. Nothing strands: the migration stamped `false` on every worklist row,
-        // so a null one is a live delivery whose own tx2 closes it. The DEAD statement is unaffected.
-        where: {
-          ...where,
-          // NOTE: only on the wide scope. A single-row settlement already names its row, and the
-          // observer's own settlement is that shape: requiring `false` there would match nothing and
-          // leave a handled delivery for the sweep to report and replay.
-          ...(params.deliveryRowId === undefined
-            ? { routeObserved: false }
-            : {}),
-          status: "PROCESSING",
-        },
-        data: { status: "PROCESSED", processedAt: new Date() },
+  const keep =
+    params.keepRowId !== undefined ? { NOT: { id: params.keepRowId } } : {};
+  // The PROCESSING close on the wide scope names `routeObserved: false`: a role not yet stated is
+  // not `false`, since the receiver writes it just after the claim, and settling such a row could close
+  // an observer's before its ingestion. Nothing strands: the migration stamped `false` on every
+  // worklist row, so a null one is a live delivery whose own tx2 closes it. The DEAD statement does not
+  // ask. A single-row settlement already names its row (the observer's own is that shape).
+  const roleStated =
+    params.deliveryRowId === undefined ? { routeObserved: false } : {};
+  let count: number;
+  let corrected: CorrectedRow[];
+  if (params.settlement === "consumed") {
+    // A deliberate silence is no evidence about a send that may have landed, so a row a doubtful send
+    // marked is neither closed nor corrected by one: each statement asks the row itself.
+    ({ count, corrected } = await runScopedOn(
+      params.base,
+      sysCtx(params.tenantId),
+      async (db) => ({
+        count: (
+          await db.chatwootWebhookDelivery.updateMany({
+            where: {
+              ...where,
+              ...roleStated,
+              ...keep,
+              sendUnconfirmedAt: null,
+              status: "PROCESSING",
+            },
+            data: { status: "PROCESSED", processedAt: new Date() },
+          })
+        ).count,
+        corrected: await db.chatwootWebhookDelivery.updateManyAndReturn({
+          where: { ...where, ...keep, sendUnconfirmedAt: null, status: "DEAD" },
+          data: { status: "PROCESSED", processedAt: new Date() },
+          select: CORRECTED_ROW,
+        }),
       }),
-  );
+    ));
+  } else {
+    // A doubtful send leaves open a row that owes memory only: its ingestion may still be armed. The
+    // rows it closes carry the doubt, marked in the statement that closes them, so a close never
+    // leaves a row without it when the turn's own mark failed.
+    const unconfirmed = params.settlement === "unconfirmed";
+    const closing = {
+      ...where,
+      ...roleStated,
+      ...keep,
+      ...(unconfirmed ? OWES_A_REPLY : {}),
+      status: "PROCESSING" as const,
+    };
+    let newlyMarked: UnconfirmedRowData[] = [];
+    ({ count, newlyMarked } = await runScopedOn(
+      params.base,
+      sysCtx(params.tenantId),
+      async (db) => {
+        // NOTE: one statement on an unconfirmed settlement, the mark and the close together, over the
+        // rows nothing marked yet. One already marked stays PROCESSING for its own handler or the sweep,
+        // whose recovery ends on the mark.
+        if (unconfirmed) {
+          const marked = await db.chatwootWebhookDelivery.updateManyAndReturn({
+            where: { ...closing, sendUnconfirmedAt: null },
+            data: {
+              status: "PROCESSED",
+              processedAt: new Date(),
+              sendUnconfirmedAt: new Date(),
+            },
+            select: UNCONFIRMED_ROW,
+          });
+          return { count: marked.length, newlyMarked: marked };
+        }
+        const rest = await db.chatwootWebhookDelivery.updateMany({
+          where: closing,
+          data: { status: "PROCESSED", processedAt: new Date() },
+        });
+        return { count: rest.count, newlyMarked: [] };
+      },
+    ));
+    for (const row of newlyMarked) await writeUnconfirmedLine(params, row);
+    corrected = [];
+  }
 
   // AND, IN A STATEMENT OF ITS OWN, WHETHER A TURN FOLDED THESE MESSAGES INTO THE THREAD — only
   // where the scope speaks for the message, which the union above is what says: a single-row
@@ -299,29 +421,19 @@ export async function retireCoveredDeliveries(
     return count;
   }
 
-  // And the rows that need a closing line, the ones that were DEAD. One UPDATE naming DEAD in
-  // its predicate and returning what it moved, because a read first would race the sweep both ways
-  // (a correction lost, or written twice). DEAD is corrected, not contradicted: the sweep's verdict
-  // is an inference and a turn over the message is direct evidence. The loss line stays; the one
-  // below says how it ended.
-  const corrected = await runScopedOn(
-    params.base,
-    sysCtx(params.tenantId),
-    (db) =>
+  // And the rows that need a closing line, the ones that were DEAD. The UPDATE names DEAD in its
+  // predicate and returns what it moved, because a read first would race the sweep both ways (a
+  // correction lost, or written twice). DEAD is corrected, not contradicted: the sweep's verdict is an
+  // inference and a turn over the message is direct evidence. The loss line stays; the one below says
+  // how it ended.
+  if (answered)
+    corrected = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateManyAndReturn({
-        where: { ...where, status: "DEAD" },
+        where: { ...where, ...keep, status: "DEAD" },
         data: { status: "PROCESSED", processedAt: new Date() },
-        select: {
-          deliveryId: true,
-          inboundMessageId: true,
-          receivedAt: true,
-          chatwootInstanceId: true,
-          conversationId: true,
-          routeObserved: true,
-          routeAgentBotId: true,
-        },
+        select: CORRECTED_ROW,
       }),
-  );
+    );
 
   const total = count + corrected.length;
   if (total > 0) {
@@ -402,80 +514,245 @@ export async function retireCoveredDeliveries(
   return total;
 }
 
+const CORRECTED_ROW = {
+  deliveryId: true,
+  inboundMessageId: true,
+  receivedAt: true,
+  chatwootInstanceId: true,
+  conversationId: true,
+  routeObserved: true,
+  routeAgentBotId: true,
+} as const;
+
+type CorrectedRow = Prisma.ChatwootWebhookDeliveryGetPayload<{
+  select: typeof CORRECTED_ROW;
+}>;
+
+// Not a row that owes memory only: its replay posts nothing, so it cannot answer twice, and a decision
+// would stop the ingestion it still owes.
+const OWES_A_REPLY = {
+  AND: [{ OR: [{ owesMemoryOnly: null }, { owesMemoryOnly: false }] }],
+};
+
 // The rows a turn whose send could not be confirmed leaves DEAD. A recovery is queued for each, and
-// replayed it stands down on the reply claim this turn took and finds no other reply, so on its own it
-// would say the message went unanswered and hand the conversation to the team for a second answer.
-// This line decides the row first (`rowDecided`), under the same lock as that one, and asks the
-// operator to check instead. Best-effort: a line that cannot be written leaves the row as it was.
+// replayed it would stand down on the reply claim this turn took and find no other reply, so on its own
+// it would say the message went unanswered and hand the conversation to the team for a second answer.
+// Marked here, the row refuses that recovery's claim. Best-effort: a mark that cannot be written leaves
+// the row as it was, said in the log.
 async function decideUnconfirmed(
-  params: {
-    tenantId: bigint;
-    conversationId: number;
-    conversationRowId: bigint | null;
-    base: PrismaClient;
-  },
+  params: UnconfirmedScope,
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
 ): Promise<void> {
-  try {
-    const dead = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-      db.chatwootWebhookDelivery.findMany({
-        where: { ...where, status: "DEAD" },
-        select: {
-          id: true,
-          deliveryId: true,
-          event: true,
-          inboundMessageId: true,
-          chatwootInstanceId: true,
-          conversationId: true,
-          routeObserved: true,
-          routeAgentBotId: true,
-        },
-      }),
-    );
-    for (const row of dead) {
-      const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
-        () => null,
-      );
-      await writeFlowEvent(
-        {
-          tenantId: params.tenantId,
-          turnId: crypto.randomUUID(),
-          source: "inbox",
-          conversationId: params.conversationRowId,
-          agentId: mirror?.lineAgentId ?? null,
-          inboxId: mirror?.inboxId ?? null,
-          base: params.base,
-        },
-        {
-          stage: "delivery",
-          level: "error",
-          status: "error",
-          detail: {
-            outcome: "unconfirmed",
-            deliveryEvent: row.event,
-            deliveryId: row.deliveryId,
-            deliveryRowId: String(row.id),
-            messageId: row.inboundMessageId,
-            conversationId: params.conversationId,
-          },
-          errorMessage:
-            "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again. The delivery stays DEAD.",
-        },
-        {
-          once: {
-            lockKey: `delivery-unanswered:${row.id}`,
-            already: (db) => rowDecided(db, row.id),
-          },
-        },
-      );
-    }
-  } catch (err) {
+  await markDoubt(params, {
+    ...where,
+    ...OWES_A_REPLY,
+    status: { in: ["DEAD"] },
+  }).catch((err) => {
     logger.warn(
       { err },
-      "chatwoot: could not say that the deliveries left DEAD on conversation %d wait on a send that could not be confirmed",
+      "chatwoot: could not mark the deliveries left DEAD on conversation %d as waiting on a send that could not be confirmed",
       params.conversationId,
     );
-  }
+  });
+}
+
+// Marks the doubt on the rows `where` matches that do not carry it yet, in one statement, and says it
+// once on each of them with an `unconfirmed` line for the operator. The line is the record, never the
+// state: every write that acts on a row asks `sendUnconfirmedAt` in its own WHERE. A line that cannot
+// be written is said in the log and changes nothing. Returns how many rows it marked.
+async function markDoubt(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  where: Prisma.ChatwootWebhookDeliveryWhereInput,
+): Promise<number> {
+  const marked = await markDoubtRows(params, where);
+  await writeUnconfirmedLines(params, marked);
+  return marked.length;
+}
+
+// The mark alone, returning the rows this statement marked, whose lines are the caller's to write.
+async function markDoubtRows(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  where: Prisma.ChatwootWebhookDeliveryWhereInput,
+): Promise<UnconfirmedRowData[]> {
+  return runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateManyAndReturn({
+      where: { ...where, sendUnconfirmedAt: null },
+      data: { sendUnconfirmedAt: new Date() },
+      select: UNCONFIRMED_ROW,
+    }),
+  );
+}
+
+// Answers how many rows it wrote for, so a caller with none (a burst whose rows were all closed) can
+// say the doubt some other way.
+async function writeUnconfirmedLines(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  rows: UnconfirmedRowData[],
+): Promise<number> {
+  for (const row of rows) await writeUnconfirmedLine(params, row);
+  return rows.length;
+}
+
+// A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD carrying
+// the doubt, in one statement, without passing through PROCESSED, which nothing revisits. The statement
+// that introduces the mark is the one that writes its line. True when this call moved the row back.
+export async function returnUnconfirmedReplay(
+  params: Omit<UnconfirmedScope, "conversationId"> & {
+    deliveryRowId: bigint;
+  },
+): Promise<boolean> {
+  const marked = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateManyAndReturn({
+      where: {
+        id: params.deliveryRowId,
+        status: "PROCESSING",
+        sendUnconfirmedAt: null,
+      },
+      data: { status: "DEAD", sendUnconfirmedAt: new Date() },
+      select: UNCONFIRMED_ROW,
+    }),
+  );
+  for (const row of marked) await writeUnconfirmedLine(params, row);
+  if (marked.length === 1) return true;
+  const { count } = await runScopedOn(
+    params.base,
+    sysCtx(params.tenantId),
+    (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: {
+          id: params.deliveryRowId,
+          status: "PROCESSING",
+          sendUnconfirmedAt: { not: null },
+        },
+        data: { status: "DEAD" },
+      }),
+  );
+  return count === 1;
+}
+
+// Marks one row in `status` (the caller's own), or finds it already marked. "absent" is a row not in
+// `status`, which this leaves alone. A write that fails throws.
+export async function decideUnconfirmedRow(
+  params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
+  status: ("PROCESSING" | "DEAD" | "PROCESSED")[],
+): Promise<"decided" | "absent"> {
+  const where = { id: params.deliveryRowId, status: { in: status } };
+  if ((await markDoubt(params, where)) > 0) return "decided";
+  const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.findFirst({ where, select: { id: true } }),
+  );
+  return row === null ? "absent" : "decided";
+}
+
+interface UnconfirmedScope {
+  tenantId: bigint;
+  conversationId: number;
+  conversationRowId: bigint | null;
+  base: PrismaClient;
+}
+
+const UNCONFIRMED_ROW = {
+  id: true,
+  deliveryId: true,
+  event: true,
+  inboundMessageId: true,
+  chatwootInstanceId: true,
+  conversationId: true,
+  routeObserved: true,
+  routeAgentBotId: true,
+  receivedAt: true,
+} as const;
+
+type UnconfirmedRowData = Prisma.ChatwootWebhookDeliveryGetPayload<{
+  select: typeof UNCONFIRMED_ROW;
+}>;
+
+// The operator's record of a row's doubt, written once per row by whoever marked it. Never read to decide
+// state. A line that cannot be written is said in the log.
+// The lock a row's deciding lines are written under (a recovery's and the doubt's), so two writers
+// cannot both find a line missing.
+export function decisionLockKey(deliveryRowId: bigint): string {
+  return `delivery-unanswered:${deliveryRowId}`;
+}
+
+// The operator's line of a row a doubtful send marked, where it is missing: the mark commits before its
+// line, so a worker that exits in between leaves a marked row with no line, and the announcer that ends
+// on the mark fills it in.
+export async function ensureUnconfirmedLine(
+  params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
+): Promise<void> {
+  const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.findUnique({
+      where: { id: params.deliveryRowId },
+      select: UNCONFIRMED_ROW,
+    }),
+  );
+  if (row !== null) await writeUnconfirmedLine(params, row);
+}
+
+async function writeUnconfirmedLine(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  row: Prisma.ChatwootWebhookDeliveryGetPayload<{
+    select: typeof UNCONFIRMED_ROW;
+  }>,
+): Promise<void> {
+  const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
+    () => null,
+  );
+  const written = await writeFlowEvent(
+    {
+      tenantId: params.tenantId,
+      turnId: crypto.randomUUID(),
+      source: "inbox",
+      // NOTE: the mirror's own id when the caller has none: a replay of a never-mirrored conversation
+      // creates the row on its way.
+      conversationId:
+        params.conversationRowId ?? mirror?.conversationRowId ?? null,
+      agentId: mirror?.lineAgentId ?? null,
+      inboxId: mirror?.inboxId ?? null,
+      base: params.base,
+    },
+    {
+      stage: "delivery",
+      level: "error",
+      status: "error",
+      detail: {
+        outcome: "unconfirmed",
+        deliveryEvent: row.event,
+        deliveryId: row.deliveryId,
+        deliveryRowId: String(row.id),
+        messageId: row.inboundMessageId,
+        conversationId: row.conversationId,
+      },
+      errorMessage:
+        "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again.",
+    },
+    {
+      // NOTE: once per row, whoever writes it (the marker, or the announcer filling a lost one).
+      once: {
+        lockKey: decisionLockKey(row.id),
+        already: async (db) =>
+          (await db.executionLog.findFirst({
+            where: {
+              stage: "delivery",
+              // NOTE: no line about the row predates its receipt, and the bound keeps the read on the
+              // (tenant, stage, created_at) index.
+              createdAt: { gte: row.receivedAt },
+              AND: [
+                { detail: { path: ["outcome"], equals: "unconfirmed" } },
+                { detail: { path: ["deliveryRowId"], equals: String(row.id) } },
+              ],
+            },
+            select: { id: true },
+          })) !== null,
+      },
+    },
+  );
+  if (!written.delivered && !written.skipped)
+    logger.error(
+      "chatwoot: %s waits on a send that could not be confirmed and is marked so, but its line for the operator could not be written",
+      row.deliveryId,
+    );
 }
 
 interface StrandedRow {

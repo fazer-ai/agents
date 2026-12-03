@@ -694,6 +694,12 @@ model ChatwootWebhookDelivery {
   // way: "nothing here says this pass was memory-only", and the reader falls back to the event and
   // the role, which is what every delivery had before this column.
   owesMemoryOnly             Boolean?              @map("owes_memory_only")
+  // WHEN A SEND THAT MAY HAVE ANSWERED THIS MESSAGE COULD NOT BE CONFIRMED (issue #1933): Chatwoot
+  // refused it and the read that would reconcile it failed. Set in the same statement that decides
+  // the row and read in the WHERE of every write that acts on it, so a replay, a hand-over or a
+  // deliberate silence cannot take it off the loss list as if nobody had been answered. Null on every
+  // row no doubt touched.
+  sendUnconfirmedAt          DateTime?             @map("send_unconfirmed_at")
   // HOW WIDE THE SETTLEMENT OF THAT PASS WOULD HAVE BEEN (issue #725, review round 2). The column
   // above is not enough on its own, and the gap is the same one it was added to close: the scope is
   // DERIVED from who held the conversation at the moment of the stand-down — scoped to this delivery

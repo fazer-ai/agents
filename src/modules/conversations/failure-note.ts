@@ -120,27 +120,60 @@ export async function claimFailureNotice(params: {
   chatwootConversationId: number;
   now?: Date;
   cooldownMs?: number;
+  // A delivery row whose doubtful-send mark refuses the notice: read under a row lock in the claim's
+  // own transaction, as the hand-over's claim reads it.
+  unlessDeliveryMarked?: { rowId: bigint; onMarked: () => void };
   base?: PrismaClient;
 }): Promise<boolean> {
   const base = params.base ?? basePrisma;
   const now = params.now ?? new Date();
   const cooldownMs = params.cooldownMs ?? FAILURE_NOTICE_COOLDOWN_MS;
   const cutoff = new Date(now.getTime() - cooldownMs);
-  const { count } = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-    db.conversation.updateMany({
-      where: {
-        tenantId: params.tenantId,
-        chatwootInstanceId: params.instanceId,
-        chatwootConversationId: params.chatwootConversationId,
-        OR: [
-          { failureNoticeSentAt: null },
-          { failureNoticeSentAt: { lt: cutoff } },
-        ],
-      },
-      data: { failureNoticeSentAt: now },
-    }),
+  const { count } = await runScopedOn(
+    base,
+    sysCtx(params.tenantId),
+    async (db) => {
+      if (params.unlessDeliveryMarked !== undefined) {
+        const rows = await db.$queryRaw<{ marked: boolean }[]>`
+        SELECT send_unconfirmed_at IS NOT NULL AS marked
+        FROM chatwoot_webhook_deliveries
+        WHERE id = ${params.unlessDeliveryMarked.rowId}
+        FOR UPDATE`;
+        if (rows[0]?.marked === true) {
+          params.unlessDeliveryMarked.onMarked();
+          return { count: 0 };
+        }
+      }
+      return db.conversation.updateMany({
+        where: {
+          tenantId: params.tenantId,
+          chatwootInstanceId: params.instanceId,
+          chatwootConversationId: params.chatwootConversationId,
+          OR: [
+            { failureNoticeSentAt: null },
+            { failureNoticeSentAt: { lt: cutoff } },
+          ],
+        },
+        data: { failureNoticeSentAt: now },
+      });
+    },
   );
   return count > 0;
+}
+
+// Whether a doubtful send marked the delivery row (`send_unconfirmed_at`).
+async function deliveryMarked(
+  tenantId: bigint,
+  rowId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.findUnique({
+      where: { id: rowId },
+      select: { sendUnconfirmedAt: true },
+    }),
+  );
+  return row?.sendUnconfirmedAt != null;
 }
 
 // The persona whose conversation this is, so the note is posted AS the agent the operator sees on the
@@ -290,6 +323,9 @@ export async function announceFailedTurn(params: {
   aboutMessageId?: number | null;
   // The bot the delivery arrived on, for a conversation the mirror has no row for (see `personaOf`).
   routeAgentBotId?: number | null;
+  // The delivery row a recovery gave up on: a doubtful-send mark on it, read with the mirror's claim,
+  // means the reply may have landed, so nothing is handed over and no note asks for someone.
+  unlessDeliveryMarked?: bigint;
   error: unknown;
   now?: Date;
   cooldownMs?: number;
@@ -405,6 +441,23 @@ export async function announceFailedTurn(params: {
           );
           lastAsk = isTurnLost(await params.assess()) ? "lost" : "not-lost";
           if (lastAsk === "not-lost") return false;
+          // An unmirrored conversation has no claim to read the delivery's mark with, so it is asked
+          // here, BEFORE the mirror is read again below: a row a webhook created meanwhile goes through
+          // the claim, which asks the mark again under its lock. A read that fails leaves the fence
+          // unreadable, which posts nothing.
+          if (
+            keys.rowId === null &&
+            params.unlessDeliveryMarked !== undefined
+          ) {
+            lastAsk = "unreadable";
+            if (
+              await deliveryMarked(tenantId, params.unlessDeliveryMarked, base)
+            ) {
+              lastAsk = "not-lost";
+              return false;
+            }
+            lastAsk = "lost";
+          }
           // An unmirrored conversation is read again after the last ask: a webhook that mirrored it
           // meanwhile (a newer customer message among them) must go through the claim below, whose
           // newest-message fence is what keeps that message's turn, and not through the no-row path.
@@ -451,6 +504,10 @@ export async function announceFailedTurn(params: {
           if (keys.rowId === null) return true;
           // A row a webhook created since the ownership read, unread: nothing to claim it against.
           if (!ownership.ours) return false;
+          const markedRow = params.unlessDeliveryMarked;
+          // NOTE: unreadable until the claim's mark read answers: a claim that throws must not leave
+          // the earlier "lost" to post a note asking for someone.
+          if (markedRow !== undefined) lastAsk = "unreadable";
           claimHeld = await claimOpenForHumanQueue({
             tenantId,
             instanceId,
@@ -462,8 +519,19 @@ export async function announceFailedTurn(params: {
               params.aboutMessageId != null
                 ? { atMost: params.aboutMessageId }
                 : { exactly: keys.lastInboundMessageId },
+            ...(markedRow !== undefined
+              ? {
+                  unlessDeliveryMarked: {
+                    rowId: markedRow,
+                    onMarked: () => {
+                      lastAsk = "not-lost";
+                    },
+                  },
+                }
+              : {}),
             base,
           });
+          if (lastAsk === "unreadable") lastAsk = "lost";
           // The turn is still lost (`lastAsk` stays so): only the hand-over yields, and the note asks
           // for someone.
           if (claimHeld === null) return false;
@@ -569,6 +637,15 @@ export async function announceFailedTurn(params: {
     // that one posts. One that did not open it says nothing, since nothing else would coalesce it.
     // Asked of the row as it is now: one a webhook created during the hand-over takes the window, and
     // one created between the claim and the count is claimed again rather than read as coalesced.
+    // NOTE: a mark that landed meanwhile says the reply may have landed, so no note asks for someone,
+    // hand-over or not. Read here for a conversation with no mirror row, and the claim reads it locked.
+    if (
+      params.unlessDeliveryMarked !== undefined &&
+      (await deliveryMarked(tenantId, params.unlessDeliveryMarked, base))
+    )
+      return "not-lost";
+    let markedAtNotice = false;
+    const markedRow = params.unlessDeliveryMarked;
     const claimNotice = () =>
       claimFailureNotice({
         tenantId,
@@ -576,6 +653,16 @@ export async function announceFailedTurn(params: {
         chatwootConversationId: conversationId,
         now: params.now,
         cooldownMs: params.cooldownMs,
+        ...(markedRow !== undefined
+          ? {
+              unlessDeliveryMarked: {
+                rowId: markedRow,
+                onMarked: () => {
+                  markedAtNotice = true;
+                },
+              },
+            }
+          : {}),
         base,
       });
     let noticeClaimed = await claimNotice();
@@ -591,6 +678,7 @@ export async function announceFailedTurn(params: {
       );
       noticeClaimed = rows === 0 || (await claimNotice());
     }
+    if (markedAtNotice) return "not-lost";
     if (!noticeClaimed) {
       return "coalesced";
     }

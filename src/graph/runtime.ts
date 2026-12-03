@@ -422,8 +422,9 @@ export interface RunLoadedTurnParams {
   // the customer: `delivered` for a reply balloon, a transfer's closing line or an attachment, and
   // `unconfirmed` when nothing was confirmed but a refused send may still have landed (its
   // reconciliation read failed). A slow tool's acknowledgement is neither: it says an answer is
-  // coming. Not called when nothing was sent.
-  onAnswerDelivery?: (delivery: AnswerDelivery) => void;
+  // coming. Not called when nothing was sent. Awaited before the durable claim is released, so what the
+  // caller records about it is in place before another worker can take the thread. Best-effort.
+  onAnswerDelivery?: (delivery: AnswerDelivery) => void | Promise<void>;
   // A reservation the caller holds on this turn's thread keys (a delivery recovery's), handed to
   // the rewrites of the channel at the end of the turn so they do not read it as another invoke
   // (`TurnReservation` in ./inflight.ts). The caller releases it.
@@ -3524,7 +3525,13 @@ async function runTurnBody(
         answeredOutsideTheReply: turnState.answeredOutsideTheReply,
         sendUnconfirmed,
       });
-      if (answer !== null) params.onAnswerDelivery?.(answer);
+      if (answer !== null)
+        await Promise.resolve(params.onAnswerDelivery?.(answer)).catch((err) =>
+          logger.warn(
+            { err },
+            "the turn's answer-delivery hook failed; its caller records nothing more",
+          ),
+        );
       // NOTE: Before the durable claim is released: the next turn on this thread waits on it, and its
       // turn-limit gate must already see this delivery. After the in-flight mark, which no turn waits
       // on.
@@ -3724,7 +3731,7 @@ export interface RunAgentTurnParams {
   // See `claimReply.onAnsweredElsewhere`; forwarded verbatim.
   onAnsweredElsewhere?: () => void;
   // See `RunLoadedTurnParams.onAnswerDelivery`; forwarded verbatim.
-  onAnswerDelivery?: (delivery: AnswerDelivery) => void;
+  onAnswerDelivery?: (delivery: AnswerDelivery) => void | Promise<void>;
   // See `RunLoadedTurnParams.reservation`; forwarded verbatim.
   reservation?: TurnReservation;
   tenantId: bigint;

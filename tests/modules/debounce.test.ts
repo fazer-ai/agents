@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import {
   AIMessage,
@@ -24,6 +24,7 @@ import {
   type ChatwootClient,
   ChatwootMissingTokenError,
 } from "@/modules/chatwoot/client";
+import * as sweepModule from "@/modules/chatwoot/delivery-sweep";
 import { reengageConversation } from "@/modules/conversations/reengage";
 import {
   flushDebounceJob,
@@ -34,7 +35,9 @@ import {
   debounceDedupeKey,
   readReactionArmed,
   readReactionFrom,
+  readSendUnconfirmed,
   resolveDebounceConfig,
+  stampSendUnconfirmed,
 } from "@/modules/debounce/service";
 import {
   advanceHandledWatermark,
@@ -64,6 +67,7 @@ import {
   EmptyThenReplyModel,
   FailingModel,
   guardrailModel,
+  HandoffThenThrowModel,
   PromptCapturingModel,
   ResolveThenReplyModel,
   SendImageThenReplyModel,
@@ -5593,6 +5597,400 @@ describe.skipIf(!dbUp)("debounce", () => {
     await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });
   });
 
+  // The burst's marks, and the job's record of the doubt with them, failed while the turn still held its
+  // claim: the flush tries them again once the turn is over, so a later step that fails the job still
+  // leaves its dead letter the doubt to read.
+  test("a flush whose doubt could not be recorded during the turn records it after", async () => {
+    const convId = 8845;
+    await seedConversation(convId);
+    const reported = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `flush-unconfirmed-retry-${process.pid}`,
+        event: "message_created",
+        status: "DEAD",
+        processedAt: new Date(Date.now() - 60_000),
+        receivedAt: new Date(Date.now() - 120_000),
+        conversationId: convId,
+        inboundMessageId: 1,
+      },
+      select: { id: true },
+    });
+    const job = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: debounceDedupeKey(threadOf(convId)),
+        payload: { threadId: threadOf(convId), agentBotId: 9 },
+        runAt: new Date(),
+        status: "CLAIMED",
+        claimedAt: new Date(),
+        claimSeq: 1,
+      },
+      select: { id: true },
+    });
+    let refused = false;
+    const client = {
+      getMessages: async () => {
+        if (refused) throw new Error("chatwoot unavailable");
+        return page([{ id: 1, content: "oi" }]);
+      },
+      sendMessage: async () => {
+        refused = true;
+        throw new Error("send failed");
+      },
+      toggleTyping: async () => ({}),
+    } as unknown as ChatwootClient;
+    const realDoubt = sweepModule.decideDoubtfulRows;
+    let doubtTries = 0;
+    const doubting = spyOn(
+      sweepModule,
+      "decideDoubtfulRows",
+    ).mockImplementation(async (args) => {
+      doubtTries += 1;
+      if (doubtTries === 1) throw new Error("statement timeout");
+      return realDoubt(args);
+    });
+    try {
+      await flushDebounceJob({
+        job: { ...jobFor(convId), id: job.id, claimSeq: 1 },
+        base: appDb,
+        deps: {
+          makeModel: fakeModel,
+          makeClient: async () => client,
+          checkpointer: new MemorySaver(),
+        },
+      });
+    } finally {
+      doubting.mockRestore();
+    }
+
+    expect(refused).toBe(true);
+    expect(doubtTries).toBe(2);
+    expect(await markedRow(reported.id)).toBe(true);
+    const jobRow = await suDb.schedulerJob.findUniqueOrThrow({
+      where: { id: job.id },
+      select: { payload: true },
+    });
+    expect(readSendUnconfirmed(jobRow.payload)).toBe(true);
+
+    await clearFlowLog(suDb, { conversationId: await convRowId(convId) });
+    await suDb.chatwootWebhookDelivery.delete({ where: { id: reported.id } });
+    await suDb.schedulerJob.delete({ where: { id: job.id } });
+  });
+
+  // The same doubt on a transfer's closing line, sent on the way out of a turn whose next model call
+  // threw: the throw leaves the flush, and the burst's row already reported lost is decided on the
+  // way, so its queued recovery does not hand the conversation over for a second answer.
+  for (const marks of ["ok", "first-fails", "always-fail"] as const)
+    test(`a flush that throws after a transfer line it cannot confirm decides a row already reported as a loss${marks === "ok" ? "" : marks === "first-fails" ? ", after a failed first try at the marks" : ", and records it on its job when the marks cannot be written"}`, async () => {
+      const failFirstDoubt = marks !== "ok";
+      const convId = { ok: 8842, "first-fails": 8843, "always-fail": 8846 }[
+        marks
+      ];
+      await seedConversation(convId);
+      const reported = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `flush-unconfirmed-throw-dead-${process.pid}-${convId}`,
+          event: "message_created",
+          status: "DEAD",
+          processedAt: new Date(Date.now() - 60_000),
+          receivedAt: new Date(Date.now() - 120_000),
+          conversationId: convId,
+          inboundMessageId: 1,
+        },
+        select: { id: true },
+      });
+      // Another delivery of the same message, stranded mid-turn on a responder's route: the sweep will
+      // report it, so it is decided too.
+      const stranded = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `flush-unconfirmed-throw-processing-${process.pid}-${convId}`,
+          event: "message_created",
+          status: "PROCESSING",
+          routeObserved: false,
+          receivedAt: new Date(Date.now() - 120_000),
+          claimedAt: new Date(Date.now() - 110_000),
+          conversationId: convId,
+          inboundMessageId: 1,
+        },
+        select: { id: true },
+      });
+      // The flush's own job, claimed: the run records its doubt on it for the dead letter.
+      const job = await suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "DEBOUNCE",
+          dedupeKey: debounceDedupeKey(threadOf(convId)),
+          payload: { threadId: threadOf(convId), agentBotId: 9 },
+          runAt: new Date(),
+          status: "CLAIMED",
+          claimedAt: new Date(),
+          attempts: 4,
+          claimSeq: 3,
+        },
+        select: { id: true },
+      });
+      let refused = false;
+      let transferred = false;
+      const client = {
+        getMessages: async () => {
+          if (refused) throw new Error("chatwoot unavailable");
+          return page([{ id: 1, content: "quero falar com alguém" }]);
+        },
+        sendMessage: async () => {
+          refused = true;
+          throw new Error("send failed");
+        },
+        toggleStatus: async () => {
+          transferred = true;
+          return {};
+        },
+        toggleTyping: async () => ({}),
+      } as unknown as ChatwootClient;
+      // Whether the reported row was decided before the turn ended, by the hook the runtime awaits
+      // before it releases its claim, rather than by the flush's settlement after the throw.
+      const realRetire = sweepModule.retireCoveredDeliveries;
+      const atSettlement: {
+        decided: boolean | null;
+        strandedDecided: boolean | null;
+      } = { decided: null, strandedDecided: null };
+      const settling = spyOn(
+        sweepModule,
+        "retireCoveredDeliveries",
+      ).mockImplementation(async (args) => {
+        if (atSettlement.decided === null) {
+          atSettlement.decided = await markedRow(reported.id);
+          atSettlement.strandedDecided = await markedRow(stranded.id);
+        }
+        return realRetire(args);
+      });
+      // The first try at the marks fails, and the run tries them again once the turn is over.
+      const realDoubt = sweepModule.decideDoubtfulRows;
+      let doubtTries = 0;
+      const doubting = spyOn(
+        sweepModule,
+        "decideDoubtfulRows",
+      ).mockImplementation(async (args) => {
+        doubtTries += 1;
+        if ((doubtTries === 1 && failFirstDoubt) || marks === "always-fail")
+          throw new Error("statement timeout");
+        return realDoubt(args);
+      });
+      await flushDebounceJob({
+        job: { ...jobFor(convId), id: job.id, attempts: 4, claimSeq: 3 },
+        base: appDb,
+        deps: {
+          makeModel: () =>
+            new HandoffThenThrowModel(
+              "Vou te encaminhar para o time.",
+            ) as unknown as BaseChatModel,
+          makeClient: async () => client,
+          checkpointer: new MemorySaver(),
+        },
+      })
+        .catch(() => null)
+        .finally(() => {
+          settling.mockRestore();
+          doubting.mockRestore();
+        });
+
+      expect(doubtTries).toBe(failFirstDoubt ? 2 : 1);
+      if (!failFirstDoubt) {
+        expect(atSettlement.decided).toBe(true);
+        expect(atSettlement.strandedDecided).toBe(true);
+      }
+      const jobRow = await suDb.schedulerJob.findUniqueOrThrow({
+        where: { id: job.id },
+        select: { payload: true },
+      });
+      expect(readSendUnconfirmed(jobRow.payload)).toBe(true);
+      expect(transferred).toBe(true);
+      expect(refused).toBe(true);
+      if (marks === "always-fail") {
+        await clearFlowLog(suDb, { conversationId: await convRowId(convId) });
+        await suDb.chatwootWebhookDelivery.deleteMany({
+          where: { id: { in: [reported.id, stranded.id] } },
+        });
+        await suDb.schedulerJob.delete({ where: { id: job.id } });
+        return;
+      }
+      const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: reported.id },
+        select: { status: true },
+      });
+      expect(row.status).toBe("DEAD");
+      const convRow = await convRowId(convId);
+      const lines = await flowLogRows(suDb, {
+        where: { tenantId, conversationId: convRow, stage: "delivery" },
+        select: { detail: true },
+        orderBy: { id: "asc" },
+      });
+      expect(
+        lines.map((l) => (l.detail as { outcome?: string } | null)?.outcome),
+      ).toEqual(["unconfirmed", "unconfirmed"]);
+
+      await clearFlowLog(suDb, { conversationId: convRow });
+      await suDb.chatwootWebhookDelivery.deleteMany({
+        where: { id: { in: [reported.id, stranded.id] } },
+      });
+      await suDb.schedulerJob.delete({ where: { id: job.id } });
+    });
+
+  // The doubt belongs to the burst the claim ran: a claim that moved on or a row a new message re-armed
+  // is a newer burst, and the re-arm rebuilds the payload without it.
+  // Every delivery of the burst was closed when it armed the flush, so no row carries the doubt's
+  // line, and the run can still end on a retry that never dies: the burst writes the line itself.
+  test("a flush that throws after a send it cannot confirm, with no open row, still says so", async () => {
+    const convId = 8847;
+    await seedConversation(convId);
+    const job = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: debounceDedupeKey(threadOf(convId)),
+        payload: { threadId: threadOf(convId), agentBotId: 9 },
+        runAt: new Date(),
+        status: "CLAIMED",
+        claimedAt: new Date(),
+        claimSeq: 1,
+      },
+      select: { id: true },
+    });
+    let refused = false;
+    const client = {
+      getMessages: async () => {
+        if (refused) throw new Error("chatwoot unavailable");
+        return page([{ id: 1, content: "quero falar com alguém" }]);
+      },
+      sendMessage: async () => {
+        refused = true;
+        throw new Error("send failed");
+      },
+      toggleStatus: async () => ({}),
+      toggleTyping: async () => ({}),
+    } as unknown as ChatwootClient;
+    const thrown = await flushDebounceJob({
+      job: { ...jobFor(convId), id: job.id, claimSeq: 1 },
+      base: appDb,
+      deps: {
+        makeModel: () =>
+          new HandoffThenThrowModel(
+            "Vou te encaminhar para o time.",
+          ) as unknown as BaseChatModel,
+        makeClient: async () => client,
+        checkpointer: new MemorySaver(),
+      },
+    }).then(
+      () => false,
+      () => true,
+    );
+
+    expect(thrown).toBe(true);
+    expect(refused).toBe(true);
+    const convRow = await convRowId(convId);
+    const lines = await flowLogRows(suDb, {
+      where: { tenantId, conversationId: convRow, stage: "delivery" },
+      select: { level: true, detail: true },
+      orderBy: { id: "asc" },
+    });
+    expect(lines.map((l) => ({ level: l.level, detail: l.detail }))).toEqual([
+      { level: "error", detail: { outcome: "unconfirmed", messages: 1 } },
+    ]);
+
+    await clearFlowLog(suDb, { conversationId: convRow });
+    await suDb.schedulerJob.delete({ where: { id: job.id } });
+  });
+
+  test("a doubtful send is recorded on the job for its burst whatever closed the run, and a re-arm drops it", async () => {
+    const thread = threadOf(8844);
+    const job = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "DEBOUNCE",
+        dedupeKey: debounceDedupeKey(thread),
+        payload: { threadId: thread, agentBotId: 9, lastMessageId: 41 },
+        runAt: new Date(),
+        status: "CLAIMED",
+        claimedAt: new Date(),
+        claimSeq: 2,
+      },
+      select: { id: true },
+    });
+    const doubtOf = async () =>
+      readSendUnconfirmed(
+        (
+          await suDb.schedulerJob.findUniqueOrThrow({
+            where: { id: job.id },
+            select: { payload: true },
+          })
+        ).payload,
+      );
+    const db = suDb as unknown as Parameters<typeof stampSendUnconfirmed>[0];
+    const unstamp = () =>
+      suDb.$executeRaw`UPDATE scheduler_jobs SET payload = payload - 'sendUnconfirmed' WHERE id = ${job.id}`;
+    // Another burst's record does not land on this one.
+    await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 40 });
+    expect(await doubtOf()).toBe(false);
+    // The run's deadline failed it (back to PENDING for a retry, or DEAD), or the reaper took it: the
+    // burst is the same, and its record lands.
+    for (const status of ["CLAIMED", "PENDING", "DEAD"] as const) {
+      await suDb.schedulerJob.update({
+        where: { id: job.id },
+        data: { status },
+      });
+      await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 41 });
+      expect(await doubtOf()).toBe(true);
+      await unstamp();
+    }
+    await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 41 });
+    const cfg = {
+      enabled: true,
+      windowSeconds: 15,
+      maxMessagesPerBurst: 20,
+      maxWindowSeconds: 60,
+    };
+    // A retry waiting on its backoff, re-armed by an older message's late delivery: the burst's newest
+    // message stays 41, so it is the same burst and keeps its record.
+    await suDb.schedulerJob.update({
+      where: { id: job.id },
+      data: { status: "PENDING" },
+    });
+    await armDebounce({
+      tenantId,
+      threadId: thread,
+      agentBotId: 9,
+      lastMessageId: 40,
+      cfg,
+      base: appDb,
+    });
+    expect(await doubtOf()).toBe(true);
+    // A newer message re-arms the row for a newer burst: the record goes, and a late one of the older
+    // burst does not come back.
+    await armDebounce({
+      tenantId,
+      threadId: thread,
+      agentBotId: 9,
+      lastMessageId: 42,
+      cfg: {
+        enabled: true,
+        windowSeconds: 15,
+        maxMessagesPerBurst: 20,
+        maxWindowSeconds: 60,
+      },
+      base: appDb,
+    });
+    expect(await doubtOf()).toBe(false);
+    await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 41 });
+    expect(await doubtOf()).toBe(false);
+    await suDb.schedulerJob.delete({ where: { id: job.id } });
+  });
+
   test("a flush leaves a stranded row on ANOTHER conversation alone", async () => {
     // The retirement is scoped by conversation as well as by message id, and a Chatwoot message id
     // is unique per account rather than per conversation — but the ids in a test fixture are not, and
@@ -8891,3 +9289,15 @@ describe.skipIf(!dbUp)("debounce", () => {
     });
   });
 });
+
+// Whether the row carries the doubt of a send that could not be confirmed, which is what decides it.
+async function markedRow(rowId: bigint): Promise<boolean> {
+  return (
+    (
+      await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: rowId },
+        select: { sendUnconfirmedAt: true },
+      })
+    ).sendUnconfirmedAt !== null
+  );
+}

@@ -92,8 +92,11 @@ import {
 } from "@/modules/chatwoot/annotations";
 import {
   type DeliverySettlement,
+  decideDoubtfulRows,
+  decideUnconfirmedRow,
   recordTurnCoverage,
   retireCoveredDeliveries,
+  returnUnconfirmedReplay,
   settlementOf,
 } from "@/modules/chatwoot/delivery-sweep";
 import {
@@ -1726,6 +1729,9 @@ export interface ProcessChatwootParams {
   // Which state the opening CAS claims from. Omitted = "PENDING", a delivery arriving. "DEAD" is a
   // recovery taking back a row the sweep gave up on; see the CAS for why it is one statement.
   claimFrom?: "PENDING" | "DEAD";
+  // Told when a replay whose send could not be confirmed put its own row back to DEAD: from then on
+  // the row is the loss list's again, and another turn may correct it.
+  onReplayReturned?: () => void;
   // The role the route had WHEN THE DELIVERY ARRIVED, from the ledger's `routeObserved`; only a
   // recovery passes it. Bindings move, and re-deriving could replay a watcher's delivery as the
   // responder, which answers. A live delivery leaves it undefined.
@@ -4691,8 +4697,36 @@ export async function processChatwootDelivery(
     conversationId: params.normalized.conversationId,
     messageId: params.normalized.message?.id,
   });
+  // Whether the direct turn reported a send it could not confirm, for a live delivery that then throws.
+  let inDoubt = false;
   try {
-    return await processDelivery(params, arriving);
+    return await processDelivery(
+      {
+        ...params,
+        onDirectTurn: (r) => {
+          inDoubt = r.answer === "unconfirmed";
+          params.onDirectTurn?.(r);
+        },
+      },
+      arriving,
+    );
+  } catch (err) {
+    // A live delivery that throws after such a send leaves its row PROCESSING for the sweep, whose
+    // recovery would replay it or hand the conversation over for a second answer. The row is decided
+    // first, so that recovery ends on it. A replay's row is decided on its own road (the recovery).
+    if (inDoubt && (params.claimFrom ?? "PENDING") === "PENDING") {
+      await decideUnconfirmedRow(
+        {
+          tenantId: params.tenantId,
+          conversationRowId: null,
+          deliveryRowId: params.deliveryRowId,
+          base: params.base ?? basePrisma,
+        },
+        // NOTE: or DEAD, if the sweep reported it lost between the settlement and the throw.
+        ["DEAD", "PROCESSING"],
+      ).catch(() => "failed");
+    }
+    throw err;
   } finally {
     // NOTE: Every exit lets go: a delivery that armed nothing and answered nothing holds nothing.
     arriving.release();
@@ -4887,27 +4921,47 @@ async function processDelivery(
       `chatwoot: the binding moved between this delivery's receipt (generation ${receiptGeneration}) and its route resolution (generation ${resolvedGeneration}), which now resolves no runtime (conv=${n.conversationId === null ? "?" : String(n.conversationId)}, bot=${params.agentBotId}); leaving the delivery for the sweep rather than settling it against a world it never arrived in`,
     );
   }
-  const claimed = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.updateMany({
-      where: { id: params.deliveryRowId, status: claimFrom },
-      data: {
-        status: "PROCESSING",
-        claimedAt: new Date(),
-        // NOTE: Whose claim this is, so a death of this process is settled when its lease lapses rather
-        // than after the stranded sweep's window. Null while this process has no fresh
-        // lease, which keeps that window.
-        claimedBy: claimingProcessId(),
-        // NOTE: The body the ack stored leaves with the first attempt that claims the row: from here a
-        // death is the sweep's, which rebuilds from Chatwoot, so nothing reads it again.
-        payload: null,
-        // NOTE: The route's role, stated by the claim itself (see the note above the resolution).
-        routeObserved: observer !== null,
-        // NOTE: ...and what it does with an unanswered message, in the same statement: the observer beside
-        // it stands down on this, and the responder's mode may have been flipped since.
-        routeRemembers: claimedRemembers,
-        ...(claimFrom === "DEAD" ? { attempts: { increment: 1 } } : {}),
-      },
-    }),
+  // This attempt's claim, so a close can tell it from a recovery's claim of the same row.
+  const claimedAt = new Date();
+  // Whether this pass could post a reply: what decides if a send that could not be confirmed keeps
+  // it from claiming a row.
+  const replayMayPost =
+    observer === null && params.owesMemoryOnly !== true && isNewIncoming;
+  const claimed = await runScopedOn(
+    base,
+    sysCtx(params.tenantId),
+    async (db) => {
+      return db.chatwootWebhookDelivery.updateMany({
+        where: {
+          id: params.deliveryRowId,
+          status: claimFrom,
+          // NOTE: A replay does not claim a row a send that could not be confirmed marked (one may be
+          // marked while the recovery reads Chatwoot): a replay would answer twice if that send landed.
+          // One that posts nothing (an observer's, one that owes memory only, a transcription) still
+          // owes its ingestion, and claims it all the same.
+          ...(claimFrom === "DEAD" && replayMayPost
+            ? { sendUnconfirmedAt: null }
+            : {}),
+        },
+        data: {
+          status: "PROCESSING",
+          claimedAt,
+          // NOTE: Whose claim this is, so a death of this process is settled when its lease lapses rather
+          // than after the stranded sweep's window. Null while this process has no fresh
+          // lease, which keeps that window.
+          claimedBy: claimingProcessId(),
+          // NOTE: The body the ack stored leaves with the first attempt that claims the row: from here a
+          // death is the sweep's, which rebuilds from Chatwoot, so nothing reads it again.
+          payload: null,
+          // NOTE: The route's role, stated by the claim itself (see the note above the resolution).
+          routeObserved: observer !== null,
+          // NOTE: ...and what it does with an unanswered message, in the same statement: the observer beside
+          // it stands down on this, and the responder's mode may have been flipped since.
+          routeRemembers: claimedRemembers,
+          ...(claimFrom === "DEAD" ? { attempts: { increment: 1 } } : {}),
+        },
+      });
+    },
   );
   if (claimed.count === 0) return "skipped";
 
@@ -5809,6 +5863,9 @@ async function processDelivery(
   // Whether the direct turn reported a send it could not confirm. Read by tx2 below, which must not
   // close a row the sweep reported lost while the turn ran: nothing says the customer was answered.
   let turnSendUnconfirmed = false;
+  // Whether it reported an answer that reached the customer, the one thing that may close a row
+  // another turn's doubtful send marked.
+  let turnAnswered = false;
 
   // Say on the LEDGER that this delivery settled its message (something ran over it, or a gate
   // decided nothing would) at the moment it is decided: by tx2 a process death would leave the row
@@ -5824,16 +5881,48 @@ async function processDelivery(
     // the `this-delivery` scope.
     covered: boolean,
     scope: "conversation" | "this-delivery" = "conversation",
+    // NOTE: Leaves this delivery's own row open, for a caller that may still throw to leave the message
+    // to the sweep: tx2 closes it once nothing did.
+    keepOwnRow = false,
   ): Promise<void> => {
     // NOTE: Narrows for the call below; every caller is already inside a branch with a conversation.
     if (n.conversationId === null) return;
+    // Once this handler's send is in doubt, every later settlement of it says so, an observer's tail
+    // settling the message as consumed included: remembering the message says nothing about whether
+    // the send landed, so no row of it is corrected.
+    const inDoubt = turnSendUnconfirmed || settlement === "unconfirmed";
+    // A replay's own row is claimed from DEAD, and closing it with the rest would take it off the
+    // worklist until its recovery puts it back. A failure here leaves it PROCESSING for tx2 to retry.
+    const replayInDoubt = claimFrom === "DEAD" && inDoubt;
+    // A live handler's own row is left to tx2 too, which closes only this attempt's claim.
+    const keepOwn = inDoubt || keepOwnRow;
+    if (keepOwn && scope === "this-delivery") return;
+    if (replayInDoubt) {
+      await returnUnconfirmedReplay({
+        tenantId: params.tenantId,
+        conversationRowId: mirror.conversationRowId,
+        deliveryRowId: params.deliveryRowId,
+        base,
+      })
+        .then((returned) => {
+          if (returned) params.onReplayReturned?.();
+        })
+        .catch((e) => {
+          logger.warn(
+            "chatwoot: could not put the replayed delivery back to DEAD (conv=%s): %s",
+            convLabel,
+            errMsg(e),
+          );
+        });
+    }
     try {
       await retireCoveredDeliveries({
         tenantId: params.tenantId,
         instanceId: params.instanceId,
         conversationId: n.conversationId,
         conversationRowId: mirror.conversationRowId,
-        settlement,
+        settlement: inDoubt ? "unconfirmed" : settlement,
+        ...(keepOwn ? { keepRowId: params.deliveryRowId } : {}),
         // NOTE: `covered` rides the wide scope only: a single-row settlement speaks for this route, not the
         // message (the union in ../chatwoot/delivery-sweep.ts enforces it).
         ...(scope === "this-delivery"
@@ -6089,6 +6178,36 @@ async function processDelivery(
               );
             });
           };
+          // A send that could not be confirmed decides this delivery's own row, and the DEAD rows of
+          // every message the reply covered, as soon as the runtime reports it, before the turn
+          // releases its claim: a worker that exits in the tail leaves them decided for the recoveries
+          // the sweep arms. tx2 still closes a live row if it is this attempt's claim, and a replay's
+          // row still goes back to DEAD through its settlement. Best-effort: tx2, the settlements and
+          // the failure path decide again where they find a row undecided.
+          // The operator lines of those marks, written once the turn has released its claim.
+          let doubtLines: () => Promise<unknown> = async () => {};
+          const decideOwnDoubt = async (): Promise<void> => {
+            if (answerDelivery !== "unconfirmed") return;
+            doubtLines = await decideDoubtfulRows({
+              tenantId: params.tenantId,
+              instanceId: params.instanceId,
+              conversationId: n.conversationId ?? 0,
+              conversationRowId: mirror.conversationRowId,
+              messageIds:
+                n.message?.id != null && n.conversationId !== null
+                  ? [n.message.id, ...alsoAnswered]
+                  : [],
+              ownRowId: params.deliveryRowId,
+              base,
+            }).catch((err) => {
+              logger.warn(
+                "chatwoot: could not decide this delivery's row after a send that could not be confirmed (conv=%s): %s",
+                convLabel,
+                errMsg(err),
+              );
+              return async () => {};
+            });
+          };
           const outcome = await runAgentTurn({
             routeAgentBotId: params.routeAgentBotId ?? null,
             onFoldedIn,
@@ -6101,9 +6220,11 @@ async function processDelivery(
             onAnsweredElsewhere: () => {
               answeredElsewhere = true;
             },
-            onAnswerDelivery: (d) => {
+            onAnswerDelivery: async (d) => {
               answerDelivery = d;
               turnSendUnconfirmed = d === "unconfirmed";
+              turnAnswered = d === "delivered";
+              await decideOwnDoubt();
             },
             ...(params.reservation ? { reservation: params.reservation } : {}),
             tenantId: params.tenantId,
@@ -6120,6 +6241,7 @@ async function processDelivery(
                 outcome: o,
                 answer: answerDelivery,
               });
+              await doubtLines();
               await settleAlsoAnswered();
               return o;
             },
@@ -6129,7 +6251,19 @@ async function processDelivery(
                 error: err,
                 answer: answerDelivery,
               });
+              await doubtLines();
               await settleAlsoAnswered();
+              // A send it could not confirm went out before the throw (a transfer's closing line on
+              // the failure path): the trigger's rows say so too, so one the sweep already reported
+              // lost is decided rather than answered again by its queued recovery.
+              if (answerDelivery === "unconfirmed" && n.message?.id != null)
+                await settleDelivery(
+                  n.message.id,
+                  "unconfirmed",
+                  turnFoldedIn,
+                  "conversation",
+                  true,
+                );
               throw err;
             },
           );
@@ -6244,8 +6378,14 @@ async function processDelivery(
           if (owedToRecovery) throw new TurnOwedToRecovery(convLabel, err);
           // A recovery's own pass announces nothing: its caller puts the row back for the next
           // attempt, and a hand-over now would make that attempt stand down. The recovery hands the
-          // conversation over when it gives up (`announceUnanswered`).
-          if (n.conversationId !== null && claimFrom === "PENDING") {
+          // conversation over when it gives up (`announceUnanswered`). Nor a turn whose send could not
+          // be confirmed: the reply may have landed, its rows carry the doubt, and a hand-over would ask
+          // the team for a second answer.
+          if (
+            n.conversationId !== null &&
+            claimFrom === "PENDING" &&
+            !turnSendUnconfirmed
+          ) {
             // When nothing else is coming, say so INSIDE Chatwoot and hand the conversation over: there is
             // no retry here, so only a newer message's turn can still answer. Read by the announcer, so it
             // describes the moment of the hand-over.
@@ -6266,6 +6406,9 @@ async function processDelivery(
                 }),
               }),
               aboutMessageId: triggerId,
+              // NOTE: and another turn may have marked this row (a reply that covered the message):
+              // its send may have landed, so the claim reads the row's mark too.
+              unlessDeliveryMarked: params.deliveryRowId,
               error: err,
               base,
             });
@@ -7038,20 +7181,65 @@ async function processDelivery(
   // function with `claimFrom: "DEAD"` (./recover-delivery.ts), so the payload is not kept past the
   // claim. By ID with no CAS on purpose: a turn outliving the sweep's threshold finds its row DEAD,
   // and winning here leaves it true. See docs/chatwoot.md, "Webhook receiver" (the two windows left open).
-  // A send that could not be confirmed is the exception: a row the sweep turned DEAD meanwhile stays
-  // on the loss list, so only a row still PROCESSING is closed.
-  await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-    if (turnSendUnconfirmed) {
-      await db.chatwootWebhookDelivery.updateMany({
-        where: { id: params.deliveryRowId, status: "PROCESSING" },
+  // After a send that could not be confirmed, only this attempt's own claim is closed and the row is
+  // marked otherwise. Without an answer that reached the customer, a row a doubtful send marked is
+  // closed only when it is this attempt's own claim (same doc).
+  if (turnSendUnconfirmed && claimFrom === "DEAD") {
+    if (
+      await returnUnconfirmedReplay({
+        tenantId: params.tenantId,
+        conversationRowId: mirror.conversationRowId,
+        deliveryRowId: params.deliveryRowId,
+        base,
+      })
+    )
+      params.onReplayReturned?.();
+    return "processed";
+  }
+  // The row carries the doubt before its close, whatever the hook managed: a live row closed unmarked
+  // would leave neither the mark nor the operator's line, and nothing revisits PROCESSED. A write
+  // that fails here throws, leaving the delivery to report itself failed.
+  if (turnSendUnconfirmed)
+    await decideUnconfirmedRow(
+      {
+        tenantId: params.tenantId,
+        conversationRowId: mirror.conversationRowId,
+        deliveryRowId: params.deliveryRowId,
+        base,
+      },
+      ["DEAD", "PROCESSING", "PROCESSED"],
+    );
+  const closed = await runScopedOn(
+    base,
+    sysCtx(params.tenantId),
+    async (db) => {
+      if (turnSendUnconfirmed) {
+        const { count } = await db.chatwootWebhookDelivery.updateMany({
+          where: { id: params.deliveryRowId, status: "PROCESSING", claimedAt },
+          data: { status: "PROCESSED", processedAt: new Date() },
+        });
+        return count === 1;
+      }
+      const { count } = await db.chatwootWebhookDelivery.updateMany({
+        where: {
+          id: params.deliveryRowId,
+          ...(turnAnswered
+            ? {}
+            : {
+                OR: [
+                  { sendUnconfirmedAt: null },
+                  { status: "PROCESSING", claimedAt },
+                ],
+              }),
+        },
         data: { status: "PROCESSED", processedAt: new Date() },
       });
-      return;
-    }
-    await db.chatwootWebhookDelivery.update({
-      where: { id: params.deliveryRowId },
-      data: { status: "PROCESSED", processedAt: new Date() },
-    });
-  });
+      // NOTE: refused only for a row a doubtful send marked that is no longer this attempt's claim. A
+      // replay then reports nothing recovered: its row is back on the loss list.
+      if (count === 0 && claimFrom === "DEAD") return "refused" as const;
+      return true;
+    },
+  );
+  if (closed === "refused") return "skipped";
   return "processed";
 }

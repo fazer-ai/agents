@@ -27,6 +27,7 @@ import {
   markTurnInFlight,
 } from "@/graph/inflight";
 import * as prepare from "@/graph/prepare";
+import * as tenancy from "@/lib/tenancy";
 import * as humanTakeover from "@/modules/chatwoot/human-takeover";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import {
@@ -62,6 +63,7 @@ import {
   runSchedulerTick,
 } from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { underConcurrentEdit } from "@/tests/utils/pg-waits";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import { FailingModel } from "../utils/scripted-models";
@@ -432,6 +434,79 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
       }),
     ).toBe(true);
     expect((await noticeAt(conv))?.getTime()).toBe(now.getTime());
+  });
+
+  // A doubtful send marked the delivery while the notice was being claimed: the claim reads the mark
+  // under the row's lock, so it waits for the marker and refuses, instead of reading the row as it was.
+  test("a mark that commits during the notice claim refuses it", async () => {
+    const conv = await seedConversation();
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `failnote-claim-mark-${process.pid}-${conv}`,
+        event: "message_created",
+        status: "DEAD",
+        conversationId: conv,
+      },
+      select: { id: true },
+    });
+    let marked = 0;
+    const claimed = await underConcurrentEdit(
+      suDb,
+      (tx) =>
+        tx.chatwootWebhookDelivery.update({
+          where: { id: delivery.id },
+          data: { sendUnconfirmedAt: new Date() },
+        }),
+      () =>
+        claimFailureNotice({
+          tenantId,
+          instanceId,
+          chatwootConversationId: conv,
+          unlessDeliveryMarked: {
+            rowId: delivery.id,
+            onMarked: () => {
+              marked += 1;
+            },
+          },
+          base: appDb,
+        }),
+    );
+    expect(claimed).toBe(false);
+    expect(marked).toBe(1);
+    expect(await noticeAt(conv)).toBeNull();
+  });
+
+  test("an unmarked delivery leaves the notice claim as it was", async () => {
+    const conv = await seedConversation();
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `failnote-claim-unmarked-${process.pid}-${conv}`,
+        event: "message_created",
+        status: "DEAD",
+        conversationId: conv,
+      },
+      select: { id: true },
+    });
+    let marked = 0;
+    expect(
+      await claimFailureNotice({
+        tenantId,
+        instanceId,
+        chatwootConversationId: conv,
+        unlessDeliveryMarked: {
+          rowId: delivery.id,
+          onMarked: () => {
+            marked += 1;
+          },
+        },
+        base: appDb,
+      }),
+    ).toBe(true);
+    expect(marked).toBe(0);
   });
 
   // ── The note itself ──────────────────────────────────────────────────────────────────────────
@@ -1511,6 +1586,102 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
     ).toEqual(["toggle", "note"]);
   });
 
+  // A run of the burst sent a reply it could not confirm and recorded it on its own job before it
+  // failed: the reply may have landed, so the death neither says unanswered nor hands over. A job that
+  // cannot be read announces nothing either.
+  async function deadBurst(sendUnconfirmed: boolean) {
+    const conv = await seedConversation();
+    const messageId = 6_200 + conv;
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: conv },
+      data: { lastInboundMessageId: messageId },
+    });
+    const threadId = `${tenantId}:${instanceId}:${conv}`;
+    const payload = {
+      threadId,
+      lastMessageId: messageId,
+      ...(sendUnconfirmed ? { sendUnconfirmed: true } : {}),
+    };
+    const row = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: KIND,
+        dedupeKey: `failnote-dead-doubt-${process.pid}-${conv}`,
+        payload,
+        runAt: new Date(),
+        status: "DEAD",
+        attempts: 5,
+        claimSeq: 0,
+      },
+      select: { id: true },
+    });
+    const announce = () =>
+      announceDeadDebounceFlush(
+        // NOTE: the claim's snapshot, taken before the run recorded its doubt.
+        {
+          id: row.id,
+          tenantId,
+          kind: KIND,
+          payload: { threadId, lastMessageId: messageId },
+          attempts: 4,
+          claimSeq: 0,
+        },
+        "model provider returned 503",
+        appDb,
+      );
+    const outcome = async () => ({
+      writes: writes
+        .filter((w) => w.conversationId === conv)
+        .map((w) => w.kind),
+      lines: (
+        await flowLogRows(suDb, {
+          orderBy: { id: "asc" },
+          where: { tenantId, threadId, stage: "generate" },
+          select: { detail: true },
+        })
+      ).map((l) => (l.detail as { outcome?: string } | null)?.outcome),
+    });
+    return { announce, outcome };
+  }
+
+  test("a dead burst whose run recorded a send it could not confirm says so and hands nothing over", async () => {
+    const burst = await deadBurst(true);
+    await burst.announce();
+    expect(await burst.outcome()).toEqual({
+      writes: [],
+      lines: ["unconfirmed"],
+    });
+  });
+
+  test("a dead burst with no doubtful send recorded is announced and handed over", async () => {
+    const burst = await deadBurst(false);
+    await burst.announce();
+    expect(await burst.outcome()).toEqual({
+      writes: ["toggle", "note"],
+      lines: ["unanswered"],
+    });
+  });
+
+  test("a dead burst whose job cannot be read announces nothing", async () => {
+    const burst = await deadBurst(false);
+    const real = tenancy.runScopedOn;
+    let calls = 0;
+    const failing = spyOn(tenancy, "runScopedOn").mockImplementation(((
+      ...args: Parameters<typeof real>
+    ) => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new Error("statement timeout"));
+      return real(...args);
+    }) as typeof real);
+    try {
+      await burst.announce();
+    } finally {
+      failing.mockRestore();
+    }
+    expect(calls).toBeGreaterThan(0);
+    expect(await burst.outcome()).toEqual({ writes: [], lines: [] });
+  });
+
   test("a job the reaper kills is announced too", async () => {
     const conv = await seedConversation();
     const row = await suDb.schedulerJob.create({
@@ -1603,6 +1774,60 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
     expect(note?.private).toBe(true);
     expect(note?.token).toBe(BOT_TOKEN);
     expect(await noticeAt(conv)).not.toBeNull();
+  });
+
+  // The same death on a message another turn's doubtful send already covered: the reply may have
+  // landed, so the live failure hands nothing over and posts no note.
+  test("a live turn that dies on a delivery another send marked unconfirmed hands nothing over", async () => {
+    const conv = await seedConversation();
+    const payload = {
+      event: "message_created",
+      id: 4242,
+      content: "oi, preciso de ajuda",
+      message_type: "incoming",
+      private: false,
+      conversation: {
+        id: conv,
+        inbox_id: INBOX_ID,
+        status: "pending",
+        contact_inbox: { id: 88_000 + conv },
+        meta: {
+          assignee_type: null,
+          assignee: null,
+          sender: { id: 700, name: "Cliente", phone_number: "+5511999990000" },
+        },
+        channel: "Channel::WebWidget",
+        last_activity_at: Math.floor(Date.now() / 1000),
+      },
+    };
+    const n = normalizeChatwootEvent(payload);
+    expect(n).not.toBeNull();
+    if (!n) throw new Error("unreachable");
+    // The fence sees only the message this turn was triggered by, so nothing else is coming.
+    inbound = [{ id: 4242, message_type: 0, content: "oi, preciso de ajuda" }];
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `failnote-marked-${process.pid}-${conv}`,
+        event: "message_created",
+        status: "PENDING",
+        // Another turn's doubtful send covered this message: its reply may have landed.
+        sendUnconfirmedAt: new Date(),
+      },
+      select: { id: true },
+    });
+    await processChatwootDelivery({
+      tenantId,
+      instanceId,
+      deliveryRowId: delivery.id,
+      agentBotId: 9,
+      normalized: n,
+      base: appDb,
+    });
+    expect(posted.filter((p) => p.conversationId === conv)).toEqual([]);
+    expect(writes.filter((w) => w.conversationId === conv)).toEqual([]);
+    expect(await noticeAt(conv)).toBeNull();
   });
 
   // Same window on the direct path: the fence is read by the announcer, so a message that lands while

@@ -216,7 +216,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/contact-auth-stages-e2e.test.ts": 1,
   "tests/modules/dangling-tool-call-thread.test.ts": 1,
   "tests/modules/debounce-late-visual.test.ts": 1,
-  "tests/modules/debounce.test.ts": 12,
+  "tests/modules/debounce.test.ts": 14,
   "tests/modules/decisions-try.test.ts": 1,
   "tests/modules/delivery-sweep.test.ts": 7,
   // NOTE: The expiry line one request's conversation wrote, read by that conversation.
@@ -224,7 +224,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   // NOTE: The line a new request wrote, read by its conversation.
   "tests/modules/document-approval-page.test.ts": 1,
   "tests/modules/eager-media-flow-context.test.ts": 6,
-  "tests/modules/failure-note.test.ts": 4,
+  "tests/modules/failure-note.test.ts": 5,
   "tests/modules/flowlog-alert-source.test.ts": 1,
   "tests/modules/flowlog-astral-detail.test.ts": 1,
   "tests/modules/flowlog-debug-mode-e2e.test.ts": 2,

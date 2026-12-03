@@ -1,8 +1,8 @@
-import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { withEntityLock } from "@/lib/locks";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { upsertJobRow } from "@/modules/scheduler/service";
 import { type DebounceConfig, readDebounceConfig } from "./settings";
 
@@ -224,6 +224,30 @@ export async function reactionArmedOnThread(params: {
   return row !== null && readReactionArmed(row.payload);
 }
 
+// Whether a run of this burst sent a reply it could not confirm: the burst may have been answered, so
+// its death is not announced. Dropped by a re-arm, which rebuilds the payload for a new burst.
+export function readSendUnconfirmed(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  return (payload as Record<string, unknown>).sendUnconfirmed === true;
+}
+
+// Records a doubtful send on the flush's own job, for the burst that ran it, named by its newest
+// message: whatever closed the run since (its deadline, a failure, the reaper) keeps the payload, and
+// only a re-arm for a newer message rebuilds it, which is a newer burst that keeps nothing of this one.
+export async function stampSendUnconfirmed(
+  db: ScopedDb,
+  job: { id: bigint; lastMessageId: number | null },
+): Promise<void> {
+  const burst =
+    job.lastMessageId === null
+      ? Prisma.sql`payload->'lastMessageId' IS NULL`
+      : Prisma.sql`payload->'lastMessageId' = to_jsonb(${job.lastMessageId}::bigint)`;
+  await db.$executeRaw`
+    UPDATE scheduler_jobs
+    SET payload = payload || '{"sendUnconfirmed": true}'::jsonb
+    WHERE id = ${job.id} AND ${burst}`;
+}
+
 // Stamps when a burst STARTED waiting for a busy thread, if it is not stamped already. Under
 // `armDebounce`'s lock rather than a `payloadPatch` on `rescheduleJob`: that CAS needs the row still
 // CLAIMED, and a message arriving mid-flush re-arms it to PENDING, so the stamp would be dropped and
@@ -400,6 +424,12 @@ export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
         : null;
       const lastCandidate = Math.max(prevLast ?? 0, params.lastMessageId ?? 0);
       const lastMessageId = lastCandidate > 0 ? lastCandidate : null;
+      // An arm that leaves the burst's newest message where it was (an older delivery arriving late) is
+      // the same burst, so a doubtful send recorded for it stays.
+      const sendUnconfirmed =
+        prevLast !== null &&
+        prevLast === lastMessageId &&
+        readSendUnconfirmed(existing?.payload);
       const reactionArmed =
         params.reaction === true ||
         (stillLive && readReactionArmed(existing.payload));
@@ -461,6 +491,7 @@ export async function armDebounce(params: ArmDebounceParams): Promise<Date> {
         ...(mediaWaitSince !== null ? { mediaWaitSince } : {}),
         ...(mediaOnly ? { mediaOnly: true } : {}),
         ...(lateMedia ? { lateMedia: true } : {}),
+        ...(sendUnconfirmed ? { sendUnconfirmed: true } : {}),
       } satisfies Prisma.InputJsonObject;
       await upsertJobRow(db, {
         tenantId,

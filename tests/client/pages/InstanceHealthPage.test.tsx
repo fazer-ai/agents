@@ -852,7 +852,11 @@ describe("instance health screen", () => {
     // HEARTBEAT and FOLLOWUP are shared-lane kinds, the oldest first; DEBOUNCE belongs to another
     // lane and is not listed here.
     expect(
-      Boolean(screen.queryByText(/^HEARTBEAT 7\.1 min · FOLLOWUP \S+ min$/)),
+      Boolean(
+        screen.queryByText(
+          /^Health check 7\.1 min · Inactivity follow-ups \S+ min$/,
+        ),
+      ),
     ).toBe(true);
     expect(Boolean(screen.queryByText(/DEBOUNCE/))).toBe(false);
   });
@@ -954,7 +958,9 @@ describe("instance health screen", () => {
       "12/min completed · 3/min failed · oldest due 8.0 min · draining",
     );
     expect(
-      Boolean(screen.queryByText("DELIVERY_RECOVERY: no progress for")),
+      Boolean(
+        screen.queryByText("Recovery of unanswered messages: no progress for"),
+      ),
     ).toBe(true);
     // The same card reads the other two states the server sends.
     kindReading = {
@@ -986,17 +992,21 @@ describe("instance health screen", () => {
     await screen.findByText("5/min completed · 1/min failed");
     // The rates ride on that card, not on cards of their own.
     expect(
-      Boolean(screen.queryByText("DELIVERY_RECOVERY: completed per minute")),
+      Boolean(
+        screen.queryByText(
+          "Recovery of unanswered messages: completed per minute",
+        ),
+      ),
     ).toBe(false);
     let card: HTMLElement | null = screen.getByText(
-      "DELIVERY_RECOVERY: no progress for",
+      "Recovery of unanswered messages: no progress for",
     );
     while (card && !within(card).queryByLabelText("Edit threshold")) {
       card = card.parentElement;
     }
     if (!card) throw new Error("no card around the kind");
     fireEvent.click(within(card).getByLabelText("Edit threshold"));
-    await screen.findByText("Thresholds: DELIVERY_RECOVERY");
+    await screen.findByText("Thresholds: Recovery of unanswered messages");
     const field = () =>
       screen.getByLabelText(/Alert when above/) as HTMLInputElement;
     expect([field().value, field().labels?.[0]?.textContent]).toEqual([
@@ -1062,7 +1072,7 @@ describe("instance health screen", () => {
     );
     await screen.findByText("30 in use · 0 idle · oldest wait 1.5 s");
     expect(Boolean(screen.queryByText("No job overdue"))).toBe(false);
-    expect(Boolean(screen.queryByText(/^HEARTBEAT/))).toBe(false);
+    expect(Boolean(screen.queryByText(/^Health check/))).toBe(false);
   });
 
   test("a negative threshold is refused on the field, not only by a disabled Save (catches a refusal the operator cannot read)", async () => {
@@ -1277,5 +1287,20 @@ describe("instance health screen", () => {
     );
     expect(process?.indeterminate).toBe(true);
     expect(Boolean(screen.queryByText(/1 individual signal/))).toBe(true);
+  });
+
+  test("no job kind identifier shows on the screen, on a kind's card, a lane's line or the channel picker (catches SCREAM_CASE names left on screen)", async () => {
+    withKind = true;
+    withExtra = true;
+    renderPage();
+    await screen.findByText(
+      "12/min completed · 3/min failed · oldest due 8.0 min · draining",
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "New channel" }));
+    const dialog = await screen.findByRole("dialog");
+    (dialog.querySelector("details") as HTMLDetailsElement).open = true;
+    const { JOB_LANE } = await import("@/modules/scheduler/lanes");
+    const text = document.body.textContent ?? "";
+    expect(Object.keys(JOB_LANE).filter((k) => text.includes(k))).toEqual([]);
   });
 });

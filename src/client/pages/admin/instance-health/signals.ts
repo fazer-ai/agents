@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import type { AlertCategory } from "@/modules/instance-health/categories";
 import { throughputOfSignal } from "@/modules/instance-health/signals";
+import { jobKindLabel } from "./job-kinds";
 
 // The screen's names for each instance signal. The key carries a `:` (the scheduler lane), which
 // i18next reads as a namespace separator, so the label key spells it with `_`.
@@ -84,16 +85,16 @@ function throughputLabel(signal: string, t: TFunction): string | null {
   if (!tp) return null;
   if (tp.measure === "done") {
     return t("instanceHealth.kindDone", "{{kind}}: completed per minute", {
-      kind: tp.kind,
+      kind: jobKindLabel(tp.kind, t),
     });
   }
   if (tp.measure === "failed") {
     return t("instanceHealth.kindFailed", "{{kind}}: failed per minute", {
-      kind: tp.kind,
+      kind: jobKindLabel(tp.kind, t),
     });
   }
   return t("instanceHealth.kindStalled", "{{kind}}: no progress for", {
-    kind: tp.kind,
+    kind: jobKindLabel(tp.kind, t),
   });
 }
 

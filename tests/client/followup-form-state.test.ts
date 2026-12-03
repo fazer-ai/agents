@@ -20,6 +20,15 @@ const FULL_STEP = {
   assignLabels: ["awaiting-payment"],
   resolve: true,
   ignoreAppointmentPause: true,
+  template: {
+    name: "passo_visita",
+    language: "pt_BR",
+    category: "UTILITY",
+    params: ["{{primeiro_nome}}"],
+    headerParams: [],
+    buttonParams: [],
+    content: null,
+  },
 };
 
 describe("agent editor follow-up round-trip", () => {
@@ -72,6 +81,20 @@ describe("agent editor follow-up round-trip", () => {
     });
   });
 
+  // The step's template is optional like the other fields: one removed in the form, or added and left
+  // unchosen, writes no key, so the step falls back to its kind's template.
+  test("a step template removed or left unchosen writes no key", () => {
+    const form = followUpToForm({
+      followUp: { enabled: true, steps: [FULL_STEP, FULL_STEP] },
+    });
+    const [first, second] = form.steps;
+    if (!first || !second?.template) throw new Error("two steps");
+    first.template = null;
+    second.template = { ...second.template, name: "  " };
+    const round = followUpToStored(form);
+    expect(round.steps.map((s) => "template" in s)).toEqual([false, false]);
+  });
+
   // And what the form writes is what the runtime reads back: the pair is only worth anything if
   // the reader agrees, since the reader is what the sweep and the handler consult.
   test("what the form stores is what the runtime reader sees", () => {
@@ -80,6 +103,7 @@ describe("agent editor follow-up round-trip", () => {
     );
     const cfg = readFollowUpConfig({ followUp: stored });
     expect(cfg.steps[0]?.ignoreAppointmentPause).toBe(true);
+    expect(cfg.steps[0]?.template?.name).toBe("passo_visita");
     expect(cfg.steps[0]?.delayValue).toBe(3);
     expect(cfg.pauseWhileAppointment).toBe(true);
   });

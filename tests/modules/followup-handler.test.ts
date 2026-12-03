@@ -657,6 +657,125 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
     expect(s.resolved).toEqual([]);
   });
 
+  test("(g2) outside the window the step sends its own template, ahead of the follow-up's", async () => {
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          serviceWindow: { templates: { followup: { name: "retorno_geral" } } },
+          followUp: {
+            enabled: true,
+            steps: [
+              TWO_STEPS[0],
+              { ...TWO_STEPS[1], template: { name: "passo_encerramento" } },
+            ],
+          },
+        } as never,
+      },
+    });
+    const day = 24 * 60 * 60_000;
+    await seedConversation(1951, {
+      lastEventAt: new Date(Date.now() - 3 * day),
+      lastFollowUpAt: new Date(Date.now() - 2 * day),
+      lastInboundAt: new Date(Date.now() - 3 * day),
+    });
+    const s = stubClient();
+    const templates: string[] = [];
+    const client = (await s.makeClient()) as unknown as Record<string, unknown>;
+    client.sendTemplate = async (_c: number, payload: { name: string }) => {
+      templates.push(payload.name);
+      return {};
+    };
+    await followUpHandler(jobFor(1951, 1), appDb, {
+      makeModel: fakeModel,
+      makeClient: s.makeClient,
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    expect(templates).toEqual(["passo_encerramento"]);
+    expect(s.sent).toEqual([]);
+    expect(s.resolved).toEqual([1951]);
+    await setAgentSteps(TWO_STEPS);
+  });
+
+  test("(g3) a window note goes on to a later step that has its own template, and ends without one", async () => {
+    const day = 24 * 60 * 60_000;
+    for (const [convId, template, expected] of [
+      [1952, { name: "passo_encerramento" }, "reschedule"],
+      [1953, undefined, "done"],
+    ] as const) {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: {
+          settings: {
+            followUp: {
+              enabled: true,
+              steps: [TWO_STEPS[0], { ...TWO_STEPS[1], template }],
+            },
+          } as never,
+        },
+      });
+      await seedConversation(convId, {
+        lastEventAt: new Date(Date.now() - 3 * day),
+        lastInboundAt: new Date(Date.now() - 3 * day),
+      });
+      const s = stubClient();
+      const result = await followUpHandler(jobFor(convId, 0), appDb, {
+        makeModel: fakeModel,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      });
+      // The first step has no template anywhere, so it becomes the window's note either way.
+      expect(s.notes.length).toBeGreaterThan(0);
+      expect(s.sent).toEqual([]);
+      expect(result.outcome).toBe(expected);
+      if (expected === "reschedule") {
+        expect(
+          (result as { payload?: { stepIndex?: number } }).payload?.stepIndex,
+        ).toBe(1);
+      }
+    }
+    await setAgentSteps(TWO_STEPS);
+  });
+
+  test("(g4) a step whose own template renders empty goes on to a later step on the follow-up's template", async () => {
+    const day = 24 * 60 * 60_000;
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          serviceWindow: { templates: { followup: { name: "retorno_geral" } } },
+          followUp: {
+            enabled: true,
+            steps: [
+              {
+                ...TWO_STEPS[0],
+                template: { name: "passo_nome", params: ["{{primeiro_nome}}"] },
+              },
+              TWO_STEPS[1],
+            ],
+          },
+        } as never,
+      },
+    });
+    await seedConversation(1954, {
+      lastEventAt: new Date(Date.now() - 3 * day),
+      lastInboundAt: new Date(Date.now() - 3 * day),
+    });
+    const s = stubClient();
+    const result = await followUpHandler(jobFor(1954, 0), appDb, {
+      makeModel: fakeModel,
+      makeClient: s.makeClient,
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    // The contact has no name, so the step's own template has nothing to send and becomes the note.
+    expect(s.notes.length).toBeGreaterThan(0);
+    expect(result.outcome).toBe("reschedule");
+    await setAgentSteps(TWO_STEPS);
+  });
+
   test("(h) last step actions fire EVEN when the agent stays silent", async () => {
     await setAgentSteps(TWO_STEPS);
     const day = 24 * 60 * 60_000;

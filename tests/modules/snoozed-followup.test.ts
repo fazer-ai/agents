@@ -2219,6 +2219,107 @@ describe.skipIf(!dbUp)("snoozed ladder: the handler", () => {
     expect(again.sent).toEqual([]);
   });
 
+  test("outside the closed WhatsApp window, a step with its own template sends it", async () => {
+    await setSettings({
+      ...LADDER,
+      serviceWindow: {
+        templates: { snoozed_followup: { name: "snooze_geral" } },
+      },
+      snoozedFollowUp: {
+        ...LADDER.snoozedFollowUp,
+        cadences: [
+          {
+            label: null,
+            steps: [
+              { ...STEPS[0], template: { name: "passo_snooze" } },
+              ...STEPS.slice(1),
+            ],
+          },
+        ],
+      },
+    });
+    await seed(2901, {
+      whatsapp: true,
+      lastInboundAt: new Date(Date.now() - 3 * 86_400_000),
+    });
+    const s = stub({ messages: [personAsked(290, 3)] });
+    const templates: string[] = [];
+    const client = (await s.deps.makeClient()) as unknown as Record<
+      string,
+      unknown
+    >;
+    client.sendTemplate = async (_c: number, payload: { name: string }) => {
+      templates.push(payload.name);
+      return {};
+    };
+    await snoozedFollowUpHandler(jobFor(2901), appDb, s.deps);
+    expect(templates).toEqual(["passo_snooze"]);
+    expect(s.sent).toEqual([]);
+  });
+
+  test("a window note goes on when a later step has its own template", async () => {
+    await setSettings({
+      ...LADDER,
+      snoozedFollowUp: {
+        ...LADDER.snoozedFollowUp,
+        cadences: [
+          {
+            label: null,
+            steps: [
+              STEPS[0],
+              { ...STEPS[1], template: { name: "passo_snooze" } },
+              STEPS[2],
+            ],
+          },
+        ],
+      },
+    });
+    await seed(2902, {
+      whatsapp: true,
+      lastInboundAt: new Date(Date.now() - 3 * 86_400_000),
+    });
+    const s = stub({ messages: [personAsked(295, 3)] });
+    const r = await snoozedFollowUpHandler(jobFor(2902), appDb, s.deps);
+    expect(s.sent).toEqual([]);
+    expect(s.notes).toHaveLength(1);
+    expect(r.outcome).toBe("reschedule");
+    expect((await stateOf(2902)).snoozedFollowUpStep).toBe(1);
+  });
+
+  test("a step whose own template renders empty goes on to a later step on the snoozed template", async () => {
+    await setSettings({
+      ...LADDER,
+      serviceWindow: {
+        templates: { snoozed_followup: { name: "snooze_geral" } },
+      },
+      snoozedFollowUp: {
+        ...LADDER.snoozedFollowUp,
+        cadences: [
+          {
+            label: null,
+            steps: [
+              {
+                ...STEPS[0],
+                template: { name: "passo_nome", params: ["{{primeiro_nome}}"] },
+              },
+              STEPS[1],
+              STEPS[2],
+            ],
+          },
+        ],
+      },
+    });
+    await seed(2903, {
+      whatsapp: true,
+      lastInboundAt: new Date(Date.now() - 3 * 86_400_000),
+    });
+    const s = stub({ messages: [personAsked(296, 3)] });
+    const r = await snoozedFollowUpHandler(jobFor(2903), appDb, s.deps);
+    expect(s.notes).toHaveLength(1);
+    expect(r.outcome).toBe("reschedule");
+    expect((await stateOf(2903)).snoozedFollowUpStep).toBe(1);
+  });
+
   test("a degraded message page is a failed read, not silence", async () => {
     await setSettings(LADDER);
     await seed(2025);

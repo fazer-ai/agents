@@ -2,6 +2,7 @@ import { delayRange } from "@/modules/agents/number-ranges";
 import { FOLLOW_UP_DEFAULT_DELAY_VALUE } from "@/modules/agents/text-caps";
 import { FOLLOW_UP_MAX_STEPS } from "@/modules/followups/settings";
 import type { FollowUpState, FollowUpStepState } from "./BehaviorTab";
+import { choiceToForm, choiceToStored } from "./ServiceWindowTemplates";
 
 // The agent editor's Follow-up block, as a pair of pure functions: stored settings → form state →
 // stored settings. It lives outside the page for the reason the Memory and TTS pairs do — the
@@ -63,6 +64,7 @@ export function stepsToForm(
         assignLabels: stepLabels(st),
         resolve: st.resolve === true,
         ignoreAppointmentPause: st.ignoreAppointmentPause === true,
+        template: choiceToForm(st.template),
       };
     });
 }
@@ -102,6 +104,10 @@ export function stepsToStored(
       // not delete it, or turning the pause off and on again would silently clear every step's
       // exemption. The snoozed editor never draws it, and carries it the same way.
       ...(s.ignoreAppointmentPause ? { ignoreAppointmentPause: true } : {}),
+      // NOTE: a template added and left unchosen is not a template; Save is held while one is.
+      ...(s.template?.name.trim()
+        ? { template: choiceToStored(s.template) }
+        : {}),
     };
   });
 }

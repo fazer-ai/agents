@@ -85,6 +85,7 @@ import {
   type ProactiveKind,
   proactiveSendMode,
   resolveTemplateChoice,
+  type TemplateChoice,
   type TemplateDefinition,
   type TemplateOccasion,
 } from "@/modules/service-window/service";
@@ -246,6 +247,8 @@ export interface AgentNudge {
 
 export interface NudgeTemplateOccasion {
   kind: ProactiveKind;
+  // A follow-up step's own template.
+  stepChoice?: TemplateChoice;
   offsetHours?: number;
   appointment?: Omit<AppointmentFacts, "fallbackTimezone">;
 }
@@ -260,6 +263,7 @@ function templateOccasionOf(
   if (!t) return undefined;
   return {
     kind: t.kind,
+    stepChoice: t.stepChoice,
     offsetHours: t.offsetHours,
     appointment: t.appointment
       ? { ...t.appointment, fallbackTimezone: timezone }

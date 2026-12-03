@@ -1,5 +1,9 @@
 import { clipText } from "@/lib/text";
 import { DELAY_MAX_MINUTES, delayRange } from "@/modules/agents/number-ranges";
+import {
+  readTemplateChoice,
+  type TemplateChoice,
+} from "@/modules/service-window/service";
 // Per-agent follow-up configuration from agent.settings.followUp.
 // Same reader/default/clamp pattern as debounce/stt/tts/split/serviceWindow.
 //
@@ -27,6 +31,9 @@ export interface FollowUpStep {
   // left on for every other step: a payment-deadline step only means anything WHILE the booking is
   // unconfirmed. Deliberately not a notion of "paid": the platform cannot know what that means.
   ignoreAppointmentPause?: boolean;
+  // The approved template THIS step sends outside the 24h window, ahead of the kind's and the
+  // default (docs/service-window.md). Inside the window the step's instructions still apply.
+  template?: TemplateChoice;
 }
 
 export interface FollowUpConfig {
@@ -185,6 +192,8 @@ export function parseFollowUpStep(raw: unknown): FollowUpStep | null {
   if (labels.length > 0) step.assignLabels = labels;
   if (bag.resolve === true) step.resolve = true;
   if (bag.ignoreAppointmentPause === true) step.ignoreAppointmentPause = true;
+  const template = readTemplateChoice(bag.template);
+  if (template) step.template = template;
   return step;
 }
 
@@ -196,6 +205,25 @@ export function closesWithoutModel(
   isLast: boolean,
 ): boolean {
   return isLast && step.resolve === true && !step.instructions;
+}
+
+// Whether a step after `index` can still reach a customer whose window closed on this one with no
+// template that went out: a later step that reaches the model and sends a template OTHER than the one
+// that just failed (`effective`: its own, else its kind's or the default). The same template would
+// fail the same way. One rule for both ladders, which otherwise end on the window's note.
+export function laterStepCanStillSend(
+  steps: readonly FollowUpStep[],
+  index: number,
+  effective: (step: FollowUpStep) => TemplateChoice | null,
+): boolean {
+  const current = steps[index];
+  const failed = JSON.stringify(current ? effective(current) : null);
+  const lastIdx = steps.length - 1;
+  return steps.some((s, i) => {
+    if (i <= index || closesWithoutModel(s, i === lastIdx)) return false;
+    const choice = effective(s);
+    return choice !== null && JSON.stringify(choice) !== failed;
+  });
 }
 
 export function readFollowUpConfig(settings: unknown): FollowUpConfig {

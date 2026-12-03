@@ -77,7 +77,9 @@ function strings(v: unknown): string[] {
     : [];
 }
 
-function readChoice(v: unknown): TemplateChoice | null {
+// One stored choice as the send reads it; null when it names no template. Also the reader of a
+// follow-up step's own template, so a choice means the same wherever it is stored.
+export function readTemplateChoice(v: unknown): TemplateChoice | null {
   if (!v || typeof v !== "object") return null;
   const bag = v as Record<string, unknown>;
   const name = str(bag.name);
@@ -111,7 +113,7 @@ export function readServiceWindowConfig(
   if (bag.templates && typeof bag.templates === "object") {
     const raw = bag.templates as Record<string, unknown>;
     for (const kind of PROACTIVE_KINDS) {
-      const choice = readChoice(raw[kind]);
+      const choice = readTemplateChoice(raw[kind]);
       if (choice) templates[kind] = choice;
     }
   }
@@ -121,7 +123,7 @@ export function readServiceWindowConfig(
       bag.reminderTemplates as Record<string, unknown>,
     )) {
       const hours = Number(k);
-      const choice = readChoice(v);
+      const choice = readTemplateChoice(v);
       if (choice && Number.isFinite(hours) && hours > 0) {
         reminderTemplates[reminderOffsetKey(hours)] = choice;
       }
@@ -183,6 +185,8 @@ export type ProactiveSendMode = "freeform" | "template" | "note";
 // and the appointment a reminder is about. Absent is the default template, as before kinds existed.
 export interface TemplateOccasion {
   kind: ProactiveKind;
+  // The follow-up step's own template, ahead of its kind's and the default.
+  stepChoice?: TemplateChoice;
   offsetHours?: number;
   appointment?: AppointmentFacts;
 }
@@ -195,11 +199,13 @@ export interface AppointmentFacts {
   fallbackTimezone: string;
 }
 
-// The template this occasion sends: the reminder's own offset first, then its kind, then the default.
+// The template this occasion sends: the follow-up step's own or the reminder's own offset first, then
+// its kind, then the default.
 export function resolveTemplateChoice(
   cfg: ServiceWindowConfig,
   occasion?: TemplateOccasion,
 ): TemplateChoice | null {
+  if (occasion?.stepChoice) return occasion.stepChoice;
   if (occasion?.kind === "appointment_reminder" && occasion.offsetHours) {
     const byOffset =
       cfg.reminderTemplates[reminderOffsetKey(occasion.offsetHours)];
@@ -610,15 +616,22 @@ export function misplacedAppointmentVar(
 ): { where: string; placeholder: string } | null {
   for (const { where, kind, choice } of configuredChoices(cfg)) {
     if (kind === "appointment_reminder") continue;
-    for (const p of [
-      ...choice.params,
-      ...choice.headerParams,
-      ...choice.buttonParams,
-      choice.content ?? "",
-    ]) {
-      const m = APPOINTMENT_VAR_PATTERN.exec(p);
-      if (m) return { where, placeholder: m[1] as string };
-    }
+    const placeholder = appointmentVarIn(choice);
+    if (placeholder) return { where, placeholder };
+  }
+  return null;
+}
+
+// The first appointment placeholder a choice fills, if any.
+export function appointmentVarIn(choice: TemplateChoice): string | null {
+  for (const p of [
+    ...choice.params,
+    ...choice.headerParams,
+    ...choice.buttonParams,
+    choice.content ?? "",
+  ]) {
+    const m = APPOINTMENT_VAR_PATTERN.exec(p);
+    if (m) return m[1] as string;
   }
   return null;
 }

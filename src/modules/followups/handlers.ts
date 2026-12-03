@@ -61,10 +61,16 @@ import {
   registerJobHandler,
 } from "@/modules/scheduler/worker";
 import {
+  readServiceWindowConfig,
+  resolveTemplateChoice,
+  type TemplateChoice,
+} from "@/modules/service-window/service";
+import {
   closesWithoutModel,
   type FollowUpStep,
   isNewFollowUpEpisode,
   lastActivityAt,
+  laterStepCanStillSend,
   readFollowUpConfig,
   silenceStartedAt,
   stepDelayMinutes,
@@ -711,11 +717,15 @@ export function inactivityNudge(params: {
   // customer's last message and our last reply, as `isNewFollowUpEpisode` judges it. Null means
   // neither side ever spoke, which is one episode.
   episodeStartedAt: Date | null;
+  // The step's own template outside the window, ahead of the kind's.
+  template?: TemplateChoice;
 }): AgentNudge {
   return {
     source: "followup",
     kind: "inactivity",
-    template: { kind: "followup" },
+    template: params.template
+      ? { kind: "followup", stepChoice: params.template }
+      : { kind: "followup" },
     summary: `The customer has been inactive for about ${params.idleMin} minutes.`,
     instructions: params.instructions || undefined,
     step: params.step,
@@ -896,6 +906,7 @@ export async function followUpHandler(
       // Through the shared derivation: only the agent's own switch matters to a line this short.
       fullDetail: readDebugModes(agent.settings, null).fullDetail,
       followUpCfg,
+      serviceWindowCfg: readServiceWindowConfig(agent.settings),
       hours,
       armedAt: agent.followUpArmedAt,
       configVersion: followUpConfigVersion(agent.updatedAt, hours?.updatedAt),
@@ -1275,6 +1286,7 @@ export async function followUpHandler(
       instructions: step.instructions,
       step: stepIndex + 1,
       episodeStartedAt: silenceStartedAt(lastInboundAt, ctx.conv.lastRepliedAt),
+      template: step.template,
     }),
     // Deterministic, system-applied actions for this step (fire even if the agent stays silent);
     // resolve is honored only on the LAST step (settings already strips it from earlier ones).
@@ -1359,12 +1371,23 @@ export async function followUpHandler(
   // nudge ran ends the episode here instead — no stamp, and no next step.
   if (!(await stampUnlessRetired())) return { outcome: "done" };
 
-  // NOTE: The outside-window fallback note ENDS the sequence: with no usable template, every further step
-  // would be equally undeliverable (only a customer reply reopens the 24h window, and that reply
-  // ends the episode anyway). One explained note is the operator's cue — N would be noise. Any
-  // configured resolve on the unreached last step deliberately does NOT run: the conversation stays
-  // visible in the operator's queue instead of being silently closed.
-  if (nudgeOutcome === "noted-window") return { outcome: "done" };
+  // NOTE: The outside-window fallback note ENDS the sequence unless a later step sends another
+  // template: without one every further step is equally undeliverable (only a customer reply reopens the 24h
+  // window, and that reply ends the episode anyway). One explained note is the operator's cue — N
+  // would be noise. Any configured resolve on the unreached last step deliberately does NOT run: the
+  // conversation stays visible in the operator's queue instead of being silently closed.
+  if (
+    nudgeOutcome === "noted-window" &&
+    !laterStepCanStillSend(
+      steps,
+      stepIndex,
+      (s) =>
+        s.template ??
+        resolveTemplateChoice(ctx.serviceWindowCfg, { kind: "followup" }),
+    )
+  ) {
+    return { outcome: "done" };
+  }
 
   // Advance to the next step on the SAME job row (reschedule carries the new stepIndex), or end.
   const nextIndex = stepIndex + 1;

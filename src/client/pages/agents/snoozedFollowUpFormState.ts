@@ -189,5 +189,6 @@ export function newSnoozedStep(): FollowUpStepState {
     assignLabels: [],
     resolve: false,
     ignoreAppointmentPause: false,
+    template: null,
   };
 }

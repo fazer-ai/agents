@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { withEntityLock } from "@/lib/locks";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { upsertJobRow } from "@/modules/scheduler/service";
 import { type DebounceConfig, readDebounceConfig } from "./settings";
 
@@ -222,6 +222,25 @@ export async function reactionArmedOnThread(params: {
     }),
   );
   return row !== null && readReactionArmed(row.payload);
+}
+
+// Whether a run of this burst sent a reply it could not confirm: the burst may have been answered, so
+// its death is not announced. Dropped by a re-arm, which rebuilds the payload for a new burst.
+export function readSendUnconfirmed(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  return (payload as Record<string, unknown>).sendUnconfirmed === true;
+}
+
+// Records a doubtful send on the flush's own job, for the claim that ran it: a row re-armed or
+// claimed again meanwhile is a newer burst, and keeps nothing of this one.
+export async function stampSendUnconfirmed(
+  db: ScopedDb,
+  job: { id: bigint; claimSeq: number },
+): Promise<void> {
+  await db.$executeRaw`
+    UPDATE scheduler_jobs
+    SET payload = payload || '{"sendUnconfirmed": true}'::jsonb
+    WHERE id = ${job.id} AND claim_seq = ${job.claimSeq} AND status = 'CLAIMED'`;
 }
 
 // Stamps when a burst STARTED waiting for a busy thread, if it is not stamped already. Under

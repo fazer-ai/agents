@@ -9,7 +9,12 @@ import {
   pruneProcessLeases,
 } from "@/lib/process-lease";
 import { isDraining, trackWork } from "@/lib/shutdown";
-import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  asSuperAdminOn,
+  runScopedOn,
+  type ScopedDb,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { runWithWorkLabel } from "@/lib/work-label";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
@@ -225,9 +230,9 @@ export async function decideDoubtfulRows(params: {
   conversationRowId: bigint | null;
   messageIds: number[];
   ownRowId?: bigint;
-  // A debounce flush's burst: the live deliveries that armed it closed their rows (`PROCESSED`, on a
-  // responder's route) before the turn, and this turn is their answer, so they carry the doubt too.
-  armedRows?: boolean;
+  // A write that records the doubt somewhere else too, in the transaction of the marks (a debounce
+  // flush's own job, read by its dead letter).
+  alongside?: (db: ScopedDb) => Promise<unknown>;
   base: PrismaClient;
 }): Promise<() => Promise<void>> {
   const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
@@ -240,7 +245,13 @@ export async function decideDoubtfulRows(params: {
         ]
       : [];
   if (params.messageIds.length === 0) {
-    if (own.length === 0) return async () => {};
+    if (own.length === 0) {
+      if (params.alongside !== undefined)
+        await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+          params.alongside ? params.alongside(db) : Promise.resolve(),
+        );
+      return async () => {};
+    }
     const rows = await markDoubtRows(params, { OR: own });
     return () => writeUnconfirmedLines(params, rows);
   }
@@ -262,14 +273,6 @@ export async function decideDoubtfulRows(params: {
             OR: [
               { status: { in: ["DEAD"] } },
               { status: { in: ["PROCESSING"] }, routeObserved: false },
-              ...(params.armedRows === true
-                ? [
-                    {
-                      status: { in: ["PROCESSED" as const] },
-                      routeObserved: false,
-                    },
-                  ]
-                : []),
             ],
           },
         ],
@@ -277,29 +280,6 @@ export async function decideDoubtfulRows(params: {
     ],
   });
   return () => writeUnconfirmedLines(params, rows);
-}
-
-// The rows a doubtful send on a message would mark: the reply-owing ones of that message, with
-// their mark. Throws when they cannot be read, which says nothing about the mark.
-export async function replyRowsOf(params: {
-  tenantId: bigint;
-  instanceId: bigint;
-  conversationId: number;
-  messageId: number;
-  base: PrismaClient;
-}): Promise<{ id: bigint; sendUnconfirmedAt: Date | null }[]> {
-  const where = coveredWhere({
-    ...params,
-    covered: true,
-    messageIds: [params.messageId],
-  });
-  return runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.findMany({
-      where: { ...where, AND: OWES_A_REPLY.AND },
-      select: { id: true, sendUnconfirmedAt: true },
-      orderBy: { id: "asc" },
-    }),
-  );
 }
 
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
@@ -605,16 +585,20 @@ async function markDoubt(
 
 // The mark alone, returning the rows this statement marked, whose lines are the caller's to write.
 async function markDoubtRows(
-  params: Omit<UnconfirmedScope, "conversationId">,
+  params: Omit<UnconfirmedScope, "conversationId"> & {
+    alongside?: (db: ScopedDb) => Promise<unknown>;
+  },
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
 ): Promise<UnconfirmedRowData[]> {
-  return runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-    db.chatwootWebhookDelivery.updateManyAndReturn({
+  return runScopedOn(params.base, sysCtx(params.tenantId), async (db) => {
+    const rows = await db.chatwootWebhookDelivery.updateManyAndReturn({
       where: { ...where, sendUnconfirmedAt: null },
       data: { sendUnconfirmedAt: new Date() },
       select: UNCONFIRMED_ROW,
-    }),
-  );
+    });
+    await params.alongside?.(db);
+    return rows;
+  });
 }
 
 async function writeUnconfirmedLines(

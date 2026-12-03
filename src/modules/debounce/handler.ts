@@ -22,7 +22,7 @@ import {
 } from "@/graph/runtime";
 import { readTurnClaim } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
 import { retireRedirectFollowUp } from "@/modules/channel-redirect/followup";
@@ -40,9 +40,7 @@ import {
 } from "@/modules/chatwoot/annotations";
 import {
   decideDoubtfulRows,
-  decisionLockKey,
   recordTurnCoverage,
-  replyRowsOf,
   retireCoveredDeliveries,
   settlementOf,
 } from "@/modules/chatwoot/delivery-sweep";
@@ -125,7 +123,9 @@ import {
   readMediaWaitSince,
   readReactionArmed,
   readReactionFrom,
+  readSendUnconfirmed,
   stampDeferral,
+  stampSendUnconfirmed,
 } from "./service";
 import { readDebounceConfig } from "./settings";
 import {
@@ -183,6 +183,9 @@ export interface CoalesceTurnContext {
   // Handed straight to `runLoadedTurn`: what the job does with this burst if the turn throws. Only
   // the flush has a job; see the field on `RunLoadedTurnParams`.
   afterThrow?: "retry" | "dead_letter";
+  // The flush's job, on which a doubtful send is recorded with the burst's marks (`stampSendUnconfirmed`),
+  // so its dead letter reads it there. The re-engage has none.
+  job?: { id: bigint; claimSeq: number };
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
@@ -1134,6 +1137,37 @@ export async function coalesceAndRunTurn(
   let answerDelivery: AnswerDelivery | null = null;
   // The operator lines of the burst's marks, written once the turn has released its claim.
   let doubtLines: () => Promise<void> = async () => {};
+  // Whether the burst's marks, and the job's record of the doubt with them, were written. One that
+  // failed is tried again once the turn is over, since the dead letter reads the job's record.
+  let doubtRecorded = false;
+  const recordDoubt = async () => {
+    try {
+      doubtLines = await decideDoubtfulRows({
+        tenantId,
+        instanceId,
+        conversationId,
+        conversationRowId: convDbId,
+        messageIds: pending.map((m) => m.id),
+        ...(ctx.job !== undefined
+          ? {
+              alongside: (db: ScopedDb) =>
+                stampSendUnconfirmed(
+                  db,
+                  ctx.job as NonNullable<typeof ctx.job>,
+                ),
+            }
+          : {}),
+        base,
+      });
+      doubtRecorded = true;
+    } catch (e) {
+      logger.warn(
+        { err: e },
+        "debounce flush: could not mark the burst's deliveries as waiting on a send that could not be confirmed (conv=%d)",
+        conversationId,
+      );
+    }
+  };
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
@@ -1160,23 +1194,7 @@ export async function coalesceAndRunTurn(
     // that exits in the turn's tail leaves them decided for their queued recoveries.
     onAnswerDelivery: async (d) => {
       answerDelivery = d;
-      if (d !== "unconfirmed") return;
-      doubtLines = await decideDoubtfulRows({
-        tenantId,
-        instanceId,
-        conversationId,
-        conversationRowId: convDbId,
-        messageIds: pending.map((m) => m.id),
-        armedRows: true,
-        base,
-      }).catch((err) => {
-        logger.warn(
-          { err },
-          "debounce flush: could not mark the burst's deliveries as waiting on a send that could not be confirmed (conv=%d)",
-          conversationId,
-        );
-        return async () => {};
-      });
+      if (d === "unconfirmed") await recordDoubt();
     },
     stillWanted: ctx.stillWanted,
     standDownIfThreadHeld: ctx.standDownIfThreadHeld,
@@ -1219,6 +1237,7 @@ export async function coalesceAndRunTurn(
       ...(ctx.onClaimLost ? { onLost: ctx.onClaimLost } : {}),
     },
   }).catch(async (e: unknown) => {
+    if (answerDelivery === "unconfirmed" && !doubtRecorded) await recordDoubt();
     await doubtLines();
     // A send it could not confirm went out before the throw (a transfer's closing line on the failure
     // path): the burst's rows say so, so one the sweep already reported lost is decided rather than
@@ -1244,6 +1263,7 @@ export async function coalesceAndRunTurn(
     }
     throw e;
   });
+  if (answerDelivery === "unconfirmed" && !doubtRecorded) await recordDoubt();
   await doubtLines();
   // NOTE: Every outcome not excluded here consumed the burst (answered or deliberately dropped), so
   // the watermark advances and the next flush cannot re-answer it. The list is by EXCLUSION: a new
@@ -2677,6 +2697,7 @@ export async function flushDebounceJob(
         },
         signal: params.signal,
         afterThrow: jobRetriesAfterFailure(job) ? "retry" : "dead_letter",
+        job: { id: job.id, claimSeq: job.claimSeq },
         tenantId,
         instanceId,
         conversationId,
@@ -2899,38 +2920,31 @@ export async function announceDeadDebounceFlush(
   if (!threadId) return;
   const parsed = parseThreadId(threadId);
   if (!parsed || parsed.tenantId !== job.tenantId) return;
-  // A burst whose send could not be confirmed before the throw marked its rows, the ones the live
-  // deliveries closed when they armed it included: the reply may have landed, so it is neither
-  // announced unanswered nor handed over. A mark that cannot be read is no answer either way, and
-  // nothing asks anyone to answer on it. The row is read again under its lock by the line and the
-  // hand-over, so a mark that commits meanwhile stops them too.
-  const lastMessageId = readLastMessageId(job.payload);
-  let markRow: bigint | undefined;
-  if (lastMessageId !== null) {
-    const rows = await replyRowsOf({
-      tenantId: job.tenantId,
-      instanceId: parsed.instanceId,
-      conversationId: parsed.conversationId,
-      messageId: lastMessageId,
-      base,
-    }).catch((e: unknown) => {
+  // A run of this burst sent a reply it could not confirm, recorded on the job by the run itself
+  // before it failed: the reply may have landed, so it is neither announced unanswered nor handed
+  // over. A job that cannot be read is no answer either way, and nothing asks anyone to answer on it.
+  const doubtful = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+    db.schedulerJob.findUnique({
+      where: { id: job.id },
+      select: { payload: true },
+    }),
+  ).then(
+    (row) => readSendUnconfirmed(row?.payload),
+    (e: unknown) => {
       logger.error(
-        "debounce flush: the burst's delivery rows could not be read, so its death is not announced (thread=%s): %s",
+        "debounce flush: its job could not be read, so its death is not announced (thread=%s): %s",
         threadId,
         err(e),
       );
       return null;
-    });
-    if (rows === null) return;
-    if (rows.some((r) => r.sendUnconfirmedAt !== null)) return;
-    markRow = rows[0]?.id;
-  }
-  await writeUnansweredLine(job, threadId, parsed, base, markRow);
+    },
+  );
+  if (doubtful !== false) return;
+  await writeUnansweredLine(job, threadId, parsed, base);
   await announceFailedTurn({
     tenantId: job.tenantId,
     instanceId: parsed.instanceId,
     chatwootConversationId: parsed.conversationId,
-    ...(markRow !== undefined ? { unlessDeliveryMarked: markRow } : {}),
     // NOTE: Re-read rather than trust the dead-letter that got us here: `armDebounce` upserts this
     // very row back to PENDING on the next inbound message, and a row that is queued again is a turn
     // that is coming — announcing over it is what would make an operator take over and close the
@@ -2946,7 +2960,7 @@ export async function announceDeadDebounceFlush(
     },
     // The burst's newest message: one mirrored past it is a newer delivery still on its way to
     // re-arming this row, with no turn claim yet for the fence to see.
-    aboutMessageId: lastMessageId,
+    aboutMessageId: readLastMessageId(job.payload),
     error,
     base,
   });
@@ -2961,8 +2975,6 @@ async function writeUnansweredLine(
   threadId: string,
   parsed: { instanceId: bigint; conversationId: number },
   base: PrismaClient,
-  // The burst's delivery row whose doubt mark, read under its lock as the line is written, withholds it.
-  markRow?: bigint,
 ): Promise<void> {
   try {
     const [row, conv] = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
@@ -3006,21 +3018,6 @@ async function writeUnansweredLine(
         detail: { outcome: "unanswered", runs: row.attempts },
         errorMessage: `The customer's message went unanswered: the turn failed on all ${row.attempts} runs.`,
       },
-      markRow !== undefined
-        ? {
-            once: {
-              lockKey: decisionLockKey(markRow),
-              already: async (db) =>
-                (
-                  await db.$queryRaw<{ marked: boolean }[]>`
-                  SELECT send_unconfirmed_at IS NOT NULL AS marked
-                  FROM chatwoot_webhook_deliveries
-                  WHERE id = ${markRow}
-                  FOR UPDATE`
-                )[0]?.marked === true,
-            },
-          }
-        : {},
     );
   } catch (e) {
     logger.warn(

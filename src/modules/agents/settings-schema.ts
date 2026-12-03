@@ -478,7 +478,7 @@ const grounding = z.looseObject({
     .describe("cosine ceiling for a knowledge hit; null = no filter"),
 });
 
-const followUpStepShape = z.looseObject({
+const followUpStepFields = {
   delayValue: delayValue().describe("30 days at most, in any unit"),
   delayUnit: oneOf(FOLLOW_UP_DELAY_UNITS).optional(),
   instructions: z
@@ -496,10 +496,28 @@ const followUpStepShape = z.looseObject({
     .describe(
       "let THIS step fire while a booking stands; no-op unless followUp.pauseWhileAppointment is on",
     ),
+};
+const STEP_TEMPLATE_DOC =
+  "HSM THIS step sends outside the 24h window, ahead of serviceWindow.templates; null = none";
+// The arguments take the step's template loosely, as `serviceWindow.templates` does: the
+// choice's schema twice per listing (both ladders) would cost every MCP listing; the write boundary
+// asks the full choice of the merged block.
+const followUpStepShape = z.looseObject({
+  ...followUpStepFields,
+  template: z
+    .record(z.string(), z.unknown())
+    .nullable()
+    .optional()
+    .describe(
+      "own HSM outside the 24h window, a serviceWindow.templates choice",
+    ),
 });
-const followUpStep = followUpStepShape.superRefine((v, ctx) =>
-  refineDelay(v, ctx, "delayValue", "delayUnit"),
-);
+const followUpStep = z
+  .looseObject({
+    ...followUpStepFields,
+    template: templateChoice.nullable().optional().describe(STEP_TEMPLATE_DOC),
+  })
+  .superRefine((v, ctx) => refineDelay(v, ctx, "delayValue", "delayUnit"));
 
 // Built from a step schema so the MCP arguments can take the steps unrefined (see
 // BEHAVIOR_PATCH_ARGS_SHAPE) while the write boundary asks the refined ones.

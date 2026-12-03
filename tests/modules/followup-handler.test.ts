@@ -657,6 +657,47 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
     expect(s.resolved).toEqual([]);
   });
 
+  test("(g2) outside the window the step sends its own template, ahead of the follow-up's", async () => {
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          serviceWindow: { templates: { followup: { name: "retorno_geral" } } },
+          followUp: {
+            enabled: true,
+            steps: [
+              TWO_STEPS[0],
+              { ...TWO_STEPS[1], template: { name: "passo_encerramento" } },
+            ],
+          },
+        } as never,
+      },
+    });
+    const day = 24 * 60 * 60_000;
+    await seedConversation(1951, {
+      lastEventAt: new Date(Date.now() - 3 * day),
+      lastFollowUpAt: new Date(Date.now() - 2 * day),
+      lastInboundAt: new Date(Date.now() - 3 * day),
+    });
+    const s = stubClient();
+    const templates: string[] = [];
+    const client = (await s.makeClient()) as unknown as Record<string, unknown>;
+    client.sendTemplate = async (_c: number, payload: { name: string }) => {
+      templates.push(payload.name);
+      return {};
+    };
+    await followUpHandler(jobFor(1951, 1), appDb, {
+      makeModel: fakeModel,
+      makeClient: s.makeClient,
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    expect(templates).toEqual(["passo_encerramento"]);
+    expect(s.sent).toEqual([]);
+    expect(s.resolved).toEqual([1951]);
+    await setAgentSteps(TWO_STEPS);
+  });
+
   test("(h) last step actions fire EVEN when the agent stays silent", async () => {
     await setAgentSteps(TWO_STEPS);
     const day = 24 * 60 * 60_000;

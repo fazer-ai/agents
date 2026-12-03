@@ -2219,6 +2219,44 @@ describe.skipIf(!dbUp)("snoozed ladder: the handler", () => {
     expect(again.sent).toEqual([]);
   });
 
+  test("outside the closed WhatsApp window, a step with its own template sends it", async () => {
+    await setSettings({
+      ...LADDER,
+      serviceWindow: {
+        templates: { snoozed_followup: { name: "snooze_geral" } },
+      },
+      snoozedFollowUp: {
+        ...LADDER.snoozedFollowUp,
+        cadences: [
+          {
+            label: null,
+            steps: [
+              { ...STEPS[0], template: { name: "passo_snooze" } },
+              ...STEPS.slice(1),
+            ],
+          },
+        ],
+      },
+    });
+    await seed(2901, {
+      whatsapp: true,
+      lastInboundAt: new Date(Date.now() - 3 * 86_400_000),
+    });
+    const s = stub({ messages: [personAsked(290, 3)] });
+    const templates: string[] = [];
+    const client = (await s.deps.makeClient()) as unknown as Record<
+      string,
+      unknown
+    >;
+    client.sendTemplate = async (_c: number, payload: { name: string }) => {
+      templates.push(payload.name);
+      return {};
+    };
+    await snoozedFollowUpHandler(jobFor(2901), appDb, s.deps);
+    expect(templates).toEqual(["passo_snooze"]);
+    expect(s.sent).toEqual([]);
+  });
+
   test("a degraded message page is a failed read, not silence", async () => {
     await setSettings(LADDER);
     await seed(2025);

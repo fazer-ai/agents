@@ -14,6 +14,7 @@ const FIELDS = {
   assignLabels: true,
   resolve: true,
   ignoreAppointmentPause: true,
+  template: true,
 } satisfies Record<keyof FollowUpStep, true>;
 
 export function followUpStepFields(): string[] {

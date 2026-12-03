@@ -60,6 +60,7 @@ import {
   type JobResult,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
+import type { TemplateChoice } from "@/modules/service-window/service";
 import {
   closesWithoutModel,
   type FollowUpStep,
@@ -711,11 +712,15 @@ export function inactivityNudge(params: {
   // customer's last message and our last reply, as `isNewFollowUpEpisode` judges it. Null means
   // neither side ever spoke, which is one episode.
   episodeStartedAt: Date | null;
+  // The step's own template outside the window, ahead of the kind's.
+  template?: TemplateChoice;
 }): AgentNudge {
   return {
     source: "followup",
     kind: "inactivity",
-    template: { kind: "followup" },
+    template: params.template
+      ? { kind: "followup", stepChoice: params.template }
+      : { kind: "followup" },
     summary: `The customer has been inactive for about ${params.idleMin} minutes.`,
     instructions: params.instructions || undefined,
     step: params.step,
@@ -1275,6 +1280,7 @@ export async function followUpHandler(
       instructions: step.instructions,
       step: stepIndex + 1,
       episodeStartedAt: silenceStartedAt(lastInboundAt, ctx.conv.lastRepliedAt),
+      template: step.template,
     }),
     // Deterministic, system-applied actions for this step (fire even if the agent stays silent);
     // resolve is honored only on the LAST step (settings already strips it from earlier ones).

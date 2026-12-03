@@ -143,6 +143,15 @@ describe("snoozed follow-up form: round trip", () => {
       assignLabels: ["aguardando-documento"],
       resolve: true,
       ignoreAppointmentPause: true,
+      template: {
+        name: "passo_snooze",
+        language: "pt_BR",
+        category: "UTILITY",
+        params: [],
+        headerParams: [],
+        buttonParams: [],
+        content: null,
+      },
     };
     expect(Object.keys(fullStep).sort()).toEqual(followUpStepFields());
     const stored = roundTrip({

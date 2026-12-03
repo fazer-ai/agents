@@ -62,6 +62,7 @@ import { readDebugModes } from "@/modules/flowlog/debug-mode";
 import {
   assertServiceWindowTemplatesUsable,
   assertSettingsServiceWindow,
+  assertSettingsStepTemplates,
 } from "@/modules/service-window/save";
 import { getTenantSettings } from "@/modules/tenant-settings/service";
 import { getSecretType } from "@/modules/vault/secret-types";
@@ -729,6 +730,7 @@ export async function agentSettingsSet(
     // On the MERGED bag, not the patch: fields merge within a block, so a stored fence survives a
     // patch that touches the same block, and the preview must refuse what the apply would.
     assertResolveLabelsNotProtected(nextBag);
+    assertSettingsStepTemplates(nextBag, current.settings);
     // The blocks refined only whole (monitoring's decisions block, guardrails' classifier against
     // its actions) are asked merged here, where the preview can refuse what the apply's write
     // boundary would.

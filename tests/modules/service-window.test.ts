@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { readFollowUpConfig } from "@/modules/followups/settings";
+import { readSnoozedFollowUpConfig } from "@/modules/followups/snoozed-settings";
+import { assertSettingsStepTemplates } from "@/modules/service-window/save";
 import {
   appointmentVars,
   buildTemplatePayload,
@@ -7,6 +10,7 @@ import {
   parseTemplateDefinition,
   proactiveSendMode,
   readServiceWindowConfig,
+  readTemplateChoice,
   resolveTemplateChoice,
   SERVICE_WINDOW_DEFAULTS,
   type TemplateChoice,
@@ -223,6 +227,119 @@ describe("template per proactive kind", () => {
         kind: "followup",
       }),
     ).toBe("note");
+  });
+});
+
+describe("a follow-up step's own template", () => {
+  const cfg = readServiceWindowConfig({
+    serviceWindow: {
+      templateName: "retorno_padrao",
+      templates: {
+        followup: { name: "retorno_geral" },
+        snoozed_followup: { name: "snooze_geral" },
+      },
+    },
+  });
+  const step = readTemplateChoice({ name: "passo_visita", params: ["x"] });
+
+  test("wins over its kind and the default, and only when the step has one", () => {
+    expect(
+      resolveTemplateChoice(cfg, {
+        kind: "followup",
+        stepChoice: step ?? undefined,
+      })?.name,
+    ).toBe("passo_visita");
+    expect(resolveTemplateChoice(cfg, { kind: "followup" })?.name).toBe(
+      "retorno_geral",
+    );
+    expect(resolveTemplateChoice(cfg, { kind: "snoozed_followup" })?.name).toBe(
+      "snooze_geral",
+    );
+    expect(
+      buildTemplatePayload(cfg, "Ana", {
+        kind: "snoozed_followup",
+        stepChoice: step ?? undefined,
+      })?.name,
+    ).toBe("passo_visita");
+  });
+
+  test("a step's template makes the send a template even where the agent has none", () => {
+    const outside = new Date(Date.now() - 48 * 3_600_000);
+    const official = {
+      channelType: "Channel::Whatsapp",
+      provider: "whatsapp_cloud",
+    };
+    const bare = readServiceWindowConfig({});
+    expect(
+      proactiveSendMode(bare, outside, new Date(), official, {
+        kind: "followup",
+      }),
+    ).toBe("note");
+    expect(
+      proactiveSendMode(bare, outside, new Date(), official, {
+        kind: "followup",
+        stepChoice: step ?? undefined,
+      }),
+    ).toBe("template");
+    expect(
+      proactiveSendMode(bare, new Date(), new Date(), official, {
+        kind: "followup",
+        stepChoice: step ?? undefined,
+      }),
+    ).toBe("freeform");
+  });
+
+  test("both ladders read it off the step, and drop a choice with no name", () => {
+    const fu = readFollowUpConfig({
+      followUp: {
+        steps: [
+          { delayValue: 1, template: { name: "passo_visita" } },
+          { delayValue: 1, template: { name: "" } },
+          { delayValue: 1, template: null },
+        ],
+      },
+    });
+    expect(fu.steps.map((s) => s.template?.name ?? null)).toEqual([
+      "passo_visita",
+      null,
+      null,
+    ]);
+    expect(fu.steps[0]?.template?.language).toBe("pt_BR");
+    const sn = readSnoozedFollowUpConfig({
+      snoozedFollowUp: {
+        cadences: [
+          { label: null, steps: [{ template: { name: "passo_snooze" } }] },
+        ],
+      },
+    });
+    expect(sn.cadences[0]?.steps[0]?.template?.name).toBe("passo_snooze");
+  });
+
+  test("an appointment placeholder in a step's template is refused at its path", () => {
+    expect(() =>
+      assertSettingsStepTemplates(
+        {
+          followUp: {
+            steps: [
+              { delayValue: 1 },
+              {
+                delayValue: 1,
+                template: { name: "x", params: ["{{agenda}}"] },
+              },
+            ],
+          },
+        },
+        {},
+      ),
+    ).toThrow("followUp.steps.1.template");
+    const stored = {
+      followUp: {
+        steps: [
+          { delayValue: 1, template: { name: "x", params: ["{{agenda}}"] } },
+        ],
+      },
+    };
+    expect(() => assertSettingsStepTemplates(stored, stored)).not.toThrow();
   });
 });
 

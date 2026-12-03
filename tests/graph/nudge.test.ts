@@ -59,8 +59,12 @@ import * as tenancy from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import { inactivityNudge } from "@/modules/followups/handlers";
+import { snoozedNudge } from "@/modules/followups/snoozed";
 import { selectClosedPrefix } from "@/modules/memory/cut";
-import { parseTemplateDefinition } from "@/modules/service-window/service";
+import {
+  parseTemplateDefinition,
+  readTemplateChoice,
+} from "@/modules/service-window/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { withJobHandler } from "@/tests/utils/job-registry";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -7630,6 +7634,128 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
 
   // Outside the window each proactive kind sends its own template, a reminder fills it with
   // its appointment, and a kind with no template of its own (and no default) stays a note.
+  describe("a follow-up step's own template outside the window", () => {
+    const stepSettings = {
+      serviceWindow: {
+        templateName: "reengage",
+        templates: {
+          followup: { name: "retorno_geral" },
+          snoozed_followup: { name: "snooze_geral" },
+        },
+      },
+    };
+    const deps = (s: ReturnType<typeof stub>) => ({
+      makeModel: (() =>
+        new FakeListChatModel({ responses: ["Ainda por aí?"] })) as never,
+      makeClient: s.makeClient,
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    const outside = () => new Date(Date.now() - 48 * 3_600_000);
+    const followUpStep = (template?: { name: string }) =>
+      inactivityNudge({
+        idleMin: 2880,
+        instructions: "Lembre da visita pendente.",
+        step: 2,
+        episodeStartedAt: null,
+        template: template
+          ? (readTemplateChoice(template) ?? undefined)
+          : undefined,
+      });
+    const snoozedStep = (convId: number, template?: { name: string }) =>
+      snoozedNudge({
+        idleMin: 2880,
+        instructions: "Pergunte se o documento ficou pronto.",
+        step: 1,
+        anchorMessageId: convId,
+        anchorText: "Pode me mandar o documento?",
+        conversation: "",
+        template: template
+          ? (readTemplateChoice(template) ?? undefined)
+          : undefined,
+      });
+
+    test("an inactivity step sends its own template, ahead of the follow-up's and the default", async () => {
+      await withGuardrails(
+        { enabled: false },
+        async () => {
+          await seedConv(18971, null, outside());
+          await seedConv(18972, null, outside());
+          const s = stub();
+          for (const [convId, nudge] of [
+            [18971, followUpStep({ name: "passo_visita" })],
+            [18972, followUpStep()],
+          ] as const) {
+            const outcome = await runAgentNudge({
+              tenantId,
+              threadId: `${tenantId}:${instanceId}:${convId}`,
+              nudge,
+              base: appDb,
+              deps: deps(s),
+            });
+            expect(outcome).toBe("templated");
+          }
+          expect(s.templates).toEqual([
+            [18971, "passo_visita"],
+            [18972, "retorno_geral"],
+          ]);
+          expect(s.messages).toEqual([]);
+        },
+        stepSettings,
+      );
+    });
+
+    test("a snoozed step sends its own template, and without one its kind's, never the follow-up's", async () => {
+      await withGuardrails(
+        { enabled: false },
+        async () => {
+          await seedConv(18973, null, outside());
+          await seedConv(18974, null, outside());
+          const s = stub();
+          for (const [convId, template] of [
+            [18973, { name: "passo_snooze" }],
+            [18974, undefined],
+          ] as const) {
+            const outcome = await runAgentNudge({
+              tenantId,
+              threadId: `${tenantId}:${instanceId}:${convId}`,
+              nudge: snoozedStep(convId, template),
+              base: appDb,
+              deps: deps(s),
+            });
+            expect(outcome).toBe("templated");
+          }
+          expect(s.templates).toEqual([
+            [18973, "passo_snooze"],
+            [18974, "snooze_geral"],
+          ]);
+        },
+        stepSettings,
+      );
+    });
+
+    test("inside the window a step with its own template still sends the step's message", async () => {
+      await withGuardrails(
+        { enabled: false },
+        async () => {
+          await seedConv(18975, null, new Date());
+          const s = stub();
+          const outcome = await runAgentNudge({
+            tenantId,
+            threadId: `${tenantId}:${instanceId}:18975`,
+            nudge: followUpStep({ name: "passo_visita" }),
+            base: appDb,
+            deps: deps(s),
+          });
+          expect(outcome).not.toBe("templated");
+          expect(s.templates).toEqual([]);
+          expect(s.messages).toEqual([[18975, "Ainda por aí?"]]);
+        },
+        stepSettings,
+      );
+    });
+  });
+
   describe("a template per proactive kind", () => {
     // The newest window-note line of the tenant: which kind became a note, and why.
     const lastWindowNote = async (chatwootConversationId: number) => {

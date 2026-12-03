@@ -51,6 +51,7 @@ import {
   jobRetiredStrict,
 } from "@/modules/scheduler/service";
 import type { JobContext, JobResult } from "@/modules/scheduler/worker";
+import type { TemplateChoice } from "@/modules/service-window/service";
 import { closesWithoutModel, stepDelayMinutes } from "./settings";
 import {
   pickSnoozedCadence,
@@ -403,11 +404,15 @@ export function snoozedNudge(params: {
   anchorMessageId: number;
   anchorText: string;
   conversation: string;
+  // The step's own template outside the window, ahead of the kind's.
+  template?: TemplateChoice;
 }): AgentNudge {
   return {
     source: "followup",
     kind: "snoozed",
-    template: { kind: "snoozed_followup" },
+    template: params.template
+      ? { kind: "snoozed_followup", stepChoice: params.template }
+      : { kind: "snoozed_followup" },
     // The directive itself is the framing's (renderNudge); the summary carries only the facts.
     framing: "snoozed_reminder",
     summary: `a person asked the customer ${params.idleMin} minutes ago; no reply yet`,
@@ -739,6 +744,7 @@ export async function snoozedFollowUpHandler(
       anchorMessageId: anchor.messageId,
       anchorText: anchor.text,
       conversation,
+      template: step.template,
     }),
     postActions: {
       assignLabels:

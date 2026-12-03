@@ -1,5 +1,9 @@
 import { clipText } from "@/lib/text";
 import { DELAY_MAX_MINUTES, delayRange } from "@/modules/agents/number-ranges";
+import {
+  readTemplateChoice,
+  type TemplateChoice,
+} from "@/modules/service-window/service";
 // Per-agent follow-up configuration from agent.settings.followUp.
 // Same reader/default/clamp pattern as debounce/stt/tts/split/serviceWindow.
 //
@@ -27,6 +31,9 @@ export interface FollowUpStep {
   // left on for every other step: a payment-deadline step only means anything WHILE the booking is
   // unconfirmed. Deliberately not a notion of "paid": the platform cannot know what that means.
   ignoreAppointmentPause?: boolean;
+  // The approved template THIS step sends outside the 24h window, ahead of the kind's and the
+  // default (docs/service-window.md). Inside the window the step's instructions still apply.
+  template?: TemplateChoice;
 }
 
 export interface FollowUpConfig {
@@ -185,6 +192,8 @@ export function parseFollowUpStep(raw: unknown): FollowUpStep | null {
   if (labels.length > 0) step.assignLabels = labels;
   if (bag.resolve === true) step.resolve = true;
   if (bag.ignoreAppointmentPause === true) step.ignoreAppointmentPause = true;
+  const template = readTemplateChoice(bag.template);
+  if (template) step.template = template;
   return step;
 }
 

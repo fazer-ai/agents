@@ -55,7 +55,7 @@ export interface ServiceWindowForm {
   reminderTemplates: Array<{ offset: string; choice: TemplateChoiceForm }>;
 }
 
-const EMPTY_CHOICE: TemplateChoiceForm = {
+export const EMPTY_CHOICE: TemplateChoiceForm = {
   name: "",
   language: "pt_BR",
   category: "UTILITY",
@@ -71,7 +71,7 @@ function strs(v: unknown): string[] {
     : [];
 }
 
-function choiceToForm(v: unknown): TemplateChoiceForm | null {
+export function choiceToForm(v: unknown): TemplateChoiceForm | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
   if (typeof o.name !== "string" || !o.name.trim()) return null;
@@ -127,7 +127,7 @@ export function serviceWindowToForm(
   };
 }
 
-function choiceToStored(c: TemplateChoiceForm) {
+export function choiceToStored(c: TemplateChoiceForm) {
   return {
     name: c.name.trim(),
     language: c.language.trim() || "pt_BR",
@@ -399,7 +399,7 @@ function withChips(
   });
 }
 
-function TemplateChoiceEditor({
+export function TemplateChoiceEditor({
   value,
   onChange,
   templates,
@@ -746,16 +746,13 @@ const KIND_ICON: Record<ProactiveKind, LucideIcon> = {
 const situationKey = (s: Situation) =>
   "offset" in s ? `reminder:${s.offset}` : s.kind;
 
-export function ServiceWindowTemplates({
-  agentId,
-  value,
-  onChange,
-}: {
-  agentId: string;
-  value: ServiceWindowForm;
-  onChange: (next: ServiceWindowForm) => void;
-}) {
-  const { t } = useTranslation();
+// The approved templates of the agent's inboxes and the reminder offsets it arms, read once per
+// editor that offers a choice.
+export function useServiceWindowTemplates(agentId: string): {
+  templates: TemplateDefinition[];
+  agentOffsets: number[];
+  loaded: boolean;
+} {
   const [templates, setTemplates] = useState<TemplateDefinition[]>([]);
   const [agentOffsets, setAgentOffsets] = useState<number[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -780,6 +777,21 @@ export function ServiceWindowTemplates({
       cancelled = true;
     };
   }, [agentId]);
+  return { templates, agentOffsets, loaded };
+}
+
+export function ServiceWindowTemplates({
+  agentId,
+  value,
+  onChange,
+}: {
+  agentId: string;
+  value: ServiceWindowForm;
+  onChange: (next: ServiceWindowForm) => void;
+}) {
+  const { t } = useTranslation();
+  const { templates, agentOffsets, loaded } =
+    useServiceWindowTemplates(agentId);
   const configuredOffsets = value.reminderTemplates.map((r) =>
     Number(r.offset),
   );

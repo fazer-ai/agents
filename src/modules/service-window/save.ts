@@ -8,10 +8,13 @@ import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import { loadAgentTemplateDefinitions } from "@/modules/chatwoot/management";
 import { REMINDER_OFFSET_RANGE } from "@/modules/integrations/calendar-config-ranges";
 import {
+  appointmentVarIn,
   configuredChoices,
   misplacedAppointmentVar,
   PROACTIVE_KINDS,
   readServiceWindowConfig,
+  readTemplateChoice,
+  type TemplateChoice,
   templateChoiceProblem,
 } from "@/modules/service-window/service";
 
@@ -25,6 +28,69 @@ function rawServiceWindow(settings: unknown): Record<string, unknown> | null {
   return block && typeof block === "object"
     ? (block as Record<string, unknown>)
     : null;
+}
+
+function rawList(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function rawBag(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : {};
+}
+
+// Every follow-up step's own template, in both ladders, named by its place in the bag as written:
+// the path a refusal names is the one the writer sent.
+export function stepTemplateChoices(
+  settings: unknown,
+): Array<{ where: string; choice: TemplateChoice }> {
+  const bag = rawBag(settings);
+  const out: Array<{ where: string; choice: TemplateChoice }> = [];
+  const collect = (steps: unknown, at: string) => {
+    rawList(steps).forEach((step, i) => {
+      const choice = readTemplateChoice(rawBag(step).template);
+      if (choice) out.push({ where: `${at}.${i}.template`, choice });
+    });
+  };
+  collect(rawBag(bag.followUp).steps, "followUp.steps");
+  rawList(rawBag(bag.snoozedFollowUp).cadences).forEach((cadence, c) => {
+    collect(rawBag(cadence).steps, `snoozedFollowUp.cadences.${c}.steps`);
+  });
+  return out;
+}
+
+// The step templates this write sets or changes: one the write leaves as it was is not re-judged.
+function changedStepChoices(
+  settings: unknown,
+  stored: unknown,
+): Array<{ where: string; choice: TemplateChoice }> {
+  const before = new Map(
+    stepTemplateChoices(stored).map((c) => [c.where, JSON.stringify(c.choice)]),
+  );
+  return stepTemplateChoices(settings).filter(
+    (c) => before.get(c.where) !== JSON.stringify(c.choice),
+  );
+}
+
+// A follow-up step has no appointment, so an appointment placeholder in its template would go out
+// empty: refused like the same placeholder on the follow-up kind.
+export function assertSettingsStepTemplates(
+  settings: unknown,
+  stored: unknown,
+): void {
+  for (const { where, choice } of changedStepChoices(settings, stored)) {
+    const placeholder = appointmentVarIn(choice);
+    if (placeholder) {
+      throw new AppError(
+        `${where}: {{${placeholder}}} is an appointment placeholder, and only appointment reminders have an appointment`,
+        400,
+        "errors.serviceWindowAppointmentVar",
+        { where, placeholder: `{{${placeholder}}}` },
+        where,
+      );
+    }
+  }
 }
 
 // Whether this write changes the block at all: an untouched block is never re-judged, so a rule
@@ -43,6 +109,7 @@ export function assertSettingsServiceWindow(
   settings: unknown,
   stored: unknown,
 ): void {
+  assertSettingsStepTemplates(settings, stored);
   if (!serviceWindowChanged(settings, stored)) return;
   const raw = rawServiceWindow(settings);
   const byKind = raw?.templates;
@@ -141,9 +208,12 @@ export async function assertServiceWindowTemplatesUsable(
       JSON.stringify(c.choice),
     ]),
   );
-  const changed = configuredChoices(readServiceWindowConfig(settings)).filter(
-    (c) => before.get(c.where) !== JSON.stringify(c.choice),
-  );
+  const changed = [
+    ...configuredChoices(readServiceWindowConfig(settings)).filter(
+      (c) => before.get(c.where) !== JSON.stringify(c.choice),
+    ),
+    ...changedStepChoices(settings, stored),
+  ];
   if (changed.length === 0) return;
   const { templates, byInbox, complete } = await loadAgentTemplateDefinitions(
     ctx,

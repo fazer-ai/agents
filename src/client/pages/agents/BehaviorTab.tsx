@@ -45,6 +45,7 @@ import {
   Select,
   SwitchField,
   Textarea,
+  useHoldSave,
 } from "@/client/components";
 import { Markdown } from "@/client/components/Markdown";
 import { useTtsCheckInfo } from "@/client/contexts/AuthContext";
@@ -117,6 +118,7 @@ import {
 } from "@/modules/flowlog/settings";
 import { FOLLOW_UP_MAX_STEPS } from "@/modules/followups/settings";
 import { SNOOZED_FOLLOW_UP_MAX_LABELED_CADENCES } from "@/modules/followups/snoozed-settings";
+import type { TemplateDefinition } from "@/modules/service-window/service";
 import {
   SPOKEN_NOTICE_DEFAULT,
   TTS_CHECK_MODES,
@@ -165,8 +167,12 @@ import {
 import type { ObservationState } from "./observationFormState";
 import { Section, SectionNav } from "./SectionNav";
 import {
+  EMPTY_CHOICE,
   type ServiceWindowForm,
   ServiceWindowTemplates,
+  TemplateChoiceEditor,
+  type TemplateChoiceForm,
+  useServiceWindowTemplates,
 } from "./ServiceWindowTemplates";
 import { type SignatureSeed, signatureOnToggle } from "./signatureFormState";
 import {
@@ -423,6 +429,7 @@ export interface FollowUpStepState {
   assignLabels: string[]; // labels added to the conversation when this step fires
   resolve: boolean; // honored only on the last step
   ignoreAppointmentPause: boolean; // fire this step even while an appointment stands
+  template: TemplateChoiceForm | null; // sent outside the 24h window in place of the step's message
 }
 
 export interface FollowUpState {
@@ -1098,9 +1105,13 @@ function FollowUpStepsEditor({
 }) {
   const { t } = useTranslation();
   const { labels, multiAccount } = useInboxLabels(agentId);
+  const { templates, loaded } = useServiceWindowTemplates(agentId);
   return (
     <StepsEditor
       steps={followUp.steps}
+      templates={templates}
+      templatesLoaded={loaded}
+      templateKind="followup"
       setSteps={(update) =>
         setFollowUp((prev) => ({ ...prev, steps: update(prev.steps) }))
       }
@@ -1116,6 +1127,7 @@ function FollowUpStepsEditor({
         assignLabels: [],
         resolve: false,
         ignoreAppointmentPause: false,
+        template: null,
       })}
     />
   );
@@ -1123,7 +1135,8 @@ function FollowUpStepsEditor({
 
 // One ladder's step cards, shared by the follow-up and the snoozed follow-up, whose steps are the
 // same shape (one step reader on the server, one step mapper in ./followUpFormState): delay + unit,
-// instructions, labels to assign, and "resolve" on the LAST step only.
+// instructions, labels to assign, the step's own template outside the 24h window, and "resolve" on the
+// LAST step only.
 function StepsEditor({
   steps,
   setSteps,
@@ -1133,8 +1146,14 @@ function StepsEditor({
   showAppointmentPause,
   firstDelayLabel,
   newStep,
+  templates,
+  templatesLoaded,
+  templateKind,
 }: {
   steps: FollowUpStepState[];
+  templates: TemplateDefinition[];
+  templatesLoaded: boolean;
+  templateKind: "followup" | "snoozed_followup";
   setSteps: (
     update: (prev: FollowUpStepState[]) => FollowUpStepState[],
   ) => void;
@@ -1155,6 +1174,10 @@ function StepsEditor({
   const addStep = () => setSteps((prev) => [...prev, newStep()]);
   const removeStep = (index: number) =>
     setSteps((prev) => prev.filter((_, i) => i !== index));
+  // Hold Save while a step's template was added and none chosen: the save would drop it.
+  useHoldSave(
+    steps.some((s) => s.template !== null && !s.template.name.trim()),
+  );
 
   return (
     <div className="flex flex-col gap-3">
@@ -1237,6 +1260,61 @@ function StepsEditor({
                 text={step.instructions}
                 sentWith="followUp"
               />
+            </FormField>
+            <FormField
+              label={t(
+                "editor.followUpStepTemplate",
+                "Template outside the 24h window",
+              )}
+              group
+              description={t(
+                "editor.followUpStepTemplateHint",
+                "Optional. Sent instead of this step's message when the customer last wrote more than 24 hours ago. Without one, the step sends this situation's template, or the default.",
+              )}
+            >
+              {step.template ? (
+                <div
+                  className="flex flex-col gap-2"
+                  data-testid={`step-template-${index}`}
+                >
+                  <TemplateChoiceEditor
+                    value={step.template}
+                    onChange={(c) => updateStep(index, { template: c })}
+                    templates={templates}
+                    loaded={templatesLoaded}
+                    kind={templateKind}
+                  />
+                  <div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => updateStep(index, { template: null })}
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      {t(
+                        "editor.followUpStepTemplateRemove",
+                        "Remove this step's template",
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      updateStep(index, { template: { ...EMPTY_CHOICE } })
+                    }
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    {t(
+                      "editor.followUpStepTemplateAdd",
+                      "Use a template for this step",
+                    )}
+                  </Button>
+                </div>
+              )}
             </FormField>
             <FormField
               label={t("editor.followUpAssignLabel", "Assign label")}
@@ -1334,6 +1412,7 @@ function SnoozedFollowUpEditor({
 }) {
   const { t } = useTranslation();
   const { labels, multiAccount } = useInboxLabels(agentId);
+  const { templates, loaded } = useServiceWindowTemplates(agentId);
   const cadences = snoozedFollowUp.cadences;
   const hasDefault = cadences.some((c) => c.label === null);
   const labeledCount = cadences.filter((c) => c.label !== null).length;
@@ -1530,6 +1609,9 @@ function SnoozedFollowUpEditor({
                 )}
                 <StepsEditor
                   steps={cadence.steps}
+                  templates={templates}
+                  templatesLoaded={loaded}
+                  templateKind="snoozed_followup"
                   setSteps={(update) =>
                     updateCadence(index, (c) => ({
                       ...c,

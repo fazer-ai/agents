@@ -4,6 +4,7 @@ import basePrisma from "@/api/lib/prisma";
 import type { AgentConfig } from "@/graph/prepare";
 import { auditedSection } from "@/graph/prompt-audit";
 import { formatParts, partsInTimezone } from "@/graph/time";
+import { CHATWOOT_ID_RANGE, inRange } from "@/lib/number-range";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { xmlAttr, xmlEscape } from "@/lib/xml";
 import {
@@ -194,7 +195,7 @@ export function armedBoundary(payload: unknown): number | null | undefined {
   if (!("resetAtMessageId" in payload)) return undefined;
   const v = (payload as { resetAtMessageId: unknown }).resetAtMessageId;
   if (v === null) return null;
-  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined;
+  return typeof v === "number" && inRange(v, CHATWOOT_ID_RANGE) ? v : undefined;
 }
 
 type EntryContent =

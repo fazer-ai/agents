@@ -926,6 +926,22 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    test("a boundary past Chatwoot's id range fails as invalid", async () => {
+      const model = new UsageReportingModel(["R"]);
+      const result = await runOtherInboxSummary(
+        {
+          ...job(),
+          payload: { ...job().payload, resetAtMessageId: 2_147_483_648 },
+        },
+        suDb,
+        { now: () => NOW, makeModel: () => model },
+      );
+      expect({ result, calls: model.calls.length }).toEqual({
+        result: { outcome: "fail", error: "invalid payload" },
+        calls: 0,
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

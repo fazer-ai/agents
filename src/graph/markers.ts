@@ -148,6 +148,51 @@ export function stampedMessageIds(message: BaseMessage): number[] {
   return raw.filter((id): id is number => Number.isInteger(id));
 }
 
+// What of a customer message can still arrive on a later delivery of the same id: a voice note's
+// words, an image's description, a document's text. The caption, the subject and a pin come with the
+// message and are never late.
+export type LatePart = "audio" | "image" | "document";
+
+const LATE_PARTS: readonly LatePart[] = ["audio", "image", "document"];
+
+// Which messages a thread message holds only in part, and which parts it lacks: written on a turn's
+// input beside the message-ids stamp (a voice note still waiting on its words is there as a
+// placeholder) and on every ingestion append. Absent means the message, where named, is held whole,
+// which is also how every message written before this stamp reads.
+const PENDING_PARTS_KWARG = "fazerPendingParts";
+
+export function pendingPartsStamp(
+  pending: Readonly<Record<number, readonly LatePart[]>>,
+): Record<string, unknown> {
+  const entries = Object.entries(pending).filter(
+    ([, parts]) => parts.length > 0,
+  );
+  if (entries.length === 0) return {};
+  return {
+    [PENDING_PARTS_KWARG]: Object.fromEntries(
+      entries.map(([id, parts]) => [id, [...parts]]),
+    ),
+  };
+}
+
+// The stamp above, read back. An unreadable entry is dropped rather than guessed.
+export function stampedPendingParts(
+  message: BaseMessage,
+): Map<number, LatePart[]> {
+  const raw = message.additional_kwargs?.[PENDING_PARTS_KWARG];
+  const out = new Map<number, LatePart[]>();
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, parts] of Object.entries(raw as Record<string, unknown>)) {
+    const id = Number(key);
+    if (!Number.isInteger(id) || !Array.isArray(parts)) continue;
+    out.set(
+      id,
+      parts.filter((p): p is LatePart => LATE_PARTS.includes(p as LatePart)),
+    );
+  }
+  return out;
+}
+
 // Which attendance the thread is on: the last stamped message's, not "any message stamped with X". A
 // conversation can be REOPENED after another ran on this thread (an operator picking an old one back
 // up, a human agent replying in it), so an earlier stamp says nothing about where the thread is now.

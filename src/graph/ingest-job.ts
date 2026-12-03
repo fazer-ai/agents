@@ -13,6 +13,7 @@ import {
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { type IngestRole, ingestMessageIntoThread } from "./ingest";
+import type { LatePart } from "./markers";
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -90,7 +91,61 @@ export interface ArmIngestParams {
   // settles the one with the words, so one settled delivery of the event proves nothing about the
   // later update: the fallback stands down only once the owner settled as many as this route received.
   routes?: { owner: number; watcher: number };
+  // A customer message's late parts (`IngestMessageParams.lateParts`). Each block is a substring of
+  // `text`, so the payload carries only where it sits, never the words.
+  lateParts?: {
+    pending: readonly LatePart[];
+    blocks: Partial<Record<LatePart, string>>;
+  };
   base?: PrismaClient;
+}
+
+const LATE_PART_NAMES: readonly LatePart[] = ["audio", "image", "document"];
+
+// Where each block sits in the text, as `[start, end)`. A block not found in the text is left out,
+// which reads as this delivery not carrying it.
+function lateRanges(
+  text: string,
+  blocks: Partial<Record<LatePart, string>>,
+): Partial<Record<LatePart, [number, number]>> {
+  const out: Partial<Record<LatePart, [number, number]>> = {};
+  for (const part of LATE_PART_NAMES) {
+    const block = blocks[part];
+    if (block === undefined) continue;
+    const at = text.indexOf(block);
+    if (at >= 0) out[part] = [at, at + block.length];
+  }
+  return out;
+}
+
+// The parts back from the payload. A payload armed before they existed has none, and reads as whole.
+function latePartsFrom(
+  payload: Record<string, unknown>,
+  text: string,
+): ArmIngestParams["lateParts"] {
+  const pending = payload.latePending;
+  const ranges = payload.lateRanges;
+  if (!Array.isArray(pending)) return undefined;
+  const blocks: Partial<Record<LatePart, string>> = {};
+  if (ranges !== null && typeof ranges === "object" && !Array.isArray(ranges)) {
+    for (const part of LATE_PART_NAMES) {
+      const r = (ranges as Record<string, unknown>)[part];
+      if (
+        Array.isArray(r) &&
+        r.length === 2 &&
+        Number.isInteger(r[0]) &&
+        Number.isInteger(r[1])
+      ) {
+        blocks[part] = text.slice(r[0] as number, r[1] as number);
+      }
+    }
+  }
+  return {
+    pending: pending.filter((p): p is LatePart =>
+      LATE_PART_NAMES.includes(p as LatePart),
+    ),
+    blocks,
+  };
 }
 
 export async function armIngest(params: ArmIngestParams): Promise<void> {
@@ -108,6 +163,12 @@ export async function armIngest(params: ArmIngestParams): Promise<void> {
       : {}),
     agentId: String(params.agentId),
     compactionEnabled: params.compactionEnabled,
+    ...(params.lateParts
+      ? {
+          latePending: [...params.lateParts.pending],
+          lateRanges: lateRanges(params.text, params.lateParts.blocks),
+        }
+      : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined
       ? {
@@ -230,6 +291,7 @@ function parsePayload(
     // biome-ignore lint/plugin/no-bigint-cast: same payload, same guard.
     agentId: BigInt(agentId),
     compactionEnabled: payload.compactionEnabled === true,
+    lateParts: latePartsFrom(payload, text),
   };
 }
 
@@ -278,6 +340,7 @@ export async function ingestHandler(
     graphThreadId: p.graphThreadId,
     messageId: p.messageId,
     text: p.text,
+    ...(p.lateParts ? { lateParts: p.lateParts } : {}),
     role: p.role,
     sentAt: p.sentAt,
     base,

@@ -9187,9 +9187,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     });
 
     // A mark alone does not say the message was read: a later message's turn can move the handled mark
-    // past one whose delivery had not arrived yet. That turn still reads the message in before the claim
-    // refuses it at the send.
-    test("a message the handled mark covers but no reply claimed is still read into the thread", async () => {
+    // past one whose delivery had not arrived yet. The direct turn still stands down before its model,
+    // because the receiver folds the message in by ingestion, and nothing is read here.
+    test("a message the handled mark covers but no reply claimed stands down before the model", async () => {
       await seedConversation(19125, null);
       await suDb.conversation.updateMany({
         where: { tenantId, chatwootConversationId: 19125 },
@@ -9201,18 +9201,13 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       expect(await deliver(19125, 4, client, make, checkpointer)).toBe(
         "superseded",
       );
-      expect(sent).toEqual([]);
-      expect(counts.rounds).toBeGreaterThan(0);
+      expect({ sent, rounds: counts.rounds }).toEqual({ sent: [], rounds: 0 });
       const state = await buildThreadStateGraph(checkpointer).getState({
         configurable: { thread_id: `${tenantId}:${instanceId}:19125` },
       });
-      const thread =
-        (state.values as { messages?: BaseMessage[] }).messages ?? [];
       expect(
-        thread.some(
-          (m) => m.getType() === "human" && String(m.content) === "mensagem 4",
-        ),
-      ).toBe(true);
+        (state.values as { messages?: BaseMessage[] }).messages ?? [],
+      ).toEqual([]);
     });
 
     // A message a gate closed by id (the ownership gate while a person held the conversation, which
@@ -9285,9 +9280,9 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       },
     );
 
-    // A dispensal does not say the message was read: when the thread does not hold its words, the
-    // redelivery still reads it in before the claim refuses it at the send.
-    test("a redelivery of a dispensed message the thread does not hold is still read in (issue #1921)", async () => {
+    // A dispensal does not say the message was read, and the direct turn stands down before its model
+    // all the same: the receiver folds the words the thread lacks in by ingestion.
+    test("a redelivery of a dispensed message the thread does not hold stands down before the model", async () => {
       const convId = 19213;
       await dispenseOne(convId, "dispense");
       const checkpointer = new MemorySaver();
@@ -9296,18 +9291,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
       expect(await deliver(convId, 1, client, make, checkpointer)).toBe(
         "superseded",
       );
-      expect(sent).toEqual([]);
-      expect(counts.rounds).toBeGreaterThan(0);
-      const state = await buildThreadStateGraph(checkpointer).getState({
-        configurable: { thread_id: `${tenantId}:${instanceId}:${convId}` },
-      });
-      const thread =
-        (state.values as { messages?: BaseMessage[] }).messages ?? [];
-      expect(
-        thread.some(
-          (m) => m.getType() === "human" && String(m.content) === "mensagem 1",
-        ),
-      ).toBe(true);
+      expect({ sent, rounds: counts.rounds }).toEqual({ sent: [], rounds: 0 });
     });
 
     // The contact's thread moved on to a newer conversation: a redelivery of a message the older
@@ -10216,14 +10200,52 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             return super.getTuple(...args);
           }
         }
+        // A caller that does not fold the burst in, so the read ahead of the setup asks the thread
+        // whether it holds the dispensed message.
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        const threadId = `${tenantId}:${instanceId}:${convId}`;
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        const loaded = await runScopedOn(
+          appDb,
+          { tenantId, userId: null, role: "TENANT_ADMIN" },
+          (db) =>
+            loadAgentConfig(db, {
+              tenantId,
+              instanceId,
+              conversationId: convId,
+              agentId: agent.id,
+              threadId,
+            }),
+        );
+        if (!loaded) throw new Error("the agent did not load");
         const { make } = reactingModels();
         const { client } = setupChannel([1]);
-        const outcome = await runAgentTurn({
+        const outcome = await runLoadedTurn({
+          loaded,
+          authContext: null,
           tenantId,
           instanceId,
+          conversationId: convId,
           agentBotId: 9,
-          event: incoming({ conversationId: convId, contactInboxId }),
+          threadId,
+          text: "mensagem 1",
+          readMessageIds: [1],
+          inputMessageIds: [1],
           base: appDb,
+          stillWanted: null,
+          claimReply: {
+            conversationDbId: conv.id,
+            toMessageId: 1,
+            messageIds: [1],
+            initiatedBy: "automatic",
+            maxHandledAllowed: 0,
+          },
           deps: {
             makeModel: make,
             makeClient: async () => client,

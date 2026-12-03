@@ -61,7 +61,7 @@ import {
   heldByAnotherParty,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
-import { renderInboundMessage } from "@/modules/chatwoot/render";
+import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
 import { turnHadTheWords } from "@/modules/chatwoot/webhook";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import { mediaRefusedThrough } from "@/modules/contact-auth/media-refusal";
@@ -1229,6 +1229,9 @@ export async function coalesceAndRunTurn(
     // messages it is given, so passing only the newest leaves the ones before it on grey ticks.
     readMessageIds: pending.map((m) => m.id),
     inputMessageIds: withWords.map((m) => m.id),
+    inputPendingParts: Object.fromEntries(
+      inTurn.map((m) => [m.id, lateParts(toRenderable(m)).pending]),
+    ),
     userSentAudio: pending.some((m) => m.attachmentTypes.includes("audio")),
     base,
     deps,
@@ -1736,6 +1739,7 @@ async function ingestObservedBurst(args: {
           text,
           role: "customer",
           sentAt: m.createdAt ?? null,
+          lateParts: lateParts(toRenderable(m)),
           agentId: ctx.agentId,
           compactionEnabled,
           base,

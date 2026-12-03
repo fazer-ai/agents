@@ -225,6 +225,9 @@ export async function decideDoubtfulRows(params: {
   conversationRowId: bigint | null;
   messageIds: number[];
   ownRowId?: bigint;
+  // A debounce flush's burst: the live deliveries that armed it closed their rows (`PROCESSED`, on a
+  // responder's route) before the turn, and this turn is their answer, so they carry the doubt too.
+  armedRows?: boolean;
   base: PrismaClient;
 }): Promise<() => Promise<void>> {
   const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
@@ -259,6 +262,14 @@ export async function decideDoubtfulRows(params: {
             OR: [
               { status: { in: ["DEAD"] } },
               { status: { in: ["PROCESSING"] }, routeObserved: false },
+              ...(params.armedRows === true
+                ? [
+                    {
+                      status: { in: ["PROCESSED" as const] },
+                      routeObserved: false,
+                    },
+                  ]
+                : []),
             ],
           },
         ],
@@ -266,6 +277,29 @@ export async function decideDoubtfulRows(params: {
     ],
   });
   return () => writeUnconfirmedLines(params, rows);
+}
+
+// The rows a doubtful send on a message would mark: the reply-owing ones of that message, with
+// their mark. Throws when they cannot be read, which says nothing about the mark.
+export async function replyRowsOf(params: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  messageId: number;
+  base: PrismaClient;
+}): Promise<{ id: bigint; sendUnconfirmedAt: Date | null }[]> {
+  const where = coveredWhere({
+    ...params,
+    covered: true,
+    messageIds: [params.messageId],
+  });
+  return runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.findMany({
+      where: { ...where, AND: OWES_A_REPLY.AND },
+      select: { id: true, sendUnconfirmedAt: true },
+      orderBy: { id: "asc" },
+    }),
+  );
 }
 
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message

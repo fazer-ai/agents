@@ -27,6 +27,7 @@ import {
   markTurnInFlight,
 } from "@/graph/inflight";
 import * as prepare from "@/graph/prepare";
+import * as deliverySweep from "@/modules/chatwoot/delivery-sweep";
 import * as humanTakeover from "@/modules/chatwoot/human-takeover";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import {
@@ -51,6 +52,7 @@ import {
   registerDebounceHandler,
 } from "@/modules/debounce/handler";
 import * as debounceService from "@/modules/debounce/service";
+import * as flowlog from "@/modules/flowlog/service";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import * as schedulerService from "@/modules/scheduler/service";
 import {
@@ -1585,33 +1587,55 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
     ).toEqual(["toggle", "note"]);
   });
 
-  // The flush's send could not be confirmed before it threw, and its settlement marked the newest
-  // message's row: the reply may have landed, so the death neither says unanswered nor hands over.
-  test("a dead burst whose newest message is marked unconfirmed is not announced", async () => {
+  // The flush's send could not be confirmed before it threw, and it marked the burst's rows, the one
+  // the live delivery closed when it armed the flush included: the reply may have landed, so the death
+  // neither says unanswered nor hands over. A mark read where the line and the hand-over are decided
+  // (under the row's lock) stops them too, and a mark that cannot be read announces nothing.
+  async function deadBurstOnArmedRow(
+    marked: boolean,
+    // A reply row of the same message ahead of the marked one, which no flush marks (no stated role).
+    unmarkedAhead = false,
+  ) {
     const conv = await seedConversation();
+    const messageId = 6_200 + conv;
     await suDb.conversation.updateMany({
       where: { tenantId, chatwootConversationId: conv },
-      data: { lastInboundMessageId: 6_200 },
+      data: { lastInboundMessageId: messageId },
     });
-    await suDb.chatwootWebhookDelivery.create({
+    if (unmarkedAhead) {
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `failnote-dead-ahead-${process.pid}-${conv}`,
+          event: "message_created",
+          status: "PROCESSED",
+          conversationId: conv,
+          inboundMessageId: messageId,
+        },
+      });
+    }
+    const delivery = await suDb.chatwootWebhookDelivery.create({
       data: {
         tenantId,
         chatwootInstanceId: instanceId,
-        deliveryId: `failnote-dead-marked-${process.pid}-${conv}`,
+        deliveryId: `failnote-dead-armed-${process.pid}-${conv}`,
         event: "message_created",
-        status: "DEAD",
+        status: "PROCESSED",
+        routeObserved: false,
         conversationId: conv,
-        inboundMessageId: 6_200,
-        sendUnconfirmedAt: new Date(),
+        inboundMessageId: messageId,
+        ...(marked ? { sendUnconfirmedAt: new Date() } : {}),
       },
+      select: { id: true },
     });
     const threadId = `${tenantId}:${instanceId}:${conv}`;
-    const payload = { threadId, lastMessageId: 6_200 };
+    const payload = { threadId, lastMessageId: messageId };
     const row = await suDb.schedulerJob.create({
       data: {
         tenantId,
         kind: KIND,
-        dedupeKey: `failnote-dead-marked-${process.pid}`,
+        dedupeKey: `failnote-dead-armed-${process.pid}-${conv}`,
         payload,
         runAt: new Date(),
         status: "DEAD",
@@ -1620,19 +1644,128 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
       },
       select: { id: true },
     });
-    await announceDeadDebounceFlush(
-      { id: row.id, tenantId, kind: KIND, payload, attempts: 4, claimSeq: 0 },
-      "model provider returned 503",
-      appDb,
+    const mark = () =>
+      suDb.chatwootWebhookDelivery.update({
+        where: { id: delivery.id },
+        data: { sendUnconfirmedAt: new Date() },
+      });
+    const announce = () =>
+      announceDeadDebounceFlush(
+        { id: row.id, tenantId, kind: KIND, payload, attempts: 4, claimSeq: 0 },
+        "model provider returned 503",
+        appDb,
+      );
+    const outcome = async () => ({
+      writes: writes
+        .filter((w) => w.conversationId === conv)
+        .map((w) => w.kind),
+      lines: (
+        await flowLogRows(suDb, {
+          orderBy: { id: "asc" },
+          where: { tenantId, threadId, stage: "generate" },
+          select: { detail: true },
+        })
+      ).map((l) => (l.detail as { outcome?: string } | null)?.outcome),
+    });
+    return { mark, announce, outcome };
+  }
+
+  test("a dead burst whose armed row is marked unconfirmed is not announced", async () => {
+    const burst = await deadBurstOnArmedRow(true);
+    await burst.announce();
+    expect(await burst.outcome()).toEqual({ writes: [], lines: [] });
+  });
+
+  test("a dead burst with any of its newest message's rows marked is not announced", async () => {
+    const burst = await deadBurstOnArmedRow(true, true);
+    await burst.announce();
+    expect(await burst.outcome()).toEqual({ writes: [], lines: [] });
+  });
+
+  test("a dead burst whose armed row is unmarked is announced and handed over", async () => {
+    const burst = await deadBurstOnArmedRow(false);
+    await burst.announce();
+    expect(await burst.outcome()).toEqual({
+      writes: ["toggle", "note"],
+      lines: ["unanswered"],
+    });
+  });
+
+  test("a dead burst whose rows cannot be read announces nothing", async () => {
+    const burst = await deadBurstOnArmedRow(false);
+    const failing = spyOn(deliverySweep, "replyRowsOf").mockRejectedValue(
+      new Error("statement timeout"),
     );
-    expect(writes.filter((w) => w.conversationId === conv)).toEqual([]);
-    expect(
-      await flowLogRows(suDb, {
-        orderBy: { id: "asc" },
-        where: { tenantId, threadId, stage: "generate" },
-        select: { id: true },
-      }),
-    ).toEqual([]);
+    try {
+      await burst.announce();
+    } finally {
+      failing.mockRestore();
+    }
+    expect(await burst.outcome()).toEqual({ writes: [], lines: [] });
+  });
+
+  test("a mark that commits as the unanswered line is written stops the line and the hand-over", async () => {
+    const burst = await deadBurstOnArmedRow(false);
+    const realWrite = flowlog.writeFlowEvent;
+    let marks = 0;
+    const racing = spyOn(flowlog, "writeFlowEvent").mockImplementation(
+      async (ctx, ev, o) => {
+        if (ev.stage === "generate" && marks === 0) {
+          marks += 1;
+          await burst.mark();
+        }
+        return realWrite(ctx, ev, o);
+      },
+    );
+    try {
+      await burst.announce();
+    } finally {
+      racing.mockRestore();
+    }
+    expect(marks).toBe(1);
+    expect(await burst.outcome()).toEqual({ writes: [], lines: [] });
+  });
+
+  test("a mark still uncommitted as the line is decided is waited for", async () => {
+    const burst = await deadBurstOnArmedRow(false);
+    const rowOf = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+      where: { deliveryId: { startsWith: "failnote-dead-armed-" } },
+      orderBy: { id: "desc" },
+      select: { id: true },
+    });
+    await underConcurrentEdit(
+      suDb,
+      (tx) =>
+        tx.chatwootWebhookDelivery.update({
+          where: { id: rowOf.id },
+          data: { sendUnconfirmedAt: new Date() },
+        }),
+      burst.announce,
+    );
+    expect(await burst.outcome()).toEqual({ writes: [], lines: [] });
+  });
+
+  test("a mark that commits before the hand-over's claim stops the hand-over", async () => {
+    const burst = await deadBurstOnArmedRow(false);
+    const realClaim = humanTakeover.claimOpenForHumanQueue;
+    let marks = 0;
+    const racing = spyOn(
+      humanTakeover,
+      "claimOpenForHumanQueue",
+    ).mockImplementation(async (...args) => {
+      if (marks === 0) {
+        marks += 1;
+        await burst.mark();
+      }
+      return realClaim(...args);
+    });
+    try {
+      await burst.announce();
+    } finally {
+      racing.mockRestore();
+    }
+    expect(marks).toBe(1);
+    expect((await burst.outcome()).writes).toEqual([]);
   });
 
   test("a job the reaper kills is announced too", async () => {

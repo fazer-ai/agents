@@ -40,7 +40,9 @@ import {
 } from "@/modules/chatwoot/annotations";
 import {
   decideDoubtfulRows,
+  decisionLockKey,
   recordTurnCoverage,
+  replyRowsOf,
   retireCoveredDeliveries,
   settlementOf,
 } from "@/modules/chatwoot/delivery-sweep";
@@ -1165,6 +1167,7 @@ export async function coalesceAndRunTurn(
         conversationId,
         conversationRowId: convDbId,
         messageIds: pending.map((m) => m.id),
+        armedRows: true,
         base,
       }).catch((err) => {
         logger.warn(
@@ -2896,23 +2899,38 @@ export async function announceDeadDebounceFlush(
   if (!threadId) return;
   const parsed = parseThreadId(threadId);
   if (!parsed || parsed.tenantId !== job.tenantId) return;
-  // NOTE: a burst whose send could not be confirmed before the throw marked its newest message's rows
-  // (the flush's settlement on the way out): the reply may have landed, so it is not announced
-  // unanswered nor handed over for a second answer. The marks carry their own lines.
-  if (
-    await burstMarked(
-      job.tenantId,
-      parsed,
-      readLastMessageId(job.payload),
+  // A burst whose send could not be confirmed before the throw marked its rows, the ones the live
+  // deliveries closed when they armed it included: the reply may have landed, so it is neither
+  // announced unanswered nor handed over. A mark that cannot be read is no answer either way, and
+  // nothing asks anyone to answer on it. The row is read again under its lock by the line and the
+  // hand-over, so a mark that commits meanwhile stops them too.
+  const lastMessageId = readLastMessageId(job.payload);
+  let markRow: bigint | undefined;
+  if (lastMessageId !== null) {
+    const rows = await replyRowsOf({
+      tenantId: job.tenantId,
+      instanceId: parsed.instanceId,
+      conversationId: parsed.conversationId,
+      messageId: lastMessageId,
       base,
-    )
-  )
-    return;
-  await writeUnansweredLine(job, threadId, parsed, base);
+    }).catch((e: unknown) => {
+      logger.error(
+        "debounce flush: the burst's delivery rows could not be read, so its death is not announced (thread=%s): %s",
+        threadId,
+        err(e),
+      );
+      return null;
+    });
+    if (rows === null) return;
+    if (rows.some((r) => r.sendUnconfirmedAt !== null)) return;
+    markRow = rows[0]?.id;
+  }
+  await writeUnansweredLine(job, threadId, parsed, base, markRow);
   await announceFailedTurn({
     tenantId: job.tenantId,
     instanceId: parsed.instanceId,
     chatwootConversationId: parsed.conversationId,
+    ...(markRow !== undefined ? { unlessDeliveryMarked: markRow } : {}),
     // NOTE: Re-read rather than trust the dead-letter that got us here: `armDebounce` upserts this
     // very row back to PENDING on the next inbound message, and a row that is queued again is a turn
     // that is coming — announcing over it is what would make an operator take over and close the
@@ -2928,33 +2946,10 @@ export async function announceDeadDebounceFlush(
     },
     // The burst's newest message: one mirrored past it is a newer delivery still on its way to
     // re-arming this row, with no turn claim yet for the fence to see.
-    aboutMessageId: readLastMessageId(job.payload),
+    aboutMessageId: lastMessageId,
     error,
     base,
   });
-}
-
-// Whether a doubtful send marked a delivery row of the burst's newest message.
-async function burstMarked(
-  tenantId: bigint,
-  parsed: { instanceId: bigint; conversationId: number },
-  lastMessageId: number | null,
-  base: PrismaClient,
-): Promise<boolean> {
-  if (lastMessageId === null) return false;
-  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.chatwootWebhookDelivery.findFirst({
-      where: {
-        tenantId,
-        chatwootInstanceId: parsed.instanceId,
-        conversationId: parsed.conversationId,
-        inboundMessageId: lastMessageId,
-        sendUnconfirmedAt: { not: null },
-      },
-      select: { id: true },
-    }),
-  ).catch(() => null);
-  return row !== null;
 }
 
 // The outcome line the runs' own `generate` lines left to the death: each of them was `info`, because
@@ -2966,6 +2961,8 @@ async function writeUnansweredLine(
   threadId: string,
   parsed: { instanceId: bigint; conversationId: number },
   base: PrismaClient,
+  // The burst's delivery row whose doubt mark, read under its lock as the line is written, withholds it.
+  markRow?: bigint,
 ): Promise<void> {
   try {
     const [row, conv] = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
@@ -3009,6 +3006,21 @@ async function writeUnansweredLine(
         detail: { outcome: "unanswered", runs: row.attempts },
         errorMessage: `The customer's message went unanswered: the turn failed on all ${row.attempts} runs.`,
       },
+      markRow !== undefined
+        ? {
+            once: {
+              lockKey: decisionLockKey(markRow),
+              already: async (db) =>
+                (
+                  await db.$queryRaw<{ marked: boolean }[]>`
+                  SELECT send_unconfirmed_at IS NOT NULL AS marked
+                  FROM chatwoot_webhook_deliveries
+                  WHERE id = ${markRow}
+                  FOR UPDATE`
+                )[0]?.marked === true,
+            },
+          }
+        : {},
     );
   } catch (e) {
     logger.warn(

@@ -5632,6 +5632,23 @@ describe.skipIf(!dbUp)("debounce", () => {
       },
       select: { id: true },
     });
+    // The live delivery that armed the flush, closed when it armed it: this turn is its answer, so the
+    // doubt is written on it too, and the flush's dead letter reads it there.
+    const armed = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `flush-unconfirmed-throw-armed-${process.pid}`,
+        event: "message_created",
+        status: "PROCESSED",
+        routeObserved: false,
+        receivedAt: new Date(Date.now() - 100_000),
+        processedAt: new Date(Date.now() - 100_000),
+        conversationId: convId,
+        inboundMessageId: 1,
+      },
+      select: { id: true },
+    });
     let refused = false;
     let transferred = false;
     const client = {
@@ -5683,6 +5700,7 @@ describe.skipIf(!dbUp)("debounce", () => {
 
     expect(atSettlement.decided).toBe(true);
     expect(atSettlement.strandedDecided).toBe(true);
+    expect(await markedRow(armed.id)).toBe(true);
     expect(transferred).toBe(true);
     expect(refused).toBe(true);
     const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
@@ -5698,11 +5716,16 @@ describe.skipIf(!dbUp)("debounce", () => {
     });
     expect(
       lines.map((l) => (l.detail as { outcome?: string } | null)?.outcome),
-    ).toEqual(["unconfirmed", "unconfirmed"]);
+    ).toEqual(["unconfirmed", "unconfirmed", "unconfirmed"]);
+    const armedRow = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+      where: { id: armed.id },
+      select: { status: true },
+    });
+    expect(armedRow.status).toBe("PROCESSED");
 
     await clearFlowLog(suDb, { conversationId: convRow });
     await suDb.chatwootWebhookDelivery.deleteMany({
-      where: { id: { in: [reported.id, stranded.id] } },
+      where: { id: { in: [reported.id, stranded.id, armed.id] } },
     });
   });
 

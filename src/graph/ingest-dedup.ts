@@ -61,6 +61,32 @@ export function rememberIngested(
   return next;
 }
 
+// Whether this thread message holds (some of) that customer message: a turn's input stamped with it,
+// in whole or in part, or an ingestion append of it.
+function namesMessage(m: BaseMessage, messageId: number): boolean {
+  const appended =
+    typeof m.id === "string" ? /^ingest:(\d+)(?::|$)/.exec(m.id) : null;
+  return (
+    stampedMessageIds(m).includes(messageId) ||
+    stampedPendingParts(m).has(messageId) ||
+    (appended?.[1] !== undefined && Number(appended[1]) === messageId)
+  );
+}
+
+// The text of every thread message that names this customer message, for telling which of the files
+// a later delivery reads the thread already has.
+export function textNaming(
+  messages: readonly BaseMessage[],
+  messageId: number,
+): string {
+  return messages
+    .filter((m) => namesMessage(m, messageId))
+    .map((m) =>
+      typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+    )
+    .join("\n");
+}
+
 // What the thread holds of one message, read from every thread message that names it: a turn's
 // input (its message-ids stamp, or its pending-parts stamp for a message it read only in part) and an
 // ingestion append (`ingest:<id>`, or a completion `ingest:<id>:<parts>`). A part counts as held when
@@ -72,15 +98,8 @@ export function heldParts(
 ): { mentioned: boolean; pending: LatePart[] } {
   let pending: LatePart[] | null = null;
   for (const m of messages) {
-    const partial = stampedPendingParts(m);
-    const appended =
-      typeof m.id === "string" ? /^ingest:(\d+)(?::|$)/.exec(m.id) : null;
-    const names =
-      stampedMessageIds(m).includes(messageId) ||
-      partial.has(messageId) ||
-      (appended?.[1] !== undefined && Number(appended[1]) === messageId);
-    if (!names) continue;
-    const lacked = partial.get(messageId) ?? [];
+    if (!namesMessage(m, messageId)) continue;
+    const lacked = stampedPendingParts(m).get(messageId) ?? [];
     pending =
       pending === null ? lacked : pending.filter((p) => lacked.includes(p));
   }

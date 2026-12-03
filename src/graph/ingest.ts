@@ -5,6 +5,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { filesNotYetHeld } from "@/modules/chatwoot/render";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import {
   attendanceHasStarted,
@@ -18,6 +19,7 @@ import {
   INGEST_ID_WINDOW,
   ingestVerdict,
   rememberIngested,
+  textNaming,
 } from "./ingest-dedup";
 import {
   conversationDividerMessage,
@@ -319,18 +321,25 @@ export async function ingestMessageIntoThread(
       // What the thread already holds of a customer message, from every thread message naming it (a
       // turn's input or an append): only the late parts it still lacks, and that this delivery
       // carries, are written, as a completion of their own. A message held whole, or held in part with
-      // nothing new here, is not written again, unless it is this append's own retry. A part this
-      // delivery still lacks is not completed from it, or every redelivery of a half-read message
-      // would repeat what it did read.
+      // nothing new here, is not written again, unless it is this append's own retry.
       const held =
         params.role === "customer"
           ? heldParts(channel, messageId)
           : { mentioned: false, pending: [] as LatePart[] };
       const stillPending = params.lateParts?.pending ?? [];
-      const completes = held.pending.filter(
-        (p) => blocks[p] !== undefined && !stillPending.includes(p),
-      );
+      const additions: Partial<Record<LatePart, string>> = {};
+      if (held.pending.includes("audio") && blocks.audio !== undefined)
+        additions.audio = blocks.audio;
+      // Files come one by one: only those the thread does not hold yet are written, whether or
+      // not a sibling is still unread on this delivery.
+      const newFiles =
+        held.pending.includes("files") && blocks.files !== undefined
+          ? filesNotYetHeld(blocks.files, textNaming(channel, messageId))
+          : null;
+      if (newFiles !== null) additions.files = newFiles;
+      const completes = held.pending.filter((p) => additions[p] !== undefined);
       const completion = completes.length > 0;
+      const completionText = completes.map((p) => additions[p]).join("\n");
       if (
         held.mentioned &&
         !completion &&
@@ -461,13 +470,15 @@ export async function ingestMessageIntoThread(
           {
             messages: [
               new HumanMessage({
-                id: `ingest:${messageId}:${completes.join("+")}`,
-                content: completes.map((p) => blocks[p]).join("\n"),
+                // NOTE: Keyed by its content too: a later file completes the same message again, and
+                // a shared id would replace the earlier completion instead of adding to it.
+                id: `ingest:${messageId}:${completes.join("+")}:${Bun.hash(completionText).toString(36)}`,
+                content: completionText,
                 additional_kwargs: {
                   ...sentAtStamp(params.sentAt),
                   ...pendingPartsStamp({
                     [messageId]: held.pending.filter(
-                      (p) => !completes.includes(p),
+                      (p) => !completes.includes(p) || stillPending.includes(p),
                     ),
                   }),
                 },

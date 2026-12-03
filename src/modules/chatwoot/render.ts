@@ -127,6 +127,25 @@ export function lateParts(m: RenderableMessage): {
   return { pending, blocks };
 }
 
+// The part of a files block (`lateParts`) the thread does not hold yet. The vision pass writes one
+// labelled extraction per file, joined by a blank line inside each tag, so a file whose extraction
+// already appears in `heldText` is left out and only the files read since remain. Null when none.
+export function filesNotYetHeld(
+  block: string,
+  heldText: string,
+): string | null {
+  const out: string[] = [];
+  for (const tag of ["imagem", "documento"]) {
+    const inner = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(block)?.[1];
+    if (inner === undefined) continue;
+    const fresh = inner
+      .split("\n\n")
+      .filter((chunk) => chunk.trim() && !heldText.includes(chunk.trim()));
+    if (fresh.length > 0) out.push(`<${tag}>${fresh.join("\n\n")}</${tag}>`);
+  }
+  return out.length > 0 ? out.join("\n") : null;
+}
+
 const AMARA = /amara\.org/i;
 
 // Whisper hallucinates "…Amara.org" subtitle credits on silent/near-silent audio. Drop it.

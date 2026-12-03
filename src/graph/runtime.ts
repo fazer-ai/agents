@@ -503,8 +503,9 @@ export interface RunLoadedTurnParams {
     // deliveries once the reply is out.
     onAlsoClaimed?: (messageIds: number[]) => void;
     // Told that the turn stood down before its model because another turn's reply had claimed the
-    // burst: nothing was read, so this delivery is a duplicate.
-    onAnsweredElsewhere?: () => void;
+    // burst: nothing was read, so this delivery is a duplicate. `replied` says a reply claim covers
+    // every member, so another turn read them; a dispensal or a mark alone says nothing of the kind.
+    onAnsweredElsewhere?: (how: { replied: boolean }) => void;
     // Whether the caller hands the burst to continuous ingestion when the turn stands down before its
     // model. Then every loss stands it down there, a loss from the handled mark or a dispensal range
     // and a dispensal whose words the thread lacks included, since the ingestion keeps what the thread
@@ -1008,7 +1009,9 @@ export async function runLoadedTurn(
     // NOTE: A read made only to skip work reports nothing: the read that stands the turn down does.
     if (opts.report === false) return true;
     target.onLost?.(loss);
-    target.onAnsweredElsewhere?.();
+    target.onAnsweredElsewhere?.({
+      replied: decided === "all" && dispensedIds.length === 0,
+    });
     logger.info(
       "turn: %s before the model (conv=%s target=%s), standing down",
       describeClaimLoss(loss),
@@ -3730,11 +3733,7 @@ export interface RunAgentTurnParams {
   // The older messages the reply's claim also wrote (see `claimReply.onAlsoClaimed`).
   onAlsoClaimed?: (messageIds: number[]) => void;
   // See `claimReply.onAnsweredElsewhere`; forwarded verbatim.
-  onAnsweredElsewhere?: () => void;
-  // See `claimReply.onLost`; forwarded verbatim.
-  onClaimLost?: (
-    reason: "claimed" | "handled" | "dispensed" | "partial",
-  ) => void;
+  onAnsweredElsewhere?: (how: { replied: boolean }) => void;
   // See `RunLoadedTurnParams.onAnswerDelivery`; forwarded verbatim.
   onAnswerDelivery?: (delivery: AnswerDelivery) => void | Promise<void>;
   // See `RunLoadedTurnParams.reservation`; forwarded verbatim.
@@ -4055,13 +4054,12 @@ export async function runAgentTurn(
             // NOTE: The receiver folds the message in when the turn stands down before its model, which
             // it can do only into a contact-inbox thread.
             foldsInOnStandDown: loaded.contactInboxId != null,
-            ...(params.onClaimLost ? { onLost: params.onClaimLost } : {}),
             ...(params.onAlsoClaimed
               ? { onAlsoClaimed: params.onAlsoClaimed }
               : {}),
-            onAnsweredElsewhere: () => {
+            onAnsweredElsewhere: (how) => {
               claimStandDown.onClaim = true;
-              params.onAnsweredElsewhere?.();
+              params.onAnsweredElsewhere?.(how);
             },
           }
         : null,

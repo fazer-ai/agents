@@ -133,7 +133,9 @@ describe.skipIf(!dbUp)(
       globalThis.fetch = realFetch;
       if (!dbUp) return;
       const cp = await getCheckpointer();
-      for (const conv of [9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809]) {
+      for (const conv of [
+        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810,
+      ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
         );
@@ -251,6 +253,10 @@ describe.skipIf(!dbUp)(
       extracted?: string;
       // Files the eager pass could not read on this delivery.
       unread?: number;
+      // The database the receiver runs on, when a case injects a failure.
+      base?: PrismaClient;
+      // Told the delivery's own row id.
+      onRow?: (id: bigint) => void;
       // A payload that names no contact-inbox, so the conversation keys its own thread.
       noContactInbox?: boolean;
     }): Promise<string | null> {
@@ -300,13 +306,14 @@ describe.skipIf(!dbUp)(
         select: { id: true },
       });
       const seen: { outcome: string | null } = { outcome: null };
+      args.onRow?.(delivery.id);
       await processChatwootDelivery({
         tenantId,
         instanceId,
         deliveryRowId: delivery.id,
         agentBotId: OUR_BOT,
         normalized: n,
-        base: appDb,
+        base: args.base ?? appDb,
         onDirectTurn: (r) => {
           seen.outcome = r.kind === "outcome" ? r.outcome : "error";
         },
@@ -547,40 +554,138 @@ describe.skipIf(!dbUp)(
       expect(await occurrences(9807, "recusada-g")).toBe(0);
     });
 
-    test("a second file read only on the redelivery reaches the thread, and the first is not repeated twice", async () => {
+    test("files read only on later deliveries reach the thread one by one, and none is repeated", async () => {
+      // The vision pass writes one labelled extraction per file, joined by a blank line.
+      const files = [pdf(62), pdf(63), pdf(64)];
       expect(
         await deliver({
           conv: 9806,
           messageId: 62,
           heldByPerson: false,
-          attachments: [pdf(62), pdf(63)],
+          attachments: files,
           extracted: "pdf-um",
-          unread: 1,
+          unread: 2,
         }),
       ).toBe("posted");
       const before = snapshot();
-      // A redelivery on which the second file is still unread adds nothing.
+      // A redelivery that reads nothing new adds nothing.
       await deliver({
         conv: 9806,
         messageId: 62,
         heldByPerson: false,
-        attachments: [pdf(62), pdf(63)],
+        attachments: files,
         extracted: "pdf-um",
-        unread: 1,
+        unread: 2,
       });
       expect(await occurrences(9806, "pdf-um")).toBe(1);
-      const redelivery = {
+      // The second file is read while the third is still unread: it is kept all the same.
+      await deliver({
         conv: 9806,
         messageId: 62,
         heldByPerson: false,
-        attachments: [pdf(62), pdf(63)],
-        extracted: "pdf-um pdf-dois",
-      };
-      await deliver(redelivery);
-      await deliver(redelivery);
-      expect(snapshot()).toEqual(before);
+        attachments: files,
+        extracted: "pdf-um\n\npdf-dois",
+        unread: 1,
+      });
       expect(await occurrences(9806, "pdf-dois")).toBe(1);
-      expect(await occurrences(9806, "pdf-um")).toBe(2);
+      const everything = {
+        conv: 9806,
+        messageId: 62,
+        heldByPerson: false,
+        attachments: files,
+        extracted: "pdf-um\n\npdf-dois\n\npdf-tres",
+      };
+      await deliver(everything);
+      await deliver(everything);
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9806, "pdf-um")).toBe(1);
+      expect(await occurrences(9806, "pdf-dois")).toBe(1);
+      expect(await occurrences(9806, "pdf-tres")).toBe(1);
+    });
+
+    test("a message a gate dispensed by id whose append never landed is kept whole on its redelivery", async () => {
+      expect(
+        await deliver({
+          conv: 9810,
+          messageId: 100,
+          heldByPerson: false,
+          content: "primeira",
+        }),
+      ).toBe("posted");
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 9810 },
+        select: { id: true },
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId: 101,
+          reason: "DISPENSED",
+        },
+      });
+      const before = snapshot();
+
+      await deliver({
+        conv: 9810,
+        messageId: 101,
+        heldByPerson: false,
+        content: "dispensada-j",
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9810, "dispensada-j")).toBe(1);
+    });
+
+    test("a queued copy with a file is merged with a later copy that has the words", async () => {
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxOf(9808),
+      );
+      const arm = (
+        text: string,
+        pending: ("audio" | "files")[],
+        blocks: Partial<Record<"audio" | "files", string>>,
+      ) =>
+        armIngest({
+          tenantId,
+          instanceId,
+          conversationId: 9808,
+          contactInboxId: contactInboxOf(9808),
+          graphThreadId,
+          messageId: 82,
+          text,
+          role: "customer",
+          agentId,
+          compactionEnabled: false,
+          lateParts: { pending, blocks },
+          base: appDb,
+        });
+      await arm(
+        "<mensagem de áudio não audível>\n<documento>arquivo-k</documento>",
+        ["audio"],
+        { files: "<documento>arquivo-k</documento>" },
+      );
+      await arm(
+        "<mensagem-de-audio>palavras-k</mensagem-de-audio>",
+        ["files"],
+        { audio: "<mensagem-de-audio>palavras-k</mensagem-de-audio>" },
+      );
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(graphThreadId, 82),
+        },
+        select: { payloadSecret: true, payload: true },
+      });
+      const text = decryptJson<string>(row.payloadSecret ?? "");
+      expect(text).toContain("palavras-k");
+      expect(text).toContain("arquivo-k");
+      expect((row.payload as Record<string, unknown>).latePending).toEqual([]);
+      await suDb.schedulerJob.deleteMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+      });
     });
 
     test("on a conversation with no contact-inbox thread, a message a dispensal range covers is still read into that thread", async () => {
@@ -667,6 +772,53 @@ describe.skipIf(!dbUp)(
       await suDb.schedulerJob.deleteMany({
         where: { tenantId, kind: "INGEST_MESSAGE" },
       });
+    });
+
+    test("a redelivery whose append cannot be queued leaves its row for the sweep, owing memory only", async () => {
+      expect(
+        await deliver({
+          conv: 9811,
+          messageId: 110,
+          heldByPerson: false,
+          content: "segue o pdf",
+          attachments: [pdf(110)],
+        }),
+      ).toBe("posted");
+      const failing = appDb.$extends({
+        query: {
+          schedulerJob: {
+            async $allOperations({ args, query }) {
+              const shape = JSON.stringify(args, (_k, v) =>
+                typeof v === "bigint" ? String(v) : v,
+              );
+              if (shape.includes("INGEST_MESSAGE"))
+                throw new Error("injected: scheduler unavailable");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      let row = 0n;
+      await expect(
+        deliver({
+          conv: 9811,
+          messageId: 110,
+          heldByPerson: false,
+          content: "segue o pdf",
+          attachments: [pdf(110)],
+          extracted: "conteudo-pdf-l",
+          base: failing,
+          onRow: (id) => {
+            row = id;
+          },
+        }),
+      ).rejects.toThrow();
+      const after = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: row },
+        select: { status: true, owesMemoryOnly: true },
+      });
+      expect(after.status).toBe("PROCESSING");
+      expect(after.owesMemoryOnly).toBe(true);
     });
   },
 );

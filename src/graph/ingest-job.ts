@@ -150,13 +150,18 @@ function latePartsFrom(
   };
 }
 
-// Whether the append still waiting for this message carries more of it than this arm: its pending
-// parts are a strict subset of this arm's. A re-arm replaces the waiting row, so an older delivery of
-// the message arriving after a richer one (the creation's placeholder after the update with the words)
-// would otherwise put the poorer copy in its place.
-async function queuedCopyHoldsMore(params: ArmIngestParams): Promise<boolean> {
-  const mine = params.lateParts?.pending;
-  if (mine === undefined || mine.length === 0) return false;
+// This arm with what the copy still waiting for the same message carries and this one lacks. A
+// re-arm replaces the waiting row, so an older delivery arriving after a richer one (the creation's
+// placeholder after the update with the words) would otherwise put the poorer copy in its place. A
+// late block only the waiting copy has is appended to this arm's text, and a part stays pending only
+// when both lack it.
+async function withQueuedParts(
+  params: ArmIngestParams,
+  kind: "INGEST_MESSAGE" | "INGEST_FALLBACK",
+  dedupeKey: string,
+): Promise<ArmIngestParams> {
+  const mine = params.lateParts;
+  if (mine === undefined) return params;
   const queued = await runScopedOn(
     params.base ?? basePrisma,
     sysCtx(params.tenantId),
@@ -164,24 +169,49 @@ async function queuedCopyHoldsMore(params: ArmIngestParams): Promise<boolean> {
       db.schedulerJob.findFirst({
         where: {
           tenantId: params.tenantId,
-          kind: "INGEST_MESSAGE",
-          dedupeKey: ingestDedupeKey(params.graphThreadId, params.messageId),
+          kind,
+          dedupeKey,
           status: "PENDING",
         },
-        select: { payload: true },
+        select: { payload: true, payloadSecret: true },
       }),
   );
-  const theirs = (queued?.payload as Record<string, unknown> | undefined)
-    ?.latePending;
-  if (!Array.isArray(theirs)) return false;
-  return (
-    theirs.length < mine.length &&
-    theirs.every((p) => mine.includes(p as LatePart))
+  if (queued?.payloadSecret == null) return params;
+  const theirs = latePartsFrom(
+    queued.payload as Record<string, unknown>,
+    decryptJson<string>(queued.payloadSecret),
   );
+  if (theirs === undefined) return params;
+  const missing = LATE_PART_NAMES.filter(
+    (p) => mine.blocks[p] === undefined && theirs.blocks[p] !== undefined,
+  );
+  if (missing.length === 0) return params;
+  const blocks = { ...mine.blocks };
+  let text = params.text;
+  for (const p of missing) {
+    const block = theirs.blocks[p] as string;
+    blocks[p] = block;
+    text = `${text}\n${block}`;
+  }
+  return {
+    ...params,
+    text,
+    lateParts: {
+      pending: mine.pending.filter((p) => theirs.pending.includes(p)),
+      blocks,
+    },
+  };
 }
 
-export async function armIngest(params: ArmIngestParams): Promise<void> {
-  const fallback = params.fallbackAfterMs !== undefined;
+export async function armIngest(armed: ArmIngestParams): Promise<void> {
+  const fallback = armed.fallbackAfterMs !== undefined;
+  const params = await withQueuedParts(
+    armed,
+    fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
+    fallback
+      ? ingestFallbackKey(armed.graphThreadId, armed.messageId)
+      : ingestDedupeKey(armed.graphThreadId, armed.messageId),
+  );
   const payloadSecret = encryptJson(params.text);
   const payload = {
     instanceId: String(params.instanceId),
@@ -210,7 +240,6 @@ export async function armIngest(params: ArmIngestParams): Promise<void> {
         }
       : {}),
   };
-  if (!fallback && (await queuedCopyHoldsMore(params))) return;
   await enqueueJob({
     tenantId: params.tenantId,
     // NOTE: A fallback is a kind of its own and not a deferred append: it is no memory line until it

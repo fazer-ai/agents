@@ -1,7 +1,13 @@
 /// <reference lib="dom" />
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { ModelPicker } from "@/client/components/ModelPicker";
 import { until } from "@/tests/utils/poll";
 
@@ -142,6 +148,77 @@ describe("ModelPicker keyless listing", () => {
       }
       await until("the sentinel picker's request", () => asked.length >= 3);
       expect(asked.sort()).toEqual(["chat", "chat", "transcription"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+// The bug it catches: an endpoint typed while the list for an earlier one was still loading was
+// never asked (the box skipped a load while one was in flight), and the earlier answer then filled
+// the menu with another host's models.
+describe("ModelPicker endpoint changed mid-load", () => {
+  afterEach(() => cleanup());
+
+  test("asks the new endpoint and shows only its answer", async () => {
+    const realFetch = globalThis.fetch;
+    const pending = new Map<string, (ids: string[]) => void>();
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      const { baseURL } = JSON.parse(String(init?.body ?? "{}")) as {
+        baseURL: string;
+      };
+      return new Promise<Response>((resolve) => {
+        pending.set(baseURL, (ids) =>
+          resolve(
+            new Response(
+              JSON.stringify({ models: ids.map((id) => ({ id })) }),
+              { headers: { "content-type": "application/json" } },
+            ),
+          ),
+        );
+      });
+    }) as unknown as typeof globalThis.fetch;
+    const A = "http://race-a.local/v1";
+    const B = "http://race-b.local/v1";
+    const picker = (baseURL: string) => (
+      <ModelPicker
+        value=""
+        onChange={() => {}}
+        provider="openai-compatible"
+        baseURL={baseURL}
+        capability="chat"
+        aria-label="model-race"
+      />
+    );
+    try {
+      const { rerender } = render(picker(A));
+      await until("the first endpoint's request", () => pending.has(A));
+      rerender(picker(B));
+      const askedB = await until(
+        "the second endpoint's request",
+        () => (pending.has(B) ? "asked" : null),
+        { deadlineMs: 2_000 },
+      ).catch(() => "never asked");
+      await act(async () => {
+        pending.get(B)?.(["model-b"]);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        pending.get(A)?.(["model-a"]);
+        await Promise.resolve();
+      });
+      fireEvent.pointerDown(screen.getByLabelText("model-race"), {
+        button: 0,
+        pointerType: "mouse",
+      });
+      await until("the menu", () => screen.queryByText(/model-[ab]/), {
+        deadlineMs: 2_000,
+      }).catch(() => null);
+      expect([
+        askedB,
+        !!screen.queryByText("model-b"),
+        !!screen.queryByText("model-a"),
+      ]).toEqual(["asked", true, false]);
     } finally {
       globalThis.fetch = realFetch;
     }

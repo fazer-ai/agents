@@ -106,25 +106,28 @@ export function ComboBox(props: ComboBoxProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [loadState, setLoadState] = useState<LoadState>({ status: "idle" });
-  const inFlight = useRef(false);
   // The loaderKey we've already loaded (or are loading), so doLoad is idempotent without depending on
   // the loadState closure (which would be stale when called right after a reset).
   const loadedKey = useRef<string | undefined>(undefined);
+  // The key on screen now. A load answers only for the key it was asked for: a key that changed
+  // while it ran (an endpoint typed on) starts its own load, and the late answer is dropped.
+  const currentKey = useRef(loaderKey);
+  currentKey.current = loaderKey;
 
   async function doLoad() {
-    if (!loader || inFlight.current) return;
+    if (!loader) return;
     if (loadedKey.current === loaderKey) return;
-    inFlight.current = true;
-    loadedKey.current = loaderKey;
+    const key = loaderKey;
+    loadedKey.current = key;
     setLoadState({ status: "loading" });
     try {
       const items = await loader();
+      if (currentKey.current !== key) return;
       setLoadState({ status: "ok", items });
     } catch {
+      if (currentKey.current !== key) return;
       loadedKey.current = undefined; // allow a retry on the next open
       setLoadState({ status: "error" });
-    } finally {
-      inFlight.current = false;
     }
   }
 

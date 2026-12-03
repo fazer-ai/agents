@@ -332,7 +332,13 @@ describe("the configuration health reads the same rule", () => {
           factualGrounding: grounding({}),
         }),
       ),
-    ]).toEqual([[], ["guardrailsNoEndpoint"]]);
+      keysOf(
+        keyless({
+          ...noScreening,
+          factualGrounding: grounding({ baseURL: "http://revisor.local/v1" }),
+        }),
+      ),
+    ]).toEqual([[], ["guardrailsNoEndpoint"], []]);
   });
   test("under Decisions, a keyless turn reviewer raises nothing and a bad endpoint is named", () => {
     const decisions = (over: Partial<GuardrailsConfig> = {}) =>

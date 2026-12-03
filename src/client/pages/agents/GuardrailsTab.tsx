@@ -132,6 +132,8 @@ interface GuardrailsTabProps {
   // The version of each rule the server holds, by place, kept by the same owner: what a rule
   // whose pattern the server refused goes back to when its fields leave the screen.
   storedRules?: React.MutableRefObject<LastWholeTurnRules>;
+  // The chat model's last http(s) endpoint, kept by whoever owns the draft so it outlives the tab.
+  goodBaseUrl?: React.MutableRefObject<string | null>;
   // The server's refusals of rule patterns by row, kept by the same owner for the same reason.
   ruleRefusals?: React.MutableRefObject<TurnRuleRefusals>;
 }
@@ -241,6 +243,7 @@ export function GuardrailsTab({
   maxToolCalls = DEFAULT_MAX_TOOL_CALLS,
   wholeRules,
   storedRules,
+  goodBaseUrl,
   ruleRefusals,
 }: GuardrailsTabProps) {
   const { t } = useTranslation();
@@ -377,8 +380,8 @@ export function GuardrailsTab({
     parent: guardrailsCredBaseUrl,
     own: groundingCredBaseUrl,
   });
-  // Only an adapter that sends a base URL dials the credential's endpoint, so only there is it
-  // shown as the one in effect.
+  // Only an adapter that sends a base URL dials the credential's endpoint: elsewhere the field says
+  // it is not sent, and the model list does not ask it.
   const chatHonorsBaseUrl = (
     PROVIDERS_HONORING_BASE_URL as readonly string[]
   ).includes(g.provider);
@@ -388,15 +391,16 @@ export function GuardrailsTab({
   const chatBaseUrl = (g.baseURL ?? "").trim();
   const chatBaseUrlBad = chatBaseUrl !== "" && !isValidHttpUrl(chatBaseUrl);
   const chatBaseUrlInvalid = chatShown && chatBaseUrlBad;
-  const chatBaseUrlLocked = !!chatCredEndpoint && !chatBaseUrlInvalid;
+  const chatBaseUrlLocked = !!guardrailsCredBaseUrl && !chatBaseUrlInvalid;
   // The endpoint the field goes back to when it leaves the screen with a draft the server would
   // refuse: the stored one, or the last http(s) one typed.
-  const lastGoodBaseUrl = useRef(g.baseURL);
+  const ownGoodBaseUrl = useRef(g.baseURL);
+  const lastGoodBaseUrl = goodBaseUrl ?? ownGoodBaseUrl;
   if (!chatBaseUrlBad) lastGoodBaseUrl.current = g.baseURL;
   useEffect(() => {
     if (!chatShown && chatBaseUrlBad && g.baseURL !== lastGoodBaseUrl.current)
       setG((s) => ({ ...s, baseURL: lastGoodBaseUrl.current }));
-  }, [chatShown, chatBaseUrlBad, g.baseURL, setG]);
+  }, [chatShown, chatBaseUrlBad, g.baseURL, setG, lastGoodBaseUrl]);
   // Every name the picker draws: the agent's tools, then any saved name the agent no longer offers.
   const sourceChoices = [
     ...toolNames,
@@ -1104,12 +1108,12 @@ export function GuardrailsTab({
                   />
                 </FormField>
                 {(g.provider === "openai-compatible" ||
-                  !!chatCredEndpoint ||
+                  !!guardrailsCredBaseUrl ||
                   chatBaseUrl !== "") && (
                   <FormField
                     label={t("editor.baseURL", "Base URL")}
                     description={
-                      chatBaseUrlLocked
+                      chatBaseUrlLocked && chatHonorsBaseUrl
                         ? t(
                             "editor.baseURLFromCredential",
                             "Defined by the selected credential.",
@@ -1133,7 +1137,7 @@ export function GuardrailsTab({
                     <Input
                       value={
                         chatBaseUrlLocked
-                          ? (chatCredEndpoint ?? "")
+                          ? (guardrailsCredBaseUrl ?? "")
                           : (g.baseURL ?? "")
                       }
                       onChange={(e) => {

@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -1449,15 +1450,24 @@ describe("GuardrailsTab chat model base URL", () => {
   });
 
   // The bug it catches: an endpoint shown as the one in effect on an adapter that never sends it,
-  // while the screening goes to the vendor's own host.
-  test("a credential's endpoint is not shown on a provider that does not send it", () => {
+  // or hidden so nothing says the screening goes to the vendor's own host.
+  test("a credential's endpoint on a provider that does not send it is shown as not sent", async () => {
     render(
       <Stateful
         initial={chat({ provider: "openai", credentialRef: "vault:3" })}
         credBaseUrl={CRED}
       />,
     );
-    expect(baseUrlField() === undefined).toBe(true);
+    const field = baseUrlField() as HTMLInputElement;
+    await waitFor(() => expect(modelLists.length > 0).toBe(true));
+    const card = within(modelCard());
+    expect([
+      field.value,
+      field.disabled,
+      !!card.queryByText(/does not send a base URL/),
+      !!card.queryByText("Defined by the selected credential."),
+      modelLists.map((b) => b.baseURL ?? null),
+    ]).toEqual([CRED, true, true, false, [null]]);
   });
 
   // The bug it catches: a keyless compatible model that lists no models, since the picker asked
@@ -1472,6 +1482,42 @@ describe("GuardrailsTab chat model base URL", () => {
     expect(modelLists.map((b) => [b.baseURL, b.credentialRef ?? null])).toEqual(
       [[LOCAL, null]],
     );
+  });
+
+  // The bug it catches: the last good endpoint kept by the tab alone, lost when another editor tab
+  // unmounts it while the draft survives, so the hidden draft refuses the next save.
+  test("the last good endpoint outlives the tab, with the draft", () => {
+    const good = { current: LOCAL as string | null };
+    let show: (v: boolean) => void = () => {};
+    function Parent() {
+      const [g, setG] = useState(
+        chat({ provider: "openai-compatible", baseURL: LOCAL }),
+      );
+      const [shown, setShown] = useState(true);
+      show = setShown;
+      saved = g;
+      return shown ? (
+        <GuardrailsTab
+          agentId="7"
+          guardrails={g}
+          setGuardrails={setG as never}
+          refusals={NO_REFUSALS}
+          dirty
+          saving={false}
+          onSave={() => {}}
+          onDiscard={() => {}}
+          goodBaseUrl={good}
+        />
+      ) : null;
+    }
+    render(<Parent />);
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "http//incompleto" },
+    });
+    act(() => show(false));
+    act(() => show(true));
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect(saved?.baseURL).toBe(LOCAL);
   });
 
   // The bug it catches: a draft the server refuses left in a field that leaves the screen, so every

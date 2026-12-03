@@ -23,6 +23,7 @@ import {
   readResponseTemplateResult,
   storableResponseTemplate,
 } from "@/modules/tool-definitions/response-template";
+import { secretTypeHasOperatorFields } from "@/modules/vault/secret-types";
 import {
   dialableBaseUrl,
   readableVaultRef,
@@ -37,6 +38,11 @@ import {
   toolsUnderModelName,
 } from "./namespace";
 import { normalizeToolShapes, renderedVariableNames } from "./normalize";
+import {
+  isSecretName,
+  PLACEHOLDER_NAME_SOURCE,
+  SECRET_VAR,
+} from "./secret-placeholder";
 
 // Custom HTTP tool definitions (per-tenant). A definition is the LLM-facing parameter schema +
 // the server-trusted wiring (urlTemplate, allowedHosts, headers, credentialRef). The credential is
@@ -490,8 +496,10 @@ function assertSupportedBody(body: unknown): void {
 // The placeholders `graph/tools/http.ts` neutralizes before parsing a template, so this asks the
 // runtime's question at write time. The single-brace form is here too because `normalizeToolShapes`
 // rewrites `{name}` into `{{name}}` AFTER this check, so a host placeholder must be caught in both.
-const URL_TEMPLATE_PLACEHOLDER =
-  /\{\{\s*[a-zA-Z0-9_]+\s*\}\}|\{\s*[a-zA-Z0-9_]+\s*\}/g;
+const URL_TEMPLATE_PLACEHOLDER = new RegExp(
+  `\\{\\{\\s*(?:${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}|\\{\\s*[a-zA-Z0-9_]+\\s*\\}`,
+  "g",
+);
 
 // Relative (`/path`) is legal and stays legal: the host comes from the credential's baseUrl, which
 // this function cannot see and which the runtime resolves per call. What it judges is the shape a
@@ -571,6 +579,111 @@ export async function assertToolRelativeTemplateResolvable(
 ): Promise<void> {
   await runScopedOn(base, ctx, (db) =>
     assertRelativeTemplateHasBase(db, urlTemplate, credentialRef),
+  );
+}
+
+// The `{{secret}}` family against the attached credential's kind: a `multi_field` entry has no single
+// value, so `{{secret}}` on it renders nothing on every call; any other kind has no fields, so a
+// `{{secret.<field>}}` renders nothing either. Both are refused where they are written. A field the
+// multi-field entry does not have is NOT refused here: fields are edited on the credential, after
+// the tool, so that one is a warning (`missingSecretFieldsWarning`) and a per-call report.
+export async function assertSecretPlaceholdersFit(
+  db: ScopedDb,
+  shapes: Parameters<typeof renderedVariableNames>[0],
+  credentialRef: string | null | undefined,
+): Promise<void> {
+  if (!credentialRef) {
+    assertNoSecretFieldsUnattached(shapes);
+    return;
+  }
+  const facts = await readVaultRefFacts(db, credentialRef);
+  if (!facts) return;
+  assertSecretPlaceholdersFitKind(facts.kind, facts.baseUrl, shapes);
+  // A multi-field entry whose value does not decrypt, or decrypts to something other than a map of
+  // text fields, has no fields to check against, and every call with it fails. Refused rather than
+  // passed as "no fields known": an unreadable value is an error, never an absence.
+  if (secretTypeHasOperatorFields(facts.kind) && facts.fieldNames === null) {
+    throw new AppError(
+      "the attached multi-field credential cannot be read: its stored value does not decrypt, or is not a map of text fields. Fill it again in the vault",
+      400,
+      "errors.vaultFieldsUnreadable",
+    );
+  }
+}
+
+// The kind half of the rule above, on the kind and base URL already read. Pure: no database.
+function assertSecretPlaceholdersFitKind(
+  kind: string | null,
+  baseUrl: string | null,
+  shapes: Parameters<typeof renderedVariableNames>[0],
+): void {
+  const names = [
+    ...secretPlaceholderNames(shapes, dialableBaseUrl(kind, baseUrl)),
+  ];
+  if (names.length === 0) return;
+  const multi = secretTypeHasOperatorFields(kind);
+  if (multi && names.includes(SECRET_VAR)) {
+    throw new AppError(
+      "the attached credential has several fields, so {{secret}} has no single value to send; name the field: {{secret.<field>}}",
+      400,
+      "errors.toolSecretWholeOnMultiField",
+    );
+  }
+  if (!multi && names.some((n) => n !== SECRET_VAR)) {
+    throw new AppError(
+      `{{secret.<field>}} reads one field of a multi-field credential, and the attached credential is of the "${kind ?? "generic"}" type, which has no fields`,
+      400,
+      "errors.toolSecretFieldNeedsMultiField",
+      { kind: kind ?? "generic" },
+    );
+  }
+}
+
+// A `{{secret.<field>}}` with no credential attached renders empty on every call. Refused like a
+// field on a credential that has none. A bare `{{secret}}` without a credential keeps its old
+// behavior (it renders empty) and is not refused here.
+export function assertNoSecretFieldsUnattached(
+  shapes: Parameters<typeof renderedVariableNames>[0],
+): void {
+  if (![...secretPlaceholderNames(shapes, null)].some((n) => n !== SECRET_VAR))
+    return;
+  throw new AppError(
+    "{{secret.<field>}} reads one field of a multi-field credential, and this tool has no credential attached",
+    400,
+    "errors.toolSecretFieldWithoutCredential",
+  );
+}
+
+// The `{{secret}}` family a tool renders, the credential's base URL included when the template is
+// relative: `buildHttpTool` prepends that base before it interpolates anything, so a placeholder
+// stored there is rendered on every call like one the tool wrote itself.
+export function secretPlaceholderNames(
+  shapes: Parameters<typeof renderedVariableNames>[0],
+  dialableBase: string | null,
+): Set<string> {
+  const relative =
+    typeof shapes.urlTemplate === "string" &&
+    shapes.urlTemplate.startsWith("/");
+  const names = new Set(
+    [...renderedVariableNames(shapes)].filter(isSecretName),
+  );
+  if (relative && dialableBase) {
+    for (const n of renderedVariableNames({ urlTemplate: dialableBase })) {
+      if (isSecretName(n)) names.add(n);
+    }
+  }
+  return names;
+}
+
+// The preview's half of the rule above, ADVISORY like `assertToolRelativeTemplateResolvable`.
+export async function assertToolSecretPlaceholdersFit(
+  ctx: TenantContext,
+  shapes: Parameters<typeof renderedVariableNames>[0],
+  credentialRef: string | null | undefined,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, ctx, (db) =>
+    assertSecretPlaceholdersFit(db, shapes, credentialRef),
   );
 }
 
@@ -685,6 +798,11 @@ export async function createToolDefinition(
     await assertRelativeTemplateHasBase(
       db,
       (shapes.urlTemplate ?? data.urlTemplate) as string,
+      credentialRef,
+    );
+    await assertSecretPlaceholdersFit(
+      db,
+      { ...shapes, method: data.method ?? DEFAULT_HTTP_METHOD },
       credentialRef,
     );
     const conversationRefIntegrationId =
@@ -813,6 +931,31 @@ export async function updateToolDefinition(
         patchData.urlTemplate !== undefined
           ? (patchData.urlTemplate as string)
           : current.urlTemplate,
+        patchData.credentialRef !== undefined
+          ? (patchData.credentialRef as string | null)
+          : current.credentialRef,
+      );
+    }
+    // The EFFECTIVE templates and credential, judged when the patch names either, like the pair above.
+    if (
+      data.credentialRef !== undefined ||
+      data.method !== undefined ||
+      data.urlTemplate !== undefined ||
+      data.headers !== undefined ||
+      data.query !== undefined ||
+      data.body !== undefined ||
+      data.inputSchema !== undefined
+    ) {
+      await assertSecretPlaceholdersFit(
+        db,
+        {
+          method: data.method ?? current.method,
+          urlTemplate: shapes.urlTemplate ?? current.urlTemplate,
+          headers: shapes.headers ?? current.headers,
+          query: shapes.query ?? current.query,
+          body: shapes.body ?? current.body,
+          inputSchema: shapes.inputSchema ?? current.inputSchema,
+        },
         patchData.credentialRef !== undefined
           ? (patchData.credentialRef as string | null)
           : current.credentialRef,

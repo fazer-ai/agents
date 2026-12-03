@@ -36,6 +36,7 @@ export const IMPORT_WARNING_CODES = [
   "httpToolMethodUnsupported",
   "httpToolRenamed",
   "httpToolReused",
+  "httpToolSecretUnusable",
   "httpToolUrlTemplateUnusable",
   "integrationGrantNotFound",
   "integrationLookupToolNotFound",

@@ -32,7 +32,15 @@ import {
   type ProjectedResponse,
   projectToolResponse,
 } from "@/modules/tool-definitions/response-template";
-import { resolveSecretInjection } from "@/modules/vault/secret-types";
+import {
+  isSecretName,
+  PLACEHOLDER_NAME_SOURCE,
+  secretFieldOf,
+} from "@/modules/tool-definitions/secret-placeholder";
+import {
+  resolveSecretInjection,
+  secretTypeHasOperatorFields,
+} from "@/modules/vault/secret-types";
 import type { NoEffectReporter } from "./effect-free";
 import { normalizeToolName } from "./toolName";
 
@@ -109,6 +117,12 @@ export interface HttpToolDeps {
   // Resolves a vault secret by reference (a short scoped DB read; no network). Returns null when
   // the credential is missing.
   resolveCredential: (ref: string) => Promise<string | null>;
+  // Resolves a `multi_field` credential into its fields, for `{{secret.<field>}}`. Asked INSTEAD of
+  // `resolveCredential` when the definition's kind has operator-defined fields, since such an entry
+  // has no single string to hand out. Absent ⇒ no field resolves (each one is reported missing).
+  resolveCredentialFields?: (
+    ref: string,
+  ) => Promise<Record<string, string> | null>;
   allowHttp?: boolean;
   // The instance's declared internal targets, default `config.ssrf.internalTargets`.
   // Offered to the SSRF guard only for a host this tool's own allowedHosts names: the instance says
@@ -358,10 +372,253 @@ function parseQuery(raw: unknown): Record<string, string> {
   return out;
 }
 
-const PLACEHOLDER = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+// `{{name}}`, plus `{{secret.<field>}}` (secret-placeholder.ts): the dot is accepted only there.
+const PLACEHOLDER = new RegExp(
+  `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`,
+  "g",
+);
 // A value that is EXACTLY one placeholder (no surrounding text). Used by the kv body to keep an
 // AI-supplied value's original type instead of coercing it to a string.
-const LONE_PLACEHOLDER = /^\{\{\s*([a-zA-Z0-9_]+)\s*\}\}$/;
+const LONE_PLACEHOLDER = new RegExp(
+  `^\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}$`,
+);
+const SCRUBBED = "‹redacted›";
+
+// Removes each field value of a multi-field credential from a response body before the model, the
+// flow log or the trace reads it. First each JSON string written with escapes, on the body as it
+// arrived, is decoded, redacted and re-encoded; then the union of every occurrence of each spelling
+// the request could carry it in (plus the start of a value the read cap cut). A value echoed as a
+// JSON number becomes a JSON string, so the body still parses. Spellings, limits and the reasons are
+// in docs/integrations.md (`multi_field` section).
+export function scrubCredentialValues(
+  text: string,
+  values: readonly string[],
+  clipped = false,
+): string {
+  const forms = credentialSpellings(values);
+  if (forms.length === 0) return text;
+  const decodedPass = rewriteEscapedStrings(text, (token, terminated) => {
+    const body = terminated ? token : withoutSplitEscape(token);
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(terminated ? body : `${body}"`);
+    } catch {
+      return token;
+    }
+    if (typeof decoded !== "string") return token;
+    const redacted = redactSpellings(
+      decoded,
+      forms,
+      clipped && !terminated,
+      false,
+    );
+    if (redacted === decoded) return token;
+    const encoded = JSON.stringify(redacted);
+    return terminated ? encoded : encoded.slice(0, -1);
+  });
+  return redactSpellings(decodedPass, forms, clipped, true);
+}
+
+// Every spelling a value can travel in. Each encoding is computed on its own: `encodeURIComponent`
+// throws on an ill-formed string, `URLSearchParams` does not (it sends U+FFFD's encoding instead).
+function credentialSpellings(values: readonly string[]): string[] {
+  const spellings = new Set<string>();
+  for (const v of values) {
+    if (!v) continue;
+    spellings.add(v);
+    spellings.add(JSON.stringify(v).slice(1, -1));
+    let encoded: string | null = null;
+    try {
+      encoded = encodeURIComponent(v);
+    } catch {
+      // no URL-template spelling
+    }
+    if (encoded !== null) {
+      spellings.add(encoded);
+      // The URL template is parsed before it is sent, and the parser encodes again where its own
+      // sets differ (an apostrophe in the query of an https URL), so the sent spelling is its output.
+      const parsed = new URL(`https://h/${encoded}?${encoded}#${encoded}`);
+      spellings.add(parsed.pathname.slice(1));
+      spellings.add(parsed.search.slice(1));
+      spellings.add(parsed.hash.slice(1));
+    }
+    try {
+      spellings.add(new URLSearchParams({ v }).toString().substring(2));
+    } catch {
+      // no form spelling
+    }
+  }
+  spellings.delete("");
+  return [...spellings];
+}
+
+// Redacts the union of every occurrence of every form, plus the start of a form the text ends on
+// when it was cut, all measured on the text as given. Coverage is kept as the farthest end reached
+// from each start, so memory follows the text's length, not the number of overlapping matches. With
+// `jsonNumbers`, a range that is a whole JSON number token outside any string becomes a JSON string.
+function redactSpellings(
+  t: string,
+  forms: readonly string[],
+  clipped: boolean,
+  jsonNumbers: boolean,
+): string {
+  const reach = new Int32Array(t.length + 1);
+  let any = false;
+  for (const f of forms) {
+    for (let i = t.indexOf(f); i !== -1; i = t.indexOf(f, i + 1)) {
+      if (i + f.length > (reach[i] as number)) reach[i] = i + f.length;
+      any = true;
+    }
+  }
+  const cut = clipped ? clippedValueStart(t, forms) : 0;
+  if (cut > 0) {
+    reach[t.length - cut] = t.length;
+    any = true;
+  }
+  if (!any) return t;
+  const inString = jsonNumbers ? stringMask(t) : null;
+  let out = "";
+  let at = 0;
+  for (let i = 0; i < t.length; i++) {
+    let end = reach[i] as number;
+    if (end <= i) continue;
+    for (let k = i + 1; k < end; k++) {
+      if ((reach[k] as number) > end) end = reach[k] as number;
+    }
+    out += t.slice(at, i);
+    out +=
+      inString &&
+      !(cut > 0 && end === t.length) &&
+      isJsonNumberToken(t, inString, i, end)
+        ? `"${SCRUBBED}"`
+        : SCRUBBED;
+    at = end;
+    i = end - 1;
+  }
+  return out + t.slice(at);
+}
+
+// Marks each position inside a JSON string (between a quote and the next quote no backslash
+// escapes), in one forward pass.
+function stringMask(t: string): Uint8Array {
+  const mask = new Uint8Array(t.length);
+  let inside = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (inside) {
+      mask[i] = 1;
+      if (c === "\\") {
+        if (i + 1 < t.length) mask[i + 1] = 1;
+        i += 1;
+      } else if (c === '"') inside = false;
+    } else if (c === '"') {
+      mask[i] = 1;
+      inside = true;
+    }
+  }
+  return mask;
+}
+
+// A whole JSON number token outside any string, in value position: preceded by the start of the
+// text, `:`, `[` or `,` and followed by its end, `,`, `}` or `]` (spaces between allowed).
+function isJsonNumberToken(
+  t: string,
+  inString: Uint8Array,
+  s: number,
+  e: number,
+): boolean {
+  if (
+    inString[s] ||
+    !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(t.slice(s, e))
+  ) {
+    return false;
+  }
+  let p = s - 1;
+  while (p >= 0 && /\s/.test(t[p] as string)) p--;
+  let n = e;
+  while (n < t.length && /\s/.test(t[n] as string)) n++;
+  return (
+    (p < 0 || ":[,".includes(t[p] as string)) &&
+    (n >= t.length || ",}]".includes(t[n] as string))
+  );
+}
+
+// One forward pass over the text's JSON strings (a quote, then up to the next quote no backslash
+// escapes): each that holds an escape goes through `fix`, the last one with `terminated` false when
+// the text ends inside it. Linear: no string is scanned twice.
+function rewriteEscapedStrings(
+  t: string,
+  fix: (token: string, terminated: boolean) => string,
+): string {
+  let out = "";
+  let last = 0;
+  let i = 0;
+  while (i < t.length) {
+    const q = t.indexOf('"', i);
+    if (q === -1) break;
+    let j = q + 1;
+    let escaped = false;
+    while (j < t.length && t[j] !== '"') {
+      if (t[j] === "\\") {
+        escaped = true;
+        j += 2;
+      } else j += 1;
+    }
+    const terminated = j < t.length;
+    const end = terminated ? j + 1 : t.length;
+    if (escaped) {
+      out += t.slice(last, q) + fix(t.slice(q, end), terminated);
+      last = end;
+    }
+    i = end;
+  }
+  return out + t.slice(last);
+}
+
+// An unterminated string token without the escape the cut split (`\` or `\u` and fewer than four
+// hex digits at its end), so what remains decodes.
+function withoutSplitEscape(token: string): string {
+  let k = 1;
+  while (k < token.length) {
+    if (token[k] !== "\\") {
+      k += 1;
+      continue;
+    }
+    const size = token[k + 1] === "u" ? 6 : 2;
+    if (k + size > token.length) return token.slice(0, k);
+    k += size;
+  }
+  return token;
+}
+
+// The length of the longest proper start of any form that the text ends on, found with a KMP
+// automaton over the text's last `length - 1` characters (too few to hold a whole form): linear in
+// the form, whatever the text repeats.
+function clippedValueStart(text: string, forms: readonly string[]): number {
+  let best = 0;
+  for (const f of forms) {
+    if (f.length < 2) continue;
+    const fail = new Array<number>(f.length).fill(0);
+    for (let i = 1, k = 0; i < f.length; i++) {
+      while (k > 0 && f[i] !== f[k]) k = fail[k - 1] as number;
+      if (f[i] === f[k]) k += 1;
+      fail[i] = k;
+    }
+    let state = 0;
+    for (
+      let i = Math.max(0, text.length - f.length + 1);
+      i < text.length;
+      i++
+    ) {
+      while (state > 0 && text[i] !== f[state])
+        state = fail[state - 1] as number;
+      if (text[i] === f[state]) state += 1;
+    }
+    if (state > best) best = state;
+  }
+  return best;
+}
+
 // The model-supplied (optional) holding message arg; consumed for the ack, NEVER sent in the request.
 export const WAIT_MESSAGE_ARG = "__wait_message";
 // Marks an HTTP tool built with an acknowledgement, whose `__wait_message` is the holding message the
@@ -713,9 +970,31 @@ export function buildHttpTool(
     // below — never into the model-visible schema/return or a trace. The origin pin keeps {{secret}}
     // out of the host, so it can only land in the path/query.
     let secret: string | null = null;
+    // A `multi_field` credential has no single value: its fields are read by `{{secret.<field>}}`
+    // alone, and `{{secret}}` resolves to nothing (the write refuses that pairing).
+    let secretFields: Record<string, string> | null = null;
     if (def.credentialRef) {
-      secret = await deps.resolveCredential(def.credentialRef);
+      if (secretTypeHasOperatorFields(def.credentialKind)) {
+        secretFields =
+          (await deps.resolveCredentialFields?.(def.credentialRef)) ?? null;
+      } else {
+        secret = await deps.resolveCredential(def.credentialRef);
+      }
     }
+    // Field names a template asked for and the credential does not have. Reported by NAME once the
+    // request is built; the value of a field never enters a report.
+    const missingSecretFields = new Set<string>();
+    // `{{secret}}` or `{{secret.<field>}}`. A field resolves only off the credential's OWN keys, so a
+    // `{{secret.toString}}` is a missing field and never a prototype member's source text.
+    const secretValue = (n: string): string | null => {
+      const field = secretFieldOf(n);
+      if (field === null) return secret;
+      if (secretFields && Object.hasOwn(secretFields, field)) {
+        return secretFields[field] as string;
+      }
+      missingSecretFields.add(field);
+      return null;
+    };
 
     // Precompute fixed-field values (interpolated with CONTEXT + {{secret}} — never model input).
     // NOTE: unresolved dependencies interpolate to "" (headers/body semantics) but are tracked
@@ -727,7 +1006,7 @@ export function buildHttpTool(
       if (f.source === "fixed" && f.name !== CONVERSATION_REF_VAR) {
         const missing = new Set<string>();
         fixedValues[f.name] = interpolate(f.value, (n) => {
-          const v = n === "secret" ? secret : ctxLookup(n);
+          const v = isSecretName(n) ? secretValue(n) : ctxLookup(n);
           if (v == null) missing.add(n);
           return v ?? undefined;
         });
@@ -762,7 +1041,7 @@ export function buildHttpTool(
     // which value is missing so it can retry with the field (or explain what it needs).
     const missingUrlNames = new Set<string>();
     const interpolated = interpolate(effectiveTemplate, (n) => {
-      const v = n === "secret" ? secret : valueLookup(n);
+      const v = isSecretName(n) ? secretValue(n) : valueLookup(n);
       if (v == null) {
         missingUrlNames.add(n);
         return undefined;
@@ -780,12 +1059,17 @@ export function buildHttpTool(
       return encodeURIComponent(v);
     });
     if (missingUrlNames.size > 0) {
-      // NOTE: an unresolved {{secret}} is an operator/config problem (missing or unresolvable
-      // credential): the model can never supply it, so a retry hint would just loop. Throw like
-      // the other config errors in this file.
-      if (missingUrlNames.has("secret")) {
+      const secretNames = [...missingUrlNames].filter(isSecretName);
+      // NOTE: an unresolved {{secret}} or {{secret.<field>}} is an operator/config problem (missing
+      // or unresolvable credential, a field it does not have): the model can never supply it, so a
+      // retry hint would just loop. Throw like the other config errors in this file.
+      if (secretNames.length > 0) {
         throw new AppError(
-          `tool ${def.name}: the URL requires {{secret}} (directly or via a fixed field) but no credential resolved`,
+          `tool ${def.name}: the URL requires ${secretNames
+            .map((n) => `{{${n}}}`)
+            .join(
+              ", ",
+            )} (directly or via a fixed field) but the credential resolved no value for it`,
           400,
         );
       }
@@ -847,14 +1131,14 @@ export function buildHttpTool(
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(headerTemplates)) {
       headers[k] = interpolate(String(v), (n) =>
-        n === "secret" ? (secret ?? "") : valueLookup(n),
+        isSecretName(n) ? (secretValue(n) ?? "") : valueLookup(n),
       );
     }
 
     // 3. Query params (any method), then the body (write methods). Context + {{secret}} resolve in
     // query values, fixed values and the raw body; {{aiField}} resolves from model input.
     const lookupWithSecret = (n: string): string | undefined =>
-      n === "secret" ? (secret ?? "") : valueLookup(n);
+      isSecretName(n) ? (secretValue(n) ?? "") : valueLookup(n);
 
     // Query: explicit Record<string,string> templates, applied for ANY method. Interpolated but NOT
     // pre-encoded (searchParams.set encodes once — pre-encoding would double-encode). A param already
@@ -883,7 +1167,10 @@ export function buildHttpTool(
         for (const { key, value } of bodyCfg.rows) {
           const k = key.trim();
           if (!k) continue;
-          const ph = value.match(LONE_PLACEHOLDER)?.[1];
+          // A field placeholder is resolved off the credential, never off model input: an AI field
+          // called `secret.token` does not shadow the vault, as it does not elsewhere.
+          const lone = value.match(LONE_PLACEHOLDER)?.[1];
+          const ph = lone && secretFieldOf(lone) === null ? lone : undefined;
           if (ph && ph in input) {
             if (input[ph] != null) payload[k] = input[ph];
           } else if (
@@ -918,6 +1205,24 @@ export function buildHttpTool(
           url.searchParams.set(f.name, String(v));
         }
       }
+    }
+
+    // A template named a field the credential does not have: the value went out empty, which the
+    // upstream will answer as an auth failure. Said where the operator reads, by field NAME.
+    if (missingSecretFields.size > 0) {
+      const fields = [...missingSecretFields].sort();
+      deps.onSideEffectError?.({
+        tool: def.name,
+        phase: "secret_field_missing",
+        detail: { fields },
+        err: new Error(
+          `the credential has no field ${fields
+            .map((f) => `"${f}"`)
+            .join(
+              ", ",
+            )}, so {{secret.<field>}} rendered empty; add the field to the credential or fix the template`,
+        ),
+      });
     }
 
     // NOTE: 3b. Auto-inject the credential per its predefined secret type, so a typed
@@ -977,7 +1282,16 @@ export function buildHttpTool(
       { timeoutMs, fetchImpl: doFetch },
     );
 
-    const text = responseBody.text;
+    // Scrubbed BEFORE the projection, the appointment reader and the clip: every reader below gets
+    // the body without the multi-field credential's values. Single-value credentials are left as
+    // they were (an upstream that echoes `{{secret}}` keeps doing so), see docs/tools.md.
+    const text = secretFields
+      ? scrubCredentialValues(
+          responseBody.text,
+          Object.values(secretFields),
+          responseBody.chars > responseBody.text.length,
+        )
+      : responseBody.text;
     // THE PROJECTION runs BEFORE the clip: the fields a template wants can sit past the
     // clip point, where rendering after the cut could never reach them. The clip still applies
     // to the rendered text as a backstop (many tokens, or one long value, can overrun).
@@ -1006,7 +1320,7 @@ export function buildHttpTool(
       // A SECOND CUT, upstream: past the read cap the body arrives truncated, so JSON stops
       // parsing and the template reports "not JSON". Without this branch the advice would blame
       // a sound template and report the cap instead of the provider's real size.
-      const capped = responseBody.chars > text.length;
+      const capped = responseBody.chars > responseBody.text.length;
       const advice =
         rendered.skipped === null
           ? "shorten it or point it at fewer fields"
@@ -1015,14 +1329,14 @@ export function buildHttpTool(
             : rendered.skipped === "not-2xx"
               ? "this tool's response template does not apply outside 2xx, where the body is the error the model has to read"
               : capped
-                ? `only the first ${text.length} characters of the body were read, so it could not be parsed as JSON and this tool's response template was not applied`
+                ? `only the first ${responseBody.text.length} characters of the body were read, so it could not be parsed as JSON and this tool's response template was not applied`
                 : "this tool's response template could not be applied because the body is not JSON";
       reportClip(
         {
           chars: templated ? modelBody.length : responseBody.chars,
           limit: maxChars,
           templated,
-          ...(capped ? { readCap: text.length } : {}),
+          ...(capped ? { readCap: responseBody.text.length } : {}),
           ...(rendered.skipped ? { skipped: rendered.skipped } : {}),
           ...(declared
             ? {

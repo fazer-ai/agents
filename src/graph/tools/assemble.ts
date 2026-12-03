@@ -513,6 +513,8 @@ export async function selectionsFromRows(
 
 export interface HttpToolBuildDeps {
   resolveCredential: (ref: string) => Promise<string | null>;
+  // A `multi_field` credential's fields, for `{{secret.<field>}}`. See HttpToolDeps.
+  resolveCredentialFields?: HttpToolDeps["resolveCredentialFields"];
   allowHttp?: boolean;
   // Posts a per-tool "I'll look into that…" ack to the customer before a slow tool runs. Wired only
   // on a real conversation (the playground/nudge build omits it) — see prepare.ts buildToolset.

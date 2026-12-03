@@ -170,7 +170,10 @@ import { readSplitConfig, type SplitConfig } from "@/modules/split/service";
 import { llmNormalizeForSpeech } from "@/modules/tts/normalize";
 import { resolveNormalizeModel } from "@/modules/tts/normalize-model";
 import { readTtsConfig, type TtsConfig } from "@/modules/tts/settings";
-import { resolveInjectableCredential } from "@/modules/vault/injectable";
+import {
+  resolveCredentialFields,
+  resolveInjectableCredential,
+} from "@/modules/vault/injectable";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
 import { LAST_MESSAGE_RULE } from "./anthropic-progress-notes";
 import { chatwootThreadId, getCheckpointer } from "./checkpointer";
@@ -2067,6 +2070,8 @@ export async function buildToolset(
           })),
       ...buildHttpTools(cfg.httpToolDefs, {
         resolveCredential,
+        resolveCredentialFields: (ref: string) =>
+          resolveCredentialFields(ctx.base, ctx.tenantId, ref),
         emitAck,
         ...(ctx.httpToolTimeoutMs !== undefined
           ? { timeoutMs: ctx.httpToolTimeoutMs }

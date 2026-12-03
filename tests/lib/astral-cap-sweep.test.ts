@@ -452,6 +452,9 @@ const BARE_SLICES: Record<
   "src/graph/langfuse-otel.ts": [2, "array + ascii"],
   // The idempotency key's tail is a hex digest.
   "src/graph/tools/documents.ts": [1, "ascii"],
+  // Two, in the credential scrub: the closing quote dropped from a `JSON.stringify` output, and an
+  // unterminated string token cut at the index of the ASCII backslash that opens a split escape.
+  "src/graph/tools/http.ts": [2, "index"],
   // A server slug and MCP tool names, sanitized to ASCII before they are cut.
   "src/graph/tools/mcp-names.ts": [3, "ascii"],
   "src/graph/tools/mcp.ts": [3, "ascii"],

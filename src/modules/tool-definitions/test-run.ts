@@ -12,6 +12,7 @@ import {
   CONVERSATION_REF_VAR,
   DEFAULT_HTTP_TOOL_TIMEOUT_MS,
   type HttpToolDef,
+  scrubCredentialValues,
 } from "@/graph/tools/http";
 import {
   isExpectedResult,
@@ -24,11 +25,15 @@ import {
   readCappedBody,
 } from "@/lib/outbound";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { resolveInjectableCredential } from "@/modules/vault/injectable";
+import {
+  resolveCredentialFields,
+  resolveInjectableCredential,
+} from "@/modules/vault/injectable";
 import {
   dialableBaseUrl,
   formatVaultRef,
   readVaultRefId,
+  requireVaultRef,
 } from "@/modules/vault/service";
 import { unsupportedBodyShape } from "./body-shape";
 import {
@@ -39,6 +44,8 @@ import {
 import { readResponseTemplateResult } from "./response-template";
 import {
   assertMaxResponseChars,
+  assertNoSecretFieldsUnattached,
+  assertSecretPlaceholdersFit,
   DEFAULT_HTTP_METHOD,
   readHttpMethod,
 } from "./service";
@@ -112,6 +119,9 @@ export interface ToolTestDeps {
   // not only the wait for it.
   signal?: AbortSignal;
   resolveCredentialImpl?: (ref: string) => Promise<string | null>;
+  resolveCredentialFieldsImpl?: (
+    ref: string,
+  ) => Promise<Record<string, string> | null>;
 }
 
 export async function runToolTest(
@@ -162,7 +172,17 @@ export async function runToolTest(
     );
   }
 
+  // A reference no reader parses is refused without echoing it: a stored column can hold arbitrary
+  // text, and the request would otherwise go out with empty fields. A parsed one is checked as given,
+  // by the save's own rule, so the editor cannot send what the save refuses; a stored tool's older
+  // spelling is made canonical by its caller (`runFetchBack`).
   const credentialRef = d.credentialRef || null;
+  if (credentialRef && readVaultRefId(credentialRef) === null) {
+    throw new AppError(
+      "credentialRef is not a vault reference (expected vault:<id>)",
+      400,
+    );
+  }
   // The credential's metadata, read where the turn reads it, so a typed credential
   // auto-injects as in production. Wrapped because it runs before the try around `invoke`, and a
   // store failure must still carry its reason.
@@ -176,6 +196,39 @@ export async function runToolTest(
         500,
       );
     }
+  }
+
+  // The save's rule for `{{secret}}` / `{{secret.<field>}}` against the credential's kind, asked
+  // before anything goes out: a placeholder the save refuses renders empty, and a test run would
+  // send that request to the real endpoint.
+  const testShapes = {
+    ...normalizeToolShapes({
+      urlTemplate: d.urlTemplate,
+      headers: d.headers,
+      query: d.query,
+      body: d.body,
+      inputSchema: d.inputSchema,
+    }).shapes,
+    method,
+  };
+  if (credentialRef) {
+    // The save's own checks, on the stored entry: a reference that no longer resolves (deleted while
+    // the editor was open) or a multi-field value that cannot be read would send the request with
+    // empty fields to the real endpoint. A store failure is ours, like the metadata read above.
+    try {
+      await runScopedOn(base, ctx, async (db) => {
+        await requireVaultRef(db, credentialRef, "credentialRef");
+        await assertSecretPlaceholdersFit(db, testShapes, credentialRef);
+      });
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError(
+        `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
+        500,
+      );
+    }
+  } else {
+    assertNoSecretFieldsUnattached(testShapes);
   }
 
   const def: HttpToolDef = {
@@ -203,6 +256,10 @@ export async function runToolTest(
   }
 
   const notes: ToolTestNote[] = [];
+  // The values of a multi-field credential this run sent. The raw body below is scrubbed of them
+  // like the model's view is: an upstream that echoes the request back must not turn the editor's
+  // test into a way to read a write-only secret.
+  let fieldValues: string[] = [];
   let seen: { status: number; body: Promise<OutboundBody> } | null = null;
   const doFetch = deps.fetchImpl ?? fetch;
   const tool = buildHttpTool(def, {
@@ -213,6 +270,20 @@ export async function runToolTest(
         return await (deps.resolveCredentialImpl
           ? deps.resolveCredentialImpl(ref)
           : resolveInjectableCredential(base, tenantId, ref));
+      } catch (err) {
+        throw new AppError(
+          `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
+          500,
+        );
+      }
+    },
+    resolveCredentialFields: async (ref) => {
+      try {
+        const fields = await (deps.resolveCredentialFieldsImpl
+          ? deps.resolveCredentialFieldsImpl(ref)
+          : resolveCredentialFields(base, tenantId, ref));
+        if (fields) fieldValues = Object.values(fields);
+        return fields;
       } catch (err) {
         throw new AppError(
           `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
@@ -299,7 +370,11 @@ export async function runToolTest(
   return {
     status: captured.status,
     durationMs,
-    raw: rawBody.text,
+    raw: scrubCredentialValues(
+      rawBody.text,
+      fieldValues,
+      rawBody.chars > rawBody.text.length,
+    ),
     rawChars: rawBody.chars,
     rawClipped: rawBody.chars > MAX_RAW_CHARS,
     modelText,

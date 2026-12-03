@@ -109,6 +109,7 @@ import {
   storableResponseTemplate,
 } from "@/modules/tool-definitions/response-template";
 import {
+  assertSecretPlaceholdersFit,
   type HttpToolMethod,
   readHttpMethod,
   relativeTemplateHasBase,
@@ -2319,6 +2320,25 @@ async function createMissingComponents(
     ) {
       warnings.push({
         code: "httpToolUrlTemplateUnusable",
+        params: { name: tdef.name },
+        target: { kind: "tool", name: tdef.name },
+      });
+      continue;
+    }
+    // The `{{secret}}` / `{{secret.<field>}}` pairing the REST and MCP writes refuse, against the
+    // credential this import resolved: a tool that renders an empty credential on every call is
+    // skipped like the unusable URL above. The check only reads, so catching its refusal leaves the
+    // import's transaction intact.
+    try {
+      await assertSecretPlaceholdersFit(
+        db,
+        { ...shapes, method },
+        credentialRef,
+      );
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err;
+      warnings.push({
+        code: "httpToolSecretUnusable",
         params: { name: tdef.name },
         target: { kind: "tool", name: tdef.name },
       });

@@ -70,6 +70,7 @@ export function VaultPanel() {
     kind?: string | null;
     baseUrl?: string | null;
     paramName?: string | null;
+    fieldNames?: string[] | null;
     // "fill" mode: completing a PENDING entry (reference created without a secret). Opened via the
     // ?fill=<id> deeplink; behaves like update but the secret value becomes mandatory.
     fill?: boolean;
@@ -138,6 +139,7 @@ export function VaultPanel() {
       kind: entry.kind,
       baseUrl: entry.baseUrl,
       paramName: entry.paramName,
+      fieldNames: entry.fieldNames,
       fill: true,
     });
     setSearchParams(
@@ -160,6 +162,7 @@ export function VaultPanel() {
       kind: e.kind,
       baseUrl: e.baseUrl,
       paramName: e.paramName,
+      fieldNames: e.fieldNames,
       // A pending entry opens straight into "fill" mode (the secret becomes mandatory).
       fill: e.status === "pending",
     });
@@ -390,6 +393,7 @@ export function VaultPanel() {
           initialKind={editModal.payload?.kind ?? "generic"}
           initialBaseUrl={editModal.payload?.baseUrl ?? undefined}
           initialParamName={editModal.payload?.paramName ?? undefined}
+          initialFieldNames={editModal.payload?.fieldNames}
           onSaved={() => {
             editModal.close();
             invalidateVault();

@@ -604,24 +604,7 @@ describe("runToolTest — what kind of failure it was", () => {
     expect(got.message).toContain("stream broke");
   });
 
-  test("a credential the store cannot inject is 500: it is ours, not the definition's", async () => {
-    const got = await statusOf(
-      {
-        fetchImpl: stub({}, 200),
-        resolveCredentialImpl: async () => {
-          throw new Error("db down");
-        },
-      },
-      // A ref `readVaultRefId` does not recognise, so the METADATA read short-circuits without
-      // touching the store (no auto-injection, which is the runtime's own fallback) and the failure
-      // under test is the injection read alone.
-      { ...pub, credentialRef: "not-a-vault-ref" },
-    );
-    expect(got.status).toBe(500);
-    expect(got.message).toContain("db down");
-  });
-
-  test("and neither is the metadata read, which happens before the call", async () => {
+  test("a metadata read the store cannot answer, which happens before the call, is 500", async () => {
     // `readCredentialMeta` runs OUTSIDE the try around `invoke`, so a store that cannot answer here
     // escaped as a bare throw with no status at all — a generic 500 with the reason stripped off,
     // for the one failure in this function that really is a 500. `noDb` is a PrismaClient with no

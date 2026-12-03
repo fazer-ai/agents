@@ -6378,8 +6378,14 @@ async function processDelivery(
           if (owedToRecovery) throw new TurnOwedToRecovery(convLabel, err);
           // A recovery's own pass announces nothing: its caller puts the row back for the next
           // attempt, and a hand-over now would make that attempt stand down. The recovery hands the
-          // conversation over when it gives up (`announceUnanswered`).
-          if (n.conversationId !== null && claimFrom === "PENDING") {
+          // conversation over when it gives up (`announceUnanswered`). Nor a turn whose send could not
+          // be confirmed: the reply may have landed, its rows carry the doubt, and a hand-over would ask
+          // the team for a second answer.
+          if (
+            n.conversationId !== null &&
+            claimFrom === "PENDING" &&
+            !turnSendUnconfirmed
+          ) {
             // When nothing else is coming, say so INSIDE Chatwoot and hand the conversation over: there is
             // no retry here, so only a newer message's turn can still answer. Read by the announcer, so it
             // describes the moment of the hand-over.

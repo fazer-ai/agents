@@ -8764,6 +8764,82 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(stub.notes).toEqual([]);
     });
 
+    // A person already holds the conversation, so no hand-over runs and only the note would ask for
+    // someone: a mark that landed meanwhile keeps that note from asking for a second answer.
+    test("an announcer whose hand-over is refused by ownership posts no note once the row is marked", async () => {
+      const convId = 9090;
+      const messageId = convId + 500;
+      const conv = await seedConversation(convId, {
+        assigneeType: "User",
+        assigneeId: 41,
+      });
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        attempts: MAX_RECOVERY_ATTEMPTS,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+        conv: { assigneeType: "User", assigneeId: 41 },
+      });
+      const original = humanTakeoverModule.openForHumanQueue;
+      let decided = false;
+      const opening = spyOn(
+        humanTakeoverModule,
+        "openForHumanQueue",
+      ).mockImplementation(async (args) => {
+        decided = true;
+        await retireCoveredDeliveries({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          conversationRowId: conv.id,
+          settlement: "unconfirmed",
+          messageIds: [messageId],
+          covered: true,
+          base: appDb,
+        });
+        return original(args);
+      });
+      try {
+        await announceUnanswered(tenantId, rowId, appDb, {
+          makeClient: stub.makeClient,
+        });
+      } finally {
+        opening.mockRestore();
+      }
+      expect(decided).toBe(true);
+      expect(stub.notes).toEqual([]);
+    });
+
+    // The mark commits before its line, so a worker that exits in between leaves a marked row with no
+    // line: the announcer that ends on the mark writes it, once.
+    test("an announcer that ends on a mark whose line was lost writes the line once", async () => {
+      const convId = 9091;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: convId + 500,
+        routeObserved: false,
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { sendUnconfirmedAt: new Date() },
+      });
+      await announceUnanswered(tenantId, rowId, appDb, {
+        readConversation: false,
+      });
+      await announceUnanswered(tenantId, rowId, appDb, {
+        readConversation: false,
+      });
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
+    });
+
     // An unmirrored conversation reads the mark before it reads the mirror again: a row a webhook
     // creates during that read, for a newer customer message, goes through the claim and its
     // newest-message fence, and the newer message's turn is not interrupted.

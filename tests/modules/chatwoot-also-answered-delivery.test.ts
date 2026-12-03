@@ -19,6 +19,7 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import * as sweepModule from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import * as failureNoteModule from "@/modules/conversations/failure-note";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
@@ -619,6 +620,14 @@ describe.skipIf(!dbUp)(
               },
             )
           : null;
+        let handovers = 0;
+        const announcing = spyOn(
+          failureNoteModule,
+          "announceFailedTurn",
+        ).mockImplementation(async () => {
+          handovers += 1;
+          return "not-lost";
+        });
         let threw = false;
         await processChatwootDelivery({
           tenantId,
@@ -663,12 +672,16 @@ describe.skipIf(!dbUp)(
             lossy?.mockRestore();
             lossyHook?.mockRestore();
             settling?.mockRestore();
+            announcing.mockRestore();
             releasing?.mockRestore();
             if (slowTool) await slowTool.revoke();
           });
 
         expect(seen.outcome).toBe(expected);
         expect(threw).toBe(unread || unstored);
+        // NOTE: a turn whose send may have landed hands nothing over when it throws: the team would be
+        // asked for a second answer.
+        if (unconfirmed) expect(handovers).toBe(0);
         // NOTE: refused right after the turn and again by tx2, then stored by the failure path.
         if (unstored) {
           expect({ refusedHook, refusedOwn }).toEqual({

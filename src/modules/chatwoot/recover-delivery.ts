@@ -38,7 +38,7 @@ import {
   registerDeadLetterHandler,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
-import { decideUnconfirmedRow } from "./delivery-sweep";
+import { decideUnconfirmedRow, ensureUnconfirmedLine } from "./delivery-sweep";
 import { agentBotChatwootId, loadChatwootClient } from "./instance";
 import { maxIncomingId, parseChatwootMessages } from "./messages";
 import {
@@ -2215,7 +2215,17 @@ export async function announceUnanswered(
     const reply = owesAReply(row);
     // Marked by a send that could not be confirmed: nobody is known to be waiting, and the mark carries
     // its own line. A memory loss is told apart from it, since the mark says nothing about memory.
-    if (reply && row.sendUnconfirmedAt !== null) return;
+    if (reply && row.sendUnconfirmedAt !== null) {
+      // NOTE: its line, where the marker's was lost to a worker exit between the mark and the line.
+      await ensureUnconfirmedLine(
+        { tenantId, conversationRowId: null, deliveryRowId, base },
+        {
+          lockKey: decisionLockKey(deliveryRowId),
+          already: (db) => rowDecided(db, deliveryRowId, row.receivedAt),
+        },
+      );
+      return;
+    }
     // Decided already: a re-run, or the dead-letter hook after the job's own end. Asked here as well
     // as under the lock below only to spare the Chatwoot read; the lock is what makes it once. A row
     // left PROCESSED asks only whether that was said.

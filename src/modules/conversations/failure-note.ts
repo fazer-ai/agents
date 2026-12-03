@@ -619,6 +619,13 @@ export async function announceFailedTurn(params: {
     // that one posts. One that did not open it says nothing, since nothing else would coalesce it.
     // Asked of the row as it is now: one a webhook created during the hand-over takes the window, and
     // one created between the claim and the count is claimed again rather than read as coalesced.
+    // NOTE: the note asks for someone too, also where no hand-over ran (a person already holds the
+    // conversation): a mark that landed meanwhile says the reply may have landed, so nothing asks.
+    if (
+      params.unlessDeliveryMarked !== undefined &&
+      (await deliveryMarked(tenantId, params.unlessDeliveryMarked, base))
+    )
+      return "not-lost";
     const claimNotice = () =>
       claimFailureNotice({
         tenantId,

@@ -11,7 +11,7 @@ import {
 import { isDraining, trackWork } from "@/lib/shutdown";
 import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { runWithWorkLabel } from "@/lib/work-label";
-import { writeFlowEvent } from "@/modules/flowlog/service";
+import { type WriteOnce, writeFlowEvent } from "@/modules/flowlog/service";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { ChatwootApiError, type ChatwootClient } from "./client";
@@ -665,11 +665,28 @@ type UnconfirmedRowData = Prisma.ChatwootWebhookDeliveryGetPayload<{
 
 // The operator's record of a row's doubt, written once per row by whoever marked it. Never read to decide
 // state. A line that cannot be written is said in the log.
+// The operator's line of a row a doubtful send marked, written only where none decides the row yet
+// (`once`): the mark commits before its line, so a worker that exits in between leaves a marked row with
+// no line, and the announcer that ends on the mark fills it in.
+export async function ensureUnconfirmedLine(
+  params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
+  once: WriteOnce,
+): Promise<void> {
+  const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.findUnique({
+      where: { id: params.deliveryRowId },
+      select: UNCONFIRMED_ROW,
+    }),
+  );
+  if (row !== null) await writeUnconfirmedLine(params, row, once);
+}
+
 async function writeUnconfirmedLine(
   params: Omit<UnconfirmedScope, "conversationId">,
   row: Prisma.ChatwootWebhookDeliveryGetPayload<{
     select: typeof UNCONFIRMED_ROW;
   }>,
+  once?: WriteOnce,
 ): Promise<void> {
   const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
     () => null,
@@ -702,6 +719,7 @@ async function writeUnconfirmedLine(
       errorMessage:
         "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again.",
     },
+    once !== undefined ? { once } : {},
   );
   if (!written.delivered)
     logger.error(

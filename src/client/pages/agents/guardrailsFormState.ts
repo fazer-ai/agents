@@ -129,6 +129,22 @@ export function withoutIncompleteTurnRules(
   };
 }
 
+// Whether a playground turn asks the server for guardrails, beside the switch the operator sees: the
+// switch's usability, except while the vault is unread (or reading it failed) and a credential is
+// set, when the endpoint may live on that credential and only the server can tell. The server then
+// resolves it, as a turn did before the editor judged it.
+export function playgroundGuardrailsAsk(
+  g: GuardrailsConfig,
+  { usable, vaultRead }: { usable: boolean; vaultRead: boolean },
+): boolean {
+  return (
+    usable ||
+    (!vaultRead &&
+      g.enabled &&
+      !!(g.credentialRef || g.factualGrounding.credentialRef))
+  );
+}
+
 // Whether the playground's "Run guardrails" toggle is usable, by the runtime's own requirements
 // (modules/guardrails/gate): a chat model that runs by `resolveGuardrailsChatModel`, or the Decisions
 // classifier's credential. Under `hold` a check that cannot run still holds every turn, and the

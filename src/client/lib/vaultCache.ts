@@ -222,3 +222,27 @@ export function useVaultRefs(): {
     pendingEntries,
   };
 }
+
+// Whether the vault list has been read, for a page that must tell "this credential carries no
+// endpoint" from "the list has not arrived" (or reading it failed): useVaultBaseUrls answers null
+// for both. Served by the same shared cache, so it adds no request.
+export function useVaultRead(): boolean {
+  const [read, setRead] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      await loadVault();
+      setRead(true);
+    } catch {
+      setRead(false);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  useEffect(() => {
+    const onChanged = () => void load();
+    window.addEventListener(VAULT_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(VAULT_CHANGED_EVENT, onChanged);
+  }, [load]);
+  return read;
+}

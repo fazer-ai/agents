@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 import { ModelPicker } from "@/client/components/ModelPicker";
+import { until } from "@/tests/utils/poll";
 
 // An empty model field still displays text, and the operator reads that text as "the model this
 // will use". A fixed literal for every provider would show an Anthropic guardrail with nothing
@@ -83,7 +84,14 @@ describe("ModelPicker keyless listing", () => {
       });
     }) as unknown as typeof globalThis.fetch;
     try {
-      for (const capability of ["chat", "transcription", "vision"] as const) {
+      // A second chat picker, rendered after the vision one, is the sentinel: once its request has
+      // arrived, a vision request issued by the same path in render order would have arrived too.
+      for (const capability of [
+        "chat",
+        "transcription",
+        "vision",
+        "chat",
+      ] as const) {
         render(
           <ModelPicker
             value=""
@@ -95,8 +103,8 @@ describe("ModelPicker keyless listing", () => {
           />,
         );
       }
-      await new Promise((r) => setTimeout(r, 50));
-      expect(asked.sort()).toEqual(["chat", "transcription"]);
+      await until("the sentinel picker's request", () => asked.length >= 3);
+      expect(asked.sort()).toEqual(["chat", "chat", "transcription"]);
     } finally {
       globalThis.fetch = realFetch;
     }

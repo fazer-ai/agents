@@ -391,9 +391,26 @@ export function mergeBehaviorSettings(
   ]);
   const named = (key: string) =>
     (patch as Record<string, unknown>)[key] !== undefined;
+  // The guardrails endpoint as stored, kept raw while the merge leaves it as it is: the reader trims
+  // it, and a value stored before the http(s) check would then read as changed and be refused with a
+  // patch that never named it.
+  const storedBaseUrl = (current.guardrails as { baseURL?: unknown } | null)
+    ?.baseURL;
+  const mergedBaseUrl = (next.guardrails as { baseURL?: unknown } | undefined)
+    ?.baseURL;
   for (const key of BEHAVIOR_SETTINGS_KEYS) {
     if (WRITTEN_BACK_SEPARATELY.has(key) || !named(key)) continue;
     next[key] = normalized[key];
+  }
+  if (
+    named("guardrails") &&
+    typeof storedBaseUrl === "string" &&
+    mergedBaseUrl === storedBaseUrl
+  ) {
+    next.guardrails = {
+      ...(next.guardrails as Record<string, unknown>),
+      baseURL: storedBaseUrl,
+    };
   }
   // Through the storable projection, not the read shape: `observability.fullDetail` is DERIVED, and
   // this line is what would persist it.

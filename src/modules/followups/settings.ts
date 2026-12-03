@@ -207,6 +207,22 @@ export function closesWithoutModel(
   return isLast && step.resolve === true && !step.instructions;
 }
 
+// Whether a step after `index` can still reach a customer whose window closed on this one with no
+// usable template: only a step with its own template that reaches the model sends one. One rule for
+// both ladders, which otherwise end on the window's note.
+export function laterStepSendsOwnTemplate(
+  steps: readonly FollowUpStep[],
+  index: number,
+): boolean {
+  const lastIdx = steps.length - 1;
+  return steps.some(
+    (s, i) =>
+      i > index &&
+      s.template !== undefined &&
+      !closesWithoutModel(s, i === lastIdx),
+  );
+}
+
 export function readFollowUpConfig(settings: unknown): FollowUpConfig {
   const raw =
     settings && typeof settings === "object"

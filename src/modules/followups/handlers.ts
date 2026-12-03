@@ -66,6 +66,7 @@ import {
   type FollowUpStep,
   isNewFollowUpEpisode,
   lastActivityAt,
+  laterStepSendsOwnTemplate,
   readFollowUpConfig,
   silenceStartedAt,
   stepDelayMinutes,
@@ -1365,12 +1366,17 @@ export async function followUpHandler(
   // nudge ran ends the episode here instead — no stamp, and no next step.
   if (!(await stampUnlessRetired())) return { outcome: "done" };
 
-  // NOTE: The outside-window fallback note ENDS the sequence: with no usable template, every further step
-  // would be equally undeliverable (only a customer reply reopens the 24h window, and that reply
-  // ends the episode anyway). One explained note is the operator's cue — N would be noise. Any
-  // configured resolve on the unreached last step deliberately does NOT run: the conversation stays
-  // visible in the operator's queue instead of being silently closed.
-  if (nudgeOutcome === "noted-window") return { outcome: "done" };
+  // NOTE: The outside-window fallback note ENDS the sequence unless a later step has its own template:
+  // without one every further step is equally undeliverable (only a customer reply reopens the 24h
+  // window, and that reply ends the episode anyway). One explained note is the operator's cue — N
+  // would be noise. Any configured resolve on the unreached last step deliberately does NOT run: the
+  // conversation stays visible in the operator's queue instead of being silently closed.
+  if (
+    nudgeOutcome === "noted-window" &&
+    !laterStepSendsOwnTemplate(steps, stepIndex)
+  ) {
+    return { outcome: "done" };
+  }
 
   // Advance to the next step on the SAME job row (reschedule carries the new stepIndex), or end.
   const nextIndex = stepIndex + 1;

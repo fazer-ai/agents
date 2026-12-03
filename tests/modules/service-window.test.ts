@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readFollowUpConfig } from "@/modules/followups/settings";
+import {
+  laterStepSendsOwnTemplate,
+  readFollowUpConfig,
+} from "@/modules/followups/settings";
 import { readSnoozedFollowUpConfig } from "@/modules/followups/snoozed-settings";
 import { assertSettingsStepTemplates } from "@/modules/service-window/save";
 import {
@@ -313,6 +316,24 @@ describe("a follow-up step's own template", () => {
       },
     });
     expect(sn.cadences[0]?.steps[0]?.template?.name).toBe("passo_snooze");
+  });
+
+  test("only a LATER step with its own template that reaches the model keeps a ladder going past a window note", () => {
+    const t = readTemplateChoice({ name: "passo" }) ?? undefined;
+    const plain = {
+      delayValue: 1,
+      delayUnit: "hours" as const,
+      instructions: "x",
+    };
+    const withT = { ...plain, template: t };
+    const closer = { ...withT, instructions: "", resolve: true };
+    expect(laterStepSendsOwnTemplate([plain, withT], 0)).toBe(true);
+    expect(laterStepSendsOwnTemplate([withT, plain], 1)).toBe(false);
+    expect(laterStepSendsOwnTemplate([withT, plain], 0)).toBe(false);
+    expect(laterStepSendsOwnTemplate([plain, closer], 0)).toBe(false);
+    expect(
+      laterStepSendsOwnTemplate([plain, { ...closer, resolve: false }], 0),
+    ).toBe(true);
   });
 
   test("an appointment placeholder in a step's template is refused at its path", () => {

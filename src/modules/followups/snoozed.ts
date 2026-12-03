@@ -52,7 +52,11 @@ import {
 } from "@/modules/scheduler/service";
 import type { JobContext, JobResult } from "@/modules/scheduler/worker";
 import type { TemplateChoice } from "@/modules/service-window/service";
-import { closesWithoutModel, stepDelayMinutes } from "./settings";
+import {
+  closesWithoutModel,
+  laterStepSendsOwnTemplate,
+  stepDelayMinutes,
+} from "./settings";
 import {
   pickSnoozedCadence,
   readSnoozedFollowUpConfig,
@@ -814,8 +818,12 @@ export async function snoozedFollowUpHandler(
   // No reminder reached the customer (the WhatsApp window closed and no template is configured): the
   // ladder ENDS on this message of the person, as the bot's does, and leaves the conversation to them,
   // unresolved. Recorded, because the note just written is itself an event the sweep would re-arm on,
-  // and a re-armed run would write it again; spent whole, so no later closing step runs.
-  if (outcome === "noted-window") {
+  // and a re-armed run would write it again; spent whole, so no later closing step runs. A later step
+  // with its own template can still reach the customer, so then the ladder goes on.
+  if (
+    outcome === "noted-window" &&
+    !laterStepSendsOwnTemplate(cadence.steps, stepIndex)
+  ) {
     await stampStep(true);
     return { outcome: "done" };
   }

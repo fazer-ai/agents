@@ -698,6 +698,47 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
     await setAgentSteps(TWO_STEPS);
   });
 
+  test("(g3) a window note goes on to a later step that has its own template, and ends without one", async () => {
+    const day = 24 * 60 * 60_000;
+    for (const [convId, template, expected] of [
+      [1952, { name: "passo_encerramento" }, "reschedule"],
+      [1953, undefined, "done"],
+    ] as const) {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: {
+          settings: {
+            followUp: {
+              enabled: true,
+              steps: [TWO_STEPS[0], { ...TWO_STEPS[1], template }],
+            },
+          } as never,
+        },
+      });
+      await seedConversation(convId, {
+        lastEventAt: new Date(Date.now() - 3 * day),
+        lastInboundAt: new Date(Date.now() - 3 * day),
+      });
+      const s = stubClient();
+      const result = await followUpHandler(jobFor(convId, 0), appDb, {
+        makeModel: fakeModel,
+        makeClient: s.makeClient,
+        checkpointer: new MemorySaver(),
+        persistUsage: async () => {},
+      });
+      // The first step has no template anywhere, so it becomes the window's note either way.
+      expect(s.notes.length).toBeGreaterThan(0);
+      expect(s.sent).toEqual([]);
+      expect(result.outcome).toBe(expected);
+      if (expected === "reschedule") {
+        expect(
+          (result as { payload?: { stepIndex?: number } }).payload?.stepIndex,
+        ).toBe(1);
+      }
+    }
+    await setAgentSteps(TWO_STEPS);
+  });
+
   test("(h) last step actions fire EVEN when the agent stays silent", async () => {
     await setAgentSteps(TWO_STEPS);
     const day = 24 * 60 * 60_000;

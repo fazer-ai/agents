@@ -2257,6 +2257,35 @@ describe.skipIf(!dbUp)("snoozed ladder: the handler", () => {
     expect(s.sent).toEqual([]);
   });
 
+  test("a window note goes on when a later step has its own template", async () => {
+    await setSettings({
+      ...LADDER,
+      snoozedFollowUp: {
+        ...LADDER.snoozedFollowUp,
+        cadences: [
+          {
+            label: null,
+            steps: [
+              STEPS[0],
+              { ...STEPS[1], template: { name: "passo_snooze" } },
+              STEPS[2],
+            ],
+          },
+        ],
+      },
+    });
+    await seed(2902, {
+      whatsapp: true,
+      lastInboundAt: new Date(Date.now() - 3 * 86_400_000),
+    });
+    const s = stub({ messages: [personAsked(295, 3)] });
+    const r = await snoozedFollowUpHandler(jobFor(2902), appDb, s.deps);
+    expect(s.sent).toEqual([]);
+    expect(s.notes).toHaveLength(1);
+    expect(r.outcome).toBe("reschedule");
+    expect((await stateOf(2902)).snoozedFollowUpStep).toBe(1);
+  });
+
   test("a degraded message page is a failed read, not silence", async () => {
     await setSettings(LADDER);
     await seed(2025);

@@ -423,6 +423,23 @@ export async function announceFailedTurn(params: {
           );
           lastAsk = isTurnLost(await params.assess()) ? "lost" : "not-lost";
           if (lastAsk === "not-lost") return false;
+          // An unmirrored conversation has no claim to read the delivery's mark with, so it is asked
+          // here, BEFORE the mirror is read again below: a row a webhook created meanwhile goes through
+          // the claim, which asks the mark again under its lock. A read that fails leaves the fence
+          // unreadable, which posts nothing.
+          if (
+            keys.rowId === null &&
+            params.unlessDeliveryMarked !== undefined
+          ) {
+            lastAsk = "unreadable";
+            if (
+              await deliveryMarked(tenantId, params.unlessDeliveryMarked, base)
+            ) {
+              lastAsk = "not-lost";
+              return false;
+            }
+            lastAsk = "lost";
+          }
           // An unmirrored conversation is read again after the last ask: a webhook that mirrored it
           // meanwhile (a newer customer message among them) must go through the claim below, whose
           // newest-message fence is what keeps that message's turn, and not through the no-row path.
@@ -466,24 +483,13 @@ export async function announceFailedTurn(params: {
           // them out until then. Pinned to the row the fence read, so a lost swap is a newer
           // decision (a hand-back, a person claiming it) and closes the fence like any refusal. No
           // mirror row has nothing to claim and nothing a reader could misread.
-          if (keys.rowId === null) {
-            // NOTE: no mirror row, so no claim to read the mark with: asked here, right before the toggle.
-            if (
-              params.unlessDeliveryMarked !== undefined &&
-              (await deliveryMarked(
-                tenantId,
-                params.unlessDeliveryMarked,
-                base,
-              ))
-            ) {
-              lastAsk = "not-lost";
-              return false;
-            }
-            return true;
-          }
+          if (keys.rowId === null) return true;
           // A row a webhook created since the ownership read, unread: nothing to claim it against.
           if (!ownership.ours) return false;
           const markedRow = params.unlessDeliveryMarked;
+          // NOTE: unreadable until the claim's mark read answers: a claim that throws must not leave
+          // the earlier "lost" to post a note asking for someone.
+          if (markedRow !== undefined) lastAsk = "unreadable";
           claimHeld = await claimOpenForHumanQueue({
             tenantId,
             instanceId,
@@ -507,6 +513,7 @@ export async function announceFailedTurn(params: {
               : {}),
             base,
           });
+          if (lastAsk === "unreadable") lastAsk = "lost";
           // The turn is still lost (`lastAsk` stays so): only the hand-over yields, and the note asks
           // for someone.
           if (claimHeld === null) return false;

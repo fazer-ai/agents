@@ -8730,6 +8730,100 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toEqual(["unconfirmed"]);
     });
 
+    // The claim's mark read failing says nothing about the mark, so the hand-over posts no note asking
+    // for someone, as for any fence it could not read.
+    test("an announcer whose hand-over claim cannot read the mark posts no note", async () => {
+      const convId = 9089;
+      const messageId = convId + 500;
+      await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        attempts: MAX_RECOVERY_ATTEMPTS,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      });
+      let claims = 0;
+      const claiming = spyOn(
+        humanTakeoverModule,
+        "claimOpenForHumanQueue",
+      ).mockImplementation(async () => {
+        claims += 1;
+        throw new Error("lock timeout");
+      });
+      try {
+        await announceUnanswered(tenantId, rowId, appDb, {
+          makeClient: stub.makeClient,
+        });
+      } finally {
+        claiming.mockRestore();
+      }
+      expect(claims).toBe(1);
+      expect(stub.notes).toEqual([]);
+    });
+
+    // An unmirrored conversation reads the mark before it reads the mirror again: a row a webhook
+    // creates during that read, for a newer customer message, goes through the claim and its
+    // newest-message fence, and the newer message's turn is not interrupted.
+    test("an unmirrored hand-over whose mirror appears during its mark read goes through the claim", async () => {
+      const convId = 9088;
+      const messageId = convId + 500;
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        attempts: MAX_RECOVERY_ATTEMPTS,
+        routeObserved: false,
+        routeAgentBotId: AGENT_BOT_ID,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      });
+      const client = (await stub.makeClient(
+        ...([] as unknown as Parameters<Stub["makeClient"]>),
+      )) as unknown as Record<string, unknown>;
+      let toggles = 0;
+      client.toggleStatus = async () => {
+        toggles += 1;
+        return {};
+      };
+      const original = tenancy.runScopedOn;
+      let mirrored = false;
+      const racing = spyOn(tenancy, "runScopedOn").mockImplementation(((
+        b: never,
+        ctx: never,
+        fn: (db: unknown) => Promise<unknown>,
+      ) =>
+        original(b, ctx, fn).then(async (result) => {
+          if (
+            !mirrored &&
+            result !== null &&
+            typeof result === "object" &&
+            Object.keys(result).length === 1 &&
+            "sendUnconfirmedAt" in result
+          ) {
+            mirrored = true;
+            const conv = await seedConversation(convId);
+            await suDb.conversation.update({
+              where: { id: conv.id },
+              data: { lastInboundMessageId: messageId + 1 },
+            });
+          }
+          return result;
+        })) as typeof tenancy.runScopedOn);
+      try {
+        await announceUnanswered(tenantId, rowId, appDb, {
+          makeClient: stub.makeClient,
+        });
+      } finally {
+        racing.mockRestore();
+      }
+
+      expect(mirrored).toBe(true);
+      expect(toggles).toBe(0);
+    });
+
     // A replay's row returned while another writer marks it: only the writer whose statement put the
     // mark there writes the operator's line, so the row carries one.
     test("a replay's row marked by another writer during its return gets one line", async () => {

@@ -301,7 +301,7 @@ function ChannelModal({
             selectionEmpty
               ? t(
                   "instanceHealth.categoriesEmpty",
-                  "Choose at least one category.",
+                  "Choose at least one category or signal.",
                 )
               : undefined
           }

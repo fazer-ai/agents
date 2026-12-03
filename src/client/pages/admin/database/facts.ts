@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import type { SignalFacts } from "@/modules/instance-health/details";
+import { jobKindLabel } from "../instance-health/job-kinds";
 import type { Formatters } from "./format";
 
 type TimeoutFacts = Extract<SignalFacts, { kind: "timeout" }>;
@@ -10,7 +11,9 @@ type TimeoutFacts = Extract<SignalFacts, { kind: "timeout" }>;
 function workText(w: TimeoutFacts["work"], t: TFunction): string {
   switch (w.kind) {
     case "job":
-      return t("database.work.job", "job {{name}}", { name: w.name });
+      return t("database.work.job", "job {{name}}", {
+        name: jobKindLabel(w.name, t),
+      });
     case "request":
       return t("database.work.request", "request {{name}}", { name: w.name });
     case "worker":

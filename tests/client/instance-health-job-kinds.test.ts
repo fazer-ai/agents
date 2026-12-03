@@ -34,6 +34,11 @@ describe("job kind labels", () => {
     expect(jobKindLabel("DELIVERY_RECOVERY", i18n.t)).toBe(
       "Recovery of unanswered messages",
     );
+    expect(jobKindLabel("INBOUND_SWEEP", i18n.t)).toContain("webhook");
+    expect(jobKindLabel("INBOUND_REDISPATCH", i18n.t)).toContain("webhook");
+    expect(jobKindLabel("MEDIA_TEXT_FALLBACK", i18n.t)).toContain(
+      "undelivered reply",
+    );
     await i18n.changeLanguage("pt-BR");
     expect(jobKindLabel("SOME_FUTURE_KIND", i18n.t)).toBe(
       "Outra tarefa em segundo plano",

@@ -80,8 +80,29 @@ export function signalI18nKey(signal: string): string {
 
 // The three signals of a kind deleted on DONE are named from the kind, so the eight
 // kinds share one phrase per measure instead of a key each.
+// A throughput signal's kind and measure, also for a kind this console does not know (a newer
+// server's), which then reads by the kinds' generic name instead of as its key.
+function throughputParts(
+  signal: string,
+): { kind: string; measure: "done" | "failed" | "stalled" } | null {
+  const known = throughputOfSignal(signal);
+  if (known) return known;
+  const m =
+    /^scheduler_(done_per_min|failed_per_min|stalled_ms):([A-Z_]+)$/.exec(
+      signal,
+    );
+  if (!m) return null;
+  const measure =
+    m[1] === "done_per_min"
+      ? "done"
+      : m[1] === "failed_per_min"
+        ? "failed"
+        : "stalled";
+  return { kind: m[2] as string, measure };
+}
+
 function throughputLabel(signal: string, t: TFunction): string | null {
-  const tp = throughputOfSignal(signal);
+  const tp = throughputParts(signal);
   if (!tp) return null;
   if (tp.measure === "done") {
     return t("instanceHealth.kindDone", "{{kind}}: completed per minute", {
@@ -99,7 +120,7 @@ function throughputLabel(signal: string, t: TFunction): string | null {
 }
 
 function throughputHelp(signal: string, t: TFunction): string | null {
-  const tp = throughputOfSignal(signal);
+  const tp = throughputParts(signal);
   if (!tp) return null;
   if (tp.measure === "done") {
     return t(

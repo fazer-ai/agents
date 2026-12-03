@@ -686,7 +686,7 @@ test("in Portuguese, the signal lines, the budget and a failed plan are written 
     expect(drift).not.toContain("Slowest");
     const last = text("summary-signal-statement_timeouts_per_min");
     expect(last).toContain(
-      "Último timeout: tarefa FOLLOWUP_SWEEP, no tenant 1, orçamento 1,5 s, em business_hours",
+      "Último timeout: tarefa Agendamento de follow-ups, no tenant 1, orçamento 1,5 s, em business_hours",
     );
     expect(last).not.toContain("Last timeout");
     // The budget badge goes through the locale's formatter, like every figure on the page.

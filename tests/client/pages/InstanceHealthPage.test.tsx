@@ -95,6 +95,39 @@ const EXTRA = {
       },
     },
     {
+      signal: "statement_timeouts_per_min",
+      unit: "per_minute",
+      value: 1,
+      at: new Date().toISOString(),
+      threshold: 0,
+      durationSeconds: 0,
+      enabled: true,
+      firing: true,
+      stale: false,
+      history: [{ at: Date.now(), value: 1 }],
+      facts: {
+        kind: "timeout",
+        work: { kind: "job", name: "DELIVERY_RECOVERY" },
+        tenantId: "7",
+        fleet: false,
+        budgetMs: 10_000,
+        table: "conversations",
+        statement: "SELECT 1",
+      },
+    },
+    {
+      signal: "scheduler_stalled_ms:SOME_FUTURE_KIND",
+      unit: "ms",
+      value: 0,
+      at: new Date().toISOString(),
+      threshold: 300_000,
+      durationSeconds: 0,
+      enabled: true,
+      firing: false,
+      stale: false,
+      history: [{ at: Date.now(), value: 0 }],
+    },
+    {
       signal: "scheduler_queue_age_ms:shared",
       unit: "ms",
       value: 428_649,
@@ -1221,9 +1254,9 @@ describe("instance health screen", () => {
       name: "Save",
     }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
-    expect(Boolean(inDialog.queryByText("Choose at least one category."))).toBe(
-      true,
-    );
+    expect(
+      Boolean(inDialog.queryByText("Choose at least one category or signal.")),
+    ).toBe(true);
   });
 
   test("renaming a channel stored as a signal list sends no selection, and its card names no signal key (catches an edit rewriting what a channel hears)", async () => {
@@ -1301,6 +1334,29 @@ describe("instance health screen", () => {
     (dialog.querySelector("details") as HTMLDetailsElement).open = true;
     const { JOB_LANE } = await import("@/modules/scheduler/lanes");
     const text = document.body.textContent ?? "";
-    expect(Object.keys(JOB_LANE).filter((k) => text.includes(k))).toEqual([]);
+    expect(
+      [...Object.keys(JOB_LANE), "SOME_FUTURE_KIND"].filter((k) =>
+        text.includes(k),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a timeout's job and a kind this console does not know read by name, not by identifier (catches the raw kind in the timeout line and a newer server's signal key)", async () => {
+    withExtra = true;
+    renderPage();
+    await screen.findByText("30 in use · 0 idle · oldest wait 1.5 s");
+    await waitFor(() => {
+      expect(
+        (document.body.textContent ?? "").includes(
+          "job Recovery of unanswered messages",
+        ),
+      ).toBe(true);
+    });
+    const text = document.body.textContent ?? "";
+    expect(text.includes("Another background task: no progress for")).toBe(
+      true,
+    );
+    expect(text.includes("DELIVERY_RECOVERY")).toBe(false);
+    expect(text.includes("SOME_FUTURE_KIND")).toBe(false);
   });
 });

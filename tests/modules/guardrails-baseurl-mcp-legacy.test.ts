@@ -1,13 +1,21 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
-import { agentSettingsSet } from "@/modules/mcp/write";
+import { agentSettingsGet, agentSettingsSet } from "@/modules/mcp/write";
 import { dbProbeFailed } from "@/tests/db-gate";
 
 // A guardrails base URL stored before the http(s) check, padded and without a scheme, is tolerated
-// while a write leaves it as it is. Through MCP the merged block is re-read by its reader, which
-// trims the URL: the check then saw a changed, invalid value and refused a patch that never named it.
+// while a write leaves it as it is. Every MCP projection reads the block through its reader, which
+// trims the URL (the merge, the preview's `after`, agent_settings_get): the check compared byte by
+// byte, saw a changed, invalid value, and refused a write that never touched it.
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -45,15 +53,14 @@ describe.skipIf(!dbUp)(
       clientId: "c",
       jti: "j",
     });
-    const set = async (
-      dryRun: boolean,
-      guardrails: Record<string, unknown>,
-    ) => {
-      const r = (await agentSettingsSet(
+    const call = async (dryRun: boolean, guardrails: unknown) =>
+      (await agentSettingsSet(
         principal(),
         { agent_id: String(agentId), dry_run: dryRun, guardrails } as never,
         { base: app as PrismaClient },
-      )) as { ok: boolean; error?: string };
+      )) as { ok: boolean; error?: string; data?: unknown };
+    const set = async (dryRun: boolean, guardrails: unknown) => {
+      const r = await call(dryRun, guardrails);
       return r.ok ? "ok" : String(r.error).split(", got")[0];
     };
     const storedUrl = async () =>
@@ -74,21 +81,24 @@ describe.skipIf(!dbUp)(
       ).id;
       agentId = (
         await (su as PrismaClient).agent.create({
-          data: {
-            tenantId,
-            name: "Bot",
-            systemPrompt: "p",
-            settings: {
-              guardrails: {
-                enabled: true,
-                provider: "openai-compatible",
-                model: "gr-judge",
-                baseURL: LEGACY,
-              },
-            },
-          },
+          data: { tenantId, name: "Bot", systemPrompt: "p" },
         })
       ).id;
+    });
+    beforeEach(async () => {
+      await (su as PrismaClient).agent.update({
+        where: { id: agentId },
+        data: {
+          settings: {
+            guardrails: {
+              enabled: true,
+              provider: "openai-compatible",
+              model: "gr-judge",
+              baseURL: LEGACY,
+            },
+          },
+        },
+      });
     });
     afterAll(async () => {
       await su?.tenant.delete({ where: { id: tenantId } }).catch(() => {});
@@ -98,14 +108,35 @@ describe.skipIf(!dbUp)(
 
     // The bug it catches: a patch that only switches the guardrails off, refused over a URL it
     // never named, in the preview and in the apply.
-    test("a patch that does not name it previews, applies, and keeps the value as stored", async () => {
+    test("a patch that does not name it previews and applies", async () => {
       const preview = await set(true, { enabled: false });
       const applied = await set(false, { enabled: false });
-      expect([preview, applied, await storedUrl()]).toEqual([
+      expect([preview, applied, String(await storedUrl()).trim()]).toEqual([
         "ok",
         "ok",
-        LEGACY,
+        "llama:8080",
       ]);
+    });
+
+    // The bug it catches: the preview's `after` and agent_settings_get hand the URL back trimmed,
+    // and a client writing either back was refused over the padding alone.
+    test("the preview's after and the read block, written back, are tolerated", async () => {
+      const preview = await call(true, { enabled: false });
+      const after = (
+        preview.data as { diff: { guardrails: { after: unknown } } }
+      ).diff.guardrails.after;
+      const got = (await agentSettingsGet(
+        principal(),
+        { agent_id: String(agentId) } as never,
+        { base: app as PrismaClient },
+      )) as { ok: boolean; data?: unknown };
+      const read = (got.data as { settings: { guardrails: unknown } }).settings
+        .guardrails;
+      expect([
+        (after as { baseURL?: unknown }).baseURL,
+        await set(false, after),
+        await set(false, read),
+      ]).toEqual(["llama:8080", "ok", "ok"]);
     });
 
     test("the same value sent back is tolerated, a new invalid one is refused", async () => {

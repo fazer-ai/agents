@@ -1116,7 +1116,8 @@ const guardrailDecisions = z.looseObject({
     ),
 });
 
-// An endpoint that is not an http(s) URL. Empty and null pass: they clear the field.
+// An endpoint that is not an http(s) URL. Empty and null pass: they clear the field. `trimmed`: the
+// reader trims it, so a value that differs from the stored one only by padding is the stored one.
 function refineHttpBaseUrl(
   v: string | null | undefined,
   ctx: z.core.$RefinementCtx,
@@ -1125,7 +1126,7 @@ function refineHttpBaseUrl(
   ctx.addIssue({
     code: "custom",
     message: "must be an http(s) URL",
-    params: { wholeBlock: 0, expected: "httpUrl" },
+    params: { wholeBlock: 0, expected: "httpUrl", trimmed: true },
   });
 }
 

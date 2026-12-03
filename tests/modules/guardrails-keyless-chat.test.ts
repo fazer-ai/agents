@@ -237,6 +237,24 @@ describe("the write boundary takes the guardrails base URL as given, when it is 
       refusedAt("llama:9090", { baseURL: "llama:8080" }),
     ]).toEqual([null, "settings.guardrails.baseURL expects an http(s) URL"]);
   });
+  // The bug it catches: the stored value read back trimmed (an MCP preview's `after`, a GET) refused
+  // over the padding alone. Only this field compares trimmed, as only its reader trims: a padded
+  // copy of another refused value is still a change.
+  test("padding alone is no change for the URL, and only for the URL", () => {
+    let action: string | null = null;
+    try {
+      assertSettingsClosedValues(
+        { guardrails: { output: { action: " explode" } } },
+        { guardrails: { output: { action: "explode" } } },
+      );
+    } catch (e) {
+      action = (e as Error).message.split(" expects")[0] ?? null;
+    }
+    expect([
+      refusedAt("llama:8080", { baseURL: " llama:8080 " }),
+      action,
+    ]).toEqual([null, "settings.guardrails.output.action"]);
+  });
   test("the published argument shape takes any string, so the check runs on the merged block", () => {
     const r = BEHAVIOR_PATCH_ARGS_SHAPE.guardrails.safeParse({
       baseURL: "llama:8080",

@@ -1052,6 +1052,9 @@ interface ClosedValueIssue {
   // Where the write boundary asks "did this write change it?" when that is not `path` itself: a
   // refinement over a whole object (`params.wholeBlock`) is changed by any edit to that object.
   changedAt?: PropertyKey[];
+  // A text the reader trims (`params.trimmed`): padding alone is not a change, so a stored value
+  // handed back through any reader's projection (a merge, a preview's `after`, a GET) is unchanged.
+  trimmed?: boolean;
   // A key that no longer exists, refused by name with the schema's own sentence.
   unknownField?: string;
   // The sibling key whose change also changes this value's meaning (a delay's unit): the write
@@ -1167,6 +1170,9 @@ function closedValueIssues(bag: Record<string, unknown>): ClosedValueIssue[] {
           ? { outOfRange: true }
           : {}),
         ...(typeof paired === "string" ? { pairedWith: paired } : {}),
+        ...(issue.code === "custom" && issue.params?.trimmed === true
+          ? { trimmed: true }
+          : {}),
         ...(issue.code === "custom" && issue.params?.problem === "unknown_field"
           ? { unknownField: issue.message }
           : {}),
@@ -1214,12 +1220,15 @@ export function assertSettingsClosedValues(
     unknownField,
     outOfRange,
     pairedWith,
+    trimmed,
   } of closedValueIssues(bag)) {
+    const read = (v: unknown) =>
+      trimmed && typeof v === "string" ? v.trim() : v;
     if (
       changedAt &&
       isDeepStrictEqual(
-        valueAt(bag[block], changedAt),
-        valueAt(storedBag?.[block], changedAt),
+        read(valueAt(bag[block], changedAt)),
+        read(valueAt(storedBag?.[block], changedAt)),
       )
     )
       continue;

@@ -953,6 +953,45 @@ describe.skipIf(!dbUp)("the contact's conversations in other inboxes", () => {
     expect(armed).toHaveLength(1);
   });
 
+  // The in-process debounce holds back arms of the same episode only: an arm read before a `/reset`
+  // does not hold back the one a read past it finds owed.
+  test("an arm under a new reset boundary is not held back by one under the old", async () => {
+    const long = Array.from({ length: 30 }, (_, i) =>
+      incoming(i + 1, `TOKEN-BL${i} ${"x".repeat(120)}`),
+    );
+    const inboxB = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_B },
+    });
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        inboxId: inboxB.id,
+        chatwootConversationId: 10,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:10`,
+        lastEventAt: new Date(),
+      },
+    });
+    const armed: Armed[] = [];
+    try {
+      const chatwoot = fakeChatwoot([conv(10, INBOX_B, 1, long)]);
+      await run(config(), chatwoot, { armed });
+      await run(config(), chatwoot, { armed });
+      expect(armed.map((a) => a.resetAtMessageId)).toEqual([null]);
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 10 },
+        data: { resetAtMessageId: 2 },
+      });
+      await run(config(), chatwoot, { armed });
+      expect(armed.map((a) => a.resetAtMessageId)).toEqual([null, 2]);
+    } finally {
+      await suDb.conversation.deleteMany({
+        where: { tenantId, chatwootConversationId: 10 },
+      });
+    }
+  });
+
   // A `/reset` of that conversation between the read and the deferred arm withdraws what the read
   // found long: the arm does not run.
   test("a deferred summary is not armed once the conversation was reset after the read", async () => {
@@ -1008,6 +1047,8 @@ describe.skipIf(!dbUp)("the contact's conversations in other inboxes", () => {
       expect(kept).toHaveLength(1);
       await kept[0]?.();
       expect(armed).toHaveLength(1);
+      // And the job carries the boundary it was found owed under, which it asks again when it runs.
+      expect(armed[0]?.resetAtMessageId).toBe(2);
     } finally {
       await suDb.conversation.deleteMany({
         where: { tenantId, chatwootConversationId: 10 },

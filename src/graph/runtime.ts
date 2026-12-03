@@ -137,6 +137,7 @@ import {
   getCheckpointer,
   resolveGraphThreadId,
 } from "./checkpointer";
+import { fallbackStandDown } from "./fallback-stand-down";
 import {
   lastAssistantText,
   recoveredDraftOf,
@@ -2485,25 +2486,94 @@ async function runTurnBody(
             })
           ).values as { messages?: BaseMessage[] } | undefined
         )?.messages;
-      // NOTE: The same read as inside the section above, before the setup and again after it, before
-      // the hand-back note. Nothing waits on this thread, so it catches only a reply that already
-      // claimed, including one that claimed while the setup ran.
-      if (
-        await params.claimLostBeforeInvoke?.(async (ids) =>
+      // The withdrawal and, after a wait, the ownership, read quietly: the flow line of a takeover is
+      // written only when the takeover is the verdict.
+      const standDownReads = async () => {
+        const withdrawn =
+          params.stillWanted !== null &&
+          !(await params.stillWanted({ strict: false }));
+        if (
+          withdrawn ||
+          params.waitedBeforeInvoke !== true ||
+          params.recheckOwnershipAfterWait === false
+        ) {
+          return { withdrawn, closed: null, takenOver: false };
+        }
+        const posse = await (
+          params.deps?.ownershipRead ?? conversationOwnershipNow
+        )({
+          tenantId,
+          instanceId,
+          conversationId,
+          ourAgentBotId: loaded.agentBotId ?? agentBotId,
+          base,
+        }).catch((err: unknown) => {
+          logger.warn(
+            { err, conv: conversationId },
+            "turn: ownership after the wait could not be read; carrying on rather than standing the turn down",
+          );
+          return { ours: true as const };
+        });
+        return posse.ours
+          ? { withdrawn, closed: null, takenOver: false }
+          : { withdrawn, closed: posse.closed, takenOver: true };
+      };
+      // What `fallbackStandDown` decided, applied: logged, and a takeover's flow line written.
+      const applied = (
+        reads: {
+          withdrawn: boolean;
+          takenOver: boolean;
+          closed: GateCloseDetail | null;
+        },
+        claimLost: boolean,
+      ) => {
+        const verdict = fallbackStandDown({
+          withdrawn: reads.withdrawn,
+          takenOver: reads.takenOver,
+          claimLost,
+        });
+        if (verdict === "stale") {
+          logger.info(
+            "turn: the run was retired before the invoke (conv=%s), standing down",
+            String(conversationId),
+          );
+        } else if (verdict === "taken-over-unread") {
+          if (reads.closed !== null) {
+            emitFlowEvent(flow, {
+              stage: "handoff",
+              status: "ok",
+              detail: reads.closed,
+            });
+          }
+          logger.info(
+            "turn: a person took conversation %s over while this turn waited, standing down before the invoke; the message is still owed",
+            String(conversationId),
+          );
+        }
+        return verdict;
+      };
+      // The same claim read as inside the section above, before the setup and again after it,
+      // before the hand-back note. Nothing waits on this thread, so it catches only a reply that
+      // already claimed, including one that claimed while the setup ran. It comes after the withdrawal
+      // and the ownership at both points: before the setup, which asks every MCP server for its tools,
+      // and after it, ahead of the hand-back note, the read receipt and the owed summaries.
+      const early = applied(
+        await standDownReads(),
+        (await params.claimLostBeforeInvoke?.(async (ids) =>
           threadHoldsWords((await readChannel()) ?? [], [], ids),
-        )
-      ) {
-        return "superseded";
-      }
+        )) ?? false,
+      );
+      if (early !== "go-on") return early;
       await setUpInvoke();
+      const afterSetUp = await standDownReads();
       const channelNow = await readChannel();
-      if (
-        await params.claimLostBeforeInvoke?.(async (ids) =>
+      const late = applied(
+        afterSetUp,
+        (await params.claimLostBeforeInvoke?.(async (ids) =>
           threadHoldsWords(channelNow ?? [], [], ids),
-        )
-      ) {
-        return "superseded";
-      }
+        )) ?? false,
+      );
+      if (late !== "go-on") return late;
       if (owesHandbackNote(channelNow ?? []) && (await botOwnsItNow())) {
         await fallbackGraph.updateState(
           { configurable: { thread_id: graphThreadId } },

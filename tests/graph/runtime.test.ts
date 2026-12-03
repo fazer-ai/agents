@@ -10307,6 +10307,396 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
           reads: [],
         });
       });
+
+      // The stand-downs ahead of the model that the `ingest:` section does not answer: a run its caller
+      // withdrew, and a conversation a person owns after the turn waited before its invoke. A turn that
+      // stands down on them on a conversation-keyed thread reads no receipt, asks no MCP server and
+      // arms no summary.
+      describe("the setup of a turn that stands down on a withdrawal or a takeover (issue #1934)", () => {
+        let discoveries = 0;
+        // The conversation's contact also wrote in another inbox, at a length the block owes a summary.
+        async function owingASummary<T>(
+          convId: number,
+          run: () => Promise<T>,
+        ): Promise<T> {
+          const agent = await suDb.agent.findFirstOrThrow({
+            where: { tenantId, name: "Atendente" },
+            select: { id: true, settings: true },
+          });
+          const contact = await suDb.contact.create({
+            data: {
+              tenantId,
+              chatwootInstanceId: instanceId,
+              chatwootContactId: convId,
+            },
+          });
+          await suDb.conversation.updateMany({
+            where: { tenantId, chatwootConversationId: convId },
+            data: { contactId: contact.id },
+          });
+          await suDb.agent.update({
+            where: { id: agent.id },
+            data: {
+              settings: {
+                ...(agent.settings as object),
+                otherInboxes: {
+                  enabled: true,
+                  inboxes: [
+                    { instanceId: Number(instanceId), inboxId: OTHER_INBOX },
+                  ],
+                  fullTranscriptMaxChars: 500,
+                },
+              },
+            },
+          });
+          resetOtherInboxesCaches();
+          discoveries = 0;
+          try {
+            return await withMcpSelection(run);
+          } finally {
+            resetOtherInboxesCaches();
+            await suDb.schedulerJob.deleteMany({
+              where: { tenantId, kind: "OTHER_INBOX_SUMMARY" },
+            });
+            await suDb.agent.update({
+              where: { id: agent.id },
+              data: { settings: agent.settings as object },
+            });
+          }
+        }
+        const loadedFor = async (convId: number) => {
+          const agent = await suDb.agent.findFirstOrThrow({
+            where: { tenantId, name: "Atendente" },
+            select: { id: true },
+          });
+          const loaded = await runScopedOn(
+            appDb,
+            { tenantId, userId: null, role: "TENANT_ADMIN" },
+            (db) =>
+              loadAgentConfig(db, {
+                tenantId,
+                instanceId,
+                conversationId: convId,
+                agentId: agent.id,
+                threadId: `${tenantId}:${instanceId}:${convId}`,
+              }),
+          );
+          if (!loaded) throw new Error("the agent did not load");
+          return loaded;
+        };
+        // A debounce flush's turn: `stillWanted` is its job's fence, and `waitedBeforeInvoke` says it
+        // read attachments before getting here.
+        async function flushTurn(
+          convId: number,
+          opts: {
+            stillWanted: () => Promise<boolean>;
+            onDiscover?: () => Promise<void>;
+            waitedBeforeInvoke?: boolean;
+            ownershipRead?: () => Promise<
+              | { ours: true }
+              | { ours: false; closed: { outcome: "taken_over" } | null }
+            >;
+            claim?: {
+              conversationDbId: bigint;
+              onAnsweredElsewhere?: () => void;
+            };
+            waitForThreadTurn?: boolean;
+            checkpointer?: MemorySaver;
+          },
+        ) {
+          const loaded = await loadedFor(convId);
+          const { counts, make } = reactingModels();
+          const { client, sent, reads } = setupChannel([1]);
+          const outcome = await runLoadedTurn({
+            loaded,
+            authContext: null,
+            tenantId,
+            instanceId,
+            conversationId: convId,
+            agentBotId: 9,
+            threadId: `${tenantId}:${instanceId}:${convId}`,
+            text: "mensagem 1",
+            messageId: 1,
+            readMessageIds: [1],
+            inputMessageIds: [1],
+            base: appDb,
+            stillWanted: opts.stillWanted,
+            claimReply: opts.claim
+              ? {
+                  conversationDbId: opts.claim.conversationDbId,
+                  toMessageId: 1,
+                  messageIds: [1],
+                  initiatedBy: "automatic",
+                  maxHandledAllowed: null,
+                  ...(opts.claim.onAnsweredElsewhere
+                    ? { onAnsweredElsewhere: opts.claim.onAnsweredElsewhere }
+                    : {}),
+                }
+              : null,
+            waitedBeforeInvoke: opts.waitedBeforeInvoke ?? true,
+            ...(opts.waitForThreadTurn ? { waitForThreadTurn: true } : {}),
+            deps: {
+              makeModel: make,
+              makeClient: async () => client,
+              checkpointer: opts.checkpointer ?? new MemorySaver(),
+              ...(opts.ownershipRead
+                ? { ownershipRead: opts.ownershipRead }
+                : {}),
+              mcp: {
+                connect: async () => {
+                  discoveries++;
+                  await opts.onDiscover?.();
+                  return [];
+                },
+              },
+            },
+          });
+          return {
+            outcome,
+            discoveries,
+            rounds: counts.rounds,
+            sent,
+            reads,
+            summaryJobs: await summaryJobs(),
+          };
+        }
+        // The `handoff` line a closed ownership gate writes: one per turn, however many reads asked.
+        const handoffLines = async (convId: number) => {
+          await settleFlowEvents();
+          const conv = await suDb.conversation.findFirstOrThrow({
+            where: { tenantId, chatwootConversationId: convId },
+            select: { id: true },
+          });
+          return (
+            await flowLogRows(suDb, {
+              orderBy: { id: "asc" },
+              where: { tenantId, conversationId: conv.id, stage: "handoff" },
+              select: { id: true },
+            })
+          ).length;
+        };
+        const nothing = {
+          discoveries: 0,
+          rounds: 0,
+          sent: [],
+          reads: [],
+          summaryJobs: 0,
+        };
+
+        test("a withdrawn run on a conversation-keyed thread does none of the setup", async () => {
+          const convId = 19341;
+          await seedConversation(convId, null);
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, { stillWanted: async () => false }),
+          );
+          expect(result).toEqual({ outcome: "stale", ...nothing });
+        });
+
+        // The control for the stand-downs below: the same turn, wanted and the bot's, does all of it.
+        test("a wanted run on a conversation-keyed thread does the whole setup", async () => {
+          const convId = 19342;
+          await seedConversation(convId, null);
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, { stillWanted: async () => true }),
+          );
+          expect(result).toEqual({
+            outcome: "posted",
+            discoveries: 1,
+            rounds: 2,
+            sent: [REACTED],
+            reads: [[1]],
+            summaryJobs: 1,
+          });
+        });
+
+        test("a conversation a person owns after the wait does none of the setup", async () => {
+          const convId = 19343;
+          await seedConversation(convId, "User", 5, "open");
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, { stillWanted: async () => true }),
+          );
+          expect(result).toEqual({ outcome: "taken-over-unread", ...nothing });
+          expect(await handoffLines(convId)).toBe(1);
+        });
+
+        // The setup can be slow: what changes during it still stands the turn down before the receipt
+        // and the owed summaries.
+        test("a person taking the conversation during the setup leaves no receipt and no summary", async () => {
+          const convId = 19344;
+          await seedConversation(convId, null);
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => true,
+              onDiscover: async () => {
+                await suDb.conversation.updateMany({
+                  where: { tenantId, chatwootConversationId: convId },
+                  data: { assigneeType: "User", assigneeId: 5, status: "open" },
+                });
+              },
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "taken-over-unread",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
+
+        test("a run withdrawn during the setup leaves no receipt and no summary", async () => {
+          const convId = 19345;
+          await seedConversation(convId, null);
+          let wanted = true;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                wanted = false;
+              },
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "stale",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
+
+        // Another turn's reply claim on the burst's message, as the reply that answered it leaves.
+        const claimedElsewhere = async (convId: number) => {
+          const conv = await suDb.conversation.findFirstOrThrow({
+            where: { tenantId, chatwootConversationId: convId },
+            select: { id: true },
+          });
+          await suDb.conversation.update({
+            where: { id: conv.id },
+            data: { replyClaimFloorMessageId: 0 },
+          });
+          return {
+            conversationDbId: conv.id,
+            claim: () =>
+              suDb.messageReplyClaim.create({
+                data: {
+                  tenantId,
+                  conversationId: conv.id,
+                  messageId: 1,
+                  reason: "CLAIMED",
+                },
+              }),
+          };
+        };
+
+        // A redelivery of a message another turn already answered settles as that duplicate, which
+        // the webhook reports for its own delivery only, even when the run was withdrawn since.
+        test("a withdrawn redelivery of an answered message settles as answered elsewhere", async () => {
+          const convId = 19352;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          await claim();
+          let answeredElsewhere = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => false,
+              claim: {
+                conversationDbId,
+                onAnsweredElsewhere: () => {
+                  answeredElsewhere++;
+                },
+              },
+            }),
+          );
+          expect({ ...result, answeredElsewhere }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            answeredElsewhere: 1,
+          });
+        });
+
+        // A duplicate a person also took over during the setup is reported as the duplicate, and the
+        // takeover writes no `handoff` line the dashboard would count.
+        test("a redelivery answered and taken over during the setup writes no handoff line", async () => {
+          const convId = 19360;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let owned = false;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => true,
+              onDiscover: async () => {
+                await claim();
+                owned = true;
+              },
+              ownershipRead: async () =>
+                owned
+                  ? { ours: false, closed: { outcome: "taken_over" } }
+                  : { ours: true },
+              claim: { conversationDbId },
+            }),
+          );
+          expect({
+            ...result,
+            handoffs: await handoffLines(convId),
+          }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            discoveries: 1,
+            handoffs: 0,
+          });
+        });
+
+        // The same duplicate, answered and withdrawn while this turn's setup ran.
+        test("a redelivery answered and withdrawn during the setup settles as answered elsewhere", async () => {
+          const convId = 19354;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let wanted = true;
+          let answeredElsewhere = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => wanted,
+              onDiscover: async () => {
+                await claim();
+                wanted = false;
+              },
+              claim: {
+                conversationDbId,
+                onAnsweredElsewhere: () => {
+                  answeredElsewhere++;
+                },
+              },
+            }),
+          );
+          expect({ ...result, answeredElsewhere }).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            discoveries: 1,
+            answeredElsewhere: 1,
+          });
+        });
+
+        // The claim read past the setup comes after the withdrawal and ownership reads there, so a
+        // reply that claims the burst while they run is still seen before the receipt and summaries.
+        test("a burst claimed while the reads past the setup run leaves no receipt and no summary", async () => {
+          const convId = 19353;
+          await seedConversation(convId, null);
+          const { conversationDbId, claim } = await claimedElsewhere(convId);
+          let asked = 0;
+          const result = await owingASummary(convId, () =>
+            flushTurn(convId, {
+              stillWanted: async () => {
+                asked++;
+                if (asked === 2) await claim();
+                return true;
+              },
+              claim: { conversationDbId },
+            }),
+          );
+          expect(result).toEqual({
+            outcome: "superseded",
+            ...nothing,
+            discoveries: 1,
+          });
+        });
+      });
     });
   });
 

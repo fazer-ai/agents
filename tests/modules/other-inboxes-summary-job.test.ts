@@ -868,6 +868,64 @@ describe.skipIf(!dbUp)("the summary of a conversation in another inbox", () => {
       });
     });
 
+    test("an arm re-arms a due job armed before the boundary was carried, as main does", async () => {
+      await withConversation(async () => {
+        await arm(null, new Date(Date.now() - 1000));
+        const legacy = await armedRow();
+        const { resetAtMessageId: _, ...payload } = legacy.payload as Record<
+          string,
+          string | number
+        >;
+        await suDb.schedulerJob.update({
+          where: { id: legacy.id },
+          data: { payload },
+        });
+        const now = new Date();
+        await arm(null, now);
+        const row = await armedRow();
+        expect({
+          boundary: (row.payload as { resetAtMessageId?: unknown })
+            .resetAtMessageId,
+          runAt: row.runAt.getTime(),
+        }).toEqual({ boundary: null, runAt: now.getTime() });
+      });
+    });
+
+    test("an arm replaces a pending job whose boundary is not one, due or not", async () => {
+      await withConversation(async () => {
+        for (const runAt of [
+          new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS),
+          new Date(Date.now() - 1000),
+        ]) {
+          await arm(null, runAt);
+          const row = await armedRow();
+          await suDb.schedulerJob.update({
+            where: { id: row.id },
+            data: {
+              payload: {
+                ...(row.payload as Record<string, string | number>),
+                resetAtMessageId: "4",
+              },
+            },
+          });
+          await arm(null, new Date());
+          expect(
+            ((await armedRow()).payload as { resetAtMessageId?: unknown })
+              .resetAtMessageId,
+          ).toBeNull();
+        }
+      });
+    });
+
+    test("an arm with no boundary leaves a later run armed with none where the interval put it", async () => {
+      await withConversation(async () => {
+        const later = new Date(Date.now() + SUMMARY_MIN_INTERVAL_MS);
+        await arm(null, later);
+        await arm(null, new Date());
+        expect((await armedRow()).runAt.getTime()).toBe(later.getTime());
+      });
+    });
+
     test("a payload whose boundary is not one fails as invalid", async () => {
       const model = new UsageReportingModel(["R"]);
       const result = await runOtherInboxSummary(

@@ -132,11 +132,15 @@ export async function armOtherInboxSummary(p: {
       agentId: String(p.agentId),
       resetAtMessageId: p.resetAtMessageId,
     },
-    // A later run armed under the same boundary stays where the minimum interval put it. One under
-    // an older boundary is replaced; an arm under an older boundary than the run's never gets here.
-    leaveLaterRun: (row) => armedBoundary(row.payload) === p.resetAtMessageId,
+    // A later run armed under the same boundary, or before the boundary was carried, stays where
+    // the interval or a retry backoff put it, as main leaves every later run. Any other is replaced;
+    // an arm under an older boundary than the run's never gets here.
+    leaveLaterRun: (row) => {
+      const armed = pendingBoundary(row.payload);
+      return armed === "legacy" || armed === p.resetAtMessageId;
+    },
     // Any pending run, due or not, read under the key's row lock: an arm under an older boundary
-    // than the run's, or over a run armed before the boundary was carried, enqueues nothing.
+    // than the run's enqueues nothing.
     stillWanted: async (db) => {
       const pending = await db.schedulerJob.findFirst({
         where: {
@@ -149,7 +153,7 @@ export async function armOtherInboxSummary(p: {
       });
       return (
         !pending ||
-        armMayReplace(p.resetAtMessageId, armedBoundary(pending.payload))
+        armMayReplace(p.resetAtMessageId, pendingBoundary(pending.payload))
       );
     },
     base: p.base,
@@ -157,16 +161,30 @@ export async function armOtherInboxSummary(p: {
 }
 
 // Whether an arm may re-arm a pending job: its boundary is the job's or newer. No boundary is the
-// oldest, and boundaries compare by message id. A job armed before the boundary was carried is never
-// re-armed, as main leaves a later one, so its run time and retry state stay; it runs unchecked, as
-// before.
+// oldest, and boundaries compare by message id. A job armed before the boundary was carried, or
+// whose boundary is not one, has no boundary to defend.
 function armMayReplace(
   arm: number | null,
-  job: number | null | undefined,
+  job: number | null | "legacy" | "invalid",
 ): boolean {
-  if (job === undefined) return false;
+  if (job === "legacy" || job === "invalid") return true;
   if (arm === null) return job === null;
   return job === null || arm >= job;
+}
+
+// A pending job's boundary, telling a payload armed before the boundary was carried (no key) from
+// one whose key is not a boundary, which the job refuses as invalid.
+function pendingBoundary(
+  payload: unknown,
+): number | null | "legacy" | "invalid" {
+  if (
+    typeof payload === "object" &&
+    payload !== null &&
+    !("resetAtMessageId" in payload)
+  )
+    return "legacy";
+  const armed = armedBoundary(payload);
+  return armed === undefined ? "invalid" : armed;
 }
 
 // The boundary a summary job's payload was armed under: `undefined` for a payload armed before the

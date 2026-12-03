@@ -81,7 +81,6 @@ import { formatRelativeTime, slugify } from "@/client/lib/utils";
 import {
   invalidateVault,
   useVaultBaseUrls,
-  useVaultRead,
   useVaultRefs,
 } from "@/client/lib/vaultCache";
 import { CodeToolEditModal } from "@/client/pages/resources/CodeToolEditModal";
@@ -209,7 +208,6 @@ import {
   guardrailsChatModelShown,
   type LastWholeTurnRules,
   noTurnRuleRefusals,
-  playgroundGuardrailsAsk,
   playgroundGuardrailsUsable,
   readGuardrailsFormState,
   storedWholeTurnRules,
@@ -1320,7 +1318,6 @@ function AgentEditor() {
   // the form — each field displays `credBaseUrl ?? form.baseURL` and is disabled while a credential
   // provides it, so the operator's own value is never overwritten and never needs giving back.
   const vaultBaseUrl = useVaultBaseUrls();
-  const vaultRead = useVaultRead();
   const modelCredBaseUrl = vaultBaseUrl(model.credentialRef);
   const sttCredBaseUrl = vaultBaseUrl(stt.credentialRef);
   const visionCredBaseUrl = vaultBaseUrl(vision.credentialRef);
@@ -3445,10 +3442,6 @@ function AgentEditor() {
   });
   const playgroundChat = usePlaygroundChat(id, playgroundMissing.length > 0, {
     getDraft,
-    guardrailsUsable: playgroundGuardrailsAsk(guardrails, {
-      usable: playgroundCapabilities.guardrails,
-      vaultRead,
-    }),
   });
   // The floating playground panel's open state lives here; its trigger is the editor save bar
   // (TabActionBar) on the config tabs, and the panel itself renders below (PlaygroundFab).

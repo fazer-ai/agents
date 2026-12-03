@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   guardrailsChatModelShown,
-  playgroundGuardrailsAsk,
   playgroundGuardrailsUsable,
   readGuardrailsFormState,
   rememberTurnRules,
@@ -477,27 +476,5 @@ describe("playgroundGuardrailsUsable", () => {
         },
       }),
     ]).toEqual([true, false, true, false, true]);
-  });
-});
-
-// The bug it catches: a compatible model whose endpoint lives only on its credential reads as
-// unrunnable until the vault list arrives (or when reading it failed), and the playground then asked
-// the server for no guardrails at all, skipping a screen the server can resolve on its own.
-describe("playgroundGuardrailsAsk", () => {
-  test("asks while the vault is unread and a credential is set, otherwise follows the switch", () => {
-    const on = readGuardrailsFormState({ guardrails: { enabled: true } });
-    const credOnly = {
-      ...on,
-      provider: "openai-compatible" as const,
-      credentialRef: "vault:3",
-      baseURL: null,
-    };
-    const keyless = { ...credOnly, credentialRef: null };
-    expect([
-      playgroundGuardrailsAsk(credOnly, { usable: false, vaultRead: false }),
-      playgroundGuardrailsAsk(credOnly, { usable: false, vaultRead: true }),
-      playgroundGuardrailsAsk(keyless, { usable: false, vaultRead: false }),
-      playgroundGuardrailsAsk(keyless, { usable: true, vaultRead: true }),
-    ]).toEqual([true, false, false, true]);
   });
 });

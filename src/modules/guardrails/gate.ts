@@ -8,6 +8,11 @@ import {
   type LangfuseConfig,
 } from "@/graph/observability";
 import {
+  carriesSensitiveTool,
+  sensitiveFailureCause,
+  valuesLogged,
+} from "@/graph/tools/sensitive";
+import {
   recordDirectUsage,
   UsageCapture,
   type UsagePersist,
@@ -297,10 +302,21 @@ export interface GuardrailGateParams {
   // `observability.logToolValues`: an observed trip's rationale, model text that may quote the customer,
   // reaches the flow line only with it on. An observed trip posts no note, so the line is the one
   // place an operator can read why it tripped.
-  logValues?: boolean;
+  // A getter for a value the turn decides as it goes (a reply that read a sensitive tool's result).
+  logValues?: boolean | (() => boolean);
+  // Whether the turn has read a sensitive tool's call or result (sensitive.ts, TurnValueLog): a
+  // judge's error, which a provider can write by quoting the prompt, is then recorded as its class.
+  sensitiveRead?: () => boolean;
+  // The turn's sensitive tool names: an input context read from a thread that holds one's call or
+  // result (or a call marked sensitive) is judged on a trace sent without content.
+  sensitiveTools?: ReadonlySet<string>;
   // The thread the agent answers from, as it stood BEFORE this turn, for the input direction's context
   // window. Read only when the window is on and a screening runs; absent screens the message alone.
   inputContext?: () => Promise<readonly BaseMessage[]>;
+  // The part of that thread the window is cut from (the open attendance, on the inbox). Sensitivity is
+  // read from the WHOLE thread first: a reply in the window can quote a result that only an earlier
+  // attendance or the memory head carries the mark of. Absent, the window is cut from all of it.
+  contextScope?: (thread: readonly BaseMessage[]) => readonly BaseMessage[];
   makeModel?: typeof createChatModel;
   // Overrides the ledger sink. Tests inject; production takes the default, which writes the row.
   persistUsage?: UsagePersist;
@@ -345,7 +361,11 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
       turnId: p.flow.turnId,
       source: p.flow.source,
       updateRoot: false,
+      ...(contextSensitive ? { redactAll: true } : {}),
     });
+  // Set by `loadContext` when the thread the window was cut from carries a sensitive call or result:
+  // the window is flattened text by then, and an earlier reply may quote what the tool answered.
+  let contextSensitive = false;
   const callbacks = () => {
     const t = trace();
     return t ? [usage(), t] : [usage()];
@@ -458,7 +478,7 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
           action,
           ...logged,
           ...(extra.rationale
-            ? p.logValues
+            ? valuesLogged(p.logValues) && !contextSensitive
               ? {
                   rationale: scrubbedClip(
                     extra.rationale,
@@ -589,7 +609,10 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
           ...logged,
           ...judgedPartly(direction, verdict.violated),
         },
-        errorMessage: verdict.error,
+        errorMessage:
+          contextSensitive || p.sensitiveRead?.()
+            ? sensitiveFailureCause(verdict.error)
+            : verdict.error,
       });
     }
     // Nothing was asked: the only enabled check had nothing to judge with (competitor mentions
@@ -629,7 +652,15 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
   ): Promise<GuardrailContextMessage[]> => {
     if (limit <= 0 || !p.inputContext) return [];
     try {
-      return guardrailContext(await p.inputContext(), limit);
+      const thread = await p.inputContext();
+      contextSensitive = carriesSensitiveTool(
+        thread,
+        p.sensitiveTools ?? new Set<string>(),
+      );
+      return guardrailContext(
+        p.contextScope ? p.contextScope(thread) : thread,
+        limit,
+      );
     } catch (err) {
       logger.warn(
         { err },
@@ -710,7 +741,10 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
           outcome: "analysis_failed",
           ...judgedPartly(direction, verdict.violated),
         },
-        errorMessage: verdict.error,
+        errorMessage:
+          contextSensitive || p.sensitiveRead?.()
+            ? sensitiveFailureCause(verdict.error)
+            : verdict.error,
       });
     }
     if (!verdict.violated) {

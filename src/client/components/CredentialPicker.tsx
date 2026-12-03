@@ -595,6 +595,7 @@ export function CredentialPicker({
           initialKind={selected?.kind ?? "generic"}
           initialBaseUrl={selected?.baseUrl ?? undefined}
           initialParamName={selected?.paramName ?? undefined}
+          initialFieldNames={selected?.fieldNames}
           onSaved={(_ref, _name, _kind) => {
             editModal.close();
             // Clear the notify guard so onEntryChange re-fires with the updated entry once the

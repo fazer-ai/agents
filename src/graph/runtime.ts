@@ -232,6 +232,7 @@ import {
   turnReachedTheCustomer,
 } from "./tools/native";
 import type { ReplyChoice } from "./tools/reply-as-text";
+import { sensitiveToolNames, TurnValueLog } from "./tools/sensitive";
 import { turnInputId } from "./turn-input-id";
 import type { UsagePersist } from "./usage";
 
@@ -1388,6 +1389,9 @@ async function runTurnBody(
   // What this turn survives, for the turn-errors message the closing block posts.
   const turnErrors = new TurnErrors();
   const telemetry = modelTelemetry(flow, loaded.mc.provider);
+  // The turn's sensitive tool names, filled by `setUpInvoke` once it built the tools. Every reader
+  // (the gates below, `turnValues`) asks from the input screening on, which runs after it.
+  const sensitiveTools = new Set<string>();
   // The factual-grounding check, asked by the graph on the answer that would end the turn. A
   // `template` or `handoff` trip waits in `pending()` for the output gate below.
   const grounding = buildGroundingGate({
@@ -1396,6 +1400,8 @@ async function runTurnBody(
     reference: loaded.groundingReference,
     flow,
     logValues: loaded.logToolValues,
+    sensitiveTools,
+    sensitiveRead: () => turnValues.sensitive(),
     announce: async (r) => {
       turnErrors.guardrail(r);
       await chatwootNoteSink(client, conversationId)(r);
@@ -1419,6 +1425,8 @@ async function runTurnBody(
     systemPrompt: loaded.systemPrompt,
     flow,
     logValues: loaded.logToolValues,
+    sensitiveTools,
+    sensitiveRead: () => turnValues.sensitive(),
     announce: async (r) => {
       turnReviewNotes.push(r);
     },
@@ -1491,6 +1499,7 @@ async function runTurnBody(
       stillWanted: stillWantedFence,
       ...telemetry,
       onHistoryRead: params.noteHistoryRead,
+      onThreadRead: (thread) => turnValues.read(thread),
       // NOTE: To the graph's model call and tool boundary, never to `graph.invoke` (see
       // BuildAgentGraphParams.signal).
       signal: params.signal,
@@ -1540,6 +1549,10 @@ async function runTurnBody(
     conversationDbId: loaded.conversationDbId,
     turnDelivered,
   });
+  // Whether text this turn wrote may be logged with its values (sensitive.ts, TurnValueLog). Its
+  // called tools come from the flow logger once `setUpInvoke` built it.
+  const turnValues = new TurnValueLog(loaded.logToolValues, sensitiveTools);
+  turnValues.calledBy(() => invokeSetup.toolLogger?.calledTools() ?? []);
   // Logs each tool call under this turn's flow group, once `setUpInvoke` built the tools.
   const invokeSetup: {
     toolLogger?: ToolFlowLogger;
@@ -1554,6 +1567,7 @@ async function runTurnBody(
   };
   const buildInvoke = async () => {
     const tools = await loadTools();
+    for (const name of sensitiveToolNames(tools)) sensitiveTools.add(name);
     // Read after the discovery, which can be slow, so a document a person sent meanwhile is not
     // announced as still waiting.
     const standingNotices = await approvalNoticesForTurn(
@@ -1565,6 +1579,7 @@ async function runTurnBody(
     const toolLogger = new ToolFlowLogger(flow, {
       logValues: loaded.logToolValues,
       tools,
+      onModelInput: (m) => turnValues.heard(m),
       turnDelivered,
       handedOff: () => handoffState.completed === true,
       ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
@@ -1585,22 +1600,23 @@ async function runTurnBody(
     },
     flow,
     systemPrompt: loaded.systemPrompt,
-    logValues: loaded.logToolValues,
+    logValues: turnValues.logged,
+    sensitiveRead: turnValues.sensitive,
+    sensitiveTools,
     // NOTE: The raw inbound text, never a system marker the customer did not write.
     customerMessage: text,
     // NOTE: Read when the input screening runs, before this turn's invoke writes the burst into the
     // thread, so the window holds only what came before it.
     inputContext: async () =>
-      openAttendance(
+      (
         (
-          (
-            await buildThreadStateGraph(
-              params.deps?.checkpointer ?? (await getCheckpointer()),
-            ).getState({ configurable: { thread_id: graphThreadId } })
-          ).values as { messages?: BaseMessage[] } | undefined
-        )?.messages ?? [],
-        conversationId,
-      ),
+          await buildThreadStateGraph(
+            params.deps?.checkpointer ?? (await getCheckpointer()),
+          ).getState({ configurable: { thread_id: graphThreadId } })
+        ).values as { messages?: BaseMessage[] } | undefined
+      )?.messages ?? [],
+    // The window is the open attendance's; the whole thread decides whether it is traced with content.
+    contextScope: (thread) => openAttendance(thread, conversationId),
     makeModel: params.deps?.makeModel,
     // NOTE: The same usage sink as the turn's own callbacks.
     persistUsage: params.deps?.persistUsage,
@@ -1620,7 +1636,7 @@ async function runTurnBody(
     },
     secret: loaded.guardrailsExternalSecret,
     secretMissing: loaded.guardrailsExternalSecretMissing,
-    logValues: loaded.logToolValues,
+    logValues: turnValues.logged,
     flow,
     announce: async (r) => {
       turnErrors.guardrail(r);
@@ -2627,6 +2643,9 @@ async function runTurnBody(
           )?.messages ?? [])
         : [];
     const carriedHandback = handbackDeferred && owesHandbackNote(before);
+    // The thread as it stood, for what this turn's own text may log, when the line above read it. What
+    // each model call is actually handed is heard as it starts (the flow logger's `onModelInput`).
+    if (handbackDeferred || inputKey !== null) turnValues.read(before);
     // This invoke's own message, named, so the error path can ask whether these words reached the
     // channel: a count cannot, since another turn on the shared thread can grow it. A retry of the
     // same message reuses the id, so the reducer replaces the copy a failed attempt left.
@@ -2658,6 +2677,8 @@ async function runTurnBody(
       {
         provider: loaded.mc.provider,
         model: loaded.mc.model,
+        // A model call that read a sensitive tool's result can fail quoting it back.
+        errorTextAllowed: () => !turnValues.sensitive(),
         // NOTE: The resolved prompt of this turn is audited, since it is where the contact's data
         // entered (./prompt-audit.ts).
         detail: { systemPrompt: loaded.systemPromptAudit },
@@ -2768,12 +2789,14 @@ async function runTurnBody(
         status: "ok",
         detail: { thinkingDropped },
       });
+    turnValues.read(result.messages);
     const hiddenNotes = hiddenNotesThisTurn(result.messages as BaseMessage[]);
     if (hiddenNotes.length > 0)
       emitFlowEvent(flow, {
         stage: "generate",
         status: "ok",
-        detail: hiddenNotesDetail(hiddenNotes, loaded.logToolValues),
+        // A note beside a sensitive call can repeat its arguments, or quote its result.
+        detail: hiddenNotesDetail(hiddenNotes, turnValues.logged()),
       });
     const inertTools = inertToolsFor(loaded);
     // Whether a refusal leaves the next turn a note about acts the customer was not told of. A

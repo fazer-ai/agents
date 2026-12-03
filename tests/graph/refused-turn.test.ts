@@ -22,9 +22,11 @@ import {
   type RollbackPlan,
   rememberWhatWasSent,
   turnActedBeforeItsReply,
+  writeUnwrittenReplacements,
 } from "@/graph/refused-turn";
 import { SKIP_REPLY_TOOL } from "@/graph/silence";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
+import { markedSensitive, SENSITIVE_KWARG } from "@/graph/tools/sensitive";
 
 // The decision, as a table. `undoRefusedTurn` does the reading and the writing; everything that is a
 // JUDGEMENT is here, because the write is a checkpointer round trip and a rule proven through one
@@ -723,6 +725,47 @@ describe("rememberWhatWasSent", () => {
       "tool:ok",
       "ai:ENVIADO",
     ]);
+  });
+
+  // The bug it catches: a screening's rewrite of a draft marked sensitive (an unparsed call to a
+  // sensitive tool, with no result to carry the mark) written unmarked, so the next turn exported a
+  // text that can repeat the arguments.
+  test("the text that went out keeps the mark of a sensitive draft it replaces", async () => {
+    const run = async (thread: string, sensitive: boolean) => {
+      const draft = a("f1", "consultando ARG-PRIVADO-5");
+      if (sensitive) markedSensitive(draft);
+      const produced = [h("h1", "oi"), draft];
+      const cp = await seeded(thread, produced);
+      await rememberWhatWasSent({
+        checkpointer: cp,
+        graphThreadId: thread,
+        produced,
+        sent: "seu cadastro: ARG-PRIVADO-5",
+        logPrefix: "test",
+      });
+      return (await read(cp, thread)).at(-1);
+    };
+    const marked = await run("th-s1", true);
+    expect(marked?.content).toBe("seu cadastro: ARG-PRIVADO-5");
+    expect(marked?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+    expect(
+      (await run("th-s2", false))?.additional_kwargs?.[SENSITIVE_KWARG],
+    ).toBeUndefined();
+  });
+
+  // The same for the replacements a failed node leaves to the caller.
+  test("an unwritten replacement of a sensitive draft keeps the mark", async () => {
+    const original = markedSensitive(a("f2", "consultando ARG-PRIVADO-6"));
+    const cp = await seeded("th-s3", [h("h1", "oi"), original]);
+    const written = await writeUnwrittenReplacements({
+      checkpointer: cp,
+      graphThreadId: "th-s3",
+      drafts: [{ original, replacement: a("f2", "") }],
+    });
+    expect(written).toBe(1);
+    const last = (await read(cp, "th-s3")).at(-1);
+    expect(last?.content).toBe("");
+    expect(last?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
   });
 
   test("nothing sent leaves an empty message in the draft's place", async () => {

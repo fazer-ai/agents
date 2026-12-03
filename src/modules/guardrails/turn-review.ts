@@ -37,6 +37,11 @@ import {
   TRANSFER_LINE_ARG,
 } from "@/graph/tools/customer-text";
 import {
+  guardrailMayLogValues,
+  reviewErrorText,
+  sensitiveFailureCause,
+} from "@/graph/tools/sensitive";
+import {
   extractTokenUsage,
   UsageCapture,
   type UsagePersist,
@@ -545,6 +550,13 @@ export interface TurnReviewGateParams {
   systemPrompt: string;
   flow: FlowContext;
   logValues?: boolean;
+  // The agent's sensitive tools: a step that is, or a turn that carries, one of their
+  // calls or results logs no rationale, whatever `logValues` says.
+  sensitiveTools?: ReadonlySet<string>;
+  // Whether the turn has read a sensitive call or result anywhere in its thread (sensitive.ts,
+  // TurnValueLog): the review reads a window the history ceiling cut, and a reply in it can quote a
+  // result whose call fell outside it. Then nothing is logged with values, as above.
+  sensitiveRead?: () => boolean;
   announce?: GuardrailAnnounce;
   clock: { now: Date; timezone: string };
   makeModel?: typeof createChatModel;
@@ -1009,7 +1021,15 @@ export function buildTurnReviewGate(
       outputTokens: tokens.output,
     };
     if (analysisFailed(verdict))
-      return couldNotReview(step, "analysis_failed", timed, verdict.error);
+      // A provider's rejection can quote the prompt, which held a sensitive tool's call or result.
+      return couldNotReview(
+        step,
+        "analysis_failed",
+        timed,
+        p.sensitiveRead?.() && verdict.error !== undefined
+          ? sensitiveFailureCause(verdict.error)
+          : reviewErrorText(verdict.error, p.sensitiveTools, turn, step),
+      );
     if (!verdict.violated) {
       emitFlowEvent(p.flow, {
         stage: "guardrail",
@@ -1027,7 +1047,20 @@ export function buildTurnReviewGate(
       { rationale },
       {
         ...timed,
-        ...(p.logValues
+        ...(!p.sensitiveRead?.() &&
+        guardrailMayLogValues(
+          p.logValues,
+          p.sensitiveTools,
+          turn,
+          step.kind === "call"
+            ? {
+                tool_calls: [
+                  { name: step.name },
+                  ...(step.alongside ?? []).map((a) => ({ name: a.name })),
+                ],
+              }
+            : null,
+        )
           ? { rationale: scrubbedClip(rationale, LOGGED_RATIONALE_MAX) }
           : { rationaleChars: rationale.length }),
       },

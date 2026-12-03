@@ -44,6 +44,8 @@ export interface CodeToolDto {
   enabled: boolean;
   // A clip of what the body returns is logged at info instead of paging; false is the default.
   silenceTruncationAlert: boolean;
+  // Its arguments and result are never recorded; false is the default.
+  sensitive: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,6 +67,7 @@ const SELECT = {
   code: true,
   enabled: true,
   silenceTruncationAlert: true,
+  sensitive: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -84,6 +87,7 @@ interface Row {
   code: string;
   enabled: boolean;
   silenceTruncationAlert: boolean;
+  sensitive: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -97,6 +101,7 @@ function toListDto(r: Omit<Row, "code">): CodeToolListDto {
     inputSchema: (r.inputSchema ?? {}) as Record<string, unknown>,
     enabled: r.enabled,
     silenceTruncationAlert: r.silenceTruncationAlert,
+    sensitive: r.sensitive,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -112,6 +117,7 @@ function toDto(r: Row): CodeToolDto {
     code: r.code,
     enabled: r.enabled,
     silenceTruncationAlert: r.silenceTruncationAlert,
+    sensitive: r.sensitive,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -131,6 +137,7 @@ function auditProjection(r: {
   code: string;
   enabled: boolean;
   silenceTruncationAlert: boolean;
+  sensitive: boolean;
 }) {
   const schema = r.inputSchema;
   return {
@@ -138,6 +145,7 @@ function auditProjection(r: {
     label: r.label,
     enabled: r.enabled,
     silenceTruncationAlert: r.silenceTruncationAlert,
+    sensitive: r.sensitive,
     inputFieldCount:
       schema && typeof schema === "object" ? Object.keys(schema).length : 0,
   };
@@ -167,6 +175,7 @@ export const codeToolCreateSchema = z
     code: z.string().min(1).max(SANDBOX_CODE_MAX_CHARS),
     enabled: z.boolean().optional(),
     silenceTruncationAlert: z.boolean().optional(),
+    sensitive: z.boolean().optional(),
   })
   .strict();
 export type CodeToolCreate = z.infer<typeof codeToolCreateSchema>;
@@ -337,6 +346,7 @@ export async function createCodeTool(
         code: data.code,
         enabled: data.enabled ?? true,
         silenceTruncationAlert: data.silenceTruncationAlert ?? false,
+        sensitive: data.sensitive ?? false,
       },
       select: SELECT,
     });
@@ -385,6 +395,7 @@ export async function updateCodeTool(
     if (data.enabled !== undefined) patchData.enabled = data.enabled;
     if (data.silenceTruncationAlert !== undefined)
       patchData.silenceTruncationAlert = data.silenceTruncationAlert;
+    if (data.sensitive !== undefined) patchData.sensitive = data.sensitive;
     await db.codeToolDefinition.update({ where: { id }, data: patchData });
     const row = await db.codeToolDefinition.findUniqueOrThrow({
       where: { id },

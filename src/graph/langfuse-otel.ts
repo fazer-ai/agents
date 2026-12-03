@@ -46,6 +46,8 @@ const CONTENT_ATTRIBUTES = [
   LangfuseOtelSpanAttributes.TRACE_OUTPUT,
 ] as const;
 
+const STATUS_MESSAGE = LangfuseOtelSpanAttributes.OBSERVATION_STATUS_MESSAGE;
+
 /** Where a tenant's spans go, and whether their content may leave the process. */
 export interface LangfuseRoute {
   publicKey: string;
@@ -369,6 +371,11 @@ interface RootEntry {
   rootSpanId?: string;
   /** Whether this turn is traced, taken at its first span so a rate changed mid-turn splits nothing. */
   sampled?: boolean;
+  /**
+   * The turn called a tool marked sensitive, or carries such a call in what it was sent: every span of the turn that ends from now on is sent without content, except the span of
+   * a tool that is not sensitive, which never carries another tool's result.
+   */
+  sensitive?: boolean;
   at: number;
 }
 
@@ -396,7 +403,13 @@ const ROOT_TTL_MS = 60 * 60 * 1000;
 class TenantSpanRouter implements SpanProcessor {
   private readonly destinations = new Map<string, Destination>();
   private readonly roots = new Map<string, RootEntry>();
-  private readonly routed = new WeakMap<object, Destination>();
+  private readonly routed = new WeakMap<
+    object,
+    { dest: Destination; routeKey: string }
+  >();
+  // Spans that carry a sensitive tool's call or result themselves: sent without content and without
+  // a status message, whatever their type.
+  private readonly sensitiveSpans = new WeakSet<object>();
   armed: ArmedRoute | undefined;
 
   private destination({ routeKey, route }: ArmedRoute): Destination {
@@ -437,18 +450,38 @@ class TenantSpanRouter implements SpanProcessor {
     const armed = this.armed;
     if (!armed) return;
     const dest = this.destination(armed);
-    this.routed.set(span, dest);
+    this.routed.set(span, { dest, routeKey: armed.routeKey });
     dest.processor.onStart(span, parentContext);
   }
 
+  /** Marks a span, and the turn it belongs to, as carrying a sensitive tool's content. */
+  markSensitive(span: object, traceId: string, routeKey: string): void {
+    this.sensitiveSpans.add(span);
+    this.markSensitiveTurn(traceId, routeKey);
+  }
+
+  markSensitiveTurn(traceId: string, routeKey: string): void {
+    this.root(traceId, routeKey).sensitive = true;
+  }
+
   onEnd(span: ReadableSpan): void {
-    const dest = this.routed.get(span);
-    if (!dest) return;
-    if (!dest.sendContent) {
-      const attrs = span.attributes as Record<string, unknown>;
+    const routed = this.routed.get(span);
+    if (!routed) return;
+    const { dest, routeKey } = routed;
+    const attrs = span.attributes as Record<string, unknown>;
+    const own = this.sensitiveSpans.has(span);
+    const turn =
+      this.roots.get(`${routeKey}|${span.spanContext().traceId}`)?.sensitive ===
+        true && attrs[LangfuseOtelSpanAttributes.OBSERVATION_TYPE] !== "tool";
+    if (!dest.sendContent || own || turn) {
       for (const key of CONTENT_ATTRIBUTES) {
         if (attrs[key] !== undefined) attrs[key] = JSON.stringify(REDACTED);
       }
+    }
+    // A thrown error's text can quote what the span was handed: the tool's arguments, or a prompt
+    // that carries its result, which a provider's rejection may quote back.
+    if ((own || turn) && attrs[STATUS_MESSAGE] !== undefined) {
+      attrs[STATUS_MESSAGE] = REDACTED;
     }
     dest.processor.onEnd(span);
   }
@@ -556,6 +589,15 @@ export function registerTurnTrace(
 ): TurnTrace {
   state().router.root(traceId, routeKey);
   return { traceId, routeKey, route };
+}
+
+/**
+ * Marks a span of a turn as carrying a sensitive tool's call or result: it is sent
+ * without content, and so is every other span of the turn that ends after it, except the span of a
+ * tool that is not sensitive. Called before the span ends, which is when its content is read.
+ */
+export function markSensitiveSpan(turn: TurnTrace, span: ApiSpan): void {
+  state().router.markSensitive(span, span.spanContext().traceId, turn.routeKey);
 }
 
 /** Runs a synchronous span start with the turn's destination armed, so the span is delivered there. */

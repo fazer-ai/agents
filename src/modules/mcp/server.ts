@@ -2025,6 +2025,12 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .describe(
               "true: an expected cut of the response logs at info and stops alerting. Default false.",
             ),
+          sensitive: z
+            .boolean()
+            .optional()
+            .describe(
+              "true: its arguments and result are never logged nor sent to Langfuse, whatever logToolValues and sendContent say. Default false.",
+            ),
           conversation_ref_integration_id: z
             .union([z.string(), ranged(ROW_ID_RANGE)])
             .nullable()
@@ -2055,6 +2061,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           ack_message?: string | null;
           max_response_chars?: number | null;
           silence_truncation_alert?: boolean;
+          sensitive?: boolean;
           conversation_ref_integration_id?: string | number | null;
           dry_run?: boolean;
         },
@@ -2109,6 +2116,12 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .describe(
               "true: an expected cut of the response logs at info and stops alerting. Default false.",
             ),
+          sensitive: z
+            .boolean()
+            .optional()
+            .describe(
+              "true: its arguments and result are never logged nor sent to Langfuse, whatever logToolValues and sendContent say. Default false.",
+            ),
           conversation_ref_integration_id: z
             .union([z.string(), ranged(ROW_ID_RANGE)])
             .nullable()
@@ -2140,6 +2153,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           ack_message?: string | null;
           max_response_chars?: number | null;
           silence_truncation_alert?: boolean;
+          sensitive?: boolean;
           conversation_ref_integration_id?: string | number | null;
           dry_run?: boolean;
         },
@@ -2180,6 +2194,12 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .describe(
               "true: an expected cut of the result logs at info and stops alerting. Default false.",
             ),
+          sensitive: z
+            .boolean()
+            .optional()
+            .describe(
+              "true: its arguments and result are never logged nor sent to Langfuse, whatever logToolValues and sendContent say. Default false.",
+            ),
           dry_run: z.boolean().optional(),
         },
       },
@@ -2207,6 +2227,12 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .optional()
             .describe(
               "true: an expected cut of the result logs at info and stops alerting. Default false.",
+            ),
+          sensitive: z
+            .boolean()
+            .optional()
+            .describe(
+              "true: its arguments and result are never logged nor sent to Langfuse, whatever logToolValues and sendContent say. Default false.",
             ),
           dry_run: z.boolean().optional(),
         },

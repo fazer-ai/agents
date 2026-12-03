@@ -205,3 +205,35 @@ describe("appointment side effects: who may arm a reminder", () => {
     }
   });
 });
+
+describe("appointment side effects of a sensitive tool", () => {
+  test("an unreadable start and a failed cancel are reported without the id, the start or the error text", async () => {
+    const h = harness({
+      book: async () => ({ record: "unreadable-start", remindersArmed: 0 }),
+      cancel: async () => {
+        throw new Error("no such event ap_1");
+      },
+    });
+    await h.fx.booked({ ...NOTICE, tool: "agenda", sensitive: true });
+    await h.fx.cancel("ap_1", { tool: "agenda", sensitive: true });
+    expect(h.reports.map((r) => r.phase)).toEqual([
+      "appointment_record",
+      "appointment_cancel",
+    ]);
+    for (const r of h.reports) {
+      expect(r.detail).toEqual({ eventId: "string(4)" });
+      expect(r.message).toBe("failed (sensitive tool, detail not recorded)");
+    }
+    expect(JSON.stringify(h.reports)).not.toContain("ap_1");
+    expect(JSON.stringify(h.reports)).not.toContain("2099-09-02");
+  });
+
+  test("without the flag the same reports keep their values", async () => {
+    const h = harness({
+      book: async () => ({ record: "unreadable-start", remindersArmed: 0 }),
+    });
+    await h.fx.booked({ ...NOTICE, tool: "agenda" });
+    expect(h.reports[0]?.detail).toEqual({ eventId: "ap_1" });
+    expect(h.reports[0]?.message).toContain("2099-09-02");
+  });
+});

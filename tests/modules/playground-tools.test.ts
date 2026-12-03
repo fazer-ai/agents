@@ -8,6 +8,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import { SKIP_REPLY_TOOL, skipReplyRan } from "@/graph/silence";
 import { buildSimulatedNativeTools } from "@/graph/tools/native";
 import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
+import { isSensitiveTool, markSensitiveTool } from "@/graph/tools/sensitive";
 import type { TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import {
@@ -118,6 +119,26 @@ describe("applyToolMocks (P4)", () => {
     });
     const mocked = applyToolMocks([get, post], { consultar: "x", gravar: "y" });
     expect(mocked.map(isReadOnlyTool)).toEqual([true, false]);
+  });
+
+  // The bug it catches: the arguments the model hands a mocked sensitive tool reaching the flow log
+  // and Langfuse, which read the mark off the replacement.
+  test("a mocked sensitive tool stays sensitive, and a plain one does not become one", () => {
+    const schema = z.object({});
+    const secret = markSensitiveTool(
+      tool(async () => "real", { name: "conferir", description: "", schema }),
+    );
+    const plain = tool(async () => "real", {
+      name: "horarios",
+      description: "",
+      schema,
+    });
+    const mocked = applyToolMocks([secret, plain], {
+      conferir: "x",
+      horarios: "y",
+    });
+    expect(mocked[0]).not.toBe(secret);
+    expect(mocked.map(isSensitiveTool)).toEqual([true, false]);
   });
 
   // NOTE: the same exemption as the test at the top of this block, one layer over. The

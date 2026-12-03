@@ -452,7 +452,7 @@ export function McpEditModal({
                 rows={form.headerRows}
                 onChange={(headerRows) => setForm({ ...form, headerRows })}
                 params={[]}
-                includeSecret={false}
+                secretNames={[]}
                 aiFields={[]}
                 keyPlaceholder={t("tools.headerKey", "Header")}
                 addLabel={t("tools.addHeader", "Add header")}

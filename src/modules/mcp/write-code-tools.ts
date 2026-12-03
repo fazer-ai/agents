@@ -42,6 +42,7 @@ export interface CodeToolWriteArgs {
   code?: string;
   enabled?: boolean;
   silence_truncation_alert?: boolean;
+  sensitive?: boolean;
 }
 
 // Map snake_case tool args → the service's camelCase shape, with input_schema in the form the
@@ -71,6 +72,7 @@ export function buildCodeToolPatch(args: CodeToolWriteArgs): {
   if (args.enabled !== undefined) patch.enabled = args.enabled;
   if (args.silence_truncation_alert !== undefined)
     patch.silenceTruncationAlert = args.silence_truncation_alert;
+  if (args.sensitive !== undefined) patch.sensitive = args.sensitive;
   return { patch, warnings };
 }
 
@@ -98,6 +100,7 @@ export async function codeToolCreate(
     code: args.code,
     enabled: args.enabled ?? true,
     silenceTruncationAlert: args.silence_truncation_alert ?? false,
+    sensitive: args.sensitive ?? false,
   };
   const schemaWarnings =
     built.warnings.length > 0 ? { schemaWarnings: built.warnings } : {};

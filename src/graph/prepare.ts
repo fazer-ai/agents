@@ -170,7 +170,10 @@ import { readSplitConfig, type SplitConfig } from "@/modules/split/service";
 import { llmNormalizeForSpeech } from "@/modules/tts/normalize";
 import { resolveNormalizeModel } from "@/modules/tts/normalize-model";
 import { readTtsConfig, type TtsConfig } from "@/modules/tts/settings";
-import { resolveInjectableCredential } from "@/modules/vault/injectable";
+import {
+  resolveCredentialFields,
+  resolveInjectableCredential,
+} from "@/modules/vault/injectable";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
 import { LAST_MESSAGE_RULE } from "./anthropic-progress-notes";
 import { chatwootThreadId, getCheckpointer } from "./checkpointer";
@@ -227,6 +230,7 @@ import {
 import { NATIVE_TOOL_NAMES, type NativeToolName } from "./tools/catalog";
 import { buildCodeTools } from "./tools/code";
 import { buildDocumentTools, type DocumentSelection } from "./tools/documents";
+import { sanitizeToolName } from "./tools/http";
 import {
   buildMcpContextSection,
   loadMcpToolsForAgent,
@@ -236,6 +240,7 @@ import {
 import { buildRagTools } from "./tools/rag";
 import { logSchemaRefusals } from "./tools/refusal-log";
 import { buildReplyAsTextTool, type ReplyChoice } from "./tools/reply-as-text";
+import { sensitiveDefNames } from "./tools/sensitive";
 import {
   dropDuplicateToolNames,
   droppedToolNamesEvent,
@@ -1406,6 +1411,18 @@ export interface ToolsetCtx {
 
 // The flow line a tool's side effect reports. A failure is an `error` line (warn unless the tool asks
 // for info); `status: "ok"` is the record of one that went through, never an error.
+// The names this agent's sensitive HTTP and code tools reach the model under, for a
+// caller built before the toolset is (the guardrails' value logging).
+export function sensitiveToolNamesOf(cfg: {
+  httpToolDefs: readonly LoadedHttpToolDef[];
+  codeToolDefs: readonly LoadedCodeToolDef[];
+}): Set<string> {
+  return sensitiveDefNames(
+    [...cfg.httpToolDefs, ...cfg.codeToolDefs],
+    sanitizeToolName,
+  );
+}
+
 export function sideEffectFlowEvent(
   e: Parameters<SideEffectErrorReporter>[0],
 ): FlowEvent {
@@ -2067,6 +2084,8 @@ export async function buildToolset(
           })),
       ...buildHttpTools(cfg.httpToolDefs, {
         resolveCredential,
+        resolveCredentialFields: (ref: string) =>
+          resolveCredentialFields(ctx.base, ctx.tenantId, ref),
         emitAck,
         ...(ctx.httpToolTimeoutMs !== undefined
           ? { timeoutMs: ctx.httpToolTimeoutMs }
@@ -2210,6 +2229,9 @@ export interface CallbacksArgs {
   turnId?: string;
   // The toolset bound to the model this turn → trace metadata (names always, schemas in debug mode).
   tools?: StructuredToolInterface[];
+  // Every span is sent without content (TraceContext.redactAll): a call handed text flattened from
+  // messages that carry a sensitive call or result, where the mark no longer travels (compaction).
+  redactAll?: boolean;
 }
 
 // Omitted and explicitly-null are different answers, so this does not use `??`: compaction passes an
@@ -2255,7 +2277,9 @@ export function buildCallbacks(
     source: args.source,
     availableTools: toolTrace.availableTools,
     availableToolSchemas: toolTrace.availableToolSchemas,
+    sensitiveTools: toolTrace.sensitiveTools,
     updateRoot: args.updateRoot,
+    ...(args.redactAll ? { redactAll: true } : {}),
   });
   return langfuse ? [usage, langfuse] : [usage];
 }
@@ -2540,6 +2564,8 @@ export interface GraphBuildDeps {
   }) => void;
   // See BuildAgentGraphParams.onHistoryRead.
   onHistoryRead?: (history: readonly BaseMessage[]) => void;
+  // See BuildAgentGraphParams.onThreadRead.
+  onThreadRead?: (thread: readonly BaseMessage[]) => void;
   // See BuildAgentGraphParams.clientToolNames.
   clientToolNames?: ReadonlySet<string>;
   // Fired when a round took tool calls no result ever answered out of the thread. See
@@ -2757,6 +2783,7 @@ export async function buildModelAndGraph(
     historyDates: cfg.historyDates ? { timezone: cfg.timezone } : null,
     onHistoryTrim: deps.onHistoryTrim,
     onHistoryRead: deps.onHistoryRead,
+    onThreadRead: deps.onThreadRead,
     onDanglingToolCalls: deps.onDanglingToolCalls,
     onUnansweredInputs: deps.onUnansweredInputs,
     onContradictedHandoff: deps.onContradictedHandoff,

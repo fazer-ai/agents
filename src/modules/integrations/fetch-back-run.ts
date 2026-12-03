@@ -16,6 +16,7 @@ import {
   runToolTest,
   type ToolTestDeps,
 } from "@/modules/tool-definitions/test-run";
+import { readableVaultRef } from "@/modules/vault/service";
 
 export type FetchBackOutcome =
   | { ok: true; status: number; response: unknown; tool: string }
@@ -173,7 +174,12 @@ export async function runFetchBack(params: {
           inputSchema: tool.inputSchema as Record<string, unknown>,
           query: tool.query as Record<string, unknown>,
           body: tool.body as Record<string, unknown>,
-          credentialRef: tool.credentialRef,
+          // A row may hold an older spelling every reader accepts (`vault: 7`): handed over in the
+          // canonical form the test run's checks take. One no reader parses goes as is, and is refused.
+          credentialRef:
+            tool.credentialRef === null
+              ? null
+              : (readableVaultRef(tool.credentialRef) ?? tool.credentialRef),
           expectedStatuses: tool.expectedStatuses,
           outputSchema: tool.outputSchema as Record<string, unknown>,
           maxResponseChars: tool.maxResponseChars,

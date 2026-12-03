@@ -6,6 +6,7 @@ import { ToolInputParsingException } from "@langchain/core/tools";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { emitFlowEvent, type FlowContext } from "@/modules/flowlog/service";
 import { type DeclaredKeys, describeShape } from "@/modules/flowlog/shape";
+import { isSensitiveTool } from "./sensitive";
 
 // THE CALL THE SCHEMA REFUSED. LangChain validates arguments inside `StructuredTool.call` BEFORE the
 // callback manager exists, so `ToolFlowLogger` never sees the refusal; `ToolNode` answers the model
@@ -172,15 +173,17 @@ export function logSchemaRefusals(
   logValues: boolean,
 ): StructuredToolInterface[] {
   if (!flow) return tools;
-  const describe = logValues
-    ? (value: unknown) => value
-    : (value: unknown, declared: DeclaredKeys) =>
-        describeShape(value, declared);
   return tools.map((inner) => {
     if ((inner as unknown as Record<symbol, unknown>)[WATCHED] === true) {
       return inner;
     }
     const d = declarationOf(inner);
+    // A tool marked sensitive is described by shape whatever the switch says.
+    const describe =
+      logValues && !isSensitiveTool(inner)
+        ? (value: unknown) => value
+        : (value: unknown, declared: DeclaredKeys) =>
+            describeShape(value, declared);
     // DELEGATION through the prototype, not a second `tool()`. See `guardedTool`'s note: the
     // prototype carries name, description and schema unchanged, only `invoke` is shadowed, and a
     // call that parses reaches exactly the run it would have had without any of this (including its

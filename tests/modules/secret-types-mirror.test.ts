@@ -40,6 +40,16 @@ describe("secret-types client mirror", () => {
     }
   });
 
+  // The form renders name + value rows only for a kind whose client copy says the operator names the
+  // fields; drift would refuse every save (the server wants an object, the form sends a string) or
+  // send an object the server reads as a plain value.
+  test("client operatorFields matches the server catalog for every type", () => {
+    for (const type of SECRET_TYPES) {
+      const meta = SECRET_TYPE_META[type.id as keyof typeof SECRET_TYPE_META];
+      expect(!!meta?.operatorFields).toBe(!!type.operatorFields);
+    }
+  });
+
   // NOTE: the base-URL pair, for the same reason as `needsParamName`: the server refuses a base URL
   // on a kind that declares none, and the form sends one only when its copy says the kind takes one.
   // The client keeps two booleans (render the input / mark it required) where the SERVER holds one
@@ -67,7 +77,7 @@ describe("secret-types client mirror", () => {
     expect(
       SERVER_SECRET_TYPE_IDS.filter((id) => clientDialable(id, BASE) === BASE)
         .length,
-    ).toBe(10);
+    ).toBe(11);
   });
 
   test("the client base-URL pair matches the server's single declaration", () => {

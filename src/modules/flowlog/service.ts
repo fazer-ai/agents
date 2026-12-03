@@ -296,6 +296,10 @@ export async function withFlowStage<T>(
       level: FlowLevel;
       detail?: Record<string, unknown>;
     };
+    // Whether the failure's text may be recorded, asked when it happened: false for work that read a
+    // sensitive tool's call or result, whose provider error can quote the prompt back. The line then
+    // keeps its kind (`failureDetail`) and no text.
+    errorTextAllowed?: () => boolean;
   },
   fn: () => Promise<T>,
 ): Promise<T> {
@@ -349,9 +353,20 @@ export async function withFlowStage<T>(
       model: meta.model ?? null,
       durationMs: Date.now() - start,
       detail,
-      errorMessage: sanitizeErrorMessage(err),
+      errorMessage: errorTextAllowed(meta.errorTextAllowed)
+        ? sanitizeErrorMessage(err)
+        : "failed (sensitive tool read, detail not recorded)",
       ...(meta.full ? { full: meta.full } : {}),
     });
     throw err;
+  }
+}
+
+function errorTextAllowed(ask: (() => boolean) | undefined): boolean {
+  if (!ask) return true;
+  try {
+    return ask();
+  } catch {
+    return false;
   }
 }

@@ -30,6 +30,9 @@ import {
 // translate('errors.toolConversationRefIntegrationInvalid', 'The conversation reference has to be for a generic webhook integration of this workspace.')
 // translate('errors.toolConversationRefFieldReserved', 'The field name conversation_ref is reserved for the conversation reference the agent creates. Give the field another name.')
 // translate('errors.toolConversationRefIntegrationRequired', 'This tool sends the conversation reference (conversation_ref), so it has to name the generic webhook integration the reference is for.')
+// translate('errors.toolSecretFieldWithoutCredential', 'A secret.<field> placeholder reads one field of a multi-field credential, and this tool has no credential attached. Attach the multi-field credential, or remove the placeholder.')
+// translate('errors.toolSecretFieldNeedsMultiField', 'A secret.<field> placeholder reads one field of a multi-field credential, and the credential attached to this tool is of the "{{kind}}" type, which has no fields. Use the secret placeholder alone, or attach a multi-field credential.')
+// translate('errors.toolSecretWholeOnMultiField', 'The credential attached to this tool has several fields, so the secret placeholder alone has no single value to send. Name the field instead (secret.<field>).')
 // translate('errors.toolDefinitionNotFound', 'Tool definition not found.')
 // translate('errors.toolMaxResponseCharsOutOfRange', 'The response limit must be a whole number from {{min}} to {{max}} characters, or empty for the default.')
 // translate('errors.toolNameTaken', 'That tool name is already in use.')
@@ -170,6 +173,12 @@ export const writeBody = t.Object({
     t.Boolean({
       description:
         "Whether a clip of this tool's response stops alerting. A clip is always written to the flow log as `response_clipped`; on, that line is `info` instead of `warn`, so no alert channel is paged for it. For a tool whose response is expected to be cut (a search that returns the first N results). Every other warning of the tool still alerts. Default false.",
+    }),
+  ),
+  sensitive: t.Optional(
+    t.Boolean({
+      description:
+        "Whether nothing this tool is handed or answers is recorded. On, the flow log keeps the call's line (name, status, duration, result size) and never its arguments or result, whatever the agent's `settings.observability.logToolValues` says, and the Langfuse spans that carry its call or its result are sent with their input and output redacted, whatever the tenant's `sendContent` says. The agent still receives the result. Default false.",
     }),
   ),
   ackMessage: t.Optional(

@@ -14,13 +14,20 @@ import {
   INJECTING_MECHANISM_KIND_IDS,
   isNonInjectableSecret,
   resolveSecretInjection,
+  secretTypeHasOperatorFields,
 } from "@/modules/vault/secret-types";
 import {
   CONTEXT_VAR_NAMES,
   HTTP_TOOL_ONLY_VAR_NAMES,
   normalizeToolShapes,
+  renderedVariableNames,
   type ToolShapePatch,
 } from "./normalize";
+import {
+  isSecretName,
+  PLACEHOLDER_NAME_SOURCE,
+  secretFieldOf,
+} from "./secret-placeholder";
 import { DEFAULT_HTTP_METHOD } from "./service";
 
 // Every name the runtime resolves itself rather than taking from the model: the context variables,
@@ -33,10 +40,15 @@ const RUNTIME_VAR_NAMES = new Set<string>([
 // The SAME grammar the runtime interpolates with (`PLACEHOLDER` in graph/tools/http.ts), whitespace
 // inside the braces included. Read as TOKENS, never by compiling a regex around a name: an input
 // schema key like `a[b` would throw out of `tool_create` as an unhandled error.
-const PLACEHOLDER = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+const PLACEHOLDER = new RegExp(
+  `\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}`,
+  "g",
+);
 // A value that is EXACTLY one placeholder, which the kv body treats specially (`LONE_PLACEHOLDER` in
 // graph/tools/http.ts): a lone AI field the model OMITS makes the runtime skip that row entirely.
-const LONE_PLACEHOLDER = /^\{\{\s*([a-zA-Z0-9_]+)\s*\}\}$/;
+const LONE_PLACEHOLDER = new RegExp(
+  `^\\{\\{\\s*(${PLACEHOLDER_NAME_SOURCE})\\s*\\}\\}$`,
+);
 
 // TWO sentinels for an unresolved placeholder: the key a placeholder becomes at runtime is unknowable,
 // and any single sentinel could equal a real key. Parsing the template under both and INTERSECTING
@@ -52,6 +64,10 @@ function namesIn(template: string): Set<string> {
 
 const mentions = (templates: string[], name: string): boolean =>
   templates.some((t) => namesIn(t).has(name));
+
+// Whether a template reads the credential at all: `{{secret}}` or any `{{secret.<field>}}`.
+const mentionsSecret = (templates: string[]): boolean =>
+  templates.some((t) => [...namesIn(t)].some(isSecretName));
 
 // Whether this template can NEVER interpolate to "" (so a query value is sure to be set and blocks
 // the credential's auto-injection): either nothing is left once placeholders are gone, or a
@@ -165,6 +181,8 @@ function fixedSubstitution(
   // does: `valueLookup` reads `input` first, and on an ack-enabled tool the model always supplies
   // `__wait_message`. A `{{secret}}` an operator put in a fixed field of that name never leaves.
   if (ackArg && name === WAIT_MESSAGE_ARG) return undefined;
+  // The runtime resolves the secret family off the credential before it looks at any field.
+  if (isSecretName(name)) return undefined;
   return name in {} ? undefined : fixed.get(name);
 }
 
@@ -323,7 +341,13 @@ function bodyTemplates(body: unknown, ai: AiFields): string[] {
       // Two independent questions. WHAT IT SENDS: a lone placeholder naming a declared AI field
       // is filled by the model, never the vault, so it does not count as using the credential. WHETHER
       // IT OVERWRITES: only an OPTIONAL one may be omitted and leave the earlier row's value.
-      const lone = rowValue.match(LONE_PLACEHOLDER)?.[1];
+      // A lone `{{secret.<field>}}` always reads the vault (the runtime gives it precedence over an
+      // AI field of the same name), so it is never the model's.
+      const matched = rowValue.match(LONE_PLACEHOLDER)?.[1];
+      const lone =
+        matched !== undefined && secretFieldOf(matched) === null
+          ? matched
+          : undefined;
       const loneAi = lone !== undefined && ai.names.has(lone);
       const mayBeOmitted = lone !== undefined && ai.optional.has(lone);
       const carried = loneAi ? "" : rowValue;
@@ -468,7 +492,7 @@ function buildsARequest(
   const ai = aiFields(shapes.inputSchema);
   const fixed = fixedValuesByName(shapes.inputSchema);
   for (const name of namesIn(urlTemplate)) {
-    if (name === "secret") continue;
+    if (isSecretName(name)) continue;
     // The ack argument is declared by the RUNTIME, not by the schema, so it is not an orphan on a
     // tool that has an ack — and is one on a tool that does not.
     if (ackArg && name === WAIT_MESSAGE_ARG) continue;
@@ -484,7 +508,7 @@ function buildsARequest(
     // dependency rather than fetching an incomplete segment. So the field existing is not enough —
     // what it needs has to be available too.
     for (const dep of namesIn(value)) {
-      if (dep === "secret") continue;
+      if (isSecretName(dep)) continue;
       if (dep in {}) continue;
       if (RUNTIME_VAR_NAMES.has(dep)) continue;
       return false;
@@ -649,7 +673,7 @@ export function credentialReachesRequest(
   method: string | null | undefined,
   shapes: ToolShapePatch,
 ): boolean {
-  if (mentions(reachableTemplates(method, shapes), "secret")) return true;
+  if (mentionsSecret(reachableTemplates(method, shapes))) return true;
   return (
     autoInjectionVerdict(
       kind,
@@ -705,7 +729,7 @@ export function unusedCredentialWarning(
     urlTemplate: effective as string | undefined,
   };
   const m = (method ?? DEFAULT_HTTP_METHOD).toUpperCase();
-  if (mentions(reachableTemplates(method, shapes, ackArg), "secret")) {
+  if (mentionsSecret(reachableTemplates(method, shapes, ackArg))) {
     return null;
   }
   const verdict = autoInjectionVerdict(
@@ -737,5 +761,51 @@ export function unusedCredentialWarning(
         : `this tool sets ${where} itself, and the runtime keeps the value you wrote rather than replacing it with the credential`;
     return `the attached credential is never sent: a "${kind}" credential injects into ${where}, and ${who} — ${consequence}. Write {{secret}} into that value, point the credential at another ${verdict.target === "header" ? "header" : "parameter"}, or remove the one the tool sets.`;
   }
+  if (secretTypeHasOperatorFields(kind)) {
+    return `the attached credential is never sent: a "${kind}" credential is read one field at a time, and no {{secret.<field>}} appears in the templates this ${m} actually emits — ${consequence}. Write {{secret.<field>}} where the API expects each value.`;
+  }
   return `the attached credential is never sent: a "${kind}" credential puts nothing on this request by itself, and {{secret}} appears in none of the templates this ${m} actually emits — ${consequence}. Write {{secret}} where the API expects it, or attach a credential whose type injects it (${INJECTING_MECHANISM_KIND_IDS.join(", ")}) into a header or query parameter the templates do not already set.`;
+}
+
+// The `{{secret.<field>}}` placeholders naming a field the attached `multi_field` credential does not
+// have, as a warning (they render empty and are reported on every call). `fieldNames` is what the
+// vault says the entry holds (`readVaultRefFacts`): null for another kind (the write refuses that
+// pairing outright) and empty for a pending entry, whose fields do not exist yet. Asked of every
+// template the tool RENDERS, not only the reachable ones: a field name typed wrong is a mistake to
+// say wherever it sits.
+export function missingSecretFieldsWarning(
+  fieldNames: string[] | null,
+  raw: ToolShapePatch,
+  // The credential's dialable base URL: a relative template renders its placeholders too.
+  dialableBase: string | null = null,
+  // The effective method: a body is read only when the method sends one, as at runtime.
+  method: string | null | undefined = DEFAULT_HTTP_METHOD,
+): string | null {
+  if (fieldNames === null || fieldNames.length === 0) return null;
+  const have = new Set(fieldNames);
+  const { shapes } = normalizeToolShapes(raw);
+  const relative =
+    typeof shapes.urlTemplate === "string" &&
+    shapes.urlTemplate.startsWith("/");
+  const rendered = renderedVariableNames({
+    ...shapes,
+    method: method ?? DEFAULT_HTTP_METHOD,
+  });
+  if (relative && dialableBase) {
+    for (const n of renderedVariableNames({ urlTemplate: dialableBase })) {
+      rendered.add(n);
+    }
+  }
+  const missing = [...rendered]
+    .map(secretFieldOf)
+    .filter((f): f is string => f !== null && !have.has(f))
+    .sort();
+  if (missing.length === 0) return null;
+  return `the attached credential has no field ${missing
+    .map((f) => `"${f}"`)
+    .join(
+      ", ",
+    )}: {{secret.<field>}} renders empty there on every call, and the upstream will read it as a bad credential. Its fields are ${fieldNames
+    .map((f) => `"${f}"`)
+    .join(", ")}.`;
 }

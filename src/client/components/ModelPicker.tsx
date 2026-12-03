@@ -82,8 +82,9 @@ export function ModelPicker({
   const { t } = useTranslation();
   const key = cacheKey(provider, credentialRef, baseURL, capability);
   // An OpenAI-compatible endpoint lists with no credential, at the address it runs on, once that
-  // address is an http(s) URL.
+  // address is an http(s) URL, for the capabilities the listing serves it under (no vision).
   const keyless =
+    capability !== "vision" &&
     !credentialRef &&
     provider === "openai-compatible" &&
     !!baseURL &&

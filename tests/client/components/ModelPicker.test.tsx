@@ -60,3 +60,45 @@ describe("ModelPicker placeholder", () => {
     expect(shownFor("openai", "vision", "gpt-4o")).toContain("gpt-4o");
   });
 });
+
+// The bug it catches: a keyless OpenAI-compatible endpoint asked for a list under a capability the
+// listing does not serve it under (vision), which the server refuses, so a selectable configuration
+// shows a failed model list.
+describe("ModelPicker keyless listing", () => {
+  afterEach(() => cleanup());
+
+  test("asks a keyless compatible endpoint for chat and transcription, never for vision", async () => {
+    const realFetch = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      asked.push(
+        (JSON.parse(String(init?.body ?? "{}")) as { capability: string })
+          .capability,
+      );
+      return new Response(JSON.stringify({ models: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof globalThis.fetch;
+    try {
+      for (const capability of ["chat", "transcription", "vision"] as const) {
+        render(
+          <ModelPicker
+            value=""
+            onChange={() => {}}
+            provider="openai-compatible"
+            baseURL={`http://${capability}.local/v1`}
+            capability={capability}
+            aria-label={`model-${capability}`}
+          />,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      expect(asked.sort()).toEqual(["chat", "transcription"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});

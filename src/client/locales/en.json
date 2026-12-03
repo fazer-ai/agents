@@ -2488,7 +2488,7 @@
       "input": "Input (customer message)",
       "inputDesc": "Screen the customer's message before the agent processes it.",
       "model": "Guardrails model",
-      "modelDesc": "A dedicated moderation agent screens messages. Off by default; pick a model + API key.",
+      "modelDesc": "A dedicated moderation agent reviews the messages. Off by default. Pick a model and an API key (the key is optional on an OpenAI-compatible server).",
       "navExternal": "External check",
       "navGrounding": "Factual grounding",
       "navInput": "Input",

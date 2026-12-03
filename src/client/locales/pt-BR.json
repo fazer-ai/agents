@@ -2580,7 +2580,7 @@
       "input": "Entrada (mensagem do cliente)",
       "inputDesc": "Analisa a mensagem do cliente antes de o agente processá-la.",
       "model": "Modelo do guardrails",
-      "modelDesc": "Um agente de moderação dedicado analisa as mensagens. Desligado por padrão; escolha um modelo + chave de API.",
+      "modelDesc": "Um agente de moderação dedicado analisa as mensagens. Desligado por padrão. Escolha um modelo e uma chave de API (a chave é opcional num servidor compatível com OpenAI).",
       "navExternal": "Verificação externa",
       "navGrounding": "Checagem factual",
       "navInput": "Entrada",

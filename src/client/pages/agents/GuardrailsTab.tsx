@@ -877,7 +877,7 @@ export function GuardrailsTab({
             title={t("editor.guardrails.model", "Guardrails model")}
             description={t(
               "editor.guardrails.modelDesc",
-              "A dedicated moderation agent screens messages. Off by default; pick a model + API key.",
+              "A dedicated moderation agent reviews the messages. Off by default. Pick a model and an API key (the key is optional on an OpenAI-compatible server).",
             )}
           >
             <SwitchField

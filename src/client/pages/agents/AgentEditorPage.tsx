@@ -3442,6 +3442,7 @@ function AgentEditor() {
   });
   const playgroundChat = usePlaygroundChat(id, playgroundMissing.length > 0, {
     getDraft,
+    guardrailsUsable: playgroundCapabilities.guardrails,
   });
   // The floating playground panel's open state lives here; its trigger is the editor save bar
   // (TabActionBar) on the config tabs, and the panel itself renders below (PlaygroundFab).

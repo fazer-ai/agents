@@ -211,7 +211,7 @@ export function PlaygroundChat({
                       )
                     : t(
                         "playground.guardrailsUnavailable",
-                        "Guardrails are off or have no credential. Configure them in the Guardrails tab to screen playground turns.",
+                        "Guardrails are off or cannot run (no credential, or no usable base URL). Configure them in the Guardrails tab to screen playground turns.",
                       )
                 }
               />

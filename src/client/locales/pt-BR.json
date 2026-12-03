@@ -4935,7 +4935,7 @@
     "goToGeneral": "Ir para Geral",
     "guardrails": "Rodar guardrails",
     "guardrailsHelp": "Esta opção aplica no Playground as mesmas verificações usadas nas conversas reais.\n\nVocê testa o resultado que o cliente teria ao falar com o agente.\n\nIsso aumenta o custo: uma análise extra da mensagem e outra da resposta. A relevância acrescenta mais uma quando roda com outra verificação da resposta.",
-    "guardrailsUnavailable": "Os guardrails estão desligados ou sem credencial. Configure na aba Guardrails para analisar os turnos do playground.",
+    "guardrailsUnavailable": "Os guardrails estão desligados ou não conseguem rodar (sem credencial, ou sem uma base URL válida). Configure na aba Guardrails para analisar os turnos do playground.",
     "handedOffNote": "Nada seria enviado ao cliente: o guardrail encaminharia o caso para a equipe.",
     "hint": "Testa suas edições ao vivo (não salvas).",
     "historyEmpty": "Nenhuma sessão salva ainda.",

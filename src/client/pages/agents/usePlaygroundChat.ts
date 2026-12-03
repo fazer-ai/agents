@@ -393,7 +393,12 @@ function takeResumeMarker(agentId: string): string | undefined {
 export function usePlaygroundChat(
   agentId: string,
   notReady: boolean,
-  opts: { getDraft?: () => PlaygroundDraft | undefined } = {},
+  opts: {
+    getDraft?: () => PlaygroundDraft | undefined;
+    // Whether the guardrails can run for this draft: when not, the switch shows off and the turn
+    // asks for none, whatever the switch held before.
+    guardrailsUsable?: boolean;
+  } = {},
 ) {
   const { t } = useTranslation();
   // Read the latest draft getter each render so sends always see the current form state.
@@ -423,6 +428,8 @@ export function usePlaygroundChat(
   // Guardrails run by default, because the playground exists to show what the customer would get.
   // Off is for iterating on the prompt, where the screening is a model call per turn and no signal.
   const [guardrails, setGuardrails] = useState(true);
+  // What a turn asks for: the switch as the operator sees it.
+  const guardrailsOn = guardrails && opts.guardrailsUsable !== false;
   // Tool simulation: per-tool canned results (tool name → result), merged into the draft at send
   // time. Conversation native tools are simulated server-side regardless; this overrides any tool.
   const [toolMocks, setToolMocks] = useState<Record<string, string>>(
@@ -757,7 +764,7 @@ export function usePlaygroundChat(
           threadId: threadId.current,
           draft: buildDraft(),
           forceAudio,
-          guardrails,
+          guardrails: guardrailsOn,
         });
       if (err || !data) {
         pushError(err);
@@ -790,7 +797,7 @@ export function usePlaygroundChat(
     buildDraft,
     busy,
     forceAudio,
-    guardrails,
+    guardrailsOn,
     input,
     mediaUrl,
     notReady,
@@ -810,7 +817,7 @@ export function usePlaygroundChat(
         .playground.followup.post({
           threadId: threadId.current,
           draft: buildDraft(),
-          guardrails,
+          guardrails: guardrailsOn,
         });
       if (err || !data) {
         pushError(err);
@@ -842,7 +849,7 @@ export function usePlaygroundChat(
     agentId,
     buildDraft,
     busy,
-    guardrails,
+    guardrailsOn,
     hasConversation,
     notReady,
     pushError,
@@ -953,7 +960,7 @@ export function usePlaygroundChat(
             threadId: threadId.current,
             draft: draftStr,
             forceAudio: forceAudio ? "true" : undefined,
-            guardrails: guardrails ? undefined : "false",
+            guardrails: guardrailsOn ? undefined : "false",
             kind,
             // JSON-encoded: a `{`/`[`-leading extraction would otherwise be auto-parsed by the
             // multipart layer (see the controller's decodeMultipartText).
@@ -995,7 +1002,7 @@ export function usePlaygroundChat(
       busy,
       clearPendingBubble,
       forceAudio,
-      guardrails,
+      guardrailsOn,
       mediaUrl,
       notReady,
       pushError,
@@ -1101,7 +1108,7 @@ export function usePlaygroundChat(
             threadId: threadId.current,
             draft: draftStr,
             forceAudio: forceAudio ? "true" : undefined,
-            guardrails: guardrails ? undefined : "false",
+            guardrails: guardrailsOn ? undefined : "false",
             // JSON-encoded: a `{`/`[`-leading transcription would otherwise be auto-parsed by the
             // multipart layer (see the controller's parseTranscription).
             transcription: JSON.stringify(transcription),
@@ -1138,7 +1145,7 @@ export function usePlaygroundChat(
       buildDraft,
       clearPendingBubble,
       forceAudio,
-      guardrails,
+      guardrailsOn,
       mediaUrl,
       pushError,
       refreshSessions,

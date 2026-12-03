@@ -10216,14 +10216,52 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
             return super.getTuple(...args);
           }
         }
+        // A caller that does not fold the burst in, so the read ahead of the setup asks the thread
+        // whether it holds the dispensed message.
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        const threadId = `${tenantId}:${instanceId}:${convId}`;
+        const agent = await suDb.agent.findFirstOrThrow({
+          where: { tenantId, name: "Atendente" },
+          select: { id: true },
+        });
+        const loaded = await runScopedOn(
+          appDb,
+          { tenantId, userId: null, role: "TENANT_ADMIN" },
+          (db) =>
+            loadAgentConfig(db, {
+              tenantId,
+              instanceId,
+              conversationId: convId,
+              agentId: agent.id,
+              threadId,
+            }),
+        );
+        if (!loaded) throw new Error("the agent did not load");
         const { make } = reactingModels();
         const { client } = setupChannel([1]);
-        const outcome = await runAgentTurn({
+        const outcome = await runLoadedTurn({
+          loaded,
+          authContext: null,
           tenantId,
           instanceId,
+          conversationId: convId,
           agentBotId: 9,
-          event: incoming({ conversationId: convId, contactInboxId }),
+          threadId,
+          text: "mensagem 1",
+          readMessageIds: [1],
+          inputMessageIds: [1],
           base: appDb,
+          stillWanted: null,
+          claimReply: {
+            conversationDbId: conv.id,
+            toMessageId: 1,
+            messageIds: [1],
+            initiatedBy: "automatic",
+            maxHandledAllowed: 0,
+          },
           deps: {
             makeModel: make,
             makeClient: async () => client,

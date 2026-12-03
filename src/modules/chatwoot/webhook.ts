@@ -168,6 +168,7 @@ import {
 import {
   advanceHandledWatermark,
   dispenseMessagesFromReply,
+  peekReplyClaim,
   readAnsweredFloor,
 } from "@/modules/debounce/watermark";
 import { emitCommandDropped } from "@/modules/flowlog/command";
@@ -262,6 +263,7 @@ import { reconcileMirrorFromLive } from "./reconcile";
 import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
   cleanTranscription,
+  lateParts,
   renderAttendantMessage,
   renderInboundMessage,
 } from "./render";
@@ -2348,6 +2350,9 @@ async function ingestUnhandledMessage(args: {
   // Whether the enqueue is retried before it is reported failed: yes under an observer, whose
   // memory the append is for (see INGEST_ARM_ATTEMPTS).
   retryArm: boolean;
+  // Arm the append to write only what completes a message the thread already names
+  // (`IngestMessageParams.completesOnly`).
+  completesOnly?: boolean;
   // Armed as the memory owner's fallback (`armIngest`), for a watcher that left the append to it.
   fallbackAfterMs?: number;
   // The Chatwoot bot routes of the owner and of this watcher, so the fallback weighs the owner's
@@ -2470,6 +2475,12 @@ async function ingestUnhandledMessage(args: {
         text,
         role,
         sentAt: n.message.createdAt ?? null,
+        ...(role === "customer"
+          ? {
+              lateParts: lateParts(incomingRenderable(n)),
+              ...(args.completesOnly ? { completesOnly: true } : {}),
+            }
+          : {}),
         agentId: args.agentId,
         compactionEnabled: args.compactionEnabled,
         ...(args.fallbackAfterMs === undefined
@@ -5414,6 +5425,14 @@ async function processDelivery(
   // thread. Nada leu a mensagem, então ela continua DEVIDA: isto impede o gate de liquidá-la e tira o
   // `act` da ingestão, como faz o observador; sem isso a mensagem some.
   let stoodDownUnread = false;
+  // The direct turn stood down before its model because the message's reply was already decided (a
+  // redelivery): nothing this delivery read reached the thread, so the ingestion below folds the
+  // message in, and its dedup keeps only what the thread lacks (a transcription, a document read only
+  // now, or the whole message when no turn ever read it).
+  let foldRedeliveryIn = false;
+  // Why it stood down: a reply claim another turn took covers the message, so the thread names it or
+  // keeps it out on purpose, and only a completion of it is owed. A dispensal or a mark alone does not.
+  let foldOnlyCompletes = false;
   // Who holds it, when somebody else does. A HUMAN will answer the message whichever route
   // carried it; ANOTHER BOT's own delivery may be running now (Chatwoot fans to two routes). Scopes the
   // gate tail's settlement. Asked of `heldByAnotherParty`, not `!act`, which is also false for a
@@ -6025,7 +6044,27 @@ async function processDelivery(
       // in exactly that moment: the job retries on its own and the direct turn does not, and both read
       // the same saturated database.
       let armed = false;
-      if (n.conversationId !== null && n.inboxId !== null) {
+      // A redelivery of a message whose reply is already decided arms no flush: the flush selects only
+      // open messages, so it would answer nothing and keep nothing of what this delivery carries. The
+      // direct turn stands down before its model and hands the message to the ingestion below.
+      const messageId = n.message?.id;
+      const replyDecided =
+        isNewIncoming &&
+        rt?.enabled === true &&
+        messageId != null &&
+        mirror.conversationRowId !== null &&
+        (
+          await peekReplyClaim({
+            tenantId: params.tenantId,
+            conversationDbId: mirror.conversationRowId,
+            toMessageId: messageId,
+            maxHandledAllowed: messageId - 1,
+            messageIds: [messageId],
+            initiatedBy: "automatic",
+            base,
+          })
+        ).loss !== null;
+      if (n.conversationId !== null && n.inboxId !== null && !replyDecided) {
         const conversationId = n.conversationId;
         const inboxId = n.inboxId;
         try {
@@ -6217,8 +6256,10 @@ async function processDelivery(
             onAlsoClaimed: (ids) => {
               alsoAnswered = ids;
             },
-            onAnsweredElsewhere: () => {
+            onAnsweredElsewhere: ({ replied }) => {
               answeredElsewhere = true;
+              foldRedeliveryIn = true;
+              foldOnlyCompletes = replied;
             },
             onAnswerDelivery: async (d) => {
               answerDelivery = d;
@@ -6785,6 +6826,7 @@ async function processDelivery(
     (routeRemembers ||
       handedToObserver ||
       stoodDownUnread ||
+      (rt.enabled && foldRedeliveryIn) ||
       // NOTE: `rt.enabled` survives the duty: the recorded duty only waives the continuous mode, and
       // enqueueing against a switch just turned off would declare success over it; the row stays
       // recoverable until the agent is back.
@@ -6848,6 +6890,7 @@ async function processDelivery(
         !observing &&
         !handedToObserver &&
         !stoodDownUnread &&
+        !foldRedeliveryIn &&
         params.owesMemoryOnly !== true,
       consumed,
       agentId: memoryOwner.agentId,
@@ -6889,7 +6932,9 @@ async function processDelivery(
         handedToObserver ||
         carriesTranscription ||
         // NOTE: The append is the last chance here too: no turn will cover it.
-        stoodDownUnread,
+        stoodDownUnread ||
+        foldRedeliveryIn,
+      completesOnly: foldRedeliveryIn && foldOnlyCompletes,
       sleep: params.deps?.sleep,
       base,
     });
@@ -6987,6 +7032,26 @@ async function processDelivery(
   // There is no turn here by construction (an update drives none); where a turn did answer, the
   // ingestion returns "nothing". The throws here leave the row PROCESSING on purpose: the sweep
   // declares it `owed-transcription` and the replay re-runs this path.
+  // NOTE: A redelivery that stood down hands what it carries to this append alone, so a failed
+  // enqueue leaves its row for the sweep, recorded as owing memory only, as the takeover stand-down
+  // below does.
+  if (foldRedeliveryIn && ingested === "failed") {
+    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId },
+        data: { owesMemoryOnly: true },
+      }),
+    ).catch((err) => {
+      logger.warn(
+        "chatwoot: could not record that the stood-down redelivery owes memory only (conv=%s): %s",
+        convLabel,
+        errMsg(err),
+      );
+    });
+    throw new Error(
+      `chatwoot: a redelivery stood down before its model (conv=${convLabel}) and the ingestion of what it carries could not be armed; leaving the delivery for the sweep`,
+    );
+  }
   if (carriesTranscription && ingested === "failed") {
     throw new Error(
       `chatwoot: the late transcription could not be armed for ingestion (conv=${convLabel}); leaving the delivery for the sweep`,

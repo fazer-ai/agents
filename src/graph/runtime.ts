@@ -42,7 +42,7 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { recordSends } from "@/modules/chatwoot/record-sends";
-import { renderInboundMessage } from "@/modules/chatwoot/render";
+import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import { withAuthContextSection } from "@/modules/contact-auth/context";
@@ -152,6 +152,7 @@ import {
   markTurnInFlight,
   type TurnReservation,
 } from "./inflight";
+import { threadHoldsWords } from "./ingest-dedup";
 import { drainPendingIngest } from "./ingest-drain";
 import { closingLineHeldForJson, emitJsonHeldBack } from "./json-held-back";
 import {
@@ -160,7 +161,9 @@ import {
   conversationStamp,
   humanHandbackMessage,
   isSystemMarker,
+  type LatePart,
   messageIdsStamp,
+  pendingPartsStamp,
   sentAtStamp,
   sourceStamp,
   stampedConversationId,
@@ -460,6 +463,10 @@ export interface RunLoadedTurnParams {
   // The messages whose words this turn's input carries (a voice note waiting on STT is only a
   // placeholder), stamped on the input so a later reply that reads it knows what it answers.
   inputMessageIds: number[];
+  // The messages this input carries only in part, with the parts they still lack (a voice note read
+  // as a placeholder, a file that could not be read), stamped so a later delivery of one adds only
+  // what the input did not have.
+  inputPendingParts?: Readonly<Record<number, readonly LatePart[]>>;
   // Whether the customer's turn included a voice note; drives the "mirror" TTS reply mode.
   userSentAudio?: boolean;
   base?: PrismaClient;
@@ -496,8 +503,14 @@ export interface RunLoadedTurnParams {
     // deliveries once the reply is out.
     onAlsoClaimed?: (messageIds: number[]) => void;
     // Told that the turn stood down before its model because another turn's reply had claimed the
-    // burst: nothing was read, so this delivery is a duplicate.
-    onAnsweredElsewhere?: () => void;
+    // burst: nothing was read, so this delivery is a duplicate. `replied` says a reply claim covers
+    // every member, so another turn read them; a dispensal or a mark alone says nothing of the kind.
+    onAnsweredElsewhere?: (how: { replied: boolean }) => void;
+    // Whether the caller hands the burst to continuous ingestion when the turn stands down before its
+    // model. Then every loss stands it down there, a loss from the handled mark or a dispensal range
+    // and a dispensal whose words the thread lacks included, since the ingestion keeps what the thread
+    // does not hold and the claim at the send would refuse the reply anyway.
+    foldsInOnStandDown?: boolean;
   } | null;
   // Whether the run that queued this turn is still wanted, asked inside the `ingest:` section and
   // before each post. `strict` (inside the section, before any write) stops the run on an unreadable
@@ -858,24 +871,6 @@ async function deliverPendingAttachments(
   return { sent, failed, calledOff: stopped, lostClaim };
 }
 
-// Whether the thread holds the words of every one of these messages: an input a turn read (its
-// message-ids stamp), an append of ingestion (`ingest:<id>`), or an id ingestion recorded as folded in,
-// which outlives the append's compaction.
-function threadHoldsWords(
-  messages: readonly BaseMessage[],
-  ingested: readonly number[],
-  ids: readonly number[],
-): boolean {
-  const held = new Set<number>(ingested);
-  for (const m of messages) {
-    for (const id of stampedMessageIds(m)) held.add(id);
-    const appended =
-      typeof m.id === "string" ? /^ingest:(\d+)$/.exec(m.id) : null;
-    if (appended?.[1] !== undefined) held.add(Number(appended[1]));
-  }
-  return ids.every((id) => held.has(id));
-}
-
 function describeClaimLoss(reason: ReplyClaimLoss): string {
   return reason === "handled"
     ? "the burst was already handled"
@@ -989,26 +984,34 @@ export async function runLoadedTurn(
   // turn's reply claim, or a dispensal written by id, say by the ownership gate while a person held the
   // conversation) stands down here, so its model and tools never run. A dispensal does not say the
   // message was read, so its members must already be in the thread (`wordsHeld`). Not a loss from the
-  // mark or a dispensal range alone: that turn still reads its messages in before losing at the send.
-  // Reported as the claim at the send reports it. The claim itself stays at the send.
+  // mark or a dispensal range alone: that turn still reads its messages in before losing at the send,
+  // unless the caller folds the burst in on the stand-down (`foldsInOnStandDown`), which then stands
+  // down on every loss. Reported as the claim at the send reports it. The claim itself stays at the send.
   const claimLostBeforeInvoke = async (
     wordsHeld: (ids: readonly number[]) => Promise<boolean>,
     opts: { report?: boolean } = {},
   ): Promise<boolean> => {
     const { loss, decided, dispensedIds } = await peek();
-    if (loss === null || decided === "none") return false;
+    if (loss === null) return false;
     // NOTE: With part of the burst still open, only a loss the caller retries comes back for it (the
     // flush reschedules on `partial`): otherwise the turn reads it in and loses at the send.
     if (decided === "some" && (loss !== "partial" || !target.onLost)) {
       return false;
     }
-    if (dispensedIds.length > 0 && !(await wordsHeld(dispensedIds))) {
-      return false;
+    // NOTE: A caller that folds the burst in on a stand-down needs no proof the thread holds it: what
+    // the thread lacks reaches it by ingestion either way.
+    if (!target.foldsInOnStandDown) {
+      if (decided === "none") return false;
+      if (dispensedIds.length > 0 && !(await wordsHeld(dispensedIds))) {
+        return false;
+      }
     }
     // NOTE: A read made only to skip work reports nothing: the read that stands the turn down does.
     if (opts.report === false) return true;
     target.onLost?.(loss);
-    target.onAnsweredElsewhere?.();
+    target.onAnsweredElsewhere?.({
+      replied: decided === "all" && dispensedIds.length === 0,
+    });
     logger.info(
       "turn: %s before the model (conv=%s target=%s), standing down",
       describeClaimLoss(loss),
@@ -2786,6 +2789,7 @@ async function runTurnBody(
                 additional_kwargs: {
                   ...conversationStamp(conversationId),
                   ...messageIdsStamp(params.inputMessageIds),
+                  ...pendingPartsStamp(params.inputPendingParts ?? {}),
                   ...sentAtStamp(loaded.promptOpts.messageAt),
                   ...burstStartStamp(loaded.burstStartedAt),
                   ...sourceStamp(
@@ -3729,7 +3733,7 @@ export interface RunAgentTurnParams {
   // The older messages the reply's claim also wrote (see `claimReply.onAlsoClaimed`).
   onAlsoClaimed?: (messageIds: number[]) => void;
   // See `claimReply.onAnsweredElsewhere`; forwarded verbatim.
-  onAnsweredElsewhere?: () => void;
+  onAnsweredElsewhere?: (how: { replied: boolean }) => void;
   // See `RunLoadedTurnParams.onAnswerDelivery`; forwarded verbatim.
   onAnswerDelivery?: (delivery: AnswerDelivery) => void | Promise<void>;
   // See `RunLoadedTurnParams.reservation`; forwarded verbatim.
@@ -4004,6 +4008,10 @@ export async function runAgentTurn(
       typeof n.message?.id === "number" && messageHadTheWords(n)
         ? [n.message.id]
         : [],
+    inputPendingParts:
+      typeof n.message?.id === "number"
+        ? { [n.message.id]: lateParts(incomingRenderable(n)).pending }
+        : {},
     // NOTE: No job queued this turn, so the run is named by its episode, read off the message it
     // answers (./reset-episode.ts); a /reset then stops its tools. `null` without a mirrored
     // conversation, where nothing can reset it.
@@ -4043,12 +4051,15 @@ export async function runAgentTurn(
             maxHandledAllowed: triggerId - 1,
             // NOTE: A message this one superseded has no claim of its own, and this reply answers it.
             coversHistoryInputs: true,
+            // NOTE: The receiver folds the message in when the turn stands down before its model, which
+            // it can do only into a contact-inbox thread.
+            foldsInOnStandDown: loaded.contactInboxId != null,
             ...(params.onAlsoClaimed
               ? { onAlsoClaimed: params.onAlsoClaimed }
               : {}),
-            onAnsweredElsewhere: () => {
+            onAnsweredElsewhere: (how) => {
               claimStandDown.onClaim = true;
-              params.onAnsweredElsewhere?.();
+              params.onAnsweredElsewhere?.(how);
             },
           }
         : null,

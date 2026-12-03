@@ -13,6 +13,7 @@ import {
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { type IngestRole, ingestMessageIntoThread } from "./ingest";
+import type { LatePart } from "./markers";
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -90,11 +91,127 @@ export interface ArmIngestParams {
   // settles the one with the words, so one settled delivery of the event proves nothing about the
   // later update: the fallback stands down only once the owner settled as many as this route received.
   routes?: { owner: number; watcher: number };
+  // A customer message's late parts (`IngestMessageParams.lateParts`). Each block is a substring of
+  // `text`, so the payload carries only where it sits, never the words.
+  lateParts?: {
+    pending: readonly LatePart[];
+    blocks: Partial<Record<LatePart, string>>;
+  };
+  // See `IngestMessageParams.completesOnly`.
+  completesOnly?: boolean;
   base?: PrismaClient;
 }
 
-export async function armIngest(params: ArmIngestParams): Promise<void> {
-  const fallback = params.fallbackAfterMs !== undefined;
+const LATE_PART_NAMES: readonly LatePart[] = ["audio", "files"];
+
+// Where each block sits in the text, as `[start, end)`. A block not found in the text is left out,
+// which reads as this delivery not carrying it.
+function lateRanges(
+  text: string,
+  blocks: Partial<Record<LatePart, string>>,
+): Partial<Record<LatePart, [number, number]>> {
+  const out: Partial<Record<LatePart, [number, number]>> = {};
+  for (const part of LATE_PART_NAMES) {
+    const block = blocks[part];
+    if (block === undefined) continue;
+    const at = text.indexOf(block);
+    if (at >= 0) out[part] = [at, at + block.length];
+  }
+  return out;
+}
+
+// The parts back from the payload. A payload armed before they existed has none, and reads as whole.
+function latePartsFrom(
+  payload: Record<string, unknown>,
+  text: string,
+): ArmIngestParams["lateParts"] {
+  const pending = payload.latePending;
+  const ranges = payload.lateRanges;
+  if (!Array.isArray(pending)) return undefined;
+  const blocks: Partial<Record<LatePart, string>> = {};
+  if (ranges !== null && typeof ranges === "object" && !Array.isArray(ranges)) {
+    for (const part of LATE_PART_NAMES) {
+      const r = (ranges as Record<string, unknown>)[part];
+      if (
+        Array.isArray(r) &&
+        r.length === 2 &&
+        Number.isInteger(r[0]) &&
+        Number.isInteger(r[1])
+      ) {
+        blocks[part] = text.slice(r[0] as number, r[1] as number);
+      }
+    }
+  }
+  return {
+    pending: pending.filter((p): p is LatePart =>
+      LATE_PART_NAMES.includes(p as LatePart),
+    ),
+    blocks,
+  };
+}
+
+// This arm with what the copy still waiting for the same message carries and this one lacks. A
+// re-arm replaces the waiting row, so an older delivery arriving after a richer one (the creation's
+// placeholder after the update with the words) would otherwise put the poorer copy in its place. A
+// late block only the waiting copy has is appended to this arm's text, and a part stays pending only
+// when both lack it.
+async function withQueuedParts(
+  params: ArmIngestParams,
+  kind: "INGEST_MESSAGE" | "INGEST_FALLBACK",
+  dedupeKey: string,
+): Promise<ArmIngestParams> {
+  const mine = params.lateParts;
+  if (mine === undefined) return params;
+  const queued = await runScopedOn(
+    params.base ?? basePrisma,
+    sysCtx(params.tenantId),
+    (db) =>
+      db.schedulerJob.findFirst({
+        where: {
+          tenantId: params.tenantId,
+          kind,
+          dedupeKey,
+          status: "PENDING",
+        },
+        select: { payload: true, payloadSecret: true },
+      }),
+  );
+  if (queued?.payloadSecret == null) return params;
+  const theirs = latePartsFrom(
+    queued.payload as Record<string, unknown>,
+    decryptJson<string>(queued.payloadSecret),
+  );
+  if (theirs === undefined) return params;
+  const missing = LATE_PART_NAMES.filter(
+    (p) => mine.blocks[p] === undefined && theirs.blocks[p] !== undefined,
+  );
+  if (missing.length === 0) return params;
+  const blocks = { ...mine.blocks };
+  let text = params.text;
+  for (const p of missing) {
+    const block = theirs.blocks[p] as string;
+    blocks[p] = block;
+    text = `${text}\n${block}`;
+  }
+  return {
+    ...params,
+    text,
+    lateParts: {
+      pending: mine.pending.filter((p) => theirs.pending.includes(p)),
+      blocks,
+    },
+  };
+}
+
+export async function armIngest(armed: ArmIngestParams): Promise<void> {
+  const fallback = armed.fallbackAfterMs !== undefined;
+  const params = await withQueuedParts(
+    armed,
+    fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
+    fallback
+      ? ingestFallbackKey(armed.graphThreadId, armed.messageId)
+      : ingestDedupeKey(armed.graphThreadId, armed.messageId),
+  );
   const payloadSecret = encryptJson(params.text);
   const payload = {
     instanceId: String(params.instanceId),
@@ -108,6 +225,13 @@ export async function armIngest(params: ArmIngestParams): Promise<void> {
       : {}),
     agentId: String(params.agentId),
     compactionEnabled: params.compactionEnabled,
+    ...(params.lateParts
+      ? {
+          latePending: [...params.lateParts.pending],
+          lateRanges: lateRanges(params.text, params.lateParts.blocks),
+        }
+      : {}),
+    ...(params.completesOnly ? { completesOnly: true } : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined
       ? {
@@ -230,6 +354,8 @@ function parsePayload(
     // biome-ignore lint/plugin/no-bigint-cast: same payload, same guard.
     agentId: BigInt(agentId),
     compactionEnabled: payload.compactionEnabled === true,
+    lateParts: latePartsFrom(payload, text),
+    completesOnly: payload.completesOnly === true,
   };
 }
 
@@ -278,6 +404,8 @@ export async function ingestHandler(
     graphThreadId: p.graphThreadId,
     messageId: p.messageId,
     text: p.text,
+    ...(p.lateParts ? { lateParts: p.lateParts } : {}),
+    ...(p.completesOnly ? { completesOnly: true } : {}),
     role: p.role,
     sentAt: p.sentAt,
     base,

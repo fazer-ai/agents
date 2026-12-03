@@ -1,3 +1,4 @@
+import type { LatePart } from "@/graph/markers";
 import { clipText } from "@/lib/text";
 import type { UnreadCause, UnreadFile } from "@/modules/vision/unread";
 // Renders ONE inbound customer message into the text the agent sees, mirroring the n8n "Extrair
@@ -89,6 +90,60 @@ export function renderAttendantMessage(m: {
   // and "segue o orçamento" with no record of an attachment reads as a promise never kept.
   const marker = `<atendente enviou um arquivo do tipo '${type}'>`;
   return text ? `${text}\n${marker}` : marker;
+}
+
+// What of this message a later delivery could still bring (`pending`), and the blocks this delivery
+// carries for each late part it has, written exactly as `renderInboundMessage` writes them, so the
+// block is a substring of the rendering. A voice note waits on its own transcript after the cleaner
+// (a caption does not stand in for it, as in `turnHadTheWords`), an image on its description and a
+// file on its extracted text.
+export function lateParts(m: RenderableMessage): {
+  pending: LatePart[];
+  blocks: Partial<Record<LatePart, string>>;
+} {
+  const pending: LatePart[] = [];
+  const blocks: Partial<Record<LatePart, string>> = {};
+  if (m.isReaction) return { pending, blocks };
+  const types = new Set(m.attachmentTypes);
+  if (types.has("audio")) {
+    const words = cleanTranscription(m.transcribedText ?? "");
+    if (words) blocks.audio = `<mensagem-de-audio>${words}</mensagem-de-audio>`;
+    else pending.push("audio");
+  }
+  // Both blocks as one part, in the renderer's order and separator, so it is one substring of
+  // the rendering. Pending while any file is unread, which an extraction of a sibling does not end.
+  const description = (m.imageDescription ?? "").trim();
+  const extracted = (m.extractedText ?? "").trim();
+  const read = [
+    description ? `<imagem>${description}</imagem>` : "",
+    extracted ? `<documento>${extracted}</documento>` : "",
+  ].filter(Boolean);
+  const hasFiles =
+    types.has("image") || types.has("file") || (m.bodyImages ?? 0) > 0;
+  const unread =
+    (m.attachmentsUnread ?? 0) > 0 || (m.unreadFiles?.length ?? 0) > 0;
+  if (hasFiles && (read.length === 0 || unread)) pending.push("files");
+  if (read.length > 0) blocks.files = read.join("\n");
+  return { pending, blocks };
+}
+
+// The part of a files block (`lateParts`) the thread does not hold yet. The vision pass writes one
+// labelled extraction per file, joined by a blank line inside each tag, so a file whose extraction
+// already appears in `heldText` is left out and only the files read since remain. Null when none.
+export function filesNotYetHeld(
+  block: string,
+  heldText: string,
+): string | null {
+  const out: string[] = [];
+  for (const tag of ["imagem", "documento"]) {
+    const inner = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(block)?.[1];
+    if (inner === undefined) continue;
+    const fresh = inner
+      .split("\n\n")
+      .filter((chunk) => chunk.trim() && !heldText.includes(chunk.trim()));
+    if (fresh.length > 0) out.push(`<${tag}>${fresh.join("\n\n")}</${tag}>`);
+  }
+  return out.length > 0 ? out.join("\n") : null;
 }
 
 const AMARA = /amara\.org/i;

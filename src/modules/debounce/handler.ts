@@ -22,7 +22,6 @@ import {
 } from "@/graph/runtime";
 import { readTurnClaim } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
-import { trackWork } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
@@ -88,7 +87,6 @@ import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { armObserve } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
-import { runningJobIds, whenSettled } from "@/modules/scheduler/running";
 import {
   type ClaimedJob,
   jobRetired,
@@ -100,7 +98,6 @@ import {
   type JobResult,
   registerDeadLetterHandler,
   registerJobHandler,
-  SCHEDULER_STALE_MS,
 } from "@/modules/scheduler/worker";
 import { announceSpendCeilingOnConversation } from "@/modules/spend-ceiling/notice";
 import {
@@ -2934,34 +2931,7 @@ export async function announceDeadDebounceFlush(
   if (!threadId) return;
   const parsed = parseThreadId(threadId);
   if (!parsed || parsed.tenantId !== job.tenantId) return;
-  // NOTE: a run its deadline dead-lettered may still be waiting on a send in this process, and what it
-  // records on the job on its way out (a send it could not confirm) decides the announcement. Waited
-  // for outside the run's slot, and for no longer than a claim is held before it counts as crashed.
-  if (runningJobIds().includes(job.id)) {
-    void trackWork("debounce-dead-letter", async () => {
-      await settledOrStale(job.id);
-      await announceDeath(job, threadId, parsed, error, base);
-    }).catch((e: unknown) =>
-      logger.warn(
-        "debounce flush: its death could not be announced (thread=%s): %s",
-        threadId,
-        err(e),
-      ),
-    );
-    return;
-  }
   await announceDeath(job, threadId, parsed, error, base);
-}
-
-async function settledOrStale(id: bigint): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    whenSettled(id),
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, SCHEDULER_STALE_MS);
-    }),
-  ]);
-  clearTimeout(timer);
 }
 
 // The death, read from the job as its runs left it. A run that sent a reply it could not confirm

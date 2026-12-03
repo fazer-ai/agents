@@ -27,7 +27,6 @@ import {
   markTurnInFlight,
 } from "@/graph/inflight";
 import * as prepare from "@/graph/prepare";
-import { inFlightWork } from "@/lib/shutdown";
 import * as tenancy from "@/lib/tenancy";
 import * as humanTakeover from "@/modules/chatwoot/human-takeover";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
@@ -53,7 +52,6 @@ import {
   registerDebounceHandler,
 } from "@/modules/debounce/handler";
 import * as debounceService from "@/modules/debounce/service";
-import { markRunning, markSettled } from "@/modules/scheduler/running";
 import type { ClaimedJob } from "@/modules/scheduler/service";
 import * as schedulerService from "@/modules/scheduler/service";
 import {
@@ -66,7 +64,6 @@ import {
 } from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { underConcurrentEdit } from "@/tests/utils/pg-waits";
-import { until } from "@/tests/utils/poll";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import { FailingModel } from "../utils/scripted-models";
@@ -1644,38 +1641,12 @@ describe.skipIf(!dbUp)("failed-turn note", () => {
         })
       ).map((l) => (l.detail as { outcome?: string } | null)?.outcome),
     });
-    return { announce, outcome, jobId: row.id };
+    return { announce, outcome };
   }
 
   test("a dead burst whose run recorded a send it could not confirm says so and hands nothing over", async () => {
     const burst = await deadBurst(true);
     await burst.announce();
-    expect(await burst.outcome()).toEqual({
-      writes: [],
-      lines: ["unconfirmed"],
-    });
-  });
-
-  // The deadline dead-lettered the run while it still waited on Chatwoot in this process: what it
-  // records on its way out decides the announcement, so the announcement waits for it to return.
-  test("a dead burst whose run is still in this process is announced with what it recorded on return", async () => {
-    const burst = await deadBurst(false);
-    markRunning(burst.jobId);
-    try {
-      await burst.announce();
-      expect(inFlightWork().byKind["debounce-dead-letter"]).toBe(1);
-      expect(await burst.outcome()).toEqual({ writes: [], lines: [] });
-      await suDb.$executeRaw`
-        UPDATE scheduler_jobs
-        SET payload = payload || '{"sendUnconfirmed": true}'::jsonb
-        WHERE id = ${burst.jobId}`;
-    } finally {
-      markSettled(burst.jobId);
-    }
-    await until(
-      "the deferred death announcement",
-      () => (inFlightWork().byKind["debounce-dead-letter"] ?? 0) === 0,
-    );
     expect(await burst.outcome()).toEqual({
       writes: [],
       lines: ["unconfirmed"],

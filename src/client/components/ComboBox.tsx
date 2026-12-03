@@ -48,6 +48,9 @@ type CommonProps = {
   // Load on mount/loaderKey change (not just on first open), so the trigger can show the selected
   // option's human label without the dropdown being opened. Off by default (load lazily on open).
   eager?: boolean;
+  // Waits this long after the key settles before the eager load (a typed endpoint), so no load
+  // starts for each keystroke; opening the menu still loads at once.
+  eagerDelayMs?: number;
   placeholder?: string;
   searchPlaceholder?: string;
   disabled?: boolean;
@@ -93,6 +96,7 @@ export function ComboBox(props: ComboBoxProps) {
     loaderKey,
     allowCustom = true,
     eager,
+    eagerDelayMs,
     placeholder,
     searchPlaceholder,
     disabled,
@@ -137,7 +141,13 @@ export function ComboBox(props: ComboBoxProps) {
     if (!loader) return;
     loadedKey.current = undefined;
     setLoadState({ status: "idle" });
-    if (eager && !needsCredential) void doLoad();
+    if (!eager || needsCredential) return;
+    if (!eagerDelayMs) {
+      void doLoad();
+      return;
+    }
+    const timer = setTimeout(() => void doLoad(), eagerDelayMs);
+    return () => clearTimeout(timer);
   }, [loaderKey]);
 
   const loaded = loadState.status === "ok" ? loadState.items : [];

@@ -19,6 +19,9 @@ type ModelCapability = "chat" | "transcription" | "vision";
 // agents sharing a credential also share the cache. TTL keeps newly released models reachable without a
 // page reload; errors are never cached (next open retries).
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+// How long a typed endpoint stays unchanged before the picker lists it.
+const ENDPOINT_SETTLE_MS = 400;
+
 const modelsCache = new Map<string, { models: ProviderModel[]; at: number }>();
 
 function cacheKey(
@@ -132,6 +135,8 @@ export function ModelPicker({
       loader={loader}
       loaderKey={key}
       eager
+      // An endpoint is typed a keystroke at a time: each prefix that parses would be dialed.
+      eagerDelayMs={endpoint ? ENDPOINT_SETTLE_MS : undefined}
       needsCredential={!credentialRef && !keyless}
       placeholder={shown}
       searchPlaceholder={t("editor.modelPickerSearch", "Search models…")}

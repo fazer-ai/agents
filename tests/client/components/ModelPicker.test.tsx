@@ -224,3 +224,44 @@ describe("ModelPicker endpoint changed mid-load", () => {
     }
   });
 });
+
+// The bug it catches: each prefix of a keyless endpoint being typed that parsed as http(s) was
+// listed at once, so the server dialed every intermediate host on the way to the intended one.
+describe("ModelPicker endpoint being typed", () => {
+  afterEach(() => cleanup());
+
+  test("lists only the address the operator settles on", async () => {
+    const realFetch = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      asked.push(
+        (JSON.parse(String(init?.body ?? "{}")) as { baseURL: string }).baseURL,
+      );
+      return new Response(JSON.stringify({ models: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof globalThis.fetch;
+    const picker = (baseURL: string) => (
+      <ModelPicker
+        value=""
+        onChange={() => {}}
+        provider="openai-compatible"
+        baseURL={baseURL}
+        capability="chat"
+        aria-label="model-typing"
+      />
+    );
+    try {
+      const { rerender } = render(picker("http://t"));
+      for (const typed of ["http://ty", "http://typ", "http://typed.local/v1"])
+        rerender(picker(typed));
+      await until("the settled address's request", () => asked.length >= 1);
+      expect(asked).toEqual(["http://typed.local/v1"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});

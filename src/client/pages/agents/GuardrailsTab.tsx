@@ -407,13 +407,21 @@ export function GuardrailsTab({
   // The endpoint the field goes back to when it leaves the screen with a draft the server would
   // refuse: the stored one, or the last http(s) one the operator left the field with (a prefix
   // that parses while typing, `https://j`, is not one).
+  // A value the server refuses is a bad one it does not hold already: a stored legacy URL put back
+  // is accepted, and is what the field leaves behind.
+  const chatBaseUrlRefused = chatBaseUrlBad && chatBaseUrlChanged;
   const ownGoodBaseUrl = useRef(g.baseURL);
   const lastGoodBaseUrl = goodBaseUrl ?? ownGoodBaseUrl;
-  if (!chatBaseUrlBad && !editingBaseUrl) lastGoodBaseUrl.current = g.baseURL;
+  if (!chatBaseUrlRefused && !editingBaseUrl)
+    lastGoodBaseUrl.current = g.baseURL;
   useEffect(() => {
-    if (!chatShown && chatBaseUrlBad && g.baseURL !== lastGoodBaseUrl.current)
+    if (
+      !chatShown &&
+      chatBaseUrlRefused &&
+      g.baseURL !== lastGoodBaseUrl.current
+    )
       setG((s) => ({ ...s, baseURL: lastGoodBaseUrl.current }));
-  }, [chatShown, chatBaseUrlBad, g.baseURL, setG, lastGoodBaseUrl]);
+  }, [chatShown, chatBaseUrlRefused, g.baseURL, setG, lastGoodBaseUrl]);
   // Every name the picker draws: the agent's tools, then any saved name the agent no longer offers.
   const sourceChoices = [
     ...toolNames,
@@ -2082,7 +2090,7 @@ export function GuardrailsTab({
         saveDisabled={
           groundingBlocksSave ||
           rulesBlockSave ||
-          (chatBaseUrlInvalid && chatBaseUrlChanged)
+          (chatShown && chatBaseUrlRefused)
         }
       />
     </div>

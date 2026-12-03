@@ -1537,6 +1537,9 @@ describe("GuardrailsTab chat model base URL", () => {
   // unmounts it while the draft survives, so the hidden draft refuses the next save.
   test("the last good endpoint outlives the tab, with the draft", () => {
     const good = { current: LOCAL as string | null };
+    // The stored endpoint outlives the tab too, as the editor holds it: remounted with the draft,
+    // the tab would otherwise take the draft for the stored value.
+    const stored = { current: LOCAL as string | null };
     let show: (v: boolean) => void = () => {};
     function Parent() {
       const [g, setG] = useState(
@@ -1556,6 +1559,7 @@ describe("GuardrailsTab chat model base URL", () => {
           onSave={() => {}}
           onDiscard={() => {}}
           goodBaseUrl={good}
+          storedBaseUrl={stored}
         />
       ) : null;
     }
@@ -1587,6 +1591,25 @@ describe("GuardrailsTab chat model base URL", () => {
     fireEvent.blur(baseUrlField() as HTMLInputElement);
     fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
     expect(saved?.baseURL).toBe(JUDGE);
+  });
+
+  // The bug it catches: a stored legacy URL typed back after a valid one was read as a refused
+  // draft, so switching the guardrails off replaced it with the URL the operator had discarded.
+  test("a stored legacy URL put back stays when the field leaves the screen", () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: "llama:8080" })}
+      />,
+    );
+    for (const value of ["https://ok.example/v1", "llama:8080"]) {
+      fireEvent.focus(baseUrlField() as HTMLInputElement);
+      fireEvent.change(baseUrlField() as HTMLInputElement, {
+        target: { value },
+      });
+      fireEvent.blur(baseUrlField() as HTMLInputElement);
+    }
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect(saved?.baseURL).toBe("llama:8080");
   });
 
   // The bug it catches: a URL stored before the http(s) check held every save of the tab, though

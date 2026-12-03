@@ -4,6 +4,7 @@
 // its handler returns. Process-local, under the same single-replica discipline as the lanes.
 
 const running = new Set<bigint>();
+const settleWaiters = new Map<bigint, Array<() => void>>();
 
 export function markRunning(id: bigint): void {
   running.add(id);
@@ -11,6 +12,18 @@ export function markRunning(id: bigint): void {
 
 export function markSettled(id: bigint): void {
   running.delete(id);
+  const waiters = settleWaiters.get(id) ?? [];
+  settleWaiters.delete(id);
+  for (const w of waiters) w();
+}
+
+// Resolves once the row's handler in this process has returned, at once when none is running: what a
+// run past its deadline records on its way out is then on the row.
+export function whenSettled(id: bigint): Promise<void> {
+  if (!running.has(id)) return Promise.resolve();
+  return new Promise((resolve) => {
+    settleWaiters.set(id, [...(settleWaiters.get(id) ?? []), resolve]);
+  });
 }
 
 export function runningJobIds(): bigint[] {

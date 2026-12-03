@@ -5683,9 +5683,12 @@ describe.skipIf(!dbUp)("debounce", () => {
   // The same doubt on a transfer's closing line, sent on the way out of a turn whose next model call
   // threw: the throw leaves the flush, and the burst's row already reported lost is decided on the
   // way, so its queued recovery does not hand the conversation over for a second answer.
-  for (const failFirstDoubt of [false, true])
-    test(`a flush that throws after a transfer line it cannot confirm decides a row already reported as a loss${failFirstDoubt ? ", after a failed first try at the marks" : ""}`, async () => {
-      const convId = failFirstDoubt ? 8843 : 8842;
+  for (const marks of ["ok", "first-fails", "always-fail"] as const)
+    test(`a flush that throws after a transfer line it cannot confirm decides a row already reported as a loss${marks === "ok" ? "" : marks === "first-fails" ? ", after a failed first try at the marks" : ", and records it on its job when the marks cannot be written"}`, async () => {
+      const failFirstDoubt = marks !== "ok";
+      const convId = { ok: 8842, "first-fails": 8843, "always-fail": 8846 }[
+        marks
+      ];
       await seedConversation(convId);
       const reported = await suDb.chatwootWebhookDelivery.create({
         data: {
@@ -5775,7 +5778,7 @@ describe.skipIf(!dbUp)("debounce", () => {
         "decideDoubtfulRows",
       ).mockImplementation(async (args) => {
         doubtTries += 1;
-        if (doubtTries === 1 && failFirstDoubt)
+        if ((doubtTries === 1 && failFirstDoubt) || marks === "always-fail")
           throw new Error("statement timeout");
         return realDoubt(args);
       });
@@ -5809,6 +5812,14 @@ describe.skipIf(!dbUp)("debounce", () => {
       expect(readSendUnconfirmed(jobRow.payload)).toBe(true);
       expect(transferred).toBe(true);
       expect(refused).toBe(true);
+      if (marks === "always-fail") {
+        await clearFlowLog(suDb, { conversationId: await convRowId(convId) });
+        await suDb.chatwootWebhookDelivery.deleteMany({
+          where: { id: { in: [reported.id, stranded.id] } },
+        });
+        await suDb.schedulerJob.delete({ where: { id: job.id } });
+        return;
+      }
       const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
         where: { id: reported.id },
         select: { status: true },
@@ -5833,14 +5844,14 @@ describe.skipIf(!dbUp)("debounce", () => {
 
   // The doubt belongs to the burst the claim ran: a claim that moved on or a row a new message re-armed
   // is a newer burst, and the re-arm rebuilds the payload without it.
-  test("a doubtful send is recorded on the job only for the claim that ran it, and a re-arm drops it", async () => {
+  test("a doubtful send is recorded on the job for its burst whatever closed the run, and a re-arm drops it", async () => {
     const thread = threadOf(8844);
     const job = await suDb.schedulerJob.create({
       data: {
         tenantId,
         kind: "DEBOUNCE",
         dedupeKey: debounceDedupeKey(thread),
-        payload: { threadId: thread, agentBotId: 9 },
+        payload: { threadId: thread, agentBotId: 9, lastMessageId: 41 },
         runAt: new Date(),
         status: "CLAIMED",
         claimedAt: new Date(),
@@ -5858,24 +5869,30 @@ describe.skipIf(!dbUp)("debounce", () => {
         ).payload,
       );
     const db = suDb as unknown as Parameters<typeof stampSendUnconfirmed>[0];
-    await stampSendUnconfirmed(db, { id: job.id, claimSeq: 1 });
+    const unstamp = () =>
+      suDb.$executeRaw`UPDATE scheduler_jobs SET payload = payload - 'sendUnconfirmed' WHERE id = ${job.id}`;
+    // Another burst's record does not land on this one.
+    await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 40 });
     expect(await doubtOf()).toBe(false);
-    await suDb.schedulerJob.update({
-      where: { id: job.id },
-      data: { status: "PENDING" },
-    });
-    await stampSendUnconfirmed(db, { id: job.id, claimSeq: 2 });
-    expect(await doubtOf()).toBe(false);
-    await suDb.schedulerJob.update({
-      where: { id: job.id },
-      data: { status: "CLAIMED" },
-    });
-    await stampSendUnconfirmed(db, { id: job.id, claimSeq: 2 });
-    expect(await doubtOf()).toBe(true);
+    // The run's deadline failed it (back to PENDING for a retry, or DEAD), or the reaper took it: the
+    // burst is the same, and its record lands.
+    for (const status of ["CLAIMED", "PENDING", "DEAD"] as const) {
+      await suDb.schedulerJob.update({
+        where: { id: job.id },
+        data: { status },
+      });
+      await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 41 });
+      expect(await doubtOf()).toBe(true);
+      await unstamp();
+    }
+    await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 41 });
+    // A newer message re-arms the row for a newer burst: the record goes, and a late one of the older
+    // burst does not come back.
     await armDebounce({
       tenantId,
       threadId: thread,
       agentBotId: 9,
+      lastMessageId: 42,
       cfg: {
         enabled: true,
         windowSeconds: 15,
@@ -5884,6 +5901,8 @@ describe.skipIf(!dbUp)("debounce", () => {
       },
       base: appDb,
     });
+    expect(await doubtOf()).toBe(false);
+    await stampSendUnconfirmed(db, { id: job.id, lastMessageId: 41 });
     expect(await doubtOf()).toBe(false);
     await suDb.schedulerJob.delete({ where: { id: job.id } });
   });

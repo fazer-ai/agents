@@ -9,12 +9,7 @@ import {
   pruneProcessLeases,
 } from "@/lib/process-lease";
 import { isDraining, trackWork } from "@/lib/shutdown";
-import {
-  asSuperAdminOn,
-  runScopedOn,
-  type ScopedDb,
-  type TenantContext,
-} from "@/lib/tenancy";
+import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { runWithWorkLabel } from "@/lib/work-label";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
@@ -230,9 +225,6 @@ export async function decideDoubtfulRows(params: {
   conversationRowId: bigint | null;
   messageIds: number[];
   ownRowId?: bigint;
-  // A write that records the doubt somewhere else too, in the transaction of the marks (a debounce
-  // flush's own job, read by its dead letter).
-  alongside?: (db: ScopedDb) => Promise<unknown>;
   base: PrismaClient;
 }): Promise<() => Promise<void>> {
   const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
@@ -245,13 +237,7 @@ export async function decideDoubtfulRows(params: {
         ]
       : [];
   if (params.messageIds.length === 0) {
-    if (own.length === 0) {
-      if (params.alongside !== undefined)
-        await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
-          params.alongside ? params.alongside(db) : Promise.resolve(),
-        );
-      return async () => {};
-    }
+    if (own.length === 0) return async () => {};
     const rows = await markDoubtRows(params, { OR: own });
     return () => writeUnconfirmedLines(params, rows);
   }
@@ -585,20 +571,16 @@ async function markDoubt(
 
 // The mark alone, returning the rows this statement marked, whose lines are the caller's to write.
 async function markDoubtRows(
-  params: Omit<UnconfirmedScope, "conversationId"> & {
-    alongside?: (db: ScopedDb) => Promise<unknown>;
-  },
+  params: Omit<UnconfirmedScope, "conversationId">,
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
 ): Promise<UnconfirmedRowData[]> {
-  return runScopedOn(params.base, sysCtx(params.tenantId), async (db) => {
-    const rows = await db.chatwootWebhookDelivery.updateManyAndReturn({
+  return runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateManyAndReturn({
       where: { ...where, sendUnconfirmedAt: null },
       data: { sendUnconfirmedAt: new Date() },
       select: UNCONFIRMED_ROW,
-    });
-    await params.alongside?.(db);
-    return rows;
-  });
+    }),
+  );
 }
 
 async function writeUnconfirmedLines(

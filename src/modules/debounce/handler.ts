@@ -22,7 +22,8 @@ import {
 } from "@/graph/runtime";
 import { readTurnClaim } from "@/graph/thread-claim";
 import type { AnswerDelivery } from "@/graph/tools/native";
-import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { trackWork } from "@/lib/shutdown";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow, agentStillSpeaks } from "@/modules/agents/speaks";
 import { retireRedirectFollowUp } from "@/modules/channel-redirect/followup";
@@ -87,6 +88,7 @@ import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { armObserve } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
+import { runningJobIds, whenSettled } from "@/modules/scheduler/running";
 import {
   type ClaimedJob,
   jobRetired,
@@ -98,6 +100,7 @@ import {
   type JobResult,
   registerDeadLetterHandler,
   registerJobHandler,
+  SCHEDULER_STALE_MS,
 } from "@/modules/scheduler/worker";
 import { announceSpendCeilingOnConversation } from "@/modules/spend-ceiling/notice";
 import {
@@ -183,9 +186,9 @@ export interface CoalesceTurnContext {
   // Handed straight to `runLoadedTurn`: what the job does with this burst if the turn throws. Only
   // the flush has a job; see the field on `RunLoadedTurnParams`.
   afterThrow?: "retry" | "dead_letter";
-  // The flush's job, on which a doubtful send is recorded with the burst's marks (`stampSendUnconfirmed`),
-  // so its dead letter reads it there. The re-engage has none.
-  job?: { id: bigint; claimSeq: number };
+  // The flush's job and the burst it was armed for, on which a doubtful send is recorded
+  // (`stampSendUnconfirmed`) for its dead letter to read. The re-engage has none.
+  job?: { id: bigint; lastMessageId: number | null };
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
@@ -1137,10 +1140,29 @@ export async function coalesceAndRunTurn(
   let answerDelivery: AnswerDelivery | null = null;
   // The operator lines of the burst's marks, written once the turn has released its claim.
   let doubtLines: () => Promise<void> = async () => {};
-  // Whether the burst's marks, and the job's record of the doubt with them, were written. One that
-  // failed is tried again once the turn is over, since the dead letter reads the job's record.
-  let doubtRecorded = false;
+  // Whether the job's record of the doubt and the burst's marks were written: two writes, so rows held
+  // by another transaction do not keep the job's record from landing. One that failed is tried again
+  // once the turn is over, since the dead letter reads the job's record.
+  let doubtOnJob = ctx.job === undefined;
+  let doubtOnRows = false;
+  const doubtRecorded = () => doubtOnJob && doubtOnRows;
   const recordDoubt = async () => {
+    const job = ctx.job;
+    if (!doubtOnJob && job !== undefined) {
+      try {
+        await runScopedOn(base, sysCtx(tenantId), (db) =>
+          stampSendUnconfirmed(db, job),
+        );
+        doubtOnJob = true;
+      } catch (e) {
+        logger.error(
+          { err: e },
+          "debounce flush: could not record a send that could not be confirmed on its job (conv=%d)",
+          conversationId,
+        );
+      }
+    }
+    if (doubtOnRows) return;
     try {
       doubtLines = await decideDoubtfulRows({
         tenantId,
@@ -1148,18 +1170,9 @@ export async function coalesceAndRunTurn(
         conversationId,
         conversationRowId: convDbId,
         messageIds: pending.map((m) => m.id),
-        ...(ctx.job !== undefined
-          ? {
-              alongside: (db: ScopedDb) =>
-                stampSendUnconfirmed(
-                  db,
-                  ctx.job as NonNullable<typeof ctx.job>,
-                ),
-            }
-          : {}),
         base,
       });
-      doubtRecorded = true;
+      doubtOnRows = true;
     } catch (e) {
       logger.warn(
         { err: e },
@@ -1237,7 +1250,8 @@ export async function coalesceAndRunTurn(
       ...(ctx.onClaimLost ? { onLost: ctx.onClaimLost } : {}),
     },
   }).catch(async (e: unknown) => {
-    if (answerDelivery === "unconfirmed" && !doubtRecorded) await recordDoubt();
+    if (answerDelivery === "unconfirmed" && !doubtRecorded())
+      await recordDoubt();
     await doubtLines();
     // A send it could not confirm went out before the throw (a transfer's closing line on the failure
     // path): the burst's rows say so, so one the sweep already reported lost is decided rather than
@@ -1263,7 +1277,7 @@ export async function coalesceAndRunTurn(
     }
     throw e;
   });
-  if (answerDelivery === "unconfirmed" && !doubtRecorded) await recordDoubt();
+  if (answerDelivery === "unconfirmed" && !doubtRecorded()) await recordDoubt();
   await doubtLines();
   // NOTE: Every outcome not excluded here consumed the burst (answered or deliberately dropped), so
   // the watermark advances and the next flush cannot re-answer it. The list is by EXCLUSION: a new
@@ -2697,7 +2711,7 @@ export async function flushDebounceJob(
         },
         signal: params.signal,
         afterThrow: jobRetriesAfterFailure(job) ? "retry" : "dead_letter",
-        job: { id: job.id, claimSeq: job.claimSeq },
+        job: { id: job.id, lastMessageId: readLastMessageId(job.payload) },
         tenantId,
         instanceId,
         conversationId,
@@ -2920,27 +2934,64 @@ export async function announceDeadDebounceFlush(
   if (!threadId) return;
   const parsed = parseThreadId(threadId);
   if (!parsed || parsed.tenantId !== job.tenantId) return;
-  // A run of this burst sent a reply it could not confirm, recorded on the job by the run itself
-  // before it failed: the reply may have landed, so it is neither announced unanswered nor handed
-  // over. A job that cannot be read is no answer either way, and nothing asks anyone to answer on it.
-  const doubtful = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
-    db.schedulerJob.findUnique({
-      where: { id: job.id },
-      select: { payload: true },
-    }),
-  ).then(
-    (row) => readSendUnconfirmed(row?.payload),
-    (e: unknown) => {
-      logger.error(
-        "debounce flush: its job could not be read, so its death is not announced (thread=%s): %s",
+  // NOTE: a run its deadline dead-lettered may still be waiting on a send in this process, and what it
+  // records on the job on its way out (a send it could not confirm) decides the announcement. Waited
+  // for outside the run's slot, and for no longer than a claim is held before it counts as crashed.
+  if (runningJobIds().includes(job.id)) {
+    void trackWork("debounce-dead-letter", async () => {
+      await settledOrStale(job.id);
+      await announceDeath(job, threadId, parsed, error, base);
+    }).catch((e: unknown) =>
+      logger.warn(
+        "debounce flush: its death could not be announced (thread=%s): %s",
         threadId,
         err(e),
-      );
-      return null;
-    },
-  );
-  if (doubtful !== false) return;
-  await writeUnansweredLine(job, threadId, parsed, base);
+      ),
+    );
+    return;
+  }
+  await announceDeath(job, threadId, parsed, error, base);
+}
+
+async function settledOrStale(id: bigint): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    whenSettled(id),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, SCHEDULER_STALE_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
+// The death, read from the job as its runs left it. A run that sent a reply it could not confirm
+// recorded it there: the reply may have landed, so the line says to check the conversation and nothing
+// is handed over for a second answer. A job that cannot be read announces nothing.
+async function announceDeath(
+  job: ClaimedJob,
+  threadId: string,
+  parsed: { instanceId: bigint; conversationId: number },
+  error: string,
+  base: PrismaClient,
+): Promise<void> {
+  const row = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+    db.schedulerJob.findUnique({
+      where: { id: job.id },
+      select: { status: true, attempts: true, payload: true },
+    }),
+  ).catch((e: unknown) => {
+    logger.error(
+      "debounce flush: its job could not be read, so its death is not announced (thread=%s): %s",
+      threadId,
+      err(e),
+    );
+    return undefined;
+  });
+  if (row === undefined) return;
+  const doubtful = readSendUnconfirmed(row?.payload);
+  if (row?.status === "DEAD")
+    await writeDeathLine(job, threadId, parsed, base, row.attempts, doubtful);
+  if (doubtful) return;
   await announceFailedTurn({
     tenantId: job.tenantId,
     instanceId: parsed.instanceId,
@@ -2950,13 +3001,13 @@ export async function announceDeadDebounceFlush(
     // that is coming — announcing over it is what would make an operator take over and close the
     // gate that queued flush depends on.
     assess: async () => {
-      const row = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+      const now = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
         db.schedulerJob.findUnique({
           where: { id: job.id },
           select: { status: true },
         }),
       );
-      return { path: "job", deadLettered: row?.status === "DEAD" };
+      return { path: "job", deadLettered: now?.status === "DEAD" };
     },
     // The burst's newest message: one mirrored past it is a newer delivery still on its way to
     // re-arming this row, with no turn claim yet for the fence to see.
@@ -2967,39 +3018,34 @@ export async function announceDeadDebounceFlush(
 }
 
 // The outcome line the runs' own `generate` lines left to the death: each of them was `info`, because
-// a run with another one behind it had not lost the customer yet. This is the one that alerts. Read
-// against the row, like the note, so a burst re-armed by a new message (a turn that is coming) is not
-// reported as lost. Best-effort: a failed read or write costs the line, never the note.
-async function writeUnansweredLine(
+// a run with another one behind it had not lost the customer yet. This is the one that alerts, and it
+// says `unconfirmed` where a run's reply may have landed. Best-effort: a failed write costs the line,
+// never the note.
+async function writeDeathLine(
   job: ClaimedJob,
   threadId: string,
   parsed: { instanceId: bigint; conversationId: number },
   base: PrismaClient,
+  runs: number,
+  doubtful: boolean,
 ): Promise<void> {
   try {
-    const [row, conv] = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
-      Promise.all([
-        db.schedulerJob.findUnique({
-          where: { id: job.id },
-          select: { status: true, attempts: true },
-        }),
-        db.conversation.findUnique({
-          where: {
-            tenantId_chatwootInstanceId_chatwootConversationId: {
-              tenantId: job.tenantId,
-              chatwootInstanceId: parsed.instanceId,
-              chatwootConversationId: parsed.conversationId,
-            },
+    const conv = await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+      db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId: job.tenantId,
+            chatwootInstanceId: parsed.instanceId,
+            chatwootConversationId: parsed.conversationId,
           },
-          select: {
-            id: true,
-            inboxId: true,
-            inbox: { select: { agentId: true } },
-          },
-        }),
-      ]),
+        },
+        select: {
+          id: true,
+          inboxId: true,
+          inbox: { select: { agentId: true } },
+        },
+      }),
     );
-    if (row?.status !== "DEAD") return;
     await writeFlowEvent(
       {
         tenantId: job.tenantId,
@@ -3015,13 +3061,15 @@ async function writeUnansweredLine(
         stage: "generate",
         level: "error",
         status: "error",
-        detail: { outcome: "unanswered", runs: row.attempts },
-        errorMessage: `The customer's message went unanswered: the turn failed on all ${row.attempts} runs.`,
+        detail: { outcome: doubtful ? "unconfirmed" : "unanswered", runs },
+        errorMessage: doubtful
+          ? "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again."
+          : `The customer's message went unanswered: the turn failed on all ${runs} runs.`,
       },
     );
   } catch (e) {
     logger.warn(
-      "debounce flush: could not write the unanswered line (thread=%s): %s",
+      "debounce flush: could not write the death line (thread=%s): %s",
       threadId,
       err(e),
     );

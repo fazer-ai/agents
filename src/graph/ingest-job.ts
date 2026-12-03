@@ -97,10 +97,12 @@ export interface ArmIngestParams {
     pending: readonly LatePart[];
     blocks: Partial<Record<LatePart, string>>;
   };
+  // See `IngestMessageParams.completesOnly`.
+  completesOnly?: boolean;
   base?: PrismaClient;
 }
 
-const LATE_PART_NAMES: readonly LatePart[] = ["audio", "image", "document"];
+const LATE_PART_NAMES: readonly LatePart[] = ["audio", "files"];
 
 // Where each block sits in the text, as `[start, end)`. A block not found in the text is left out,
 // which reads as this delivery not carrying it.
@@ -148,6 +150,36 @@ function latePartsFrom(
   };
 }
 
+// Whether the append still waiting for this message carries more of it than this arm: its pending
+// parts are a strict subset of this arm's. A re-arm replaces the waiting row, so an older delivery of
+// the message arriving after a richer one (the creation's placeholder after the update with the words)
+// would otherwise put the poorer copy in its place.
+async function queuedCopyHoldsMore(params: ArmIngestParams): Promise<boolean> {
+  const mine = params.lateParts?.pending;
+  if (mine === undefined || mine.length === 0) return false;
+  const queued = await runScopedOn(
+    params.base ?? basePrisma,
+    sysCtx(params.tenantId),
+    (db) =>
+      db.schedulerJob.findFirst({
+        where: {
+          tenantId: params.tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(params.graphThreadId, params.messageId),
+          status: "PENDING",
+        },
+        select: { payload: true },
+      }),
+  );
+  const theirs = (queued?.payload as Record<string, unknown> | undefined)
+    ?.latePending;
+  if (!Array.isArray(theirs)) return false;
+  return (
+    theirs.length < mine.length &&
+    theirs.every((p) => mine.includes(p as LatePart))
+  );
+}
+
 export async function armIngest(params: ArmIngestParams): Promise<void> {
   const fallback = params.fallbackAfterMs !== undefined;
   const payloadSecret = encryptJson(params.text);
@@ -169,6 +201,7 @@ export async function armIngest(params: ArmIngestParams): Promise<void> {
           lateRanges: lateRanges(params.text, params.lateParts.blocks),
         }
       : {}),
+    ...(params.completesOnly ? { completesOnly: true } : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined
       ? {
@@ -177,6 +210,7 @@ export async function armIngest(params: ArmIngestParams): Promise<void> {
         }
       : {}),
   };
+  if (!fallback && (await queuedCopyHoldsMore(params))) return;
   await enqueueJob({
     tenantId: params.tenantId,
     // NOTE: A fallback is a kind of its own and not a deferred append: it is no memory line until it
@@ -292,6 +326,7 @@ function parsePayload(
     agentId: BigInt(agentId),
     compactionEnabled: payload.compactionEnabled === true,
     lateParts: latePartsFrom(payload, text),
+    completesOnly: payload.completesOnly === true,
   };
 }
 
@@ -341,6 +376,7 @@ export async function ingestHandler(
     messageId: p.messageId,
     text: p.text,
     ...(p.lateParts ? { lateParts: p.lateParts } : {}),
+    ...(p.completesOnly ? { completesOnly: true } : {}),
     role: p.role,
     sentAt: p.sentAt,
     base,

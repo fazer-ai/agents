@@ -8,8 +8,9 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { encryptJson } from "@/api/lib/crypto";
+import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId, getCheckpointer } from "@/graph/checkpointer";
+import { armIngest, ingestDedupeKey } from "@/graph/ingest-job";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
@@ -132,7 +133,7 @@ describe.skipIf(!dbUp)(
       globalThis.fetch = realFetch;
       if (!dbUp) return;
       const cp = await getCheckpointer();
-      for (const conv of [9801, 9802, 9803, 9804, 9805, 9806]) {
+      for (const conv of [9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
         );
@@ -248,6 +249,10 @@ describe.skipIf(!dbUp)(
       // What the eager vision pass read from the file on this delivery. Set on the message as that
       // pass sets it, since no vision provider is configured here.
       extracted?: string;
+      // Files the eager pass could not read on this delivery.
+      unread?: number;
+      // A payload that names no contact-inbox, so the conversation keys its own thread.
+      noContactInbox?: boolean;
     }): Promise<string | null> {
       stamp += 1;
       const page = pages.get(args.conv) ?? [];
@@ -265,7 +270,9 @@ describe.skipIf(!dbUp)(
           id: args.conv,
           inbox_id: INBOX,
           status: args.heldByPerson ? "open" : "pending",
-          contact_inbox: { id: contactInboxOf(args.conv) },
+          ...(args.noContactInbox
+            ? {}
+            : { contact_inbox: { id: contactInboxOf(args.conv) } }),
           meta: args.heldByPerson
             ? {
                 assignee_type: "user",
@@ -280,6 +287,7 @@ describe.skipIf(!dbUp)(
       });
       if (!n) throw new Error("payload did not normalize");
       if (args.extracted && n.message) n.message.extractedText = args.extracted;
+      if (args.unread && n.message) n.message.attachmentsUnread = args.unread;
       deliverySeq += 1;
       const delivery = await suDb.chatwootWebhookDelivery.create({
         data: {
@@ -502,6 +510,163 @@ describe.skipIf(!dbUp)(
       expect(snapshot()).toEqual(before);
       expect(await occurrences(9806, "transcricao-f")).toBe(1);
       expect(await occurrences(9806, "Ponto-F")).toBe(1);
+    });
+
+    test("a redelivery of a message another reply claimed and the thread keeps out adds nothing", async () => {
+      // The input screening keeps a stopped message out of the thread and still claims its reply,
+      // and the compaction takes an answered input out of it: either way the thread does not name it.
+      expect(
+        await deliver({
+          conv: 9807,
+          messageId: 70,
+          heldByPerson: false,
+          content: "primeira",
+        }),
+      ).toBe("posted");
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 9807 },
+        select: { id: true },
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId: 71,
+          reason: "CLAIMED",
+        },
+      });
+      const before = snapshot();
+
+      await deliver({
+        conv: 9807,
+        messageId: 71,
+        heldByPerson: false,
+        content: "recusada-g",
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9807, "recusada-g")).toBe(0);
+    });
+
+    test("a second file read only on the redelivery reaches the thread, and the first is not repeated twice", async () => {
+      expect(
+        await deliver({
+          conv: 9806,
+          messageId: 62,
+          heldByPerson: false,
+          attachments: [pdf(62), pdf(63)],
+          extracted: "pdf-um",
+          unread: 1,
+        }),
+      ).toBe("posted");
+      const before = snapshot();
+      // A redelivery on which the second file is still unread adds nothing.
+      await deliver({
+        conv: 9806,
+        messageId: 62,
+        heldByPerson: false,
+        attachments: [pdf(62), pdf(63)],
+        extracted: "pdf-um",
+        unread: 1,
+      });
+      expect(await occurrences(9806, "pdf-um")).toBe(1);
+      const redelivery = {
+        conv: 9806,
+        messageId: 62,
+        heldByPerson: false,
+        attachments: [pdf(62), pdf(63)],
+        extracted: "pdf-um pdf-dois",
+      };
+      await deliver(redelivery);
+      await deliver(redelivery);
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9806, "pdf-dois")).toBe(1);
+      expect(await occurrences(9806, "pdf-um")).toBe(2);
+    });
+
+    test("on a conversation with no contact-inbox thread, a message a dispensal range covers is still read into that thread", async () => {
+      expect(
+        await deliver({
+          conv: 9809,
+          messageId: 90,
+          heldByPerson: false,
+          content: "primeira",
+          noContactInbox: true,
+        }),
+      ).toBe("posted");
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 9809 },
+        select: { id: true },
+      });
+      await suDb.replyDispensal.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          fromMessageId: 90,
+          toMessageId: 95,
+        },
+      });
+      await deliver({
+        conv: 9809,
+        messageId: 91,
+        heldByPerson: false,
+        content: "tardia-h",
+        noContactInbox: true,
+      });
+      const cp = await getCheckpointer();
+      const state = await cp.get({
+        configurable: { thread_id: `${tenantId}:${instanceId}:9809` },
+      });
+      const fallback = ((state?.channel_values as { messages?: BaseMessage[] })
+        ?.messages ?? []) as BaseMessage[];
+      expect(
+        fallback.filter((m) => String(m.content).includes("tardia-h")).length,
+      ).toBe(1);
+      await cp.deleteThread(`${tenantId}:${instanceId}:9809`);
+    });
+
+    test("a placeholder armed after the words for the same message does not replace them in the queue", async () => {
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxOf(9808),
+      );
+      const arm = (text: string, pending: ("audio" | "files")[]) =>
+        armIngest({
+          tenantId,
+          instanceId,
+          conversationId: 9808,
+          contactInboxId: contactInboxOf(9808),
+          graphThreadId,
+          messageId: 81,
+          text,
+          role: "customer",
+          agentId,
+          compactionEnabled: false,
+          lateParts: {
+            pending,
+            blocks:
+              pending.length === 0
+                ? { audio: "<mensagem-de-audio>palavras-i</mensagem-de-audio>" }
+                : {},
+          },
+          base: appDb,
+        });
+      await arm("<mensagem-de-audio>palavras-i</mensagem-de-audio>", []);
+      await arm("<mensagem de áudio não audível>", ["audio"]);
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(graphThreadId, 81),
+        },
+        select: { payloadSecret: true },
+      });
+      expect(decryptJson<string>(row.payloadSecret ?? "")).toContain(
+        "palavras-i",
+      );
+      await suDb.schedulerJob.deleteMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+      });
     });
   },
 );

@@ -149,11 +149,12 @@ export function stampedMessageIds(message: BaseMessage): number[] {
 }
 
 // What of a customer message can still arrive on a later delivery of the same id: a voice note's
-// words, an image's description, a document's text. The caption, the subject and a pin come with the
-// message and are never late.
-export type LatePart = "audio" | "image" | "document";
+// words, and what the vision pass reads from its files (images and documents, one part, since the
+// pass picks the kind from the downloaded file and not from Chatwoot's type). The caption, the
+// subject and a pin come with the message and are never late.
+export type LatePart = "audio" | "files";
 
-const LATE_PARTS: readonly LatePart[] = ["audio", "image", "document"];
+const LATE_PARTS: readonly LatePart[] = ["audio", "files"];
 
 // Which messages a thread message holds only in part, and which parts it lacks: written on a turn's
 // input beside the message-ids stamp (a voice note still waiting on its words is there as a

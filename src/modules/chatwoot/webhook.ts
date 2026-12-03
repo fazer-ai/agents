@@ -2350,6 +2350,9 @@ async function ingestUnhandledMessage(args: {
   // Whether the enqueue is retried before it is reported failed: yes under an observer, whose
   // memory the append is for (see INGEST_ARM_ATTEMPTS).
   retryArm: boolean;
+  // Arm the append to write only what completes a message the thread already names
+  // (`IngestMessageParams.completesOnly`).
+  completesOnly?: boolean;
   // Armed as the memory owner's fallback (`armIngest`), for a watcher that left the append to it.
   fallbackAfterMs?: number;
   // The Chatwoot bot routes of the owner and of this watcher, so the fallback weighs the owner's
@@ -2473,7 +2476,10 @@ async function ingestUnhandledMessage(args: {
         role,
         sentAt: n.message.createdAt ?? null,
         ...(role === "customer"
-          ? { lateParts: lateParts(incomingRenderable(n)) }
+          ? {
+              lateParts: lateParts(incomingRenderable(n)),
+              ...(args.completesOnly ? { completesOnly: true } : {}),
+            }
           : {}),
         agentId: args.agentId,
         compactionEnabled: args.compactionEnabled,
@@ -5424,6 +5430,9 @@ async function processDelivery(
   // message in, and its dedup keeps only what the thread lacks (a transcription, a document read only
   // now, or the whole message when no turn ever read it).
   let foldRedeliveryIn = false;
+  // Why it stood down: a reply another turn claimed means the thread names the message, or keeps it
+  // out on purpose, so only a completion of it is owed.
+  let foldOnlyCompletes = false;
   // Who holds it, when somebody else does. A HUMAN will answer the message whichever route
   // carried it; ANOTHER BOT's own delivery may be running now (Chatwoot fans to two routes). Scopes the
   // gate tail's settlement. Asked of `heldByAnotherParty`, not `!act`, which is also false for a
@@ -6251,6 +6260,9 @@ async function processDelivery(
               answeredElsewhere = true;
               foldRedeliveryIn = true;
             },
+            onClaimLost: (reason) => {
+              foldOnlyCompletes = reason === "claimed";
+            },
             onAnswerDelivery: async (d) => {
               answerDelivery = d;
               turnSendUnconfirmed = d === "unconfirmed";
@@ -6924,6 +6936,7 @@ async function processDelivery(
         // NOTE: The append is the last chance here too: no turn will cover it.
         stoodDownUnread ||
         foldRedeliveryIn,
+      completesOnly: foldRedeliveryIn && foldOnlyCompletes,
       sleep: params.deps?.sleep,
       base,
     });

@@ -3731,6 +3731,10 @@ export interface RunAgentTurnParams {
   onAlsoClaimed?: (messageIds: number[]) => void;
   // See `claimReply.onAnsweredElsewhere`; forwarded verbatim.
   onAnsweredElsewhere?: () => void;
+  // See `claimReply.onLost`; forwarded verbatim.
+  onClaimLost?: (
+    reason: "claimed" | "handled" | "dispensed" | "partial",
+  ) => void;
   // See `RunLoadedTurnParams.onAnswerDelivery`; forwarded verbatim.
   onAnswerDelivery?: (delivery: AnswerDelivery) => void | Promise<void>;
   // See `RunLoadedTurnParams.reservation`; forwarded verbatim.
@@ -4048,8 +4052,10 @@ export async function runAgentTurn(
             maxHandledAllowed: triggerId - 1,
             // NOTE: A message this one superseded has no claim of its own, and this reply answers it.
             coversHistoryInputs: true,
-            // NOTE: The receiver folds the message in when the turn stands down before its model.
-            foldsInOnStandDown: true,
+            // NOTE: The receiver folds the message in when the turn stands down before its model, which
+            // it can do only into a contact-inbox thread.
+            foldsInOnStandDown: loaded.contactInboxId != null,
+            ...(params.onClaimLost ? { onLost: params.onClaimLost } : {}),
             ...(params.onAlsoClaimed
               ? { onAlsoClaimed: params.onAlsoClaimed }
               : {}),

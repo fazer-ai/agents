@@ -110,12 +110,20 @@ export function lateParts(m: RenderableMessage): {
     if (words) blocks.audio = `<mensagem-de-audio>${words}</mensagem-de-audio>`;
     else pending.push("audio");
   }
+  // Both blocks as one part, in the renderer's order and separator, so it is one substring of
+  // the rendering. Pending while any file is unread, which an extraction of a sibling does not end.
   const description = (m.imageDescription ?? "").trim();
-  if (description) blocks.image = `<imagem>${description}</imagem>`;
-  else if (types.has("image") || (m.bodyImages ?? 0) > 0) pending.push("image");
   const extracted = (m.extractedText ?? "").trim();
-  if (extracted) blocks.document = `<documento>${extracted}</documento>`;
-  else if (types.has("file")) pending.push("document");
+  const read = [
+    description ? `<imagem>${description}</imagem>` : "",
+    extracted ? `<documento>${extracted}</documento>` : "",
+  ].filter(Boolean);
+  const hasFiles =
+    types.has("image") || types.has("file") || (m.bodyImages ?? 0) > 0;
+  const unread =
+    (m.attachmentsUnread ?? 0) > 0 || (m.unreadFiles?.length ?? 0) > 0;
+  if (hasFiles && (read.length === 0 || unread)) pending.push("files");
+  if (read.length > 0) blocks.files = read.join("\n");
   return { pending, blocks };
 }
 

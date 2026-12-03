@@ -159,6 +159,9 @@ export interface IngestMessageParams {
     pending: readonly LatePart[];
     blocks: Partial<Record<LatePart, string>>;
   };
+  // Write only what completes a message the thread already names, never the message itself. Set
+  // for a redelivery whose reply another turn claimed.
+  completesOnly?: boolean;
 }
 
 export async function ingestMessageIntoThread(
@@ -316,18 +319,29 @@ export async function ingestMessageIntoThread(
       // What the thread already holds of a customer message, from every thread message naming it (a
       // turn's input or an append): only the late parts it still lacks, and that this delivery
       // carries, are written, as a completion of their own. A message held whole, or held in part with
-      // nothing new here, is not written again, unless it is this append's own retry.
+      // nothing new here, is not written again, unless it is this append's own retry. A part this
+      // delivery still lacks is not completed from it, or every redelivery of a half-read message
+      // would repeat what it did read.
       const held =
         params.role === "customer"
           ? heldParts(channel, messageId)
           : { mentioned: false, pending: [] as LatePart[] };
-      const completes = held.pending.filter((p) => blocks[p] !== undefined);
+      const stillPending = params.lateParts?.pending ?? [];
+      const completes = held.pending.filter(
+        (p) => blocks[p] !== undefined && !stillPending.includes(p),
+      );
       const completion = completes.length > 0;
       if (
         held.mentioned &&
         !completion &&
         !(alreadyAppended && !recent.includes(messageId))
       ) {
+        return { outcome: "skipped" as const, closedConversationId: null };
+      }
+      // NOTE: A message another turn's reply claimed is in the thread, or out of it on purpose (the
+      // input screening keeps a stopped message out, the compaction summarizes an attendance away):
+      // only a completion is owed, never the message again.
+      if (!held.mentioned && params.completesOnly === true) {
         return { outcome: "skipped" as const, closedConversationId: null };
       }
       const verdict = held.mentioned ? "new" : ingestVerdict(recent, messageId);

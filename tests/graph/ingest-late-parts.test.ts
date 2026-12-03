@@ -56,10 +56,10 @@ describe("lateParts", () => {
     expect(renderInboundMessage(m)).toContain(parts.blocks.audio ?? "∅");
   });
 
-  test("a document that could not be read is pending, and its text is the block once it is", () => {
+  test("a file that could not be read is pending, and its text is the block once it is", () => {
     expect(
       lateParts({ text: "segue", attachmentTypes: ["file"] }).pending,
-    ).toEqual(["document"]);
+    ).toEqual(["files"]);
     const read = {
       text: "segue",
       attachmentTypes: ["file"],
@@ -68,14 +68,41 @@ describe("lateParts", () => {
     const parts = lateParts(read);
     expect(parts).toEqual({
       pending: [],
-      blocks: { document: "<documento>conteudo do pdf</documento>" },
+      blocks: { files: "<documento>conteudo do pdf</documento>" },
     });
-    expect(renderInboundMessage(read)).toContain(parts.blocks.document ?? "∅");
+    expect(renderInboundMessage(read)).toContain(parts.blocks.files ?? "∅");
+  });
+
+  test("one file read and one still unread stays pending, and the block carries what was read", () => {
+    const m = {
+      text: "",
+      attachmentTypes: ["file", "file"],
+      extractedText: "primeiro pdf",
+      attachmentsUnread: 1,
+    };
+    expect(lateParts(m)).toEqual({
+      pending: ["files"],
+      blocks: { files: "<documento>primeiro pdf</documento>" },
+    });
+  });
+
+  test("an image and a document read together are one block, as the renderer writes them", () => {
+    const m = {
+      text: "olha",
+      attachmentTypes: ["image", "file"],
+      imageDescription: "uma nota fiscal",
+      extractedText: "valor total",
+    };
+    const parts = lateParts(m);
+    expect(parts.pending).toEqual([]);
+    expect(renderInboundMessage(m)).toContain(parts.blocks.files ?? "∅");
+    expect(parts.blocks.files).toContain("<imagem>uma nota fiscal</imagem>");
+    expect(parts.blocks.files).toContain("<documento>valor total</documento>");
   });
 
   test("an image with no description is pending, and plain text has nothing to wait for", () => {
     expect(lateParts({ text: "", attachmentTypes: ["image"] }).pending).toEqual(
-      ["image"],
+      ["files"],
     );
     expect(lateParts({ text: "oi", attachmentTypes: [] })).toEqual({
       pending: [],
@@ -136,7 +163,7 @@ describe("heldParts", () => {
     const append = new HumanMessage({
       id: "ingest:7",
       content: "nada lido",
-      additional_kwargs: pendingPartsStamp({ 7: ["audio", "document"] }),
+      additional_kwargs: pendingPartsStamp({ 7: ["audio", "files"] }),
     });
     expect(heldParts([turn, append], 7).pending).toEqual(["audio"]);
   });

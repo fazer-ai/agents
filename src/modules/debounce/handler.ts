@@ -2896,6 +2896,18 @@ export async function announceDeadDebounceFlush(
   if (!threadId) return;
   const parsed = parseThreadId(threadId);
   if (!parsed || parsed.tenantId !== job.tenantId) return;
+  // NOTE: a burst whose send could not be confirmed before the throw marked its newest message's rows
+  // (the flush's settlement on the way out): the reply may have landed, so it is not announced
+  // unanswered nor handed over for a second answer. The marks carry their own lines.
+  if (
+    await burstMarked(
+      job.tenantId,
+      parsed,
+      readLastMessageId(job.payload),
+      base,
+    )
+  )
+    return;
   await writeUnansweredLine(job, threadId, parsed, base);
   await announceFailedTurn({
     tenantId: job.tenantId,
@@ -2920,6 +2932,29 @@ export async function announceDeadDebounceFlush(
     error,
     base,
   });
+}
+
+// Whether a doubtful send marked a delivery row of the burst's newest message.
+async function burstMarked(
+  tenantId: bigint,
+  parsed: { instanceId: bigint; conversationId: number },
+  lastMessageId: number | null,
+  base: PrismaClient,
+): Promise<boolean> {
+  if (lastMessageId === null) return false;
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.findFirst({
+      where: {
+        tenantId,
+        chatwootInstanceId: parsed.instanceId,
+        conversationId: parsed.conversationId,
+        inboundMessageId: lastMessageId,
+        sendUnconfirmedAt: { not: null },
+      },
+      select: { id: true },
+    }),
+  ).catch(() => null);
+  return row !== null;
 }
 
 // The outcome line the runs' own `generate` lines left to the death: each of them was `info`, because

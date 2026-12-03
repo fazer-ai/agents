@@ -11,7 +11,7 @@ import {
 import { isDraining, trackWork } from "@/lib/shutdown";
 import { asSuperAdminOn, runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { runWithWorkLabel } from "@/lib/work-label";
-import { type WriteOnce, writeFlowEvent } from "@/modules/flowlog/service";
+import { writeFlowEvent } from "@/modules/flowlog/service";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { ChatwootApiError, type ChatwootClient } from "./client";
@@ -657,6 +657,7 @@ const UNCONFIRMED_ROW = {
   conversationId: true,
   routeObserved: true,
   routeAgentBotId: true,
+  receivedAt: true,
 } as const;
 
 type UnconfirmedRowData = Prisma.ChatwootWebhookDeliveryGetPayload<{
@@ -665,12 +666,17 @@ type UnconfirmedRowData = Prisma.ChatwootWebhookDeliveryGetPayload<{
 
 // The operator's record of a row's doubt, written once per row by whoever marked it. Never read to decide
 // state. A line that cannot be written is said in the log.
-// The operator's line of a row a doubtful send marked, written only where none decides the row yet
-// (`once`): the mark commits before its line, so a worker that exits in between leaves a marked row with
-// no line, and the announcer that ends on the mark fills it in.
+// The lock a row's deciding lines are written under (a recovery's and the doubt's), so two writers
+// cannot both find a line missing.
+export function decisionLockKey(deliveryRowId: bigint): string {
+  return `delivery-unanswered:${deliveryRowId}`;
+}
+
+// The operator's line of a row a doubtful send marked, where it is missing: the mark commits before its
+// line, so a worker that exits in between leaves a marked row with no line, and the announcer that ends
+// on the mark fills it in.
 export async function ensureUnconfirmedLine(
   params: Omit<UnconfirmedScope, "conversationId"> & { deliveryRowId: bigint },
-  once: WriteOnce,
 ): Promise<void> {
   const row = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
     db.chatwootWebhookDelivery.findUnique({
@@ -678,7 +684,7 @@ export async function ensureUnconfirmedLine(
       select: UNCONFIRMED_ROW,
     }),
   );
-  if (row !== null) await writeUnconfirmedLine(params, row, once);
+  if (row !== null) await writeUnconfirmedLine(params, row);
 }
 
 async function writeUnconfirmedLine(
@@ -686,7 +692,6 @@ async function writeUnconfirmedLine(
   row: Prisma.ChatwootWebhookDeliveryGetPayload<{
     select: typeof UNCONFIRMED_ROW;
   }>,
-  once?: WriteOnce,
 ): Promise<void> {
   const mirror = await mirrorOf(row, params.tenantId, params.base).catch(
     () => null,
@@ -719,9 +724,28 @@ async function writeUnconfirmedLine(
       errorMessage:
         "The reply to the customer's message may have landed: Chatwoot refused the send and could not be read back. Check the conversation before answering again.",
     },
-    once !== undefined ? { once } : {},
+    {
+      // NOTE: once per row, whoever writes it (the marker, or the announcer filling a lost one).
+      once: {
+        lockKey: decisionLockKey(row.id),
+        already: async (db) =>
+          (await db.executionLog.findFirst({
+            where: {
+              stage: "delivery",
+              // NOTE: no line about the row predates its receipt, and the bound keeps the read on the
+              // (tenant, stage, created_at) index.
+              createdAt: { gte: row.receivedAt },
+              AND: [
+                { detail: { path: ["outcome"], equals: "unconfirmed" } },
+                { detail: { path: ["deliveryRowId"], equals: String(row.id) } },
+              ],
+            },
+            select: { id: true },
+          })) !== null,
+      },
+    },
   );
-  if (!written.delivered)
+  if (!written.delivered && !written.skipped)
     logger.error(
       "chatwoot: %s waits on a send that could not be confirmed and is marked so, but its line for the operator could not be written",
       row.deliveryId,

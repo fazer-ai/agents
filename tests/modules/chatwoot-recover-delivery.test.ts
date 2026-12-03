@@ -8840,6 +8840,74 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       ).toEqual(["unconfirmed"]);
     });
 
+    // The turn's lines wait for its claim to be released, so the announcer can find the mark first and
+    // fill the line in. Both writers ask the same question under the same lock, so the row carries one
+    // line, and the writer that finds it there says nothing about a failed write.
+    test("a turn's deferred line after the announcer filled it is not written twice", async () => {
+      const convId = 9092;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: convId + 500,
+        routeObserved: false,
+      });
+      const errors = spyOn(logger, "error").mockImplementation(() => {});
+      let failedWrites = 0;
+      try {
+        const drain = await decideDoubtfulRows({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          conversationRowId: conv.id,
+          messageIds: [convId + 500],
+          base: appDb,
+        });
+        expect(await marked(rowId)).toBe(true);
+        await announceUnanswered(tenantId, rowId, appDb, {
+          readConversation: false,
+        });
+        await drain();
+        failedWrites = errors.mock.calls.filter((c) =>
+          String(c[0]).includes("could not be written"),
+        ).length;
+      } finally {
+        errors.mockRestore();
+      }
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
+      expect(failedWrites).toBe(0);
+    });
+
+    // A row announced unanswered before a later doubtful send covered it: the doubt is a line of its
+    // own, so the fill asks for that line, not for any line that decided the row.
+    test("a mark on a row already announced unanswered still gets its line", async () => {
+      const convId = 9093;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: convId + 500,
+        routeObserved: false,
+      });
+      await announceUnanswered(tenantId, rowId, appDb, {
+        readConversation: false,
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { sendUnconfirmedAt: new Date() },
+      });
+      await announceUnanswered(tenantId, rowId, appDb, {
+        readConversation: false,
+      });
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unanswered", "unconfirmed"]);
+    });
+
     // An unmirrored conversation reads the mark before it reads the mirror again: a row a webhook
     // creates during that read, for a newer customer message, goes through the claim and its
     // newest-message fence, and the newer message's turn is not interrupted.

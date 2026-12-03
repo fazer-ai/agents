@@ -38,7 +38,11 @@ import {
   registerDeadLetterHandler,
   registerJobHandler,
 } from "@/modules/scheduler/worker";
-import { decideUnconfirmedRow, ensureUnconfirmedLine } from "./delivery-sweep";
+import {
+  decideUnconfirmedRow,
+  decisionLockKey,
+  ensureUnconfirmedLine,
+} from "./delivery-sweep";
 import { agentBotChatwootId, loadChatwootClient } from "./instance";
 import { maxIncomingId, parseChatwootMessages } from "./messages";
 import {
@@ -2103,12 +2107,6 @@ const DECIDING_OUTCOMES = [
   "unconfirmed",
 ];
 
-// The lock a recovery's deciding line is written under, so a late attempt and the dead-letter hook
-// write it once.
-export function decisionLockKey(deliveryRowId: bigint): string {
-  return `delivery-unanswered:${deliveryRowId}`;
-}
-
 // Whether the row is decided: marked by a send that could not be confirmed, or closed by a deciding
 // line of its own recovery.
 async function decidedNow(
@@ -2217,13 +2215,12 @@ export async function announceUnanswered(
     // its own line. A memory loss is told apart from it, since the mark says nothing about memory.
     if (reply && row.sendUnconfirmedAt !== null) {
       // NOTE: its line, where the marker's was lost to a worker exit between the mark and the line.
-      await ensureUnconfirmedLine(
-        { tenantId, conversationRowId: null, deliveryRowId, base },
-        {
-          lockKey: decisionLockKey(deliveryRowId),
-          already: (db) => rowDecided(db, deliveryRowId, row.receivedAt),
-        },
-      );
+      await ensureUnconfirmedLine({
+        tenantId,
+        conversationRowId: null,
+        deliveryRowId,
+        base,
+      });
       return;
     }
     // Decided already: a re-run, or the dead-letter hook after the job's own end. Asked here as well

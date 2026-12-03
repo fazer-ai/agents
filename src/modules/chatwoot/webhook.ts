@@ -6406,6 +6406,9 @@ async function processDelivery(
                 }),
               }),
               aboutMessageId: triggerId,
+              // NOTE: and another turn may have marked this row (a reply that covered the message):
+              // its send may have landed, so the claim reads the row's mark too.
+              unlessDeliveryMarked: params.deliveryRowId,
               error: err,
               base,
             });

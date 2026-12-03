@@ -120,25 +120,43 @@ export async function claimFailureNotice(params: {
   chatwootConversationId: number;
   now?: Date;
   cooldownMs?: number;
+  // A delivery row whose doubtful-send mark refuses the notice: read under a row lock in the claim's
+  // own transaction, as the hand-over's claim reads it.
+  unlessDeliveryMarked?: { rowId: bigint; onMarked: () => void };
   base?: PrismaClient;
 }): Promise<boolean> {
   const base = params.base ?? basePrisma;
   const now = params.now ?? new Date();
   const cooldownMs = params.cooldownMs ?? FAILURE_NOTICE_COOLDOWN_MS;
   const cutoff = new Date(now.getTime() - cooldownMs);
-  const { count } = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-    db.conversation.updateMany({
-      where: {
-        tenantId: params.tenantId,
-        chatwootInstanceId: params.instanceId,
-        chatwootConversationId: params.chatwootConversationId,
-        OR: [
-          { failureNoticeSentAt: null },
-          { failureNoticeSentAt: { lt: cutoff } },
-        ],
-      },
-      data: { failureNoticeSentAt: now },
-    }),
+  const { count } = await runScopedOn(
+    base,
+    sysCtx(params.tenantId),
+    async (db) => {
+      if (params.unlessDeliveryMarked !== undefined) {
+        const rows = await db.$queryRaw<{ marked: boolean }[]>`
+        SELECT send_unconfirmed_at IS NOT NULL AS marked
+        FROM chatwoot_webhook_deliveries
+        WHERE id = ${params.unlessDeliveryMarked.rowId}
+        FOR UPDATE`;
+        if (rows[0]?.marked === true) {
+          params.unlessDeliveryMarked.onMarked();
+          return { count: 0 };
+        }
+      }
+      return db.conversation.updateMany({
+        where: {
+          tenantId: params.tenantId,
+          chatwootInstanceId: params.instanceId,
+          chatwootConversationId: params.chatwootConversationId,
+          OR: [
+            { failureNoticeSentAt: null },
+            { failureNoticeSentAt: { lt: cutoff } },
+          ],
+        },
+        data: { failureNoticeSentAt: now },
+      });
+    },
   );
   return count > 0;
 }
@@ -619,13 +637,15 @@ export async function announceFailedTurn(params: {
     // that one posts. One that did not open it says nothing, since nothing else would coalesce it.
     // Asked of the row as it is now: one a webhook created during the hand-over takes the window, and
     // one created between the claim and the count is claimed again rather than read as coalesced.
-    // NOTE: the note asks for someone too, also where no hand-over ran (a person already holds the
-    // conversation): a mark that landed meanwhile says the reply may have landed, so nothing asks.
+    // NOTE: a mark that landed meanwhile says the reply may have landed, so no note asks for someone,
+    // hand-over or not. Read here for a conversation with no mirror row, and the claim reads it locked.
     if (
       params.unlessDeliveryMarked !== undefined &&
       (await deliveryMarked(tenantId, params.unlessDeliveryMarked, base))
     )
       return "not-lost";
+    let markedAtNotice = false;
+    const markedRow = params.unlessDeliveryMarked;
     const claimNotice = () =>
       claimFailureNotice({
         tenantId,
@@ -633,6 +653,16 @@ export async function announceFailedTurn(params: {
         chatwootConversationId: conversationId,
         now: params.now,
         cooldownMs: params.cooldownMs,
+        ...(markedRow !== undefined
+          ? {
+              unlessDeliveryMarked: {
+                rowId: markedRow,
+                onMarked: () => {
+                  markedAtNotice = true;
+                },
+              },
+            }
+          : {}),
         base,
       });
     let noticeClaimed = await claimNotice();
@@ -648,6 +678,7 @@ export async function announceFailedTurn(params: {
       );
       noticeClaimed = rows === 0 || (await claimNotice());
     }
+    if (markedAtNotice) return "not-lost";
     if (!noticeClaimed) {
       return "coalesced";
     }

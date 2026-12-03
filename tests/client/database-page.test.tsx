@@ -666,6 +666,7 @@ test("in Portuguese, the signal lines, the budget and a failed plan are written 
           },
         }),
         timeout("planned", {
+          label: "POST /api/v1/agents",
           plan: "Seq Scan on business_hours  (cost=0.00..1.00 rows=1 width=8)",
           plannedAs: "application role, tenant 1",
           plannedScope: { fleet: false, tenantId: "1" },
@@ -694,6 +695,10 @@ test("in Portuguese, the signal lines, the budget and a failed plan are written 
       .queryAllByTestId("timeout-item")
       .map((i) => i.textContent ?? "");
     expect(items.every((i) => i.includes("orçamento 1,5 s"))).toBe(true);
+    // A scheduler job's card names it like the summary does, never by its kind; a route stays code.
+    expect(items[0]).toContain("tarefa Agendamento de follow-ups");
+    expect(items[1]).toContain("POST /api/v1/agents");
+    expect(document.body.textContent ?? "").not.toContain("FOLLOWUP_SWEEP");
     // A refused plan says which grant is missing; the raw error is only behind an expander.
     const failure = text("timeout-plan-error");
     expect(failure).toContain("SELECT");

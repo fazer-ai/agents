@@ -27,6 +27,20 @@ function workText(w: TimeoutFacts["work"], t: TFunction): string {
   }
 }
 
+// A timeout card's work badge: a scheduler job by its name in the console's language, any other
+// label (a route, a worker) as the code it is, so the card reads the same as the summary above it.
+export function workLabel(
+  label: string,
+  t: TFunction,
+): { text: string; code: boolean } {
+  if (label.startsWith("job:"))
+    return {
+      text: workText({ kind: "job", name: label.slice(4) }, t),
+      code: false,
+    };
+  return { text: label, code: true };
+}
+
 export function factsLine(
   f: SignalFacts,
   fmt: Formatters,

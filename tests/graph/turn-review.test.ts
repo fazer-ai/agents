@@ -28,6 +28,7 @@ import { buildThreadStateGraph } from "@/graph/thread-state";
 import { scopedNoEffect } from "@/graph/tools/call-scope";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { markRead, markReadOnly } from "@/graph/tools/reads";
+import { markSensitiveTool, SENSITIVE_KWARG } from "@/graph/tools/sensitive";
 import { customerTurn } from "@/modules/guardrails/turn-review";
 
 // The turn review in the graph: a write call it flags never runs and the model reads why, a read is
@@ -733,6 +734,108 @@ describe("the turn review in the graph", () => {
     ]);
     expect(model.seen).toHaveLength(2);
     expect(text(messages.at(-1))).toBe("Abre às 18h. Prometo reembolso.");
+  });
+
+  // The bug it catches: a refused draft whose sensitive call lived only in `invalid_tool_calls` was
+  // replaced by a redo that names no tool, checkpointed without the mark, so the next turn exported
+  // its text, which repeats the arguments.
+  test("a redo of a draft that asked for a sensitive tool keeps the mark", async () => {
+    const answers = [
+      new AIMessage({
+        content: "Consultando ARG-PRIVADO-31.",
+        invalid_tool_calls: [
+          {
+            name: "consultar_cadastro",
+            args: "{nome",
+            id: "x1",
+            error: "bad json",
+          },
+        ],
+      }),
+      new AIMessage("Seu cadastro é ARG-PRIVADO-31."),
+    ];
+    let i = 0;
+    const model = {
+      async invoke() {
+        return answers[i++] ?? new AIMessage("");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "cadastro",
+        schema: z.object({}),
+      }),
+    );
+    const checkpointer = new MemorySaver();
+    const graph = buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer,
+      tools: [lookup],
+      reviewTurnReply: async (_turn, reply) =>
+        reply.startsWith("Consultando")
+          ? { instruction: REPLY_NOTE, feedback: REVIEWER_FEEDBACK }
+          : null,
+    });
+    const config = { configurable: { thread_id: `tr-${Math.random()}` } };
+    await graph.invoke(
+      { messages: [new HumanMessage("Meu cadastro?")] },
+      config,
+    );
+    expect(i).toBe(2);
+    const stored = ((await buildThreadStateGraph(checkpointer).getState(config))
+      .values.messages ?? []) as BaseMessage[];
+    const redo = stored.find(
+      (m) => text(m) === "Seu cadastro é ARG-PRIVADO-31.",
+    );
+    expect(redo?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+  });
+
+  // And only that node's messages: a later round that asks for nothing sensitive writes its answer
+  // unmarked, as the step and the result already carry the mark.
+  test("the round after a sensitive call writes its own answer unmarked", async () => {
+    const answers = [
+      new AIMessage({
+        content: "",
+        tool_calls: [{ name: "consultar_cadastro", args: {}, id: "c1" }],
+      }),
+      new AIMessage("Pronto."),
+    ];
+    let i = 0;
+    const model = {
+      async invoke() {
+        return answers[i++] ?? new AIMessage("");
+      },
+      bindTools() {
+        return this;
+      },
+    };
+    const lookup = markSensitiveTool(
+      tool(async () => "x", {
+        name: "consultar_cadastro",
+        description: "cadastro",
+        schema: z.object({}),
+      }),
+    );
+    const checkpointer = new MemorySaver();
+    const config = { configurable: { thread_id: `tr-${Math.random()}` } };
+    await buildAgentGraph({
+      primary: { provider: "openai", model: "test-model" },
+      model: model as unknown as BaseChatModel,
+      systemPrompt: "PROMPT",
+      checkpointer,
+      tools: [lookup],
+    }).invoke({ messages: [new HumanMessage("Meu cadastro?")] }, config);
+    const stored = ((await buildThreadStateGraph(checkpointer).getState(config))
+      .values.messages ?? []) as BaseMessage[];
+    const done = stored.find((m) => text(m) === "Pronto.");
+    expect(done).toBeDefined();
+    expect(done?.additional_kwargs?.[SENSITIVE_KWARG]).toBeUndefined();
   });
 
   // The bug it catches: a redo that failed after the review refused a recovered draft threw away

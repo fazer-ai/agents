@@ -1,0 +1,3 @@
+# escopo: repo github.com/fazer-ai/agents
+# anterior: nenhuma
+tests/modules/audit-config-families.test.ts [segredo]

@@ -365,6 +365,7 @@ function emptyForm() {
     // NOTE: the tool's ceiling on what the model receives, as typed; empty is the default.
     maxResponseChars: "",
     silenceTruncationAlert: false,
+    sensitive: false,
     ackEnabled: false,
     ackMessage: "",
     // NOTE: the response template, edited as the plain markdown the operator writes; the
@@ -422,6 +423,7 @@ const NOT_RESPONSE_AFFECTING = new Set([
   "expectedStatuses",
   "maxResponseChars",
   "silenceTruncationAlert",
+  "sensitive",
   "ackEnabled",
   "ackMessage",
   "appointment",
@@ -599,6 +601,7 @@ export function payloadOf(form: ToolForm) {
     expectedStatuses: parseExpectedStatuses(form.expectedStatuses),
     maxResponseChars: parseMaxResponseChars(form.maxResponseChars),
     silenceTruncationAlert: form.silenceTruncationAlert,
+    sensitive: form.sensitive,
     ackEnabled: form.ackEnabled,
     ackMessage: form.ackEnabled ? form.ackMessage.trim() || null : null,
     // A written template wins; an empty field falls back to whatever else the column held, which is
@@ -738,6 +741,7 @@ export function formFromTool(tool: Tool) {
     maxResponseChars:
       tool.maxResponseChars == null ? "" : String(tool.maxResponseChars),
     silenceTruncationAlert: tool.silenceTruncationAlert,
+    sensitive: tool.sensitive,
     ackEnabled: tool.ackEnabled,
     ackMessage: tool.ackMessage ?? "",
     ...outputSchemaForm(tool.outputSchema),
@@ -1443,6 +1447,7 @@ export function ToolEditModal({
   const { t } = useTranslation();
   const ackId = useId();
   const silenceClipId = useId();
+  const sensitiveId = useId();
   const apptAskConfirmId = useId();
   const { showToast } = useToast();
   const [form, setForm] = useState(emptyForm());
@@ -2855,6 +2860,35 @@ export function ToolEditModal({
                   onCheckedChange={(v) =>
                     setForm({ ...form, silenceTruncationAlert: v })
                   }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor={sensitiveId}
+                    data-clickable="true"
+                    className="text-text-primary text-sm"
+                  >
+                    {t(
+                      "tools.sensitive",
+                      "Sensitive data: don't record arguments or result",
+                    )}
+                  </label>
+                  <HelpPopover
+                    content={t(
+                      "tools.sensitiveHelp",
+                      "Turn this on when the tool sends or receives personal data that must not be stored, like a customer's full name and date of birth.\n\nThe logs keep the call (name, status, duration and size) without its arguments or result, even with tool values logging on. In Langfuse, the call and the replies that read its result are sent redacted, even with content sending on.\n\nThe agent still receives the result as usual.",
+                    )}
+                    label={t(
+                      "tools.sensitive",
+                      "Sensitive data: don't record arguments or result",
+                    )}
+                  />
+                </div>
+                <Switch
+                  id={sensitiveId}
+                  checked={form.sensitive}
+                  onCheckedChange={(v) => setForm({ ...form, sensitive: v })}
                 />
               </div>
             </div>

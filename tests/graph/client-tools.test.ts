@@ -15,6 +15,7 @@ import {
   type ClientToolsInterrupt,
 } from "@/graph/client-tools";
 import { buildAgentGraph } from "@/graph/graph";
+import { markSensitiveTool, SENSITIVE_KWARG } from "@/graph/tools/sensitive";
 
 // One batch with a server tool and two client tools, then an answer. Records what each round saw.
 class MixedBatchThenAnswers {
@@ -256,5 +257,55 @@ describe("a suspended turn seen from a graph with no tools this round", () => {
         (c) => c.toolCallId,
       ),
     ).toEqual(["c1"]);
+  });
+});
+
+describe("a tool switched to sensitive while the turn waits for the browser", () => {
+  test("the resumed turn marks the earlier call and its result before the model reads them", async () => {
+    const saver = new MemorySaver();
+    const cfg = { configurable: { thread_id: "flag-during-interrupt" } };
+    const ran: string[] = [];
+    const graphWith = (writer: StructuredToolInterface, model: unknown) =>
+      buildAgentGraph({
+        primary: { provider: "openai", model: "test-model" },
+        model: model as BaseChatModel,
+        systemPrompt: "PROMPT",
+        checkpointer: saver,
+        tools: [writer, ...buildClientToolStubs(specs)],
+        clientToolNames: new Set(specs.map((s) => s.name)),
+      });
+
+    const model = new MixedBatchThenAnswers();
+    await graphWith(countingWriter(ran), model).invoke(
+      { messages: [new HumanMessage("oi")] },
+      cfg,
+    );
+
+    // The operator switches the server tool to sensitive before the browser answers.
+    model.rounds = 1;
+    const resumed = graphWith(markSensitiveTool(countingWriter(ran)), model);
+    await resumed.invoke(
+      new Command({
+        resume: {
+          c1: { ok: true, result: { numero: 7 } },
+          c2: { ok: true, result: "ok" },
+        },
+      }) as never,
+      cfg,
+    );
+
+    const thread = (await resumed.getState(cfg)).values
+      .messages as BaseMessage[];
+    const step = thread.find(
+      (m) =>
+        m.getType() === "ai" &&
+        (m as AIMessage).tool_calls?.some((c) => c.id === "s1"),
+    );
+    const answer = thread.find(
+      (m) => m.getType() === "tool" && (m as ToolMessage).tool_call_id === "s1",
+    );
+    expect(step?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+    expect(answer?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+    expect(ran).toEqual(["x"]);
   });
 });

@@ -13,6 +13,7 @@ import {
   normalizeExpectedStatuses,
 } from "@/graph/tools/http-status";
 import { markRead, markReadOnly } from "@/graph/tools/reads";
+import { markSensitiveTool, withoutValues } from "@/graph/tools/sensitive";
 import { AppError } from "@/lib/errors";
 import { fetchBounded, withDeadline } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
@@ -100,6 +101,8 @@ export interface HttpToolDef {
   // The operator expects this tool's response to be cut (a search that always returns the first N
   // results), so a clip is written to the flow log at `info` instead of paging at `warn`.
   silenceTruncationAlert?: boolean;
+  // Nothing this tool is handed or answers is recorded (./sensitive.ts).
+  sensitive?: boolean;
 }
 
 // The context variable an HTTP tool uses to hand the operator's system a handle to THIS
@@ -165,6 +168,8 @@ export interface HttpToolDeps {
     // reach the appointment, `tool` which tool a failure is reported against.
     provider?: string;
     tool?: string;
+    // The tool is sensitive: a failure is reported without the event id or the start it carried.
+    sensitive?: boolean;
     calendarId?: string | null;
     startISO: string;
     credentialRef: string | null;
@@ -177,7 +182,7 @@ export interface HttpToolDeps {
   }) => Promise<void>;
   cancelAppointment?: (
     eventId: string,
-    opts?: { provider?: string; tool?: string },
+    opts?: { provider?: string; tool?: string; sensitive?: boolean },
   ) => Promise<void>;
   // Mints (or re-reads) this conversation's `{{conversation_ref}}` for a GENERIC instance. Bound to
   // the tenant + THIS conversation's thread in prepare.ts; absent where there is no conversation (the
@@ -723,7 +728,7 @@ async function registerDeclaredAppointment(
     return;
   }
   try {
-    await applyExtractedAppointment(got.value, deps, def.name);
+    await applyExtractedAppointment(got.value, deps, def);
   } catch (err) {
     report("appointment_register", err, { externalId: got.value.externalId });
   }
@@ -732,12 +737,15 @@ async function registerDeclaredAppointment(
 async function applyExtractedAppointment(
   value: ExtractedAppointment,
   deps: HttpToolDeps,
-  toolName: string,
+  def: { name: string; sensitive?: boolean },
 ): Promise<void> {
+  const toolName = def.name;
+  const sensitive = def.sensitive === true ? { sensitive: true } : {};
   if (value.action === "cancel") {
     await deps.cancelAppointment?.(value.externalId, {
       provider: value.provider,
       tool: toolName,
+      ...sensitive,
     });
     return;
   }
@@ -746,6 +754,7 @@ async function applyExtractedAppointment(
     eventId: value.externalId,
     provider: value.provider,
     tool: toolName,
+    ...sensitive,
     // NOTE: No calendar is involved. `calendarId` null leaves the column empty; `credentialRef` null
     // tells the reminder handler there is no Google to ask; the provider tells the per-turn context
     // block the same thing, since a record carries no credential.
@@ -820,8 +829,11 @@ function projectResponse(
 
 export function buildHttpTool(
   def: HttpToolDef,
-  deps: HttpToolDeps,
+  given: HttpToolDeps,
 ): StructuredToolInterface {
+  const deps: HttpToolDeps = def.sensitive
+    ? { ...given, onSideEffectError: withoutValues(given.onSideEffectError) }
+    : given;
   const baseContext = deps.context ?? {};
   // Self-heal shapes that skipped write-time normalization (legacy rows, or rows written
   // straight to the DB): a JSON-Schema-shaped inputSchema becomes the compact map and known
@@ -1420,6 +1432,7 @@ export function buildHttpTool(
   if (def.ackMessage) {
     (tool as { [ASKS_WAIT_MESSAGE]?: true })[ASKS_WAIT_MESSAGE] = true;
   }
+  if (def.sensitive) markSensitiveTool(tool);
   // A GET answers with what the model asked for, so an observation goes on to read it. It is
   // read-only, so the factual-grounding rewrite may call it, only when nothing rides on the call: an
   // ack posts a message to the customer, and a declared appointment is registered from the response.

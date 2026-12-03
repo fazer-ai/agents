@@ -172,6 +172,7 @@ describe("the turn's HTTP builder", () => {
             expectedStatuses: [],
             maxResponseChars: null,
             silenceTruncationAlert: true,
+            sensitive: false,
             appointment: null,
             conversationRefIntegrationId: null,
             outputSchema: {},

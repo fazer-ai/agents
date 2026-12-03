@@ -55,6 +55,7 @@ Agente em **modo teste** é outro silêncio, por desenho: ele não responde nenh
 Por padrão o log não guarda texto de mensagem nem PII, corta textos longos e mostra os argumentos das ferramentas só como tipo e tamanho. Duas chaves no editor do agente, **Comportamento → Logs**, mudam isso (MCP: `agent_settings_set` com o bloco `observability`, dry-run e OK, porque é mutação):
 
 - **Registrar os valores enviados às ferramentas** (`logToolValues`): grava argumentos e resultados inteiros. Liga para investigar uma ferramenta e **desliga em seguida**, porque passa a guardar dados do cliente. Lembre o usuário de desligar.
+- **Ferramenta marcada como dados sensíveis** (`sensitive`, na ferramenta HTTP ou de código): os argumentos e o resultado dela nunca são gravados, nem com `logToolValues` ligado, e no Langfuse a chamada e as gerações que leram o resultado chegam mascaradas, mesmo com `sendContent` ligado. A linha da ferramenta continua no log com nome, status, duração e tamanho. Para ver o que ela recebeu, reproduza no playground.
 - **Guardar o detalhe do log inteiro** (`fullDetailUntil`): grava o texto longo até o fim (o prompt completo do turno, por exemplo). Tem prazo de no máximo 24h e desliga sozinha.
 
 O prompt exato que o modelo recebeu, com os valores das variáveis, está no **Langfuse** (seção 3).

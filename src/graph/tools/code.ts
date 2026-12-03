@@ -1,5 +1,6 @@
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import logger from "@/api/lib/logger";
+import { markSensitiveTool, withoutValues } from "@/graph/tools/sensitive";
 import type { PreconditionState } from "@/modules/agents/tool-preconditions";
 import type { SideEffectErrorReporter } from "@/modules/integrations/toolpacks/types";
 import { MODEL_RESPONSE_CHAR_LIMIT } from "@/modules/tool-definitions/response-template";
@@ -33,6 +34,8 @@ export interface LoadedCodeToolDef {
   code: string;
   // A clip of what the model reads goes to the flow log at `info` instead of paging at `warn`.
   silenceTruncationAlert?: boolean;
+  // Nothing this tool is handed or answers is recorded (./sensitive.ts).
+  sensitive?: boolean;
 }
 
 export interface CodeToolDeps {
@@ -190,9 +193,12 @@ function reportClip(
 
 export function buildCodeTool(
   def: LoadedCodeToolDef,
-  deps: CodeToolDeps = {},
+  given: CodeToolDeps = {},
 ): StructuredToolInterface {
-  return failableTool(
+  const deps: CodeToolDeps = def.sensitive
+    ? { ...given, onSideEffectError: withoutValues(given.onSideEffectError) }
+    : given;
+  const tool = failableTool(
     async (input: Record<string, unknown>) => {
       const r = await runCodeToolDefinition(def, input ?? {}, deps);
       if (r.cut && r.cut.length > 0) reportClip(def, r, deps);
@@ -212,6 +218,7 @@ export function buildCodeTool(
       schema: parseToolInputSchema(def.inputSchema),
     },
   );
+  return def.sensitive ? markSensitiveTool(tool) : tool;
 }
 
 export function buildCodeTools(

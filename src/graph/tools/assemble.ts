@@ -80,6 +80,9 @@ export interface LoadedHttpToolDef {
   // Whether a clip of this tool's response is written at `info` instead of paging. Required for the
   // same reason: a forgotten column would read as "alert", which is the default and fails silently.
   silenceTruncationAlert: boolean;
+  // Whether nothing the tool is handed or answers is recorded. Required for the same
+  // reason: a forgotten column would read as "record", and that one fails toward leaking.
+  sensitive: boolean;
 }
 
 // An operator-authored code tool, as the turn builds it (tools/code.ts). Required fields for the
@@ -90,6 +93,7 @@ export interface LoadedCodeToolDef {
   inputSchema: unknown;
   code: string;
   silenceTruncationAlert: boolean;
+  sensitive: boolean;
 }
 
 export interface AgentToolSelections {
@@ -173,6 +177,7 @@ const GRANT_SELECT = {
       conversationRefIntegrationId: true,
       maxResponseChars: true,
       silenceTruncationAlert: true,
+      sensitive: true,
     },
   },
   mcpServerConnection: {
@@ -205,6 +210,7 @@ const GRANT_SELECT = {
       code: true,
       enabled: true,
       silenceTruncationAlert: true,
+      sensitive: true,
     },
   },
   documentTemplate: {
@@ -367,6 +373,7 @@ export async function selectionsFromRows(
           conversationRefIntegrationId: td.conversationRefIntegrationId,
           maxResponseChars: td.maxResponseChars,
           silenceTruncationAlert: td.silenceTruncationAlert,
+          sensitive: td.sensitive,
         });
         break;
       }
@@ -428,6 +435,7 @@ export async function selectionsFromRows(
           inputSchema: cd.inputSchema,
           code: cd.code,
           silenceTruncationAlert: cd.silenceTruncationAlert,
+          sensitive: cd.sensitive,
         });
         break;
       }
@@ -573,6 +581,7 @@ export function buildHttpTools(
       conversationRefIntegrationId: d.conversationRefIntegrationId,
       maxResponseChars: d.maxResponseChars,
       silenceTruncationAlert: d.silenceTruncationAlert,
+      sensitive: d.sensitive,
     };
     return buildHttpTool(def, deps);
   });

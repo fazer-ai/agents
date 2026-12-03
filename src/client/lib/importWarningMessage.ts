@@ -162,6 +162,12 @@ export function importWarningMessage(
         'Tool "{{name}}" already existed and was reused; check it is right.',
         p,
       );
+    case "httpToolReusedNotSensitive":
+      return t(
+        "editor.importWarning.httpToolReusedNotSensitive",
+        'Tool "{{name}}" was marked sensitive in the bundle, but the tool it reused here is not, so its arguments and result can be recorded when tool values are logged or Langfuse receives content. Turn on Sensitive data in that tool if they should stay out.',
+        p,
+      );
     case "httpToolRenamed":
       return t(
         "editor.importWarning.httpToolRenamed",
@@ -348,6 +354,12 @@ export function importWarningMessage(
       return t(
         "editor.importWarning.codeToolReused",
         'Code tool "{{name}}" already existed and was reused; check it is right.',
+        p,
+      );
+    case "codeToolReusedNotSensitive":
+      return t(
+        "editor.importWarning.codeToolReusedNotSensitive",
+        'Code tool "{{name}}" was marked sensitive in the bundle, but the code tool it reused here is not, so its arguments and result can be recorded when tool values are logged or Langfuse receives content. Turn on Sensitive data in that tool if they should stay out.',
         p,
       );
     case "codeGrantNotFound":

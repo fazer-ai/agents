@@ -247,6 +247,9 @@ const exportedHttpToolSchema = z.object({
   // Whether a clip of this tool's response is logged at info instead of alerting. Absent or null, an
   // older bundle's case, is false: a tool alerts until its operator says otherwise.
   silenceTruncationAlert: z.boolean().nullable().optional(),
+  // Whether the tool's arguments and result are kept out of the flow log and Langfuse. Carried, since a tool the operator marked would otherwise arrive recording everything;
+  // absent or null, an older bundle's case, is false.
+  sensitive: z.boolean().nullable().optional(),
 });
 // An operator-authored code tool. The body is its wiring, the way an HTTP tool's request is, and it
 // travels so the grant points at something. No credential: the sandbox reaches nothing outside the
@@ -269,6 +272,7 @@ const exportedCodeToolSchema = z.object({
   enabled: z.boolean().optional(),
   // As on an HTTP tool: absent or null is false.
   silenceTruncationAlert: z.boolean().nullable().optional(),
+  sensitive: z.boolean().nullable().optional(),
 });
 const exportedMcpServerSchema = z.object({
   name: z.string(),
@@ -422,6 +426,30 @@ type ExportedBusinessHours = z.infer<typeof exportedBusinessHoursSchema>;
 // A structured import warning: a stable `code` the editor localizes, optional interpolation `params`,
 // and an optional deep-link `target` so the banner can offer a "review/resolve" action (mirrors the
 // config-health panel). The backend stays i18n-agnostic; all message text lives in the client locale.
+// Whether the row a reuse binds the agent to records what the bundle marked sensitive: the import never
+// changes a shared tool, so a source tool whose values were kept out of the flow log and Langfuse would
+// have them recorded here. Said as its own warning, naming the downgrade (docs/logs.md, "Sensitive
+// tools win over the switch").
+async function reusedNotSensitive(
+  db: ScopedDb,
+  name: string,
+  kind: "http" | "code",
+): Promise<boolean> {
+  const match = await toolUnderModelName(db, name, kind);
+  if (match.kind !== "one") return false;
+  const row =
+    kind === "http"
+      ? await db.toolDefinition.findUnique({
+          where: { id: match.id },
+          select: { sensitive: true },
+        })
+      : await db.codeToolDefinition.findUnique({
+          where: { id: match.id },
+          select: { sensitive: true },
+        });
+  return row !== null && !row.sensitive;
+}
+
 export type ImportWarningTarget =
   | { kind: "vault" }
   // An agent-level credential field (model/stt/tts/vision/guardrails): deep-links to the exact editor
@@ -1034,6 +1062,7 @@ export async function exportAgent(
               : null,
           maxResponseChars: r.maxResponseChars,
           silenceTruncationAlert: r.silenceTruncationAlert,
+          sensitive: r.sensitive,
         })),
         codeTools: codeRows.map((r) => ({
           name: r.name,
@@ -1045,6 +1074,7 @@ export async function exportAgent(
           // off for a reason, and the column default would turn it back on at the destination.
           enabled: r.enabled,
           silenceTruncationAlert: r.silenceTruncationAlert,
+          sensitive: r.sensitive,
         })),
         mcpServers: mcpRows.map((r) => ({
           name: r.name,
@@ -2274,6 +2304,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "tool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "http")))
+        warnings.push({
+          code: "httpToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "tool", name },
+        });
       continue;
     }
     // The import writes straight to the DB, so it canonicalizes authoring shapes too (a bundle
@@ -2387,6 +2423,7 @@ async function createMissingComponents(
               ? null
               : effectiveMaxResponseChars(tdef.maxResponseChars),
           silenceTruncationAlert: tdef.silenceTruncationAlert ?? false,
+          sensitive: tdef.sensitive ?? false,
           credentialRef,
           enabled: true,
         },
@@ -2401,6 +2438,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "tool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "http")))
+        warnings.push({
+          code: "httpToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "tool", name },
+        });
       continue;
     }
     landed();
@@ -2485,6 +2528,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "codeTool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "code")))
+        warnings.push({
+          code: "codeToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "codeTool", name },
+        });
       continue;
     }
     // The import writes straight to the DB (not via the service), so the schema is
@@ -2534,6 +2583,7 @@ async function createMissingComponents(
           code: tdef.code,
           enabled: tdef.enabled ?? true,
           silenceTruncationAlert: tdef.silenceTruncationAlert ?? false,
+          sensitive: tdef.sensitive ?? false,
         },
       ],
       skipDuplicates: true,
@@ -2547,6 +2597,12 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "codeTool", name },
       });
+      if (tdef.sensitive && (await reusedNotSensitive(db, name, "code")))
+        warnings.push({
+          code: "codeToolReusedNotSensitive",
+          params: { name },
+          target: { kind: "codeTool", name },
+        });
       continue;
     }
     landed();

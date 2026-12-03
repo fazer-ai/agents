@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/client/lib/api";
+import { isValidHttpUrl } from "@/client/lib/validation";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
 import { ComboBox, type ComboItem } from "./ComboBox";
 
@@ -80,9 +81,13 @@ export function ModelPicker({
 }: Props) {
   const { t } = useTranslation();
   const key = cacheKey(provider, credentialRef, baseURL, capability);
-  // An OpenAI-compatible endpoint lists with no credential, at the address it runs on.
+  // An OpenAI-compatible endpoint lists with no credential, at the address it runs on, once that
+  // address is an http(s) URL.
   const keyless =
-    !credentialRef && provider === "openai-compatible" && !!baseURL;
+    !credentialRef &&
+    provider === "openai-compatible" &&
+    !!baseURL &&
+    isValidHttpUrl(baseURL);
   // An empty field still shows this text, so it has to be the model the runtime would actually
   // use; only chat has a per-provider table here. A caller's placeholder wins even when it is "": the
   // vision and STT tabs pass `X_DEFAULT_MODEL[provider] ?? ""`, and openai-compatible holds "" because

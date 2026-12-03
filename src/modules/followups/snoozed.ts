@@ -51,10 +51,14 @@ import {
   jobRetiredStrict,
 } from "@/modules/scheduler/service";
 import type { JobContext, JobResult } from "@/modules/scheduler/worker";
-import type { TemplateChoice } from "@/modules/service-window/service";
+import {
+  readServiceWindowConfig,
+  resolveTemplateChoice,
+  type TemplateChoice,
+} from "@/modules/service-window/service";
 import {
   closesWithoutModel,
-  laterStepSendsOwnTemplate,
+  laterStepCanStillSend,
   stepDelayMinutes,
 } from "./settings";
 import {
@@ -819,10 +823,18 @@ export async function snoozedFollowUpHandler(
   // ladder ENDS on this message of the person, as the bot's does, and leaves the conversation to them,
   // unresolved. Recorded, because the note just written is itself an event the sweep would re-arm on,
   // and a re-armed run would write it again; spent whole, so no later closing step runs. A later step
-  // with its own template can still reach the customer, so then the ladder goes on.
+  // that sends another template can still reach the customer, so then the ladder goes on.
   if (
     outcome === "noted-window" &&
-    !laterStepSendsOwnTemplate(cadence.steps, stepIndex)
+    !laterStepCanStillSend(
+      cadence.steps,
+      stepIndex,
+      (s) =>
+        s.template ??
+        resolveTemplateChoice(readServiceWindowConfig(ctx.settings), {
+          kind: "snoozed_followup",
+        }),
+    )
   ) {
     await stampStep(true);
     return { outcome: "done" };

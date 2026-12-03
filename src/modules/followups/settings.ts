@@ -208,19 +208,22 @@ export function closesWithoutModel(
 }
 
 // Whether a step after `index` can still reach a customer whose window closed on this one with no
-// usable template: only a step with its own template that reaches the model sends one. One rule for
-// both ladders, which otherwise end on the window's note.
-export function laterStepSendsOwnTemplate(
+// template that went out: a later step that reaches the model and sends a template OTHER than the one
+// that just failed (`effective`: its own, else its kind's or the default). The same template would
+// fail the same way. One rule for both ladders, which otherwise end on the window's note.
+export function laterStepCanStillSend(
   steps: readonly FollowUpStep[],
   index: number,
+  effective: (step: FollowUpStep) => TemplateChoice | null,
 ): boolean {
+  const current = steps[index];
+  const failed = JSON.stringify(current ? effective(current) : null);
   const lastIdx = steps.length - 1;
-  return steps.some(
-    (s, i) =>
-      i > index &&
-      s.template !== undefined &&
-      !closesWithoutModel(s, i === lastIdx),
-  );
+  return steps.some((s, i) => {
+    if (i <= index || closesWithoutModel(s, i === lastIdx)) return false;
+    const choice = effective(s);
+    return choice !== null && JSON.stringify(choice) !== failed;
+  });
 }
 
 export function readFollowUpConfig(settings: unknown): FollowUpConfig {

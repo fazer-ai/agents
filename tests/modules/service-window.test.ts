@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  laterStepSendsOwnTemplate,
+  laterStepCanStillSend,
   readFollowUpConfig,
 } from "@/modules/followups/settings";
 import { readSnoozedFollowUpConfig } from "@/modules/followups/snoozed-settings";
@@ -318,8 +318,9 @@ describe("a follow-up step's own template", () => {
     expect(sn.cadences[0]?.steps[0]?.template?.name).toBe("passo_snooze");
   });
 
-  test("only a LATER step with its own template that reaches the model keeps a ladder going past a window note", () => {
+  test("a window note keeps a ladder going only for a LATER step that sends ANOTHER template", () => {
     const t = readTemplateChoice({ name: "passo" }) ?? undefined;
+    const kind = readTemplateChoice({ name: "retorno_geral" });
     const plain = {
       delayValue: 1,
       delayUnit: "hours" as const,
@@ -327,13 +328,20 @@ describe("a follow-up step's own template", () => {
     };
     const withT = { ...plain, template: t };
     const closer = { ...withT, instructions: "", resolve: true };
-    expect(laterStepSendsOwnTemplate([plain, withT], 0)).toBe(true);
-    expect(laterStepSendsOwnTemplate([withT, plain], 1)).toBe(false);
-    expect(laterStepSendsOwnTemplate([withT, plain], 0)).toBe(false);
-    expect(laterStepSendsOwnTemplate([plain, closer], 0)).toBe(false);
+    const own = (s: { template?: TemplateChoice }) => s.template ?? null;
+    const inherit = (s: { template?: TemplateChoice }) => s.template ?? kind;
+    expect(laterStepCanStillSend([plain, withT], 0, own)).toBe(true);
+    expect(laterStepCanStillSend([withT, plain], 1, own)).toBe(false);
+    expect(laterStepCanStillSend([withT, plain], 0, own)).toBe(false);
+    expect(laterStepCanStillSend([plain, closer], 0, own)).toBe(false);
     expect(
-      laterStepSendsOwnTemplate([plain, { ...closer, resolve: false }], 0),
+      laterStepCanStillSend([plain, { ...closer, resolve: false }], 0, own),
     ).toBe(true);
+    // The step's own template failed (a value rendered empty): a later step on the kind's goes on.
+    expect(laterStepCanStillSend([withT, plain], 0, inherit)).toBe(true);
+    // The same template would fail the same way.
+    expect(laterStepCanStillSend([plain, plain], 0, inherit)).toBe(false);
+    expect(laterStepCanStillSend([withT, withT], 0, inherit)).toBe(false);
   });
 
   test("an appointment placeholder in a step's template is refused at its path", () => {

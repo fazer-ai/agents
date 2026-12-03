@@ -739,6 +739,43 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
     await setAgentSteps(TWO_STEPS);
   });
 
+  test("(g4) a step whose own template renders empty goes on to a later step on the follow-up's template", async () => {
+    const day = 24 * 60 * 60_000;
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          serviceWindow: { templates: { followup: { name: "retorno_geral" } } },
+          followUp: {
+            enabled: true,
+            steps: [
+              {
+                ...TWO_STEPS[0],
+                template: { name: "passo_nome", params: ["{{primeiro_nome}}"] },
+              },
+              TWO_STEPS[1],
+            ],
+          },
+        } as never,
+      },
+    });
+    await seedConversation(1954, {
+      lastEventAt: new Date(Date.now() - 3 * day),
+      lastInboundAt: new Date(Date.now() - 3 * day),
+    });
+    const s = stubClient();
+    const result = await followUpHandler(jobFor(1954, 0), appDb, {
+      makeModel: fakeModel,
+      makeClient: s.makeClient,
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    // The contact has no name, so the step's own template has nothing to send and becomes the note.
+    expect(s.notes.length).toBeGreaterThan(0);
+    expect(result.outcome).toBe("reschedule");
+    await setAgentSteps(TWO_STEPS);
+  });
+
   test("(h) last step actions fire EVEN when the agent stays silent", async () => {
     await setAgentSteps(TWO_STEPS);
     const day = 24 * 60 * 60_000;

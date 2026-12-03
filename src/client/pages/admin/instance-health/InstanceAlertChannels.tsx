@@ -382,7 +382,9 @@ function ChannelModal({
                         disabled={loading}
                         onChange={() => toggleSignal(key)}
                       />
-                      {signalLabel(key, t)}
+                      <span className="min-w-0 wrap-anywhere">
+                        {signalLabel(key, t)}
+                      </span>
                     </label>
                   ))}
                 </div>

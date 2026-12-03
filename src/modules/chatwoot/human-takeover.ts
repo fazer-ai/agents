@@ -161,6 +161,9 @@ export async function claimOpenForHumanQueue(p: {
   // `atMost` is the failed turn's own message, when the caller names it; `exactly` is the mirror's
   // newest as the fence read it, for a caller that cannot.
   newestInbound?: { atMost: number } | { exactly: number | null };
+  // A delivery row whose doubtful-send mark refuses the claim: read under a row lock in the claim's
+  // own transaction, so a mark committed before the claim stops it and a later one waits for it.
+  unlessDeliveryMarked?: { rowId: bigint; onMarked: () => void };
   base: PrismaClient;
 }): Promise<Date | null> {
   return runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
@@ -175,6 +178,17 @@ export async function claimOpenForHumanQueue(p: {
         // The countdown starts past the lock and the connection: everything before is
         // queueing, not fencing, and a deadline stamped earlier would spend part of the window
         // waiting. The TTL is sized off the round trips that all follow this line.
+        if (p.unlessDeliveryMarked !== undefined) {
+          const rows = await db.$queryRaw<{ marked: boolean }[]>`
+            SELECT send_unconfirmed_at IS NOT NULL AS marked
+            FROM chatwoot_webhook_deliveries
+            WHERE id = ${p.unlessDeliveryMarked.rowId}
+            FOR UPDATE`;
+          if (rows[0]?.marked === true) {
+            p.unlessDeliveryMarked.onMarked();
+            return null;
+          }
+        }
         const claimUntil = statusClaimDeadline(new Date());
         const { count } = await db.conversation.updateMany({
           where: {

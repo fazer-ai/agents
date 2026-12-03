@@ -2333,6 +2333,7 @@ export async function announceUnanswered(
         // For a conversation the mirror never learned, and only a route the receiver recorded as the
         // responder's: one with no stated role may be an observer's, which is not who answers.
         routeAgentBotId: respondingRouteBot(row),
+        unlessDeliveryMarked: deliveryRowId,
         error: new Error(RECOVERY_GAVE_UP),
         base,
         deps: opts.makeClient ? { makeClient: opts.makeClient } : undefined,

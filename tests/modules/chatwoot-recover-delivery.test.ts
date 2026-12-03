@@ -42,6 +42,7 @@ import {
   retireCoveredDeliveries,
   returnUnconfirmedReplay,
 } from "@/modules/chatwoot/delivery-sweep";
+import * as humanTakeoverModule from "@/modules/chatwoot/human-takeover";
 import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
@@ -8670,6 +8671,65 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       },
     );
 
+    // The decision landing after the hand-over's last read and before its claim on the mirror: the
+    // claim reads the mark under a row lock in its own transaction, so nothing is opened or noted.
+    test("an announcer whose hand-over claim races an unconfirmed send hands nothing over", async () => {
+      const convId = 9087;
+      const messageId = convId + 500;
+      const conv = await seedConversation(convId);
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        attempts: MAX_RECOVERY_ATTEMPTS,
+        routeObserved: false,
+      });
+      const stub = stubChatwoot({
+        page: pageWith([{ id: messageId, content: "oi, alguém aí?" }]),
+      });
+      const original = humanTakeoverModule.claimOpenForHumanQueue;
+      let decided = false;
+      const claiming = spyOn(
+        humanTakeoverModule,
+        "claimOpenForHumanQueue",
+      ).mockImplementation(async (args) => {
+        decided = true;
+        await retireCoveredDeliveries({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          conversationRowId: conv.id,
+          settlement: "unconfirmed",
+          messageIds: [messageId],
+          covered: true,
+          base: appDb,
+        });
+        return original(args);
+      });
+      try {
+        await announceUnanswered(tenantId, rowId, appDb, {
+          makeClient: stub.makeClient,
+        });
+      } finally {
+        claiming.mockRestore();
+      }
+
+      expect(decided).toBe(true);
+      expect(stub.notes).toEqual([]);
+      expect(
+        (
+          await suDb.conversation.findUniqueOrThrow({
+            where: { id: conv.id },
+            select: { status: true },
+          })
+        ).status,
+      ).toBe("pending");
+      expect(
+        (await deliveryLines(conv.id)).map(
+          (l) => (l.detail as Record<string, unknown> | null)?.outcome,
+        ),
+      ).toEqual(["unconfirmed"]);
+    });
+
     // A replay's row returned while another writer marks it: only the writer whose statement put the
     // mark there writes the operator's line, so the row carries one.
     test("a replay's row marked by another writer during its return gets one line", async () => {
@@ -8746,7 +8806,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // A doubtful send marks the delivery's own row and the rows of the messages its reply covered in
     // one statement, before any line for the operator: a worker that exits while those lines are
     // written leaves every one of them marked. A row that owes memory only is left unmarked.
-    test("a doubtful send marks its own row with the covered ones before any line", async () => {
+    test("a doubtful send marks its own row with the covered ones before any line, and leaves the lines to its caller", async () => {
       const convId = 9064;
       const conv = await seedConversation(convId);
       const own = await seedDeadDelivery({
@@ -8786,8 +8846,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         }
         return realWrite(ctx, ev, o);
       });
+      let linesBeforeDrain: unknown[] = [];
       try {
-        await decideDoubtfulRows({
+        const drain = await decideDoubtfulRows({
           tenantId,
           instanceId,
           conversationId: convId,
@@ -8796,9 +8857,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           ownRowId: own,
           base: appDb,
         });
+        // NOTE: the lines wait for the caller, which writes them once the turn's claim is released.
+        linesBeforeDrain = await deliveryLines(conv.id);
+        await drain();
       } finally {
         watching.mockRestore();
       }
+      expect(linesBeforeDrain).toEqual([]);
+      expect((await deliveryLines(conv.id)).length).toBe(2);
       expect(atFirstLine).toEqual({ own: true, older: true });
       expect(await marked(memory)).toBe(false);
       expect((await ledger(own)).status).toBe("PROCESSING");

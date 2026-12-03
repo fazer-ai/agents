@@ -143,6 +143,21 @@ export async function claimFailureNotice(params: {
   return count > 0;
 }
 
+// Whether a doubtful send marked the delivery row (`send_unconfirmed_at`).
+async function deliveryMarked(
+  tenantId: bigint,
+  rowId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.findUnique({
+      where: { id: rowId },
+      select: { sendUnconfirmedAt: true },
+    }),
+  );
+  return row?.sendUnconfirmedAt != null;
+}
+
 // The persona whose conversation this is, so the note is posted AS the agent the operator sees on the
 // inbox. `loadChatwootClient` defaults the bot token to "" and Chatwoot answers 401, which a
 // best-effort catch swallows — a note that never posts at all. The bot comes from the conversation's
@@ -290,6 +305,9 @@ export async function announceFailedTurn(params: {
   aboutMessageId?: number | null;
   // The bot the delivery arrived on, for a conversation the mirror has no row for (see `personaOf`).
   routeAgentBotId?: number | null;
+  // The delivery row a recovery gave up on: a doubtful-send mark on it, read with the mirror's claim,
+  // means the reply may have landed, so nothing is handed over and no note asks for someone.
+  unlessDeliveryMarked?: bigint;
   error: unknown;
   now?: Date;
   cooldownMs?: number;
@@ -448,9 +466,24 @@ export async function announceFailedTurn(params: {
           // them out until then. Pinned to the row the fence read, so a lost swap is a newer
           // decision (a hand-back, a person claiming it) and closes the fence like any refusal. No
           // mirror row has nothing to claim and nothing a reader could misread.
-          if (keys.rowId === null) return true;
+          if (keys.rowId === null) {
+            // NOTE: no mirror row, so no claim to read the mark with: asked here, right before the toggle.
+            if (
+              params.unlessDeliveryMarked !== undefined &&
+              (await deliveryMarked(
+                tenantId,
+                params.unlessDeliveryMarked,
+                base,
+              ))
+            ) {
+              lastAsk = "not-lost";
+              return false;
+            }
+            return true;
+          }
           // A row a webhook created since the ownership read, unread: nothing to claim it against.
           if (!ownership.ours) return false;
+          const markedRow = params.unlessDeliveryMarked;
           claimHeld = await claimOpenForHumanQueue({
             tenantId,
             instanceId,
@@ -462,6 +495,16 @@ export async function announceFailedTurn(params: {
               params.aboutMessageId != null
                 ? { atMost: params.aboutMessageId }
                 : { exactly: keys.lastInboundMessageId },
+            ...(markedRow !== undefined
+              ? {
+                  unlessDeliveryMarked: {
+                    rowId: markedRow,
+                    onMarked: () => {
+                      lastAsk = "not-lost";
+                    },
+                  },
+                }
+              : {}),
             base,
           });
           // The turn is still lost (`lastAsk` stays so): only the hand-over yields, and the note asks

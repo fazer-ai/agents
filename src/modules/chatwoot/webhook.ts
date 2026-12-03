@@ -6184,9 +6184,11 @@ async function processDelivery(
           // the sweep arms. tx2 still closes a live row if it is this attempt's claim, and a replay's
           // row still goes back to DEAD through its settlement. Best-effort: tx2, the settlements and
           // the failure path decide again where they find a row undecided.
+          // The operator lines of those marks, written once the turn has released its claim.
+          let doubtLines: () => Promise<void> = async () => {};
           const decideOwnDoubt = async (): Promise<void> => {
             if (answerDelivery !== "unconfirmed") return;
-            await decideDoubtfulRows({
+            doubtLines = await decideDoubtfulRows({
               tenantId: params.tenantId,
               instanceId: params.instanceId,
               conversationId: n.conversationId ?? 0,
@@ -6203,6 +6205,7 @@ async function processDelivery(
                 convLabel,
                 errMsg(err),
               );
+              return async () => {};
             });
           };
           const outcome = await runAgentTurn({
@@ -6238,6 +6241,7 @@ async function processDelivery(
                 outcome: o,
                 answer: answerDelivery,
               });
+              await doubtLines();
               await settleAlsoAnswered();
               return o;
             },
@@ -6247,6 +6251,7 @@ async function processDelivery(
                 error: err,
                 answer: answerDelivery,
               });
+              await doubtLines();
               await settleAlsoAnswered();
               // A send it could not confirm went out before the throw (a transfer's closing line on
               // the failure path): the trigger's rows say so too, so one the sweep already reported

@@ -1130,6 +1130,8 @@ export async function coalesceAndRunTurn(
   let foldedIn = false;
   // Whether an answer reached the customer, reported on the way out of the turn (`settlementOf`).
   let answerDelivery: AnswerDelivery | null = null;
+  // The operator lines of the burst's marks, written once the turn has released its claim.
+  let doubtLines: () => Promise<void> = async () => {};
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
@@ -1157,7 +1159,7 @@ export async function coalesceAndRunTurn(
     onAnswerDelivery: async (d) => {
       answerDelivery = d;
       if (d !== "unconfirmed") return;
-      await decideDoubtfulRows({
+      doubtLines = await decideDoubtfulRows({
         tenantId,
         instanceId,
         conversationId,
@@ -1170,6 +1172,7 @@ export async function coalesceAndRunTurn(
           "debounce flush: could not mark the burst's deliveries as waiting on a send that could not be confirmed (conv=%d)",
           conversationId,
         );
+        return async () => {};
       });
     },
     stillWanted: ctx.stillWanted,
@@ -1213,6 +1216,7 @@ export async function coalesceAndRunTurn(
       ...(ctx.onClaimLost ? { onLost: ctx.onClaimLost } : {}),
     },
   }).catch(async (e: unknown) => {
+    await doubtLines();
     // A send it could not confirm went out before the throw (a transfer's closing line on the failure
     // path): the burst's rows say so, so one the sweep already reported lost is decided rather than
     // answered again by its queued recovery. Best-effort, never masking the turn's error.
@@ -1237,6 +1241,7 @@ export async function coalesceAndRunTurn(
     }
     throw e;
   });
+  await doubtLines();
   // NOTE: Every outcome not excluded here consumed the burst (answered or deliberately dropped), so
   // the watermark advances and the next flush cannot re-answer it. The list is by EXCLUSION: a new
   // outcome advances by default. Excluded: `superseded` (the re-armed flush answers the full burst),

@@ -215,7 +215,9 @@ function coveredWhere(
 // caller's own row (`ownRowId`, PROCESSING or DEAD), all in one statement before any operator line is
 // written. For the turn's own hook, before it releases its claim: a worker that exits in the turn's
 // tail leaves those rows decided for their queued recoveries. The settlement after the turn still
-// closes the live ones. Throws when the marks cannot be written.
+// closes the live ones. Throws when the marks cannot be written. Returns the operator lines still to
+// write: a caller holding the turn's claim writes them after releasing it, so the claim waits on the
+// one statement and not on a line per row.
 export async function decideDoubtfulRows(params: {
   tenantId: bigint;
   instanceId: bigint;
@@ -224,7 +226,7 @@ export async function decideDoubtfulRows(params: {
   messageIds: number[];
   ownRowId?: bigint;
   base: PrismaClient;
-}): Promise<void> {
+}): Promise<() => Promise<void>> {
   const own: Prisma.ChatwootWebhookDeliveryWhereInput[] =
     params.ownRowId !== undefined
       ? [
@@ -235,8 +237,9 @@ export async function decideDoubtfulRows(params: {
         ]
       : [];
   if (params.messageIds.length === 0) {
-    if (own.length > 0) await markDoubt(params, { OR: own });
-    return;
+    if (own.length === 0) return async () => {};
+    const rows = await markDoubtRows(params, { OR: own });
+    return () => writeUnconfirmedLines(params, rows);
   }
   const where = coveredWhere({
     ...params,
@@ -245,7 +248,7 @@ export async function decideDoubtfulRows(params: {
   });
   // The PROCESSING rows too (a delivery stranded mid-turn, which the sweep will report): only the
   // ones whose role says responder, as the settlement's own close asks. Marked, not closed.
-  await markDoubt(params, {
+  const rows = await markDoubtRows(params, {
     OR: [
       ...own,
       {
@@ -262,6 +265,7 @@ export async function decideDoubtfulRows(params: {
       },
     ],
   });
+  return () => writeUnconfirmedLines(params, rows);
 }
 
 // Retires the ledger rows of the messages a turn just ran over. A delivery row records one message
@@ -560,15 +564,30 @@ async function markDoubt(
   params: Omit<UnconfirmedScope, "conversationId">,
   where: Prisma.ChatwootWebhookDeliveryWhereInput,
 ): Promise<number> {
-  const marked = await runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
+  const marked = await markDoubtRows(params, where);
+  await writeUnconfirmedLines(params, marked);
+  return marked.length;
+}
+
+// The mark alone, returning the rows this statement marked, whose lines are the caller's to write.
+async function markDoubtRows(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  where: Prisma.ChatwootWebhookDeliveryWhereInput,
+): Promise<UnconfirmedRowData[]> {
+  return runScopedOn(params.base, sysCtx(params.tenantId), (db) =>
     db.chatwootWebhookDelivery.updateManyAndReturn({
       where: { ...where, sendUnconfirmedAt: null },
       data: { sendUnconfirmedAt: new Date() },
       select: UNCONFIRMED_ROW,
     }),
   );
-  for (const row of marked) await writeUnconfirmedLine(params, row);
-  return marked.length;
+}
+
+async function writeUnconfirmedLines(
+  params: Omit<UnconfirmedScope, "conversationId">,
+  rows: UnconfirmedRowData[],
+): Promise<void> {
+  for (const row of rows) await writeUnconfirmedLine(params, row);
 }
 
 // A replay claimed back from DEAD whose send could not be confirmed. Its row goes back to DEAD carrying

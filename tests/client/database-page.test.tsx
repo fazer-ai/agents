@@ -666,6 +666,7 @@ test("in Portuguese, the signal lines, the budget and a failed plan are written 
           },
         }),
         timeout("planned", {
+          label: "POST /api/v1/agents",
           plan: "Seq Scan on business_hours  (cost=0.00..1.00 rows=1 width=8)",
           plannedAs: "application role, tenant 1",
           plannedScope: { fleet: false, tenantId: "1" },
@@ -686,7 +687,7 @@ test("in Portuguese, the signal lines, the budget and a failed plan are written 
     expect(drift).not.toContain("Slowest");
     const last = text("summary-signal-statement_timeouts_per_min");
     expect(last).toContain(
-      "Último timeout: tarefa FOLLOWUP_SWEEP, no tenant 1, orçamento 1,5 s, em business_hours",
+      "Último timeout: tarefa Agendamento de follow-ups, no tenant 1, orçamento 1,5 s, em business_hours",
     );
     expect(last).not.toContain("Last timeout");
     // The budget badge goes through the locale's formatter, like every figure on the page.
@@ -694,6 +695,10 @@ test("in Portuguese, the signal lines, the budget and a failed plan are written 
       .queryAllByTestId("timeout-item")
       .map((i) => i.textContent ?? "");
     expect(items.every((i) => i.includes("orçamento 1,5 s"))).toBe(true);
+    // A scheduler job's card names it like the summary does, never by its kind; a route stays code.
+    expect(items[0]).toContain("tarefa Agendamento de follow-ups");
+    expect(items[1]).toContain("POST /api/v1/agents");
+    expect(document.body.textContent ?? "").not.toContain("FOLLOWUP_SWEEP");
     // A refused plan says which grant is missing; the raw error is only behind an expander.
     const failure = text("timeout-plan-error");
     expect(failure).toContain("SELECT");

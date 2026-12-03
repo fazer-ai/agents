@@ -1,5 +1,7 @@
 import type { TFunction } from "i18next";
+import type { AlertCategory } from "@/modules/instance-health/categories";
 import { throughputOfSignal } from "@/modules/instance-health/signals";
+import { jobKindLabel } from "./job-kinds";
 
 // The screen's names for each instance signal. The key carries a `:` (the scheduler lane), which
 // i18next reads as a namespace separator, so the label key spells it with `_`.
@@ -46,32 +48,79 @@ import { throughputOfSignal } from "@/modules/instance-health/signals";
 // t('instanceHealth.help.statement_mean_budget_pct', 'The mean time over the last hour of the query closest to its budget, as a share of the budget it ran under (METRICS_TIMEOUT_MS for console reads such as the dashboard, DB_TX_TIMEOUT_MS for the rest). It climbs while a query degrades, before the first timeout. A query with too few calls in the hour to be a trend is not counted, and the card lists it. Needs pg_stat_statements.')
 // t('instanceHealth.help.debounce_waiters', 'Message bursts due to be answered with no debounce slot free yet.')
 
+// t('instanceHealth.category.process', 'The agents process is slow')
+// t('instanceHealth.category.model', 'Replies waiting for the AI model')
+// t('instanceHealth.category.replies', 'Customer messages waiting to be answered')
+// t('instanceHealth.category.chatwoot', 'Chatwoot messages arriving late')
+// t('instanceHealth.category.jobs', 'Background tasks late or stuck')
+// t('instanceHealth.category.database', 'Database saturated')
+// t('instanceHealth.category.job_rates', 'Background task volume')
+
+// t('instanceHealth.categoryHelp.process', 'Every reply and every console page takes longer, in every account at once.')
+// t('instanceHealth.categoryHelp.model', 'Customers wait longer for a reply because the agents are queued behind the limit of simultaneous model calls.')
+// t('instanceHealth.categoryHelp.replies', 'Messages that arrived are not being picked up to be answered, so customers wait for the first reply.')
+// t('instanceHealth.categoryHelp.chatwoot', 'Messages from Chatwoot reach the agents late or pile up unread, so every conversation starts late.')
+// t('instanceHealth.categoryHelp.jobs', 'Follow-ups, recoveries and other scheduled work run late or stop, so scheduled messages go out late or not at all.')
+// t('instanceHealth.categoryHelp.database', 'Queries wait for a connection or run out of time, so replies slow down or fail.')
+// t('instanceHealth.categoryHelp.job_rates', 'How many tasks finished or failed per minute. Meant to be read on this screen, not to send alerts.')
+
+export function categoryLabel(category: AlertCategory, t: TFunction): string {
+  // biome-ignore lint/plugin/no-dynamic-i18n-key: extracted via magic comments above
+  return t(`instanceHealth.category.${category}`, category);
+}
+
+export function categoryHelp(category: AlertCategory, t: TFunction): string {
+  // biome-ignore lint/plugin/no-dynamic-i18n-key: extracted via magic comments above
+  return t(`instanceHealth.categoryHelp.${category}`, "");
+}
+
 export function signalI18nKey(signal: string): string {
   return signal.replace(/:/g, "_");
 }
 
 // The three signals of a kind deleted on DONE are named from the kind, so the eight
 // kinds share one phrase per measure instead of a key each.
+// A throughput signal's kind and measure, also for a kind this console does not know (a newer
+// server's), which then reads by the kinds' generic name instead of as its key.
+function throughputParts(
+  signal: string,
+): { kind: string; measure: "done" | "failed" | "stalled" } | null {
+  const known = throughputOfSignal(signal);
+  if (known) return known;
+  const m =
+    /^scheduler_(done_per_min|failed_per_min|stalled_ms):([A-Z_]+)$/.exec(
+      signal,
+    );
+  if (!m) return null;
+  const measure =
+    m[1] === "done_per_min"
+      ? "done"
+      : m[1] === "failed_per_min"
+        ? "failed"
+        : "stalled";
+  return { kind: m[2] as string, measure };
+}
+
 function throughputLabel(signal: string, t: TFunction): string | null {
-  const tp = throughputOfSignal(signal);
+  const tp = throughputParts(signal);
   if (!tp) return null;
   if (tp.measure === "done") {
     return t("instanceHealth.kindDone", "{{kind}}: completed per minute", {
-      kind: tp.kind,
+      kind: jobKindLabel(tp.kind, t),
     });
   }
   if (tp.measure === "failed") {
     return t("instanceHealth.kindFailed", "{{kind}}: failed per minute", {
-      kind: tp.kind,
+      kind: jobKindLabel(tp.kind, t),
     });
   }
   return t("instanceHealth.kindStalled", "{{kind}}: no progress for", {
-    kind: tp.kind,
+    kind: jobKindLabel(tp.kind, t),
   });
 }
 
 function throughputHelp(signal: string, t: TFunction): string | null {
-  const tp = throughputOfSignal(signal);
+  const tp = throughputParts(signal);
   if (!tp) return null;
   if (tp.measure === "done") {
     return t(

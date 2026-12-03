@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import type { SignalFacts } from "@/modules/instance-health/details";
+import { jobKindLabel } from "../instance-health/job-kinds";
 import type { Formatters } from "./format";
 
 type TimeoutFacts = Extract<SignalFacts, { kind: "timeout" }>;
@@ -10,7 +11,9 @@ type TimeoutFacts = Extract<SignalFacts, { kind: "timeout" }>;
 function workText(w: TimeoutFacts["work"], t: TFunction): string {
   switch (w.kind) {
     case "job":
-      return t("database.work.job", "job {{name}}", { name: w.name });
+      return t("database.work.job", "job {{name}}", {
+        name: jobKindLabel(w.name, t),
+      });
     case "request":
       return t("database.work.request", "request {{name}}", { name: w.name });
     case "worker":
@@ -22,6 +25,20 @@ function workText(w: TimeoutFacts["work"], t: TFunction): string {
           })
         : t("database.unlabeled", "unlabeled work");
   }
+}
+
+// A timeout card's work badge: a scheduler job by its name in the console's language, any other
+// label (a route, a worker) as the code it is, so the card reads the same as the summary above it.
+export function workLabel(
+  label: string,
+  t: TFunction,
+): { text: string; code: boolean } {
+  if (label.startsWith("job:"))
+    return {
+      text: workText({ kind: "job", name: label.slice(4) }, t),
+      code: false,
+    };
+  return { text: label, code: true };
 }
 
 export function factsLine(

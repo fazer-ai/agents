@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { BellRing, Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,19 +27,35 @@ import { apiErrorMessage } from "@/client/lib/apiError";
 import { formatDate } from "@/client/lib/utils";
 import { isValidHttpUrl } from "@/client/lib/validation";
 import { FILL_CHANNEL_PARAM } from "@/lib/console-params";
-import { SIGNALS } from "@/modules/instance-health/signals";
-import { signalLabel } from "./signals";
+import {
+  ALERT_CATEGORIES,
+  type AlertCategory,
+  DEFAULT_ALERT_CATEGORIES,
+  type EditableSelection,
+  editableSelection,
+  selectionTakes,
+  signalsOfCategory,
+  storedSelection,
+  toggleCategory,
+  toggleSignal,
+} from "@/modules/instance-health/categories";
+import { categoryHelp, categoryLabel, signalLabel } from "./signals";
 
 // The instance's alert channels: the same Discord or webhook destinations a tenant configures, for
 // signals that belong to no tenant. The URL and the signing secret are write-only: editing starts
-// both blank and sends each only when re-entered.
+// both blank and sends each only when re-entered. What a channel alerts on is picked by category;
+// single signals are behind the advanced section, and the selection is sent only once touched, so
+// an edit of anything else leaves a channel's stored selection as it was.
 
 type ChannelsResponse = Awaited<
   ReturnType<(typeof api.api.v1)["instance-health"]["channels"]["get"]>
 >["data"];
 type Channel = NonNullable<ChannelsResponse>["channels"][number];
 
-const SIGNAL_KEYS = SIGNALS.map((s) => s.name);
+const DEFAULT_SELECTION = {
+  categories: DEFAULT_ALERT_CATEGORIES,
+  signals: [],
+};
 const labelCls = "mb-1 block font-medium text-sm text-text-primary";
 const selectCls =
   "w-full rounded-md border border-border-hover bg-bg-tertiary h-8 px-2.5 text-sm text-text-primary transition-colors focus:border-border-focus focus:outline-none focus:ring-2 focus:ring-accent-soft";
@@ -60,13 +77,17 @@ function ChannelModal({
   const urlId = useId();
   const secretId = useId();
   const enabledId = useId();
+  const helpId = useId();
   const editing = modal.payload?.channel;
   const [name, setName] = useState("");
   const [type, setType] = useState<"discord" | "webhook">("discord");
   const [url, setUrl] = useState("");
   const [secret, setSecret] = useState("");
   const [clearSecret, setClearSecret] = useState(false);
-  const [signals, setSignals] = useState<Set<string>>(new Set(SIGNAL_KEYS));
+  const [selection, setSelection] = useState<EditableSelection>(() =>
+    editableSelection(DEFAULT_SELECTION),
+  );
+  const [selectionTouched, setSelectionTouched] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -78,43 +99,45 @@ function ChannelModal({
     setUrl("");
     setSecret("");
     setClearSecret(false);
-    setSignals(
-      new Set(ch?.signals && ch.signals.length > 0 ? ch.signals : SIGNAL_KEYS),
-    );
+    setSelection(editableSelection(ch ?? DEFAULT_SELECTION));
+    setSelectionTouched(false);
     // A channel still waiting for its URL is disabled; filling it in is the moment to turn it on.
     setEnabled(ch?.urlMasked ? ch.enabled : true);
     setError("");
   });
 
-  const allSignals = signals.size === SIGNAL_KEYS.length;
+  const selectionEmpty =
+    selection.categories.size === 0 && selection.signals.size === 0;
+
   const urlInvalid = url.trim().length > 0 && !isValidHttpUrl(url);
   const canSubmit =
     name.trim().length > 0 &&
     !urlInvalid &&
-    signals.size > 0 &&
+    !selectionEmpty &&
     (editing?.urlMasked ? true : url.trim().length > 0);
 
-  const toggleSignal = (key: string) =>
-    setSignals((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  const onToggleSignal = (key: string) => {
+    setSelectionTouched(true);
+    setSelection((prev) => toggleSignal(prev, key));
+  };
+
+  const onToggleCategory = (category: AlertCategory) => {
+    setSelectionTouched(true);
+    setSelection((prev) => toggleCategory(prev, category));
+  };
 
   const submit = async () => {
     setError("");
     setLoading(true);
-    const signalList = allSignals ? [] : [...signals];
+    const stored = storedSelection(selection);
     try {
       let apiError: unknown;
       if (editing) {
-        const patch: Record<string, unknown> = {
-          name,
-          type,
-          signals: signalList,
-          enabled,
-        };
+        const patch: Record<string, unknown> = { name, type, enabled };
+        if (selectionTouched) {
+          patch.categories = stored.categories;
+          patch.signals = stored.signals;
+        }
         if (url.trim()) patch.url = url.trim();
         if (secret.trim()) patch.secret = secret.trim();
         else if (clearSecret) patch.secret = null;
@@ -129,7 +152,8 @@ function ChannelModal({
             name,
             type,
             url: url.trim(),
-            signals: signalList,
+            categories: stored.categories,
+            signals: stored.signals,
             secret: type === "webhook" && secret.trim() ? secret.trim() : null,
             enabled,
           })
@@ -268,29 +292,98 @@ function ChannelModal({
         )}
         <FormField
           group
-          label={t("instanceHealth.signalsLabel", "Signals")}
+          label={t("instanceHealth.categoriesLabel", "Alert me about")}
           description={t(
-            "instanceHealth.signalsHint",
-            "All signals when every box is checked, including signals added later.",
+            "instanceHealth.categoriesHint",
+            "Each category covers the signals behind it, including ones added later.",
           )}
+          error={
+            selectionEmpty
+              ? t(
+                  "instanceHealth.categoriesEmpty",
+                  "Choose at least one category or signal.",
+                )
+              : undefined
+          }
         >
-          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-            {SIGNAL_KEYS.map((key) => (
-              <label
-                key={key}
-                className="text-text-secondary flex items-center gap-2 text-sm"
-              >
-                <input
-                  type="checkbox"
-                  checked={signals.has(key)}
-                  disabled={loading}
-                  onChange={() => toggleSignal(key)}
-                />
-                {signalLabel(key, t)}
-              </label>
-            ))}
+          <div className="flex flex-col gap-2">
+            {ALERT_CATEGORIES.map((category) => {
+              const whole = selection.categories.has(category);
+              const some = signalsOfCategory(category).some((k) =>
+                selection.signals.has(k),
+              );
+              return (
+                <div
+                  key={category}
+                  className="flex items-start gap-2 text-sm"
+                  data-testid={`instance-alert-category-${category}`}
+                >
+                  <input
+                    id={`${helpId}-${category}-box`}
+                    type="checkbox"
+                    className="mt-0.5"
+                    aria-describedby={`${helpId}-${category}`}
+                    checked={whole}
+                    ref={(el) => {
+                      if (el) el.indeterminate = !whole && some;
+                    }}
+                    disabled={loading}
+                    onChange={() => onToggleCategory(category)}
+                  />
+                  <div className="flex flex-col">
+                    <label
+                      htmlFor={`${helpId}-${category}-box`}
+                      className="text-text-primary"
+                    >
+                      {categoryLabel(category, t)}
+                    </label>
+                    <span
+                      id={`${helpId}-${category}`}
+                      className="text-text-muted text-xs"
+                    >
+                      {categoryHelp(category, t)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </FormField>
+        <details>
+          <summary className="text-text-secondary text-sm">
+            {t(
+              "instanceHealth.advancedSignals",
+              "Advanced: choose individual signals",
+            )}
+          </summary>
+          <div className="mt-2 flex flex-col gap-3">
+            {ALERT_CATEGORIES.map((category) => (
+              <div key={category}>
+                <p className="text-text-secondary mb-1 text-xs font-medium">
+                  {categoryLabel(category, t)}
+                </p>
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                  {signalsOfCategory(category).map((key) => (
+                    <label
+                      key={key}
+                      className="text-text-secondary flex items-center gap-2 text-sm"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectionTakes(selection, key)}
+                        disabled={loading}
+                        onChange={() => onToggleSignal(key)}
+                      />
+                      <span className="min-w-0 wrap-anywhere">
+                        {signalLabel(key, t)}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
         <div className="border-border flex items-center justify-between rounded-lg border px-3 py-2">
           <label
             htmlFor={enabledId}
@@ -318,6 +411,25 @@ function ChannelModal({
       </form>
     </Modal>
   );
+}
+
+// The card's line: the categories the channel takes, and how many single signals besides. A channel
+// read from a server without categories carries none.
+function selectionSummary(ch: Channel, t: TFunction): string {
+  const stored = ch.categories ?? [];
+  if (stored.length === 0 && ch.signals.length === 0) {
+    return t("instanceHealth.allCategories", "Every category");
+  }
+  const { categories, signals } = storedSelection(editableSelection(ch));
+  const parts = categories.map((c) => categoryLabel(c, t));
+  if (signals.length > 0) {
+    parts.push(
+      t("instanceHealth.individualSignals", "{{count}} individual signals", {
+        count: signals.length,
+      }),
+    );
+  }
+  return parts.join(", ");
 }
 
 // Polled at the screen's cadence, so a delivery that fails or recovers shows without a reload.
@@ -582,9 +694,7 @@ export function InstanceAlertChannels({ pollMs }: { pollMs: number }) {
                     )}
                 </span>
                 <span className="text-text-muted text-xs">
-                  {ch.signals.length > 0
-                    ? ch.signals.map((s) => signalLabel(s, t)).join(", ")
-                    : t("instanceHealth.allSignals", "All signals")}
+                  {selectionSummary(ch, t)}
                   {ch.type === "webhook" &&
                     ch.hasSecret &&
                     !ch.unsignedReason &&

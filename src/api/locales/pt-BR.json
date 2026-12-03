@@ -427,6 +427,7 @@
     "unknownAlertEvent": "Evento de alerta desconhecido: {{event}}",
     "unknownDeliveryStatus": "Status de entrega desconhecido: {{status}}",
     "unknownFlowStage": "Etapa de fluxo desconhecida: {{stage}}",
+    "unknownInstanceAlertCategory": "Categoria de alerta desconhecida: {{category}}",
     "unknownInstanceSignal": "Sinal de instância desconhecido: {{signal}}",
     "unknownProvider": "Provedor de {{capability}} desconhecido: {{provider}}.",
     "unknownSettingsField": "Campo desconhecido `{{field}}`: ele não existe mais, então não é gravado. Tire-o da requisição.",

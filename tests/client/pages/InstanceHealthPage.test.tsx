@@ -95,6 +95,39 @@ const EXTRA = {
       },
     },
     {
+      signal: "statement_timeouts_per_min",
+      unit: "per_minute",
+      value: 1,
+      at: new Date().toISOString(),
+      threshold: 0,
+      durationSeconds: 0,
+      enabled: true,
+      firing: true,
+      stale: false,
+      history: [{ at: Date.now(), value: 1 }],
+      facts: {
+        kind: "timeout",
+        work: { kind: "job", name: "DELIVERY_RECOVERY" },
+        tenantId: "7",
+        fleet: false,
+        budgetMs: 10_000,
+        table: "conversations",
+        statement: "SELECT 1",
+      },
+    },
+    {
+      signal: "scheduler_stalled_ms:SOME_FUTURE_KIND",
+      unit: "ms",
+      value: 0,
+      at: new Date().toISOString(),
+      threshold: 300_000,
+      durationSeconds: 0,
+      enabled: true,
+      firing: false,
+      stale: false,
+      history: [{ at: Date.now(), value: 0 }],
+    },
+    {
       signal: "scheduler_queue_age_ms:shared",
       unit: "ms",
       value: 428_649,
@@ -193,6 +226,12 @@ let channelSecret = false;
 // spike, over the span the samples cover.
 let spikeMinutes: number | null = null;
 let historyMs = 3_600_000;
+// What the dialog sent, and the stored selection the listed channel carries.
+let channelWrites: { method: string; body: Record<string, unknown> }[] = [];
+let channelSelection: { categories?: string[]; signals: string[] } = {
+  categories: [],
+  signals: [],
+};
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -247,6 +286,8 @@ beforeEach(() => {
   channelSecret = false;
   spikeMinutes = null;
   historyMs = 3_600_000;
+  channelWrites = [];
+  channelSelection = { categories: [], signals: [] };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     const method = (
@@ -373,6 +414,15 @@ beforeEach(() => {
         health: { ...HEALTH.health, historyMs, signals },
       });
     }
+    if (
+      url.pathname.startsWith("/api/v1/instance-health/channels") &&
+      (method === "POST" || method === "PATCH")
+    ) {
+      const body =
+        input instanceof Request ? await input.clone().text() : init?.body;
+      channelWrites.push({ method, body: JSON.parse(String(body ?? "{}")) });
+      return json({ instance: HEALTH.instance, channel: {} });
+    }
     if (url.pathname === "/api/v1/instance-health/channels") {
       channelReads++;
       if (!channelsOk) return json({ error: "down" }, 500);
@@ -397,7 +447,7 @@ beforeEach(() => {
             urlMasked: channelPending ? null : "https://hooks.example/…",
             // A channel waiting for its URL is created switched off.
             enabled: !channelPending,
-            signals: [],
+            ...channelSelection,
             hasSecret: channelSecret,
             unsignedReason: null,
             failing: channelFailing
@@ -835,7 +885,11 @@ describe("instance health screen", () => {
     // HEARTBEAT and FOLLOWUP are shared-lane kinds, the oldest first; DEBOUNCE belongs to another
     // lane and is not listed here.
     expect(
-      Boolean(screen.queryByText(/^HEARTBEAT 7\.1 min · FOLLOWUP \S+ min$/)),
+      Boolean(
+        screen.queryByText(
+          /^Health check 7\.1 min · Inactivity follow-ups \S+ min$/,
+        ),
+      ),
     ).toBe(true);
     expect(Boolean(screen.queryByText(/DEBOUNCE/))).toBe(false);
   });
@@ -937,7 +991,9 @@ describe("instance health screen", () => {
       "12/min completed · 3/min failed · oldest due 8.0 min · draining",
     );
     expect(
-      Boolean(screen.queryByText("DELIVERY_RECOVERY: no progress for")),
+      Boolean(
+        screen.queryByText("Recovery of unanswered messages: no progress for"),
+      ),
     ).toBe(true);
     // The same card reads the other two states the server sends.
     kindReading = {
@@ -969,17 +1025,21 @@ describe("instance health screen", () => {
     await screen.findByText("5/min completed · 1/min failed");
     // The rates ride on that card, not on cards of their own.
     expect(
-      Boolean(screen.queryByText("DELIVERY_RECOVERY: completed per minute")),
+      Boolean(
+        screen.queryByText(
+          "Recovery of unanswered messages: completed per minute",
+        ),
+      ),
     ).toBe(false);
     let card: HTMLElement | null = screen.getByText(
-      "DELIVERY_RECOVERY: no progress for",
+      "Recovery of unanswered messages: no progress for",
     );
     while (card && !within(card).queryByLabelText("Edit threshold")) {
       card = card.parentElement;
     }
     if (!card) throw new Error("no card around the kind");
     fireEvent.click(within(card).getByLabelText("Edit threshold"));
-    await screen.findByText("Thresholds: DELIVERY_RECOVERY");
+    await screen.findByText("Thresholds: Recovery of unanswered messages");
     const field = () =>
       screen.getByLabelText(/Alert when above/) as HTMLInputElement;
     expect([field().value, field().labels?.[0]?.textContent]).toEqual([
@@ -1045,7 +1105,7 @@ describe("instance health screen", () => {
     );
     await screen.findByText("30 in use · 0 idle · oldest wait 1.5 s");
     expect(Boolean(screen.queryByText("No job overdue"))).toBe(false);
-    expect(Boolean(screen.queryByText(/^HEARTBEAT/))).toBe(false);
+    expect(Boolean(screen.queryByText(/^Health check/))).toBe(false);
   });
 
   test("a negative threshold is refused on the field, not only by a disabled Save (catches a refusal the operator cannot read)", async () => {
@@ -1106,5 +1166,197 @@ describe("instance health screen", () => {
     await waitFor(() => {
       expect(Boolean(screen.queryByText(/was not delivered/))).toBe(true);
     });
+  });
+
+  const renderPage = () =>
+    render(
+      <MemoryRouter initialEntries={["/admin/instance-health"]}>
+        <ThemeProvider>
+          <TooltipProvider>
+            <ToastProvider>
+              <NavGuardProvider>
+                <InstanceHealthPage pollMs={1_000} />
+              </NavGuardProvider>
+            </ToastProvider>
+          </TooltipProvider>
+        </ThemeProvider>
+      </MemoryRouter>,
+    );
+
+  test("a new channel is set up by category, with no job kind or signal key on screen, and its default leaves the rates out (catches the picker listing scheduler internals)", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "New channel" }));
+    const dialog = await screen.findByRole("dialog");
+    const details = dialog.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    const summary = details.querySelector("summary") as HTMLElement;
+    const shown = (dialog.textContent ?? "").replace(
+      details.textContent ?? "",
+      summary.textContent ?? "",
+    );
+    const { SIGNALS, THROUGHPUT_KINDS } = await import(
+      "@/modules/instance-health/signals"
+    );
+    const leaked = [
+      ...THROUGHPUT_KINDS,
+      ...SIGNALS.map((x) => x.name),
+      "instanceHealth.",
+    ].filter((k) => shown.includes(k));
+    expect(leaked).toEqual([]);
+    const boxes = [
+      ...dialog.querySelectorAll<HTMLInputElement>(
+        '[data-testid^="instance-alert-category-"] input',
+      ),
+    ];
+    expect(boxes.length).toBe(7);
+    const rates = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-job_rates"] input',
+    );
+    expect(rates?.checked).toBe(false);
+    expect(boxes.filter((b) => b.checked).length).toBe(6);
+    const inDialog = within(dialog);
+    fireEvent.change(inDialog.getByPlaceholderText("e.g. Ops Discord"), {
+      target: { value: "ops" },
+    });
+    fireEvent.change(inDialog.getByPlaceholderText("https://"), {
+      target: { value: "https://hooks.example/ops" },
+    });
+    fireEvent.click(inDialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(channelWrites.length).toBe(1);
+    });
+    const { DEFAULT_ALERT_CATEGORIES } = await import(
+      "@/modules/instance-health/categories"
+    );
+    expect(channelWrites[0]?.body.categories).toEqual([
+      ...DEFAULT_ALERT_CATEGORIES,
+    ]);
+    expect(channelWrites[0]?.body.signals).toEqual([]);
+  });
+
+  test("clearing every category blocks the save instead of meaning every signal (catches an empty selection saved as all)", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "New channel" }));
+    const dialog = await screen.findByRole("dialog");
+    for (const box of dialog.querySelectorAll<HTMLInputElement>(
+      '[data-testid^="instance-alert-category-"] input',
+    )) {
+      if (box.checked) fireEvent.click(box);
+    }
+    const inDialog = within(dialog);
+    fireEvent.change(inDialog.getByPlaceholderText("e.g. Ops Discord"), {
+      target: { value: "ops" },
+    });
+    fireEvent.change(inDialog.getByPlaceholderText("https://"), {
+      target: { value: "https://hooks.example/ops" },
+    });
+    const save = inDialog.getByRole("button", {
+      name: "Save",
+    }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(
+      Boolean(inDialog.queryByText("Choose at least one category or signal.")),
+    ).toBe(true);
+  });
+
+  test("renaming a channel stored as a signal list sends no selection, and its card names no signal key (catches an edit rewriting what a channel hears)", async () => {
+    channelSelection = {
+      categories: [],
+      signals: ["event_loop_p99_ms", "ingress_lag_p95_ms"],
+    };
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit" });
+    expect(document.body.textContent?.includes("ingress_lag_p95_ms")).toBe(
+      false,
+    );
+    fireEvent.click(edit);
+    const dialog = await screen.findByRole("dialog");
+    const inDialog = within(dialog);
+    const process = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-process"] input',
+    );
+    expect(process?.checked).toBe(false);
+    expect(process?.indeterminate).toBe(true);
+    const chatwoot = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-chatwoot"] input',
+    );
+    expect(chatwoot?.indeterminate).toBe(true);
+    fireEvent.change(inDialog.getByPlaceholderText("e.g. Ops Discord"), {
+      target: { value: "renamed" },
+    });
+    fireEvent.click(inDialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(channelWrites.length).toBe(1);
+    });
+    expect(channelWrites[0]?.method).toBe("PATCH");
+    expect("categories" in (channelWrites[0]?.body ?? {})).toBe(false);
+    expect("signals" in (channelWrites[0]?.body ?? {})).toBe(false);
+  });
+
+  test("checking a category on a channel of single signals keeps them single (catches a signal widened into its whole category)", async () => {
+    channelSelection = { categories: [], signals: ["event_loop_p99_ms"] };
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const database = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-database"] input',
+    ) as HTMLInputElement;
+    fireEvent.click(database);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(channelWrites.length).toBe(1);
+    });
+    expect(channelWrites[0]?.body.categories).toEqual(["database"]);
+    expect(channelWrites[0]?.body.signals).toEqual(["event_loop_p99_ms"]);
+  });
+
+  test("a channel listed without categories, as a server before them answers, still shows and opens (catches the screen failing on an older answer)", async () => {
+    channelSelection = { signals: ["event_loop_p99_ms"] };
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const process = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-process"] input',
+    );
+    expect(process?.indeterminate).toBe(true);
+    expect(Boolean(screen.queryByText(/1 individual signal/))).toBe(true);
+  });
+
+  test("no job kind identifier shows on the screen, on a kind's card, a lane's line or the channel picker (catches SCREAM_CASE names left on screen)", async () => {
+    withKind = true;
+    withExtra = true;
+    renderPage();
+    await screen.findByText(
+      "12/min completed · 3/min failed · oldest due 8.0 min · draining",
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "New channel" }));
+    const dialog = await screen.findByRole("dialog");
+    (dialog.querySelector("details") as HTMLDetailsElement).open = true;
+    const { JOB_LANE } = await import("@/modules/scheduler/lanes");
+    const text = document.body.textContent ?? "";
+    expect(
+      [...Object.keys(JOB_LANE), "SOME_FUTURE_KIND"].filter((k) =>
+        text.includes(k),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a timeout's job and a kind this console does not know read by name, not by identifier (catches the raw kind in the timeout line and a newer server's signal key)", async () => {
+    withExtra = true;
+    renderPage();
+    await screen.findByText("30 in use · 0 idle · oldest wait 1.5 s");
+    await waitFor(() => {
+      expect(
+        (document.body.textContent ?? "").includes(
+          "job Recovery of unanswered messages",
+        ),
+      ).toBe(true);
+    });
+    const text = document.body.textContent ?? "";
+    expect(text.includes("Another background task: no progress for")).toBe(
+      true,
+    );
+    expect(text.includes("DELIVERY_RECOVERY")).toBe(false);
+    expect(text.includes("SOME_FUTURE_KIND")).toBe(false);
   });
 });

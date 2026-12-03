@@ -14,6 +14,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import { asSuperAdminOn, type TenantContext } from "@/lib/tenancy";
+import { DEFAULT_ALERT_CATEGORIES } from "@/modules/instance-health/categories";
 import {
   createInstanceAlertChannel,
   listInstanceAlertChannels,
@@ -43,6 +44,10 @@ import {
   snapshot,
   tick,
 } from "@/modules/instance-health/sampler";
+import {
+  schedulerDoneSignal,
+  THROUGHPUT_KINDS,
+} from "@/modules/instance-health/signals";
 import {
   processInstanceAlertBatch,
   pruneInstanceAlertDeliveries,
@@ -1975,5 +1980,217 @@ describe.skipIf(!dbUp)("the MCP tools", () => {
       { base: appDb },
     );
     expect((await listInstanceAlertChannels(appDb))[0]?.enabled).toBe(true);
+  });
+});
+
+describe.skipIf(!dbUp)("instance alert channel categories", () => {
+  beforeEach(async () => {
+    await wipe();
+    resetEvaluator(appDb);
+  });
+
+  const fleetToken = {
+    userId: 1n,
+    tenantId: null,
+    role: "SUPER_ADMIN" as const,
+    scopes: ["mcp:read", "mcp:write", "mcp:admin"],
+    clientId: "c",
+    jti: "j",
+  };
+  const done = schedulerDoneSignal(
+    THROUGHPUT_KINDS[0] as (typeof THROUGHPUT_KINDS)[number],
+  );
+
+  test("a channel created with no selection gets the default categories, by the service and by MCP alike (catches a new channel alerting on every signal)", async () => {
+    const svc = await createInstanceAlertChannel(
+      FLEET,
+      { name: "svc", type: "webhook", url: outboundUrl("/x") },
+      appDb,
+    );
+    expect(svc.categories).toEqual([...DEFAULT_ALERT_CATEGORIES]);
+    expect(svc.signals).toEqual([]);
+    const preview = await instanceAlertChannelCreate(
+      fleetToken,
+      { name: "mcp", type: "webhook", url: outboundUrl("/y") },
+      { base: appDb },
+    );
+    if (!preview.ok) throw new Error(preview.error);
+    expect(
+      (preview.data.wouldCreate as { categories: string[] }).categories,
+    ).toEqual([...DEFAULT_ALERT_CATEGORIES]);
+    const applied = await instanceAlertChannelCreate(
+      fleetToken,
+      { name: "mcp", type: "webhook", url: outboundUrl("/y"), dry_run: false },
+      { base: appDb },
+    );
+    if (!applied.ok) throw new Error(applied.error);
+    expect(
+      (applied.data.channel as { categories: string[] }).categories,
+    ).toEqual([...DEFAULT_ALERT_CATEGORIES]);
+    const pending = await instanceAlertChannelCreate(
+      fleetToken,
+      { name: "pending", type: "webhook", dry_run: false },
+      { base: appDb },
+    );
+    if (!pending.ok) throw new Error(pending.error);
+    expect(
+      (pending.data.channel as { categories: string[] }).categories,
+    ).toEqual([...DEFAULT_ALERT_CATEGORIES]);
+  });
+
+  test("an unknown category is refused on create and update, and nothing is written (catches a channel filtering on a category nothing has)", async () => {
+    await expect(
+      createInstanceAlertChannel(
+        FLEET,
+        {
+          name: "bad",
+          type: "webhook",
+          url: outboundUrl("/x"),
+          categories: ["nope"],
+        },
+        appDb,
+      ),
+    ).rejects.toThrow(/unknown alert category/);
+    expect(await listInstanceAlertChannels(appDb)).toEqual([]);
+    const c = await channel();
+    await expect(
+      updateInstanceAlertChannel(
+        FLEET,
+        BigInt(c.id),
+        { categories: ["nope"] },
+        appDb,
+      ),
+    ).rejects.toThrow(/unknown alert category/);
+  });
+
+  test("renaming a channel stored as a signal list keeps exactly that list (catches an edit widening it to categories)", async () => {
+    const c = await channel(["event_loop_p99_ms", "lock_timeouts_per_min"]);
+    const after = await updateInstanceAlertChannel(
+      FLEET,
+      BigInt(c.id),
+      { name: "renamed" },
+      appDb,
+    );
+    expect(after.categories).toEqual([]);
+    expect(after.signals).toEqual([
+      "event_loop_p99_ms",
+      "lock_timeouts_per_min",
+    ]);
+  });
+
+  test("an update naming only signals replaces the whole selection, by the service and in the MCP preview alike (catches a v1 client's narrowing left with the default categories)", async () => {
+    const c = await createInstanceAlertChannel(
+      FLEET,
+      { name: "ops", type: "webhook", url: outboundUrl("/x") },
+      appDb,
+    );
+    const preview = await instanceAlertChannelUpdate(
+      fleetToken,
+      { id: c.id, signals: ["event_loop_p99_ms"] },
+      { base: appDb },
+    );
+    if (!preview.ok) throw new Error(preview.error);
+    expect((preview.data.after as { categories: string[] }).categories).toEqual(
+      [],
+    );
+    const after = await updateInstanceAlertChannel(
+      FLEET,
+      BigInt(c.id),
+      { signals: ["event_loop_p99_ms"] },
+      appDb,
+    );
+    expect(after.categories).toEqual([]);
+    expect(after.signals).toEqual(["event_loop_p99_ms"]);
+    const back = await updateInstanceAlertChannel(
+      FLEET,
+      BigInt(c.id),
+      { categories: ["database"] },
+      appDb,
+    );
+    expect(back.categories).toEqual(["database"]);
+    expect(back.signals).toEqual([]);
+  });
+
+  test("the evaluator writes a firing only to the channels whose selection takes it (catches a category channel hearing the rates)", async () => {
+    const def = await createInstanceAlertChannel(
+      FLEET,
+      { name: "default", type: "webhook", url: outboundUrl("/x") },
+      appDb,
+    );
+    const db = await createInstanceAlertChannel(
+      FLEET,
+      {
+        name: "database",
+        type: "webhook",
+        url: outboundUrl("/x"),
+        categories: ["database"],
+      },
+      appDb,
+    );
+    const all = await channel([], "all");
+    await setInstanceThreshold(
+      FLEET,
+      done,
+      { threshold: 0, durationSeconds: 0, enabled: true },
+      appDb,
+    );
+    await evaluateSample(
+      { [done]: 5, ingress_lag_p95_ms: 90_000, lock_timeouts_per_min: 3 },
+      7_000_000,
+    );
+    const got = (await deliveries())
+      .map((r) => `${String(r.channelId)}:${r.signal}`)
+      .sort();
+    expect(got).toEqual(
+      [
+        `${def.id}:ingress_lag_p95_ms`,
+        `${def.id}:lock_timeouts_per_min`,
+        `${db.id}:lock_timeouts_per_min`,
+        `${all.id}:${done}`,
+        `${all.id}:ingress_lag_p95_ms`,
+        `${all.id}:lock_timeouts_per_min`,
+      ].sort(),
+    );
+  });
+
+  test("what is queued for a signal whose category the channel dropped is not sent (catches the worker reading only the signal list)", async () => {
+    const c = await createInstanceAlertChannel(
+      FLEET,
+      {
+        name: "ops",
+        type: "webhook",
+        url: outboundUrl("/x"),
+        categories: ["chatwoot", "database"],
+      },
+      appDb,
+    );
+    await evaluateSample(
+      { ingress_lag_p95_ms: 90_000, lock_timeouts_per_min: 3 },
+      8_000_000,
+    );
+    expect((await deliveries()).length).toBe(2);
+    await updateInstanceAlertChannel(
+      FLEET,
+      BigInt(c.id),
+      { categories: ["database"] },
+      appDb,
+    );
+    await age();
+    const posted: string[] = [];
+    await processInstanceAlertBatch({
+      base: appDb,
+      coalesceWindowMs: 0,
+      send: {
+        assertSafe: allowAll,
+        fetchImpl: (async (_u: string, init: RequestInit) => {
+          posted.push(String(init.body));
+          return new Response(null, { status: 204 });
+        }) as unknown as typeof fetch,
+      },
+    });
+    const left = await deliveries();
+    expect(left.map((r) => r.signal)).toEqual(["lock_timeouts_per_min"]);
+    expect(left[0]?.status).toBe("DELIVERED");
+    expect(posted.length).toBe(1);
   });
 });

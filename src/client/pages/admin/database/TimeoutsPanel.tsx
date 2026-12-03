@@ -9,6 +9,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge, EmptyState, Tooltip } from "@/client/components";
 import { cn } from "@/client/lib/utils";
+import { workLabel } from "./facts";
 import type { Formatters } from "./format";
 import { CopyButton, PlanBlock, SectionIntro, SqlText } from "./parts";
 import type { Screen, TimeoutGroup } from "./types";
@@ -154,6 +155,7 @@ function planFailureText(x: TimeoutGroup, t: TFunction): string {
 function TimeoutCard({ x, fmt }: { x: TimeoutGroup; fmt: Formatters }) {
   const { t } = useTranslation();
   const [planOpen, setPlanOpen] = useState(false);
+  const work = x.label === null ? null : workLabel(x.label, t);
   const scope = x.fleet
     ? t("database.scopeFleet", "fleet role")
     : x.tenantId
@@ -180,9 +182,9 @@ function TimeoutCard({ x, fmt }: { x: TimeoutGroup; fmt: Formatters }) {
         <span className="flex flex-wrap gap-1.5">
           <Badge
             variant="primary"
-            className={cn({ "font-mono": x.label !== null })}
+            className={cn({ "font-mono": work?.code === true })}
           >
-            {x.label ?? t("database.unlabeled", "unlabeled work")}
+            {work ? work.text : t("database.unlabeled", "unlabeled work")}
           </Badge>
           <Badge variant={x.fleet ? "purple" : "info"}>{scope}</Badge>
           {x.budgetMs !== null && (

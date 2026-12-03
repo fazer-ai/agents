@@ -17,6 +17,11 @@ import { instanceSecretResolver } from "./channels";
 import { asFleetForInstanceHealth } from "./fleet-tx";
 import { SIGNALS } from "./signals";
 
+// Each signal's category, as two parallel arrays the claim's SQL joins on: a channel takes a signal
+// its categories name (./categories.ts).
+const SIGNAL_KEYS = SIGNALS.map((s) => s.name);
+const SIGNAL_CATEGORIES = SIGNALS.map((s) => s.category);
+
 // Delivers instance alerts with the tenant alert worker's shape (src/modules/flowlog/alert-worker.ts):
 // reap stale SENDING rows, claim due PENDING rows (a fresh one only after the coalesce window, so a
 // repeat folds into its count first), send OUTSIDE any transaction through the same `sendAlert`, and
@@ -88,8 +93,13 @@ async function claim(
            OR EXISTS (
              SELECT 1 FROM instance_alert_channels c
               WHERE c.id = d.channel_id
-                AND coalesce(cardinality(c.signals), 0) > 0
-                AND NOT (d.signal = ANY(c.signals))))`;
+                AND coalesce(cardinality(c.signals), 0) + coalesce(cardinality(c.categories), 0) > 0
+                AND NOT coalesce(d.signal = ANY(c.signals), false)
+                AND NOT coalesce(
+                  (SELECT m.category = ANY(c.categories)
+                     FROM unnest(${SIGNAL_KEYS}::text[], ${SIGNAL_CATEGORIES}::text[]) AS m(signal, category)
+                    WHERE m.signal = d.signal),
+                  false)))`;
     return db.$queryRaw<Claimed[]>`
       UPDATE instance_alert_deliveries AS d
       SET status = 'SENDING', updated_at = now(), channel_version = picked.channel_version

@@ -3068,8 +3068,10 @@ model InstanceAlertChannel {
   // Null for a channel created over MCP and still waiting for its URL in the console (fillAt).
   url       String?
   enabled   Boolean  @default(true)
-  // Signal allowlist; empty = all signals.
-  signals   String[] @default([])
+  // What the channel alerts on: a signal is taken when its category (src/modules/instance-health/categories.ts)
+  // is in `categories` or its key is in `signals`. Both empty = all signals.
+  categories String[] @default([])
+  signals    String[] @default([])
   // encryptJson blob of the HMAC signing secret (webhook type only). Kept on the row because the
   // vault is per tenant and this channel has none.
   secret    String?

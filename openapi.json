@@ -42848,8 +42848,15 @@
                     "description": "Delivery url; stored encrypted, returned only masked.",
                     "type": "string"
                   },
+                  "categories": {
+                    "description": "Categories this channel alerts on (process, model, replies, chatwoot, jobs, database, job_rates): each one stands for its signals, including signals added to it later. With neither categories nor signals, the channel starts with every category but job_rates (the per-kind rates).",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "signals": {
-                    "description": "Signals this channel alerts on; empty or absent means all.",
+                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -42899,8 +42906,15 @@
                     "description": "Delivery url; stored encrypted, returned only masked.",
                     "type": "string"
                   },
+                  "categories": {
+                    "description": "Categories this channel alerts on (process, model, replies, chatwoot, jobs, database, job_rates): each one stands for its signals, including signals added to it later. With neither categories nor signals, the channel starts with every category but job_rates (the per-kind rates).",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "signals": {
-                    "description": "Signals this channel alerts on; empty or absent means all.",
+                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -42950,8 +42964,15 @@
                     "description": "Delivery url; stored encrypted, returned only masked.",
                     "type": "string"
                   },
+                  "categories": {
+                    "description": "Categories this channel alerts on (process, model, replies, chatwoot, jobs, database, job_rates): each one stands for its signals, including signals added to it later. With neither categories nor signals, the channel starts with every category but job_rates (the per-kind rates).",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "signals": {
-                    "description": "Signals this channel alerts on; empty or absent means all.",
+                    "description": "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -43152,8 +43173,15 @@
                     "description": "New delivery url.",
                     "type": "string"
                   },
+                  "categories": {
+                    "description": "Replaces the categories (process, model, replies, chatwoot, jobs, database, job_rates). Categories and signals both empty means every signal.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "signals": {
-                    "description": "Replaces the signal allowlist; [] means all.",
+                    "description": "Replaces the single signals taken besides the categories.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -43198,8 +43226,15 @@
                     "description": "New delivery url.",
                     "type": "string"
                   },
+                  "categories": {
+                    "description": "Replaces the categories (process, model, replies, chatwoot, jobs, database, job_rates). Categories and signals both empty means every signal.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "signals": {
-                    "description": "Replaces the signal allowlist; [] means all.",
+                    "description": "Replaces the single signals taken besides the categories.",
                     "type": "array",
                     "items": {
                       "type": "string"
@@ -43244,8 +43279,15 @@
                     "description": "New delivery url.",
                     "type": "string"
                   },
+                  "categories": {
+                    "description": "Replaces the categories (process, model, replies, chatwoot, jobs, database, job_rates). Categories and signals both empty means every signal.",
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "signals": {
-                    "description": "Replaces the signal allowlist; [] means all.",
+                    "description": "Replaces the single signals taken besides the categories.",
                     "type": "array",
                     "items": {
                       "type": "string"

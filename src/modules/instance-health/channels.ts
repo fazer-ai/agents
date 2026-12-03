@@ -17,6 +17,11 @@ import {
   INSTANCE_CAUSE_PREFIX,
   sendAlert,
 } from "@/modules/flowlog/alert-send";
+import {
+  ALERT_CATEGORIES,
+  DEFAULT_ALERT_CATEGORIES,
+  isAlertCategory,
+} from "./categories";
 import { invalidateThresholds } from "./evaluator";
 import { isSignalKey, SIGNALS, signalDef } from "./signals";
 
@@ -38,7 +43,9 @@ export interface InstanceAlertChannelDto {
   // enabled, tested or delivered to until then.
   urlMasked: string | null;
   enabled: boolean;
-  // Signals this channel alerts on; empty means all.
+  // What this channel alerts on (./categories.ts): whole categories, plus single signals outside
+  // them. Both empty means every signal.
+  categories: string[];
   signals: string[];
   // Whether an HMAC signing secret is stored. The value is write-only.
   hasSecret: boolean;
@@ -58,6 +65,7 @@ const SELECT = {
   type: true,
   url: true,
   enabled: true,
+  categories: true,
   signals: true,
   secret: true,
   createdAt: true,
@@ -70,6 +78,7 @@ type Row = {
   type: string;
   url: string | null;
   enabled: boolean;
+  categories: string[];
   signals: string[];
   secret: string | null;
   createdAt: Date;
@@ -102,6 +111,7 @@ function toDto(
     type: row.type,
     urlMasked: maskUrl(row.url),
     enabled: row.enabled,
+    categories: row.categories,
     signals: row.signals,
     hasSecret: row.secret !== null,
     failing: outcome.failing,
@@ -117,6 +127,7 @@ function auditProjection(row: Row) {
     type: row.type,
     urlMasked: maskUrl(row.url),
     enabled: row.enabled,
+    categories: row.categories,
     signals: row.signals,
     hasSecret: row.secret !== null,
   };
@@ -146,6 +157,40 @@ function assertSignals(signals: string[]): string[] {
   }
   return out;
 }
+
+function assertCategories(categories: string[]): string[] {
+  const out: string[] = [];
+  for (const c of categories) {
+    if (!isAlertCategory(c)) {
+      throw new AppError(
+        `unknown alert category: ${c}`,
+        400,
+        "errors.unknownInstanceAlertCategory",
+        { category: c },
+      );
+    }
+    if (!out.includes(c)) out.push(c);
+  }
+  return out;
+}
+
+// A create that names neither half of the selection gets the default categories; one that names
+// only signals gets exactly those, as before categories existed.
+function createSelection(input: {
+  categories?: string[];
+  signals?: string[];
+}): { categories: string[]; signals: string[] } {
+  const signals = assertSignals(input.signals ?? []);
+  const categories =
+    input.categories !== undefined
+      ? assertCategories(input.categories)
+      : input.signals === undefined
+        ? [...DEFAULT_ALERT_CATEGORIES]
+        : [];
+  return { categories, signals };
+}
+
+const categoriesField = z.array(z.string()).max(ALERT_CATEGORIES.length);
 
 function needsUrl(): AppError {
   return new AppError(
@@ -212,6 +257,7 @@ export const instanceAlertChannelCreateSchema = z
     name: z.string().trim().min(1).max(120),
     type: z.enum(CHANNEL_TYPES),
     url: z.string().min(1).max(2048),
+    categories: categoriesField.optional(),
     signals: z.array(z.string()).max(SIGNALS.length).optional(),
     secret: z.string().min(1).max(256).nullish(),
     enabled: z.boolean().optional(),
@@ -225,9 +271,9 @@ export type InstanceAlertChannelCreate = z.infer<
 // The checks a create makes before the network one, shared with the MCP preview.
 export function checkInstanceAlertChannelCreate(
   input: InstanceAlertChannelCreate,
-): InstanceAlertChannelCreate {
+): InstanceAlertChannelCreate & { categories: string[]; signals: string[] } {
   const parsed = parseInput(instanceAlertChannelCreateSchema, input);
-  return { ...parsed, signals: assertSignals(parsed.signals ?? []) };
+  return { ...parsed, ...createSelection(parsed) };
 }
 
 export async function createInstanceAlertChannel(
@@ -237,14 +283,14 @@ export async function createInstanceAlertChannel(
 ): Promise<InstanceAlertChannelDto> {
   const parsed = checkInstanceAlertChannelCreate(input);
   await assertSafeOutboundUrl(parsed.url);
-  const signals = parsed.signals ?? [];
   const row = await asSuperAdminOn(base, async (db) => {
     const created = await db.instanceAlertChannel.create({
       data: {
         name: parsed.name,
         type: parsed.type,
         url: encryptJson(parsed.url),
-        signals,
+        categories: parsed.categories,
+        signals: parsed.signals,
         secret: parsed.secret ? encryptJson(parsed.secret) : null,
         enabled: parsed.enabled ?? true,
       },
@@ -264,6 +310,7 @@ export const instanceAlertChannelPendingSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     type: z.enum(CHANNEL_TYPES),
+    categories: categoriesField.optional(),
     signals: z.array(z.string()).max(SIGNALS.length).optional(),
   })
   .strict();
@@ -275,9 +322,9 @@ export type InstanceAlertChannelPending = z.infer<
 // The checks a pending create makes, shared with the MCP preview.
 export function checkInstanceAlertChannelPending(
   input: InstanceAlertChannelPending,
-): InstanceAlertChannelPending {
+): InstanceAlertChannelPending & { categories: string[]; signals: string[] } {
   const parsed = parseInput(instanceAlertChannelPendingSchema, input);
-  return { ...parsed, signals: assertSignals(parsed.signals ?? []) };
+  return { ...parsed, ...createSelection(parsed) };
 }
 
 // A channel with no URL yet, disabled, for a caller that does not hold the URL: the operator fills
@@ -295,7 +342,8 @@ export async function createPendingInstanceAlertChannel(
         name: parsed.name,
         type: parsed.type,
         url: null,
-        signals: parsed.signals ?? [],
+        categories: parsed.categories,
+        signals: parsed.signals,
         secret: null,
         enabled: false,
       },
@@ -316,6 +364,7 @@ export const instanceAlertChannelUpdateSchema = z
     name: z.string().trim().min(1).max(120).optional(),
     type: z.enum(CHANNEL_TYPES).optional(),
     url: z.string().min(1).max(2048).optional(),
+    categories: categoriesField.optional(),
     signals: z.array(z.string()).max(SIGNALS.length).optional(),
     // undefined = leave; null = clear; string = replace.
     secret: z.string().min(1).max(256).nullish(),
@@ -328,11 +377,14 @@ export type InstanceAlertChannelUpdate = z.infer<
 >;
 
 // The checks an update makes before it touches the row, in one place so the MCP preview asks the same
-// ones: the shape, the signal names (normalized), and that something is being changed.
+// ones: the shape, the category and signal names (normalized), and that something is being changed.
 export function checkInstanceAlertChannelUpdate(
   patch: InstanceAlertChannelUpdate,
 ): InstanceAlertChannelUpdate {
   const parsed = parseInput(instanceAlertChannelUpdateSchema, patch);
+  if (parsed.categories !== undefined) {
+    parsed.categories = assertCategories(parsed.categories);
+  }
   if (parsed.signals !== undefined) {
     parsed.signals = assertSignals(parsed.signals);
   }
@@ -360,6 +412,7 @@ export async function updateInstanceAlertChannel(
     await assertSafeOutboundUrl(parsed.url);
     data.url = encryptJson(parsed.url);
   }
+  if (parsed.categories !== undefined) data.categories = parsed.categories;
   if (parsed.signals !== undefined) data.signals = parsed.signals;
   if (parsed.secret !== undefined) {
     data.secret = parsed.secret === null ? null : encryptJson(parsed.secret);

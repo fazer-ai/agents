@@ -107,6 +107,7 @@ export async function instanceAlertChannelCreate(
   args: {
     name: string;
     type: "discord" | "webhook";
+    categories?: string[];
     signals?: string[];
     url?: string;
     secret?: string;
@@ -126,7 +127,12 @@ export async function instanceAlertChannelCreate(
         );
       }
       assertEnableHasUrl(args.enabled ?? false, false);
-      const input = { name: args.name, type: args.type, signals: args.signals };
+      const input = {
+        name: args.name,
+        type: args.type,
+        categories: args.categories,
+        signals: args.signals,
+      };
       if (args.dry_run !== false) {
         return ok({
           dryRun: true,
@@ -145,6 +151,7 @@ export async function instanceAlertChannelCreate(
       name: args.name,
       type: args.type,
       url: args.url,
+      categories: args.categories,
       signals: args.signals,
       secret: args.secret,
       enabled: args.enabled,
@@ -157,6 +164,7 @@ export async function instanceAlertChannelCreate(
         wouldCreate: {
           name: checked.name,
           type: checked.type,
+          categories: checked.categories,
           signals: checked.signals,
           urlMasked: redactEndpoint(checked.url),
           hasSecret: Boolean(checked.secret),
@@ -177,6 +185,7 @@ export async function instanceAlertChannelUpdate(
   args: {
     id: string;
     name?: string;
+    categories?: string[];
     signals?: string[];
     url?: string;
     secret?: string | null;
@@ -192,6 +201,7 @@ export async function instanceAlertChannelUpdate(
   if (typeof id !== "bigint") return id;
   const patch: InstanceAlertChannelUpdate = {};
   if (args.name !== undefined) patch.name = args.name;
+  if (args.categories !== undefined) patch.categories = args.categories;
   if (args.signals !== undefined) patch.signals = args.signals;
   if (args.url !== undefined) patch.url = args.url;
   if (args.secret !== undefined) patch.secret = args.secret;

@@ -31,6 +31,7 @@ import { NEXT_NUMBER_RANGE } from "@/modules/documents/numbering";
 import { APPROVAL_TTL_HOURS } from "@/modules/documents/templates";
 import { EXPERIMENT_WEIGHT_RANGE } from "@/modules/experiments/service";
 import { FLOW_LEVELS, SELECTABLE_STAGES } from "@/modules/flowlog/stages";
+import { ALERT_CATEGORIES } from "@/modules/instance-health/categories";
 import { mcpHeadersArg } from "@/modules/mcp-connections/headers";
 import {
   runPlaygroundAudioTurn,
@@ -4066,11 +4067,11 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
     server.registerTool(
       "instance_alert_channel_create",
       {
-        description:
-          "Create an instance alert channel (Discord or webhook). url (destination) and secret (optional HMAC signing secret) are write-only: never returned or audited, the URL shown masked. With url it is created enabled unless enabled is false; without, disabled, and fillAt is a console link to set the URL. Previews and creates NOTHING unless dry_run is false. SUPER_ADMIN only.",
+        description: `Create an instance alert channel (Discord or webhook). What it alerts on: categories (${ALERT_CATEGORIES.join(", ")}) and/or single signal keys; a signal is sent when its category or its key is listed. With neither, it starts with every category but job_rates (the per-kind rates, which are for reading, not paging); with only signals, exactly those. url (destination) and secret (optional HMAC signing secret) are write-only: never returned or audited, the URL shown masked. With url it is created enabled unless enabled is false; without, disabled, and fillAt is a console link to set the URL. Previews and creates NOTHING unless dry_run is false. SUPER_ADMIN only.`,
         inputSchema: {
           name: z.string(),
           type: z.enum(["discord", "webhook"]),
+          categories: z.array(z.string()).optional(),
           signals: z.array(z.string()).optional(),
           url: z.string().optional(),
           secret: z.string().optional(),
@@ -4081,6 +4082,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       async (args: {
         name: string;
         type: "discord" | "webhook";
+        categories?: string[];
         signals?: string[];
         url?: string;
         secret?: string;
@@ -4092,11 +4094,11 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
     server.registerTool(
       "instance_alert_channel_update",
       {
-        description:
-          "Rename, enable/disable, change the signal allowlist (empty = all signals), or set url and secret (null clears it; both write-only, shown masked) of an instance alert channel. Previews and applies NOTHING unless dry_run is false. SUPER_ADMIN only.",
+        description: `Rename, enable/disable, change what it alerts on (categories: ${ALERT_CATEGORIES.join(", ")}; signals: single signal keys outside them; each replaces its list, and both empty means every signal), or set url and secret (null clears it; both write-only, shown masked) of an instance alert channel. Previews and applies NOTHING unless dry_run is false. SUPER_ADMIN only.`,
         inputSchema: {
           id: z.string(),
           name: z.string().optional(),
+          categories: z.array(z.string()).optional(),
           signals: z.array(z.string()).optional(),
           url: z.string().optional(),
           secret: z.string().nullable().optional(),
@@ -4107,6 +4109,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       async (args: {
         id: string;
         name?: string;
+        categories?: string[];
         signals?: string[];
         url?: string;
         secret?: string | null;

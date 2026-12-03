@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import instanceHealthPrisma from "@/api/lib/prisma-instance-health";
 import { type TickFailures, tickFailures } from "@/lib/tick-failure";
+import { channelTakesSignal } from "./categories";
 import { signalDetail } from "./details";
 import { asFleetForInstanceHealth } from "./fleet-tx";
 import { SIGNALS, type SignalUnit, signalDef } from "./signals";
@@ -291,7 +292,7 @@ async function reconcile(
     await asFleetForInstanceHealth(base, async (db) => {
       const channels = await db.instanceAlertChannel.findMany({
         where: { enabled: true },
-        select: { id: true, signals: true },
+        select: { id: true, categories: true, signals: true },
       });
       if (channels.length === 0) return;
       const recent = await db.$queryRaw<Recent[]>`
@@ -321,7 +322,7 @@ async function reconcile(
         r !== undefined && r.status === "PENDING" && r.attempts === 0;
       for (const c of channels) {
         for (const signal of want.keys()) {
-          if (c.signals.length > 0 && !c.signals.includes(signal)) continue;
+          if (!channelTakesSignal(c, signal)) continue;
           const w = state().signals.get(signal)?.want;
           if (!w) continue;
           const rows = byKey.get(`${c.id}:${signal}`) ?? [];

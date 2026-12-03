@@ -20,8 +20,19 @@ export const INSTANCE_THRESHOLD_RANGES = {
 // `percent` is a share of a budget (the drift signal reads a mean as a share of DB_TX_TIMEOUT_MS).
 export type SignalUnit = "ms" | "count" | "per_minute" | "percent";
 
+// What a signal is about, in the words an operator picks alerts by (./categories.ts names them).
+export type AlertCategory =
+  | "process"
+  | "model"
+  | "replies"
+  | "chatwoot"
+  | "jobs"
+  | "database"
+  | "job_rates";
+
 export interface SignalDef {
   name: string;
+  category: AlertCategory;
   unit: SignalUnit;
   defaultThreshold: number;
   defaultDurationSeconds: number;
@@ -103,6 +114,7 @@ export function poolWaitersSignal(pool: PoolName): string {
 export const SIGNALS: readonly SignalDef[] = [
   {
     name: "event_loop_p99_ms",
+    category: "process",
     unit: "ms",
     defaultThreshold: 200,
     defaultDurationSeconds: 30,
@@ -110,6 +122,7 @@ export const SIGNALS: readonly SignalDef[] = [
   },
   {
     name: "model_permit_waiters",
+    category: "model",
     unit: "count",
     defaultThreshold: 0,
     defaultDurationSeconds: 30,
@@ -117,6 +130,7 @@ export const SIGNALS: readonly SignalDef[] = [
   },
   {
     name: "model_permit_oldest_ms",
+    category: "model",
     unit: "ms",
     defaultThreshold: 30_000,
     defaultDurationSeconds: 0,
@@ -124,6 +138,7 @@ export const SIGNALS: readonly SignalDef[] = [
   },
   {
     name: "debounce_lane_full_ms",
+    category: "replies",
     unit: "ms",
     defaultThreshold: 30_000,
     defaultDurationSeconds: 0,
@@ -131,6 +146,7 @@ export const SIGNALS: readonly SignalDef[] = [
   },
   {
     name: "ingress_lag_p95_ms",
+    category: "chatwoot",
     unit: "ms",
     defaultThreshold: 30_000,
     defaultDurationSeconds: 0,
@@ -138,6 +154,7 @@ export const SIGNALS: readonly SignalDef[] = [
   },
   {
     name: "chatwoot_pending_oldest_ms",
+    category: "chatwoot",
     unit: "ms",
     defaultThreshold: 60_000,
     defaultDurationSeconds: 0,
@@ -149,6 +166,7 @@ export const SIGNALS: readonly SignalDef[] = [
   // tenant, which a production tenant once went seven hours without anybody seeing.
   {
     name: FOLLOWUP_SWEEP_SIGNAL,
+    category: "jobs",
     unit: "ms",
     defaultThreshold: 600_000,
     defaultDurationSeconds: 0,
@@ -158,6 +176,7 @@ export const SIGNALS: readonly SignalDef[] = [
   ...POOL_NAMES.map(
     (pool): SignalDef => ({
       name: poolWaitersSignal(pool),
+      category: "database",
       unit: "count",
       defaultThreshold: 0,
       defaultDurationSeconds: 30,
@@ -166,6 +185,7 @@ export const SIGNALS: readonly SignalDef[] = [
   ),
   {
     name: "lock_timeouts_per_min",
+    category: "database",
     unit: "per_minute",
     defaultThreshold: 0,
     defaultDurationSeconds: 0,
@@ -176,6 +196,7 @@ export const SIGNALS: readonly SignalDef[] = [
   // last one (docs/logs.md, "Database").
   {
     name: "statement_timeouts_per_min",
+    category: "database",
     unit: "per_minute",
     defaultThreshold: 0,
     defaultDurationSeconds: 0,
@@ -187,6 +208,7 @@ export const SIGNALS: readonly SignalDef[] = [
   // the first timeout; 0 without the extension.
   {
     name: "statement_mean_budget_pct",
+    category: "database",
     unit: "percent",
     defaultThreshold: 50,
     defaultDurationSeconds: 0,
@@ -198,6 +220,7 @@ export const SIGNALS: readonly SignalDef[] = [
   // queue age and `debounce_lane_full_ms`.
   {
     name: "debounce_waiters",
+    category: "replies",
     unit: "count",
     defaultThreshold: 0,
     defaultDurationSeconds: 30,
@@ -207,6 +230,7 @@ export const SIGNALS: readonly SignalDef[] = [
   ...LANES.map(
     (lane): SignalDef => ({
       name: schedulerQueueSignal(lane),
+      category: lane === "debounce" ? "replies" : "jobs",
       unit: "ms",
       defaultThreshold: LANE_DEFAULT_MS[lane],
       defaultDurationSeconds: 0,
@@ -220,6 +244,7 @@ export const SIGNALS: readonly SignalDef[] = [
   ...THROUGHPUT_KINDS.flatMap((kind): SignalDef[] => [
     {
       name: schedulerDoneSignal(kind),
+      category: "job_rates",
       unit: "per_minute",
       defaultThreshold: 0,
       defaultDurationSeconds: 0,
@@ -228,6 +253,7 @@ export const SIGNALS: readonly SignalDef[] = [
     },
     {
       name: schedulerFailedSignal(kind),
+      category: "job_rates",
       unit: "per_minute",
       defaultThreshold: 0,
       defaultDurationSeconds: 0,
@@ -236,6 +262,7 @@ export const SIGNALS: readonly SignalDef[] = [
     },
     {
       name: schedulerStalledSignal(kind),
+      category: "jobs",
       unit: "ms",
       defaultThreshold: LANE_DEFAULT_MS[JOB_LANE[kind]],
       defaultDurationSeconds: 0,

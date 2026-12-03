@@ -3315,10 +3315,32 @@
     "windows": "Windows"
   },
   "instanceHealth": {
+    "advancedSignals": "Advanced: choose individual signals",
     "alertOnSignal": "Alert on this signal",
-    "allSignals": "All signals",
+    "allCategories": "Every category",
     "awaitingUrl": "Waiting for its URL",
     "awaitingUrlHint": "Created without a URL: edit it to set the URL and turn it on.",
+    "categoriesEmpty": "Choose at least one category.",
+    "categoriesHint": "Each category covers the signals behind it, including ones added later.",
+    "categoriesLabel": "Alert me about",
+    "category": {
+      "chatwoot": "Chatwoot messages arriving late",
+      "database": "Database saturated",
+      "job_rates": "Background task volume",
+      "jobs": "Background tasks late or stuck",
+      "model": "Replies waiting for the AI model",
+      "process": "The agents process is slow",
+      "replies": "Customer messages waiting to be answered"
+    },
+    "categoryHelp": {
+      "chatwoot": "Messages from Chatwoot reach the agents late or pile up unread, so every conversation starts late.",
+      "database": "Queries wait for a connection or run out of time, so replies slow down or fail.",
+      "job_rates": "How many tasks finished or failed per minute. Meant to be read on this screen, not to send alerts.",
+      "jobs": "Follow-ups, recoveries and other scheduled work run late or stop, so scheduled messages go out late or not at all.",
+      "model": "Customers wait longer for a reply because the agents are queued behind the limit of simultaneous model calls.",
+      "process": "Every reply and every console page takes longer, in every account at once.",
+      "replies": "Messages that arrived are not being picked up to be answered, so customers wait for the first reply."
+    },
     "channelFailing": "The last alert ({{signal}}) was not delivered: {{error}}",
     "channelsEmpty": "Add a Discord or webhook channel to be told when the instance is saturated.",
     "channelsStale": "Could not refresh the channels since {{time}}: their delivery status is from before then.",
@@ -3358,6 +3380,8 @@
       "statement_mean_budget_pct": "The mean time over the last hour of the query closest to its budget, as a share of the budget it ran under (METRICS_TIMEOUT_MS for console reads such as the dashboard, DB_TX_TIMEOUT_MS for the rest). It climbs while a query degrades, before the first timeout. A query with too few calls in the hour to be a trend is not counted, and the card lists it. Needs pg_stat_statements.",
       "statement_timeouts_per_min": "Statements cancelled by their time budget (SQLSTATE 57014) in the last minute. The work they belonged to stopped: open Database to see which statement it was and its plan."
     },
+    "individualSignals_one": "{{count}} individual signal",
+    "individualSignals_other": "{{count}} individual signals",
     "kindDone": "{{kind}}: completed per minute",
     "kindDoneHelp": "Jobs of this kind this process finished in the last minute. Their rows are deleted when they finish, so this is the only record that they ran. Not alerting by default.",
     "kindDraining": "draining",
@@ -3406,8 +3430,6 @@
       "statement_mean_budget_pct": "Query closest to its budget",
       "statement_timeouts_per_min": "Statement timeouts"
     },
-    "signalsHint": "All signals when every box is checked, including signals added later.",
-    "signalsLabel": "Signals",
     "signalStale": "Not updated since {{time}}",
     "stale": "Could not refresh since {{time}}: the figures below are from before then.",
     "subtitle": "This process's own load, sampled every 5 seconds. The last hour is kept in memory and starts empty after a restart.",

@@ -193,6 +193,12 @@ let channelSecret = false;
 // spike, over the span the samples cover.
 let spikeMinutes: number | null = null;
 let historyMs = 3_600_000;
+// What the dialog sent, and the stored selection the listed channel carries.
+let channelWrites: { method: string; body: Record<string, unknown> }[] = [];
+let channelSelection: { categories: string[]; signals: string[] } = {
+  categories: [],
+  signals: [],
+};
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -247,6 +253,8 @@ beforeEach(() => {
   channelSecret = false;
   spikeMinutes = null;
   historyMs = 3_600_000;
+  channelWrites = [];
+  channelSelection = { categories: [], signals: [] };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     const method = (
@@ -373,6 +381,15 @@ beforeEach(() => {
         health: { ...HEALTH.health, historyMs, signals },
       });
     }
+    if (
+      url.pathname.startsWith("/api/v1/instance-health/channels") &&
+      (method === "POST" || method === "PATCH")
+    ) {
+      const body =
+        input instanceof Request ? await input.clone().text() : init?.body;
+      channelWrites.push({ method, body: JSON.parse(String(body ?? "{}")) });
+      return json({ instance: HEALTH.instance, channel: {} });
+    }
     if (url.pathname === "/api/v1/instance-health/channels") {
       channelReads++;
       if (!channelsOk) return json({ error: "down" }, 500);
@@ -397,7 +414,7 @@ beforeEach(() => {
             urlMasked: channelPending ? null : "https://hooks.example/…",
             // A channel waiting for its URL is created switched off.
             enabled: !channelPending,
-            signals: [],
+            ...channelSelection,
             hasSecret: channelSecret,
             unsignedReason: null,
             failing: channelFailing
@@ -1106,5 +1123,129 @@ describe("instance health screen", () => {
     await waitFor(() => {
       expect(Boolean(screen.queryByText(/was not delivered/))).toBe(true);
     });
+  });
+
+  const renderPage = () =>
+    render(
+      <MemoryRouter initialEntries={["/admin/instance-health"]}>
+        <ThemeProvider>
+          <TooltipProvider>
+            <ToastProvider>
+              <NavGuardProvider>
+                <InstanceHealthPage pollMs={1_000} />
+              </NavGuardProvider>
+            </ToastProvider>
+          </TooltipProvider>
+        </ThemeProvider>
+      </MemoryRouter>,
+    );
+
+  test("a new channel is set up by category, with no job kind or signal key on screen, and its default leaves the rates out (catches the picker listing scheduler internals)", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "New channel" }));
+    const dialog = await screen.findByRole("dialog");
+    const details = dialog.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    const summary = details.querySelector("summary") as HTMLElement;
+    const shown = (dialog.textContent ?? "").replace(
+      details.textContent ?? "",
+      summary.textContent ?? "",
+    );
+    const { SIGNALS, THROUGHPUT_KINDS } = await import(
+      "@/modules/instance-health/signals"
+    );
+    const leaked = [
+      ...THROUGHPUT_KINDS,
+      ...SIGNALS.map((x) => x.name),
+      "instanceHealth.",
+    ].filter((k) => shown.includes(k));
+    expect(leaked).toEqual([]);
+    const boxes = [
+      ...dialog.querySelectorAll<HTMLInputElement>(
+        '[data-testid^="instance-alert-category-"] input',
+      ),
+    ];
+    expect(boxes.length).toBe(7);
+    const rates = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-job_rates"] input',
+    );
+    expect(rates?.checked).toBe(false);
+    expect(boxes.filter((b) => b.checked).length).toBe(6);
+    const inDialog = within(dialog);
+    fireEvent.change(inDialog.getByPlaceholderText("e.g. Ops Discord"), {
+      target: { value: "ops" },
+    });
+    fireEvent.change(inDialog.getByPlaceholderText("https://"), {
+      target: { value: "https://hooks.example/ops" },
+    });
+    fireEvent.click(inDialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(channelWrites.length).toBe(1);
+    });
+    const { DEFAULT_ALERT_CATEGORIES } = await import(
+      "@/modules/instance-health/categories"
+    );
+    expect(channelWrites[0]?.body.categories).toEqual([
+      ...DEFAULT_ALERT_CATEGORIES,
+    ]);
+    expect(channelWrites[0]?.body.signals).toEqual([]);
+  });
+
+  test("clearing every category blocks the save instead of meaning every signal (catches an empty selection saved as all)", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "New channel" }));
+    const dialog = await screen.findByRole("dialog");
+    for (const box of dialog.querySelectorAll<HTMLInputElement>(
+      '[data-testid^="instance-alert-category-"] input',
+    )) {
+      if (box.checked) fireEvent.click(box);
+    }
+    const inDialog = within(dialog);
+    fireEvent.change(inDialog.getByPlaceholderText("e.g. Ops Discord"), {
+      target: { value: "ops" },
+    });
+    fireEvent.change(inDialog.getByPlaceholderText("https://"), {
+      target: { value: "https://hooks.example/ops" },
+    });
+    const save = inDialog.getByRole("button", {
+      name: "Save",
+    }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(Boolean(inDialog.queryByText("Choose at least one category."))).toBe(
+      true,
+    );
+  });
+
+  test("renaming a channel stored as a signal list sends no selection, and its card names no signal key (catches an edit rewriting what a channel hears)", async () => {
+    channelSelection = {
+      categories: [],
+      signals: ["event_loop_p99_ms", "ingress_lag_p95_ms"],
+    };
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Edit" });
+    expect(document.body.textContent?.includes("ingress_lag_p95_ms")).toBe(
+      false,
+    );
+    fireEvent.click(edit);
+    const dialog = await screen.findByRole("dialog");
+    const inDialog = within(dialog);
+    const process = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-process"] input',
+    );
+    expect(process?.checked).toBe(true);
+    const chatwoot = dialog.querySelector<HTMLInputElement>(
+      '[data-testid="instance-alert-category-chatwoot"] input',
+    );
+    expect(chatwoot?.indeterminate).toBe(true);
+    fireEvent.change(inDialog.getByPlaceholderText("e.g. Ops Discord"), {
+      target: { value: "renamed" },
+    });
+    fireEvent.click(inDialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(channelWrites.length).toBe(1);
+    });
+    expect(channelWrites[0]?.method).toBe("PATCH");
+    expect("categories" in (channelWrites[0]?.body ?? {})).toBe(false);
+    expect("signals" in (channelWrites[0]?.body ?? {})).toBe(false);
   });
 });

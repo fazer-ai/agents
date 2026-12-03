@@ -6,6 +6,7 @@ import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import { requireDbId } from "@/lib/db-id";
 import { instanceIdentity } from "@/lib/instance";
+import { ALERT_CATEGORIES } from "@/modules/instance-health/categories";
 import {
   createInstanceAlertChannel,
   deleteInstanceAlertChannel,
@@ -30,6 +31,7 @@ import { INSTANCE_THRESHOLD_RANGES } from "@/modules/instance-health/signals";
 // a session or a fleet API key; a tenant principal is refused by the role gate and by the service.
 // The services throw these translationKeys; declared here for the API i18n extractor.
 // translate('errors.unknownInstanceSignal', 'Unknown instance signal: {{signal}}')
+// translate('errors.unknownInstanceAlertCategory', 'Unknown alert category: {{category}}')
 // translate('errors.instanceChannelNeedsUrl', 'This channel has no URL yet: set it before enabling or testing it')
 // translate('errors.alertChannelNotFound', 'Alert channel not found')
 // translate('errors.noUpdatableFields', 'No updatable fields provided')
@@ -153,10 +155,15 @@ export const instanceHealthController = new Elysia({
           maxLength: 2048,
           description: "Delivery url; stored encrypted, returned only masked.",
         }),
+        categories: t.Optional(
+          t.Array(t.String(), {
+            description: `Categories this channel alerts on (${ALERT_CATEGORIES.join(", ")}): each one stands for its signals, including signals added to it later. With neither categories nor signals, the channel starts with every category but job_rates (the per-kind rates).`,
+          }),
+        ),
         signals: t.Optional(
           t.Array(t.String(), {
             description:
-              "Signals this channel alerts on; empty or absent means all.",
+              "Single signals this channel alerts on besides its categories. Signals with no categories means exactly those signals.",
           }),
         ),
         secret: t.Optional(
@@ -204,9 +211,15 @@ export const instanceHealthController = new Elysia({
             description: "New delivery url.",
           }),
         ),
+        categories: t.Optional(
+          t.Array(t.String(), {
+            description: `Replaces the categories (${ALERT_CATEGORIES.join(", ")}). Categories and signals both empty means every signal.`,
+          }),
+        ),
         signals: t.Optional(
           t.Array(t.String(), {
-            description: "Replaces the signal allowlist; [] means all.",
+            description:
+              "Replaces the single signals taken besides the categories.",
           }),
         ),
         secret: t.Optional(

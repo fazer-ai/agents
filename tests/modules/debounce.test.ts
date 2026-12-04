@@ -44,6 +44,7 @@ import {
   claimReplyBurst,
   dispenseMessagesFromReply,
   peekReplyClaim,
+  readSelectionState,
 } from "@/modules/debounce/watermark";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -1487,6 +1488,66 @@ describe.skipIf(!dbUp)("debounce", () => {
     });
     expect(await claim("operator")).toEqual({ won: true });
     expect(await reason()).toBe("CLAIMED");
+  });
+
+  test("a screening over a message an earlier dispensal covered marks it screened, and a claim stays a claim", async () => {
+    const convId = 8982;
+    await seedConversation(convId);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    const dispense = (messageIds: number[], screenedIds?: number[]) =>
+      advanceHandledWatermark({
+        tenantId,
+        conversationDbId: id,
+        toMessageId: Math.max(...messageIds),
+        dispensed: {
+          kind: "messages",
+          messageIds,
+          ...(screenedIds ? { screenedIds } : {}),
+        },
+        base: appDb,
+      });
+    const reasons = async () =>
+      Object.fromEntries(
+        (
+          await suDb.messageReplyClaim.findMany({
+            where: { conversationId: id },
+            select: { messageId: true, reason: true },
+          })
+        ).map((r) => [r.messageId, r.reason]),
+      );
+    await dispense([1001]);
+    expect(await reasons()).toEqual({ 1001: "DISPENSED" });
+    // An operator's re-engage over 1001 and 1002 that the input screening stopped.
+    expect(
+      await claimReplyBurst({
+        tenantId,
+        conversationDbId: id,
+        toMessageId: 1002,
+        maxHandledAllowed: 1002,
+        messageIds: [1002],
+        initiatedBy: "operator",
+        base: appDb,
+      }),
+    ).toEqual({ won: true });
+    await dispense([1003]);
+    await dispense([1001, 1002, 1003], [1001, 1002, 1003]);
+    expect(await reasons()).toEqual({
+      1001: "SCREENED",
+      1002: "CLAIMED",
+      1003: "SCREENED",
+    });
+    // Above the claim's floor, a screened message is held out of memory, never left to a fold-in.
+    const state = await readSelectionState({
+      tenantId,
+      conversationDbId: id,
+      messageIds: [1003],
+      base: appDb,
+    });
+    expect([...state.dispensed]).toEqual([]);
+    expect([...state.claimed]).toEqual([1003]);
   });
 
   test("a redelivery cannot overturn a dispensal that an operator's click can", async () => {

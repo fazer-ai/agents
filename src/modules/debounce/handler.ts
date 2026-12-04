@@ -766,6 +766,7 @@ export async function fillMissingVisuals(args: {
         if (lido.extractedText) m.extractedText = lido.extractedText;
         m.attachmentsUnread = lido.attachmentsUnread;
         m.unreadFiles = lido.unreadFiles;
+        m.files = lido.files;
       }
     } catch (err) {
       logger.warn(

@@ -1,5 +1,6 @@
 import type { LatePart } from "@/graph/markers";
 import { clipText } from "@/lib/text";
+import type { FileRead } from "@/modules/vision/extract-message";
 import type { UnreadCause, UnreadFile } from "@/modules/vision/unread";
 // Renders ONE inbound customer message into the text the agent sees, mirroring the n8n "Extrair
 // mensagem" node: audio becomes its transcription in <mensagem-de-audio> (or a "não audível" marker
@@ -32,9 +33,9 @@ export interface RenderableMessage {
   attachmentTypes: string[];
   // Images the mailbox kept in the email body: no attachment type, read by vision.
   bodyImages?: number | null;
-  // The file name of each image or file attachment, in order: the label vision writes before each
-  // file's extraction when a message has several.
-  fileNames?: (string | null)[];
+  // The id of each image or file attachment, and what vision read from each of them by id.
+  fileIds?: number[];
+  fileReads?: FileRead[];
   // Best-effort file name of the first attachment (for the "could not extract" marker).
   attachmentName?: string | null;
   // NOTE: The first usable location attachment's content (coordinates/title), or null/absent.
@@ -113,7 +114,7 @@ export function lateParts(m: RenderableMessage): {
     if (words) blocks.audio = `<mensagem-de-audio>${words}</mensagem-de-audio>`;
     else pending.push("audio");
   }
-  const perFile = filesByLabel(m);
+  const perFile = filesById(m);
   if (perFile !== null) {
     for (const { part, block } of perFile) {
       if (block === null) pending.push(part);
@@ -138,56 +139,52 @@ export function lateParts(m: RenderableMessage): {
   return { pending, blocks };
 }
 
-// The files of a message with several named attachments and no image in an email body, each with
-// the block of its own extraction, cut at the labels vision writes (`[name] `, at the start or after a
-// blank line), or null while it is unread. A repeated name is told apart by its order. Null when the
-// message is not that shape, or no extraction carries the label of one of its files.
-function filesByLabel(
+// The files of a message with several image or file attachments and no image in an email body, each
+// by its Chatwoot id with the block of what vision read from it, or null while it is unread. Null when
+// the message is not that shape, or when its extractions are there with no reading per attachment.
+function filesById(
   m: RenderableMessage,
-): { part: `file:${string}`; block: string | null }[] | null {
-  const names = m.fileNames ?? [];
-  if (names.length < 2 || (m.bodyImages ?? 0) > 0) return null;
-  if (names.some((n) => !n)) return null;
-  const parts: { name: string; part: `file:${string}` }[] = [];
-  const seen = new Map<string, number>();
-  for (const name of names as string[]) {
-    const k = (seen.get(name) ?? 0) + 1;
-    seen.set(name, k);
-    // NOTE: The name is the customer's text, and the part rides the job's plain payload: hashed.
-    parts.push({ name, part: `file:${Bun.hash(`${name}#${k}`).toString(36)}` });
-  }
-  const segments = new Map<string, string[]>();
-  for (const [tag, raw] of [
-    ["imagem", m.imageDescription],
-    ["documento", m.extractedText],
-  ] as const) {
-    const text = (raw ?? "").trim();
-    if (!text) continue;
-    const starts: { at: number; name: string }[] = [];
-    for (const name of new Set(names as string[])) {
-      const label = `[${name}] `;
-      for (
-        let at = text.indexOf(label);
-        at >= 0;
-        at = text.indexOf(label, at + 1)
-      )
-        if (at === 0 || text.slice(at - 2, at) === "\n\n")
-          starts.push({ at, name });
-    }
-    starts.sort((a, b) => a.at - b.at);
-    starts.forEach(({ at, name }, i) => {
-      const next = starts[i + 1];
-      const end = next !== undefined ? next.at - 2 : text.length;
-      const list = segments.get(name) ?? [];
-      list.push(`<${tag}>${text.slice(at, end)}</${tag}>`);
-      segments.set(name, list);
-    });
-  }
-  if (segments.size === 0) return null;
-  return parts.map(({ name, part }) => ({
-    part,
-    block: segments.get(name)?.shift() ?? null,
-  }));
+): { part: `file:${number}`; block: string | null }[] | null {
+  const ids = m.fileIds ?? [];
+  if (ids.length < 2 || (m.bodyImages ?? 0) > 0) return null;
+  const reads = m.fileReads ?? [];
+  const aggregate =
+    `${m.imageDescription ?? ""}${m.extractedText ?? ""}`.trim();
+  if (reads.length === 0 && aggregate) return null;
+  return ids.map((id) => {
+    const read = reads.find((r) => r.id === id);
+    const tag = read?.kind === "image" ? "imagem" : "documento";
+    const text = read?.text.trim();
+    return {
+      part: `file:${id}`,
+      block: text ? `<${tag}>${text}</${tag}>` : null,
+    };
+  });
+}
+
+// Each image or file attachment by its id, and what vision read from it: the pass that read it in
+// this process first, then the meta a pass wrote back on the attachment.
+export function filesOf(
+  visuals: readonly {
+    id: number | null;
+    imageDescription?: string | null;
+    extractedText?: string | null;
+  }[],
+  reads: readonly FileRead[] | null | undefined,
+): { fileIds: number[]; fileReads: FileRead[] } {
+  const fileIds = visuals.flatMap((v) => (v.id === null ? [] : [v.id]));
+  const fromMeta = visuals.flatMap((v): FileRead[] => {
+    if (v.id === null) return [];
+    const image = v.imageDescription?.trim();
+    if (image) return [{ id: v.id, kind: "image", text: image }];
+    const document = v.extractedText?.trim();
+    return document ? [{ id: v.id, kind: "document", text: document }] : [];
+  });
+  const known = new Set((reads ?? []).map((r) => r.id));
+  return {
+    fileIds,
+    fileReads: [...(reads ?? []), ...fromMeta.filter((r) => !known.has(r.id))],
+  };
 }
 
 // The part of a files block (`lateParts`) the thread does not hold yet. The vision pass writes one

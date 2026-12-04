@@ -12,6 +12,7 @@ import {
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
 import {
   cleanTranscription,
+  filesOf,
   type RenderableLocation,
   type RenderableMessage,
 } from "./render";
@@ -916,9 +917,7 @@ export function incomingRenderable(
       .map((a) => a.fileType)
       .filter((t): t is string => t !== null),
     bodyImages: visualAttachments(n).filter((v) => v.id === null).length,
-    fileNames: visualAttachments(n)
-      .filter((v) => v.id !== null)
-      .map((v) => v.name),
+    ...filesOf(visualAttachments(n), n.message?.files),
     location: firstLocationAttachment(n.message?.attachments),
     inReplyTo: n.message?.inReplyTo,
     isReaction: n.message?.isReaction,

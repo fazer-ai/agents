@@ -154,8 +154,9 @@ export async function advanceHandledWatermark(
     if (d.kind === "messages" && d.messageIds.length > 0) {
       const ids = [...new Set(d.messageIds)].sort((a, b) => a - b);
       const screened = [...new Set(d.screenedIds ?? [])];
-      // NOTE: `ON CONFLICT DO NOTHING` makes the first writer win in both orders: a claimed message
-      // stays claimed, and a message dispensed here cannot be claimed later.
+      // NOTE: The first writer wins in both orders: a claimed message stays claimed, and a message
+      // dispensed here cannot be claimed later. The one exception is a screening, which turns a
+      // dispensal into SCREENED: the text it stopped stays out of memory whoever dispensed it first.
       await db.$executeRaw`
         INSERT INTO "message_reply_claims"
                ("tenant_id", "conversation_id", "message_id", "reason")
@@ -164,7 +165,10 @@ export async function advanceHandledWatermark(
                     ELSE 'DISPENSED'::"ReplyClaimReason" END
           FROM unnest(${ids}::int[]) AS m
          ORDER BY m
-            ON CONFLICT ("conversation_id", "message_id") DO NOTHING`;
+            ON CONFLICT ("conversation_id", "message_id") DO UPDATE
+               SET "reason" = 'SCREENED'::"ReplyClaimReason"
+             WHERE "message_reply_claims"."reason" = 'DISPENSED'::"ReplyClaimReason"
+               AND EXCLUDED."reason" = 'SCREENED'::"ReplyClaimReason"`;
     } else if (d.kind === "range") {
       await db.replyDispensal.create({
         data: {
@@ -418,6 +422,9 @@ export async function peekReplyClaim(params: {
   maxHandledAllowed: number | null;
   messageIds: readonly number[];
   initiatedBy: "automatic" | "operator" | "transfer";
+  // Throw on a failed read instead of answering inconclusive, for a caller with no later claim to
+  // settle what the read could not.
+  strict?: boolean;
   base?: PrismaClient;
 }): Promise<ReplyClaimPeek> {
   const ids = [...new Set(params.messageIds)].sort((a, b) => a - b);
@@ -499,6 +506,7 @@ export async function peekReplyClaim(params: {
       };
     },
   ).catch((err): ReplyClaimPeek => {
+    if (params.strict) throw err;
     logger.warn(
       { err },
       "reply claim peek failed (conv=%s); the claim decides",
@@ -583,13 +591,14 @@ export async function readSelectionState(params: {
         select: { fromMessageId: true, toMessageId: true },
       }),
     ]);
+    // `SCREENED` closes both, like a claim: the screening kept the message out of memory on purpose.
     const claimed = new Set(
-      rows.filter((r) => r.reason === "CLAIMED").map((r) => r.messageId),
+      rows.filter((r) => r.reason !== "DISPENSED").map((r) => r.messageId),
     );
-    // Any reason other than `CLAIMED` counts as dispensed, the forgiving direction for both
-    // questions: the reply stands down, and the observer re-ingests (which is deduplicated).
+    // A dispensal is the forgiving direction for both questions: the reply stands down, and the
+    // observer re-ingests (which is deduplicated).
     const dispensed = new Set(
-      rows.filter((r) => r.reason !== "CLAIMED").map((r) => r.messageId),
+      rows.filter((r) => r.reason === "DISPENSED").map((r) => r.messageId),
     );
     for (const id of ids) {
       if (

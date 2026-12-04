@@ -6,6 +6,7 @@
 // `meta.{assignee, assignee_type}` ("User" for a human, "AgentBot" or null otherwise).
 
 import type { AdditionalContactField } from "@/modules/chatwoot/contact-fields";
+import type { FileRead } from "@/modules/vision/extract-message";
 import type { UnreadFile } from "@/modules/vision/unread";
 
 export type ChatwootStatus = "open" | "pending" | "resolved" | "snoozed";
@@ -123,6 +124,8 @@ export interface NormalizedChatwootMessage {
   // Filled by the eager vision pass: it went through the email body's images, so the second call
   // site of this delivery does not download them again.
   bodyRead?: boolean;
+  // Filled by the eager vision pass: what it read from each attachment, by its id.
+  files?: FileRead[];
   // The message author (message events only), from the payload `sender.webhook_data`. `type` is
   // "user" (a HUMAN agent), "agent_bot" (a bot — ours or another), or null/absent (the customer, on
   // incoming). Drives continuous ingestion: a human agent's outgoing reply is folded into the agent's

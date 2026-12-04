@@ -156,6 +156,27 @@ function latePartsFrom(
   return { pending: pending.filter(isLatePart), blocks };
 }
 
+// What the merged copy still lacks: what both copies lack, and never a part the merge just carried
+// over. The one `files` part of a copy that read no file yet stands for the queued copy's own pending
+// files, which are the ones known to be missing.
+function mergedPending(
+  mine: readonly LatePart[],
+  theirs: NonNullable<ArmIngestParams["lateParts"]>,
+  blocks: Partial<Record<LatePart, string>>,
+): LatePart[] {
+  const perFile = [...theirs.pending, ...Object.keys(theirs.blocks)].some((p) =>
+    p.startsWith("file:"),
+  );
+  const expanded = mine.flatMap((p) =>
+    p === "files" && perFile
+      ? theirs.pending.filter((q) => q.startsWith("file:"))
+      : [p],
+  );
+  return [...new Set(expanded)].filter(
+    (p) => lacksPart(theirs.pending, p) && blocks[p] === undefined,
+  );
+}
+
 // This arm with what the copy still waiting for the same message carries and this one lacks. A
 // re-arm replaces the waiting row, so an older delivery arriving after a richer one (the creation's
 // placeholder after the update with the words) would otherwise put the poorer copy in its place. A
@@ -203,7 +224,7 @@ async function withQueuedParts(
     ...params,
     text,
     lateParts: {
-      pending: mine.pending.filter((p) => lacksPart(theirs.pending, p)),
+      pending: mergedPending(mine.pending, theirs, blocks),
       blocks,
     },
   };

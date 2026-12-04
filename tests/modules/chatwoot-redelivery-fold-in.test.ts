@@ -156,7 +156,7 @@ describe.skipIf(!dbUp)(
       const cp = await getCheckpointer();
       for (const conv of [
         9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812, 9813,
-        9814, 9815, 9816, 9817, 9818, 9819, 9820,
+        9814, 9815, 9816, 9817, 9818, 9819, 9820, 9821, 9822, 9823, 9824,
       ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
@@ -1171,8 +1171,12 @@ describe.skipIf(!dbUp)(
     });
 
     test("a queued copy with two files is not trimmed by a later copy that read only one of them", async () => {
-      const files = [
-        named(1, "a-160.pdf", "file"),
+      const both = [
+        named(1, "a-160.pdf", "file", { extracted_text: "arquivo-a" }),
+        named(2, "b-160.pdf", "file", { extracted_text: "arquivo-b" }),
+      ];
+      const onlyA = [
+        named(1, "a-160.pdf", "file", { extracted_text: "arquivo-a" }),
         named(2, "b-160.pdf", "file"),
       ];
       await deliver({
@@ -1180,7 +1184,7 @@ describe.skipIf(!dbUp)(
         messageId: 160,
         heldByPerson: true,
         content: "dois anexos",
-        attachments: files,
+        attachments: both,
         extracted: "[a-160.pdf] arquivo-a\n\n[b-160.pdf] arquivo-b",
         drain: false,
       });
@@ -1189,7 +1193,7 @@ describe.skipIf(!dbUp)(
         messageId: 160,
         heldByPerson: true,
         content: "dois anexos",
-        attachments: files,
+        attachments: onlyA,
         extracted: "[a-160.pdf] arquivo-a",
         unread: 1,
         drain: false,
@@ -1244,9 +1248,17 @@ describe.skipIf(!dbUp)(
     });
 
     test("a paragraph two documents share is kept in the second one", async () => {
-      const files = [
-        named(5, "a-180.pdf", "file"),
+      const aOnly = [
+        named(5, "a-180.pdf", "file", {
+          extracted_text: "texto-a-180\n\nparagrafo-comum",
+        }),
         named(6, "b-180.pdf", "file"),
+      ];
+      const both = [
+        aOnly[0] as Attachment,
+        named(6, "b-180.pdf", "file", {
+          extracted_text: "texto-b-180\n\nparagrafo-comum",
+        }),
       ];
       expect(
         await deliver({
@@ -1254,7 +1266,7 @@ describe.skipIf(!dbUp)(
           messageId: 180,
           heldByPerson: false,
           content: "dois contratos",
-          attachments: files,
+          attachments: aOnly,
           extracted: "[a-180.pdf] texto-a-180\n\nparagrafo-comum",
           unread: 1,
         }),
@@ -1265,7 +1277,7 @@ describe.skipIf(!dbUp)(
         messageId: 180,
         heldByPerson: false,
         content: "dois contratos",
-        attachments: files,
+        attachments: both,
         extracted:
           "[a-180.pdf] texto-a-180\n\nparagrafo-comum\n\n[b-180.pdf] texto-b-180\n\nparagrafo-comum",
       });
@@ -1276,9 +1288,13 @@ describe.skipIf(!dbUp)(
     });
 
     test("an image already held is not written again when a later delivery describes it differently", async () => {
-      const files = [
-        named(7, "x-190.jpg", "image"),
+      const first = [
+        named(7, "x-190.jpg", "image", { image_description: "gato-preto" }),
         named(8, "y-190.jpg", "image"),
+      ];
+      const later = [
+        named(7, "x-190.jpg", "image", { image_description: "gato-escuro" }),
+        named(8, "y-190.jpg", "image", { image_description: "cachorro-q" }),
       ];
       expect(
         await deliver({
@@ -1286,7 +1302,7 @@ describe.skipIf(!dbUp)(
           messageId: 190,
           heldByPerson: false,
           content: "duas fotos",
-          attachments: files,
+          attachments: first,
           described: "[x-190.jpg] gato-preto",
           unread: 1,
         }),
@@ -1297,13 +1313,182 @@ describe.skipIf(!dbUp)(
         messageId: 190,
         heldByPerson: false,
         content: "duas fotos",
-        attachments: files,
+        attachments: later,
         described: "[x-190.jpg] gato-escuro\n\n[y-190.jpg] cachorro-q",
       });
       expect(snapshot()).toEqual(before);
       expect(await occurrences(9819, "gato-preto")).toBe(1);
       expect(await occurrences(9819, "gato-escuro")).toBe(0);
       expect(await occurrences(9819, "cachorro-q")).toBe(1);
+    });
+
+    test("a screened message stays out of memory when it is delivered again while a person holds the conversation", async () => {
+      await screenInput(false);
+      try {
+        expect(
+          await deliver({
+            conv: 9821,
+            messageId: 210,
+            heldByPerson: false,
+            content: "triada-h",
+          }),
+        ).toBe("blocked");
+        await deliver({
+          conv: 9821,
+          messageId: 210,
+          heldByPerson: true,
+          content: "triada-h",
+        });
+        await deliver({
+          conv: 9821,
+          messageId: 210,
+          heldByPerson: true,
+          content: "triada-h",
+          event: "message_updated",
+        });
+        expect(await occurrences(9821, "triada-h")).toBe(0);
+      } finally {
+        await setDebounce(false);
+      }
+    });
+
+    test("the replay of a screened message whose claim cannot be read stays open, and keeps nothing", async () => {
+      await screenInput(false);
+      try {
+        expect(
+          await deliver({
+            conv: 9822,
+            messageId: 220,
+            heldByPerson: false,
+            content: "triada-r",
+          }),
+        ).toBe("blocked");
+      } finally {
+        await setDebounce(false);
+      }
+      const owed = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `fi-${process.pid}-owed-220`,
+          event: "message_created",
+          status: "DEAD",
+          conversationId: 9822,
+          inboundMessageId: 220,
+          routeObserved: false,
+          owesMemoryOnly: true,
+          settleScopedToThisDelivery: true,
+        },
+        select: { id: true },
+      });
+      const blindPeek = appDb.$extends({
+        query: {
+          async $queryRaw({ args, query }) {
+            const shape = JSON.stringify(args, (_k, v) =>
+              typeof v === "bigint" ? String(v) : v,
+            );
+            if (shape.includes("screened") && shape.includes("ranged"))
+              throw new Error("injected: claim lookup unavailable");
+            return query(args);
+          },
+        },
+      }) as unknown as PrismaClient;
+      await expect(
+        deliver({
+          conv: 9822,
+          messageId: 220,
+          heldByPerson: false,
+          content: "triada-r",
+          replayOf: owed.id,
+          base: blindPeek,
+        }),
+      ).rejects.toThrow();
+      const after = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: owed.id },
+        select: { status: true },
+      });
+      expect(after.status).not.toBe("PROCESSED");
+      expect(await occurrences(9822, "triada-r")).toBe(0);
+    });
+
+    test("a queued copy that read one file is not made to lack it by a later copy that read none", async () => {
+      const onlyA = [
+        named(9, "a-230.pdf", "file", { extracted_text: "arquivo-a-230" }),
+        named(10, "b-230.pdf", "file"),
+      ];
+      const none = [
+        named(9, "a-230.pdf", "file"),
+        named(10, "b-230.pdf", "file"),
+      ];
+      const both = [
+        onlyA[0] as Attachment,
+        named(10, "b-230.pdf", "file", { extracted_text: "arquivo-b-230" }),
+      ];
+      await deliver({
+        conv: 9823,
+        messageId: 230,
+        heldByPerson: true,
+        content: "dois anexos",
+        attachments: onlyA,
+        extracted: "[a-230.pdf] arquivo-a-230",
+        unread: 1,
+        drain: false,
+      });
+      await deliver({
+        conv: 9823,
+        messageId: 230,
+        heldByPerson: true,
+        content: "dois anexos",
+        attachments: none,
+        unread: 2,
+        drain: false,
+      });
+      await drainJobs();
+      expect(await occurrences(9823, "arquivo-a-230")).toBe(1);
+      await deliver({
+        conv: 9823,
+        messageId: 230,
+        heldByPerson: true,
+        content: "dois anexos",
+        attachments: both,
+        extracted: "[a-230.pdf] arquivo-a-230\n\n[b-230.pdf] arquivo-b-230",
+      });
+      expect(await occurrences(9823, "arquivo-a-230")).toBe(1);
+      expect(await occurrences(9823, "arquivo-b-230")).toBe(1);
+    });
+
+    test("a thread that holds a file under the one files part does not get it again when its files come one by one", async () => {
+      // Read with no reading per attachment, as before files were held one by one.
+      expect(
+        await deliver({
+          conv: 9824,
+          messageId: 240,
+          heldByPerson: false,
+          content: "dois anexos",
+          attachments: [
+            named(11, "a-240.pdf", "file"),
+            named(12, "b-240.pdf", "file"),
+          ],
+          extracted: "[a-240.pdf] arquivo-a-240",
+          unread: 1,
+        }),
+      ).toBe("posted");
+      expect(await occurrences(9824, "arquivo-a-240")).toBe(1);
+      const before = snapshot();
+      await deliver({
+        conv: 9824,
+        messageId: 240,
+        heldByPerson: false,
+        content: "dois anexos",
+        attachments: [
+          named(11, "a-240.pdf", "file", { extracted_text: "arquivo-a-240" }),
+          named(12, "b-240.pdf", "file", { extracted_text: "arquivo-b-240" }),
+        ],
+        extracted: "[a-240.pdf] arquivo-a-240\n\n[b-240.pdf] arquivo-b-240",
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9824, "arquivo-a-240")).toBe(1);
+      expect(await occurrences(9824, "arquivo-b-240")).toBe(1);
     });
   },
 );

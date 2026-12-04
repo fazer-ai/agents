@@ -57,9 +57,19 @@ export interface VisualAttachment {
   extractedText: string | null;
 }
 
+// What vision read from one attachment, by its Chatwoot id: the identity a later delivery of the
+// message holds each file by (`lateParts`).
+export interface FileRead {
+  id: number;
+  kind: "image" | "document";
+  text: string;
+}
+
 export interface MessageVisuals {
   imageDescription: string | null;
   extractedText: string | null;
+  // The attachments read, each by its id. An image of the email body has no id and is not here.
+  files: FileRead[];
   // Anexos que esta passagem não abriu: os que passaram do teto mais os que falharam.
   attachmentsUnread: number;
   // Os não lidos que esta passagem tentou abrir, cada um com o nome e o motivo. Os que passaram do
@@ -291,6 +301,7 @@ export async function extractMessageVisuals(params: {
 
   const imagens: string[] = [];
   const documentos: string[] = [];
+  const files: FileRead[] = [];
   const unreadFiles: UnreadFile[] = [];
   // Ornamento do corpo do e-mail, ou imagem que não é deste Chatwoot: não foi enviada pelo
   // cliente, então não é lida, não rotula as outras e não entra na contagem de não lidos.
@@ -313,6 +324,12 @@ export async function extractMessageVisuals(params: {
     (r.kind === "image" ? imagens : documentos).push(
       rotulado(nome, r.text, doCliente.length),
     );
+    if (id != null)
+      files.push({
+        id,
+        kind: r.kind === "image" ? "image" : "document",
+        text: r.text,
+      });
   }
 
   const naoLidos = sobraram + unreadFiles.length;
@@ -341,6 +358,7 @@ export async function extractMessageVisuals(params: {
         // leu tudo deixaria de pé a contagem positiva anterior ao lado da extração completa.
         attachmentsUnread: naoLidos,
         unreadFiles,
+        files,
         ...(leuCorpo ? { bodyRead: true } : {}),
       },
     );
@@ -350,6 +368,7 @@ export async function extractMessageVisuals(params: {
     extractedText: documento,
     attachmentsUnread: naoLidos,
     unreadFiles,
+    files,
     bodyRead: leuCorpo,
   };
 }

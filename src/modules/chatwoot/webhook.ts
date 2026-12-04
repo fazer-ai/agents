@@ -2281,6 +2281,7 @@ export async function runEagerMedia(
           if (r.imageDescription)
             n.message.imageDescription = r.imageDescription;
           if (r.extractedText) n.message.extractedText = r.extractedText;
+          if (r.files.length > 0) n.message.files = r.files;
         }
       }
     } catch (err) {
@@ -6877,14 +6878,15 @@ async function processDelivery(
       );
     });
   }
-  // A memory-only replay owes the message whole unless a reply claim another turn took, or the
-  // input screening, covers it: then the thread names it or keeps it out on purpose, and only a
-  // completion is owed, as on the stand-down the replay repeats. Read from the claim rows, which
-  // outlive the pass that decided. A failed read owes the whole message, as before.
-  const replayOnlyCompletes = async (): Promise<boolean> => {
+  // A customer message no turn covers here is owed to memory whole, unless a reply claim another turn
+  // took or the input screening covers it: then the thread names it or keeps it out on purpose, and
+  // only a completion is owed, whatever route carries it (a person holding the conversation, a
+  // memory-only replay, a late transcription). Read from the claim rows, which outlive the pass that
+  // decided. A failed read throws, leaving the delivery for the sweep.
+  const owedOnlyAsCompletion = async (): Promise<boolean> => {
     const messageId = n.message?.id;
     if (
-      !isNewIncoming ||
+      !isIncomingMessage(n) ||
       messageId == null ||
       mirror.conversationRowId === null
     )
@@ -6896,10 +6898,21 @@ async function processDelivery(
       maxHandledAllowed: messageId - 1,
       messageIds: [messageId],
       initiatedBy: "automatic",
+      strict: true,
       base,
     });
     return peek.decided === "all" && peek.dispensedIds.length === 0;
   };
+  // `act` means "a turn covered this" from here on, and for `stoodDownUnread` and a memory-only replay
+  // none did (the replay's turn gate silenced it). Left true, the ingestion returns "nothing" and the
+  // replay closes the row as recovered with nothing enqueued, a silent loss.
+  const ingestAct =
+    act &&
+    !observing &&
+    !handedToObserver &&
+    !stoodDownUnread &&
+    !foldRedeliveryIn &&
+    params.owesMemoryOnly !== true;
   // NOTE: For the type checker: the narrowing from `routeIngests` does not survive the const.
   if (rt !== null && routeIngests && !responderRemembers && !responderCommand) {
     // Whose memory the append is filed under, which decides whose compaction settings summarise
@@ -6922,16 +6935,7 @@ async function processDelivery(
       instanceId: params.instanceId,
       deliveryRowId: params.deliveryRowId,
       n,
-      // NOTE: `act` means "a turn covered this" from here on, and for `stoodDownUnread` and a memory-only
-      // replay none did (the replay's turn gate silenced it). Left true, the ingestion returns "nothing"
-      // and the replay closes the row as recovered with nothing enqueued, a silent loss.
-      act:
-        act &&
-        !observing &&
-        !handedToObserver &&
-        !stoodDownUnread &&
-        !foldRedeliveryIn &&
-        params.owesMemoryOnly !== true,
+      act: ingestAct,
       consumed,
       agentId: memoryOwner.agentId,
       compactionEnabled: readMemoryConfig(memoryOwner.settings).compaction
@@ -6974,9 +6978,9 @@ async function processDelivery(
         // NOTE: The append is the last chance here too: no turn will cover it.
         stoodDownUnread ||
         foldRedeliveryIn,
-      completesOnly:
-        (foldRedeliveryIn && foldOnlyCompletes) ||
-        (params.owesMemoryOnly === true && (await replayOnlyCompletes())),
+      completesOnly: foldRedeliveryIn
+        ? foldOnlyCompletes
+        : !ingestAct && (await owedOnlyAsCompletion()),
       sleep: params.deps?.sleep,
       base,
     });

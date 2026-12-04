@@ -336,10 +336,20 @@ export async function ingestMessageIntoThread(
         // Files come one by one: a message with several named files has a part per file, held by its
         // label, and the one `files` part writes only the extractions the thread does not hold yet,
         // whether or not a sibling is still unread on this delivery.
+        // A thread stamped with the one `files` part holds files by their text, so a file part it
+        // stands for is written only when that file's text is not there yet.
+        const heldByText =
+          part.startsWith("file:") &&
+          !held.pending.includes(part) &&
+          textNaming(channel, messageId).includes(
+            block.replace(/^<[^>]+>|<\/[^>]+>$/g, ""),
+          );
         const fresh =
           part === "files"
             ? filesNotYetHeld(block, textNaming(channel, messageId))
-            : block;
+            : heldByText
+              ? null
+              : block;
         if (fresh !== null) additions[part] = fresh;
       }
       const completes = Object.keys(additions) as LatePart[];

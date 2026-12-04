@@ -1,3 +1,4 @@
+import type { FileRead } from "@/modules/vision/extract-message";
 import type { UnreadFile } from "@/modules/vision/unread";
 import type { ChatwootMessageRow } from "./messages";
 
@@ -30,6 +31,8 @@ export interface MediaAnnotation {
   // The unread files the pass tried, each with its name and cause, so the renderer can say what to
   // ask for. Memory only, like everything here: the name is the customer's text.
   unreadFiles?: UnreadFile[];
+  // What the pass read from each attachment, by its id.
+  files?: FileRead[];
   // The pass went through the email body's images too. They leave no meta anywhere, so this is the
   // only record that they were read, or were all ornaments.
   bodyRead?: boolean;
@@ -174,6 +177,7 @@ export function overlayMediaAnnotations(
     if (hit.note.attachmentsUnread)
       row.attachmentsUnread = hit.note.attachmentsUnread;
     if (hit.note.unreadFiles?.length) row.unreadFiles = hit.note.unreadFiles;
+    if (hit.note.files) row.files = hit.note.files;
   }
 }
 

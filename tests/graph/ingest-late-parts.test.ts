@@ -11,7 +11,11 @@ import {
   threadHoldsWords,
 } from "@/graph/ingest-dedup";
 import { lacksPart, messageIdsStamp, pendingPartsStamp } from "@/graph/markers";
-import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
+import {
+  filesOf,
+  lateParts,
+  renderInboundMessage,
+} from "@/modules/chatwoot/render";
 
 const PIN = {
   latitude: -23.55,
@@ -195,44 +199,40 @@ describe("threadHoldsWords", () => {
   });
 });
 
-describe("one part per file of a message with several named files", () => {
+describe("one part per file of a message with several files", () => {
   const twoFiles = {
     text: "",
     attachmentTypes: ["file", "file"],
-    fileNames: ["a.pdf", "b.pdf"],
+    fileIds: [11, 12],
   };
+  const read = (id: number, text: string, kind = "document" as const) => ({
+    id,
+    kind,
+    text,
+  });
 
-  test("each file is its own part, cut at its label, and the unread one is pending", () => {
+  test("each file is its own part, by its attachment id, and the unread one is pending", () => {
     const parts = lateParts({
       ...twoFiles,
-      extractedText: "[a.pdf] um\n\ncomum",
-      attachmentsUnread: 0,
+      extractedText: "[a.pdf] um",
+      fileReads: [read(11, "um")],
+      attachmentsUnread: 1,
     });
-    expect(parts.pending).toHaveLength(1);
-    expect(Object.values(parts.blocks)).toEqual([
-      "<documento>[a.pdf] um\n\ncomum</documento>",
-    ]);
+    expect(parts.pending).toEqual(["file:12"]);
+    expect(parts.blocks).toEqual({ "file:11": "<documento>um</documento>" });
     const both = lateParts({
       ...twoFiles,
-      extractedText: "[a.pdf] um\n\ncomum\n\n[b.pdf] dois\n\ncomum",
+      extractedText: "[a.pdf] um\n\n[b.pdf] dois",
+      fileReads: [read(11, "um"), read(12, "dois")],
     });
     expect(both.pending).toEqual([]);
-    expect(Object.keys(both.blocks)).toEqual([
-      ...Object.keys(parts.blocks),
-      ...parts.pending,
-    ]);
-    expect(Object.values(both.blocks)).toContain(
-      "<documento>[b.pdf] dois\n\ncomum</documento>",
-    );
+    expect(both.blocks).toEqual({
+      "file:11": "<documento>um</documento>",
+      "file:12": "<documento>dois</documento>",
+    });
   });
 
-  test("the parts carry no file name", () => {
-    const parts = lateParts({ ...twoFiles, extractedText: "[a.pdf] um" });
-    expect(JSON.stringify(parts.pending)).not.toContain("pdf");
-    expect(JSON.stringify(Object.keys(parts.blocks))).not.toContain("pdf");
-  });
-
-  test("an extraction with no label falls back to the one files part", () => {
+  test("an extraction with no reading per attachment falls back to the one files part", () => {
     expect(
       lateParts({ ...twoFiles, extractedText: "sem rotulo" }).blocks,
     ).toEqual({ files: "<documento>sem rotulo</documento>" });
@@ -245,16 +245,50 @@ describe("one part per file of a message with several named files", () => {
           ...twoFiles,
           bodyImages: 1,
           extractedText: "[a.pdf] um\n\n[b.pdf] dois",
+          fileReads: [read(11, "um"), read(12, "dois")],
         }).blocks,
       ),
     ).toEqual(["files"]);
   });
 
-  test("a part the thread holds per file is not lacking because another mention used the one files part", () => {
-    const [a, b] = Object.keys(
-      lateParts({ ...twoFiles, extractedText: "[a.pdf] um\n\n[b.pdf] dois" })
-        .blocks,
+  test("an image read beside an unread document of another type is held by its own id", () => {
+    const parts = lateParts({
+      text: "",
+      attachmentTypes: ["image", "file"],
+      fileIds: [11, 12],
+      imageDescription: "uma foto",
+      fileReads: [read(11, "uma foto", "image" as never)],
+    });
+    expect(parts.pending).toEqual(["file:12"]);
+    expect(parts.blocks).toEqual({ "file:11": "<imagem>uma foto</imagem>" });
+  });
+
+  test("a page re-fetched after a restart reads each file from its own meta, across types", () => {
+    const { fileIds, fileReads } = filesOf(
+      [
+        { id: 11, imageDescription: "uma foto" },
+        { id: 12, imageDescription: null, extractedText: null },
+        { id: 13, extractedText: "contrato" },
+      ],
+      undefined,
     );
+    expect(fileIds).toEqual([11, 12, 13]);
+    expect(fileReads).toEqual([
+      { id: 11, kind: "image", text: "uma foto" },
+      { id: 13, kind: "document", text: "contrato" },
+    ]);
+    const parts = lateParts({
+      text: "",
+      attachmentTypes: ["image", "image", "file"],
+      fileIds,
+      fileReads,
+      imageDescription: "uma foto",
+      extractedText: "contrato",
+    });
+    expect(parts.pending).toEqual(["file:12"]);
+  });
+
+  test("a part the thread holds per file is not lacking because another mention used the one files part", () => {
     const legacy = new HumanMessage({
       content: "x",
       additional_kwargs: {
@@ -265,11 +299,11 @@ describe("one part per file of a message with several named files", () => {
     const perFile = new HumanMessage({
       id: "ingest:7:a",
       content: "y",
-      additional_kwargs: pendingPartsStamp({ 7: [b as never] }),
+      additional_kwargs: pendingPartsStamp({ 7: ["file:12"] }),
     });
     expect(heldParts([legacy], 7).pending).toEqual(["files"]);
-    expect(heldParts([legacy, perFile], 7).pending).toEqual([b as never]);
-    expect(heldParts([legacy, perFile], 7).pending).not.toContain(a as never);
+    expect(heldParts([legacy, perFile], 7).pending).toEqual(["file:12"]);
+    expect(heldParts([legacy, perFile], 7).pending).not.toContain("file:11");
   });
 });
 
@@ -283,27 +317,32 @@ describe("lacksPart", () => {
 });
 
 describe("two files with the same name", () => {
-  test("are told apart by their order", () => {
-    const parts = lateParts({
+  test("the second read alone keeps its own id, and the first stays pending", () => {
+    const base = {
       text: "",
       attachmentTypes: ["file", "file"],
-      fileNames: ["a.pdf", "a.pdf"],
+      fileIds: [11, 12],
+    };
+    const second = lateParts({
+      ...base,
+      extractedText: "[a.pdf] segundo",
+      fileReads: [{ id: 12, kind: "document", text: "segundo" }],
+    });
+    expect(second.pending).toEqual(["file:11"]);
+    expect(second.blocks).toEqual({
+      "file:12": "<documento>segundo</documento>",
+    });
+    const both = lateParts({
+      ...base,
       extractedText: "[a.pdf] primeiro\n\n[a.pdf] segundo",
+      fileReads: [
+        { id: 11, kind: "document", text: "primeiro" },
+        { id: 12, kind: "document", text: "segundo" },
+      ],
     });
-    expect(Object.values(parts.blocks)).toEqual([
-      "<documento>[a.pdf] primeiro</documento>",
-      "<documento>[a.pdf] segundo</documento>",
-    ]);
-    const one = lateParts({
-      text: "",
-      attachmentTypes: ["file", "file"],
-      fileNames: ["a.pdf", "a.pdf"],
-      extractedText: "[a.pdf] primeiro",
-    });
-    expect(Object.keys(one.blocks)).toEqual(
-      Object.keys(parts.blocks).slice(0, 1),
+    expect(both.blocks["file:11" as never]).toBe(
+      "<documento>primeiro</documento>",
     );
-    expect(one.pending as string[]).toEqual(Object.keys(parts.blocks).slice(1));
   });
 });
 

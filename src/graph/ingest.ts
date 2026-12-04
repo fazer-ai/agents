@@ -15,6 +15,7 @@ import {
 } from "./attendance-boundary";
 import { getCheckpointer } from "./checkpointer";
 import {
+  afterCompletion,
   heldParts,
   INGEST_ID_WINDOW,
   ingestVerdict,
@@ -26,6 +27,7 @@ import {
   conversationStamp,
   humanAgentMessage,
   type LatePart,
+  lacksPart,
   pendingPartsStamp,
   sentAtStamp,
 } from "./markers";
@@ -328,16 +330,19 @@ export async function ingestMessageIntoThread(
           : { mentioned: false, pending: [] as LatePart[] };
       const stillPending = params.lateParts?.pending ?? [];
       const additions: Partial<Record<LatePart, string>> = {};
-      if (held.pending.includes("audio") && blocks.audio !== undefined)
-        additions.audio = blocks.audio;
-      // Files come one by one: only those the thread does not hold yet are written, whether or
-      // not a sibling is still unread on this delivery.
-      const newFiles =
-        held.pending.includes("files") && blocks.files !== undefined
-          ? filesNotYetHeld(blocks.files, textNaming(channel, messageId))
-          : null;
-      if (newFiles !== null) additions.files = newFiles;
-      const completes = held.pending.filter((p) => additions[p] !== undefined);
+      for (const part of Object.keys(blocks) as LatePart[]) {
+        const block = blocks[part];
+        if (block === undefined || !lacksPart(held.pending, part)) continue;
+        // Files come one by one: a message with several named files has a part per file, held by its
+        // label, and the one `files` part writes only the extractions the thread does not hold yet,
+        // whether or not a sibling is still unread on this delivery.
+        const fresh =
+          part === "files"
+            ? filesNotYetHeld(block, textNaming(channel, messageId))
+            : block;
+        if (fresh !== null) additions[part] = fresh;
+      }
+      const completes = Object.keys(additions) as LatePart[];
       const completion = completes.length > 0;
       const completionText = completes.map((p) => additions[p]).join("\n");
       if (
@@ -477,8 +482,10 @@ export async function ingestMessageIntoThread(
                 additional_kwargs: {
                   ...sentAtStamp(params.sentAt),
                   ...pendingPartsStamp({
-                    [messageId]: held.pending.filter(
-                      (p) => !completes.includes(p) || stillPending.includes(p),
+                    [messageId]: afterCompletion(
+                      held.pending,
+                      completes,
+                      stillPending,
                     ),
                   }),
                 },

@@ -149,12 +149,31 @@ export function stampedMessageIds(message: BaseMessage): number[] {
 }
 
 // What of a customer message can still arrive on a later delivery of the same id: a voice note's
-// words, and what the vision pass reads from its files (images and documents, one part, since the
-// pass picks the kind from the downloaded file and not from Chatwoot's type). The caption, the
+// words, and what the vision pass reads from its files (images and documents, since the pass picks
+// the kind from the downloaded file and not from Chatwoot's type). A message with several named files
+// (email, API) has one part per file, `file:<hash of its label>`, so each is held by its identity; any other
+// message has the one `files` part, which a stamp also reads as lacking every file. The caption, the
 // subject and a pin come with the message and are never late.
-export type LatePart = "audio" | "files";
+export type LatePart = "audio" | "files" | `file:${string}`;
 
-const LATE_PARTS: readonly LatePart[] = ["audio", "files"];
+export function isLatePart(p: unknown): p is LatePart {
+  return (
+    p === "audio" ||
+    p === "files" ||
+    (typeof p === "string" && p.startsWith("file:") && p.length > 5)
+  );
+}
+
+// Whether a message stamped as lacking `lacked` lacks `part`: the one `files` part and the per-file
+// parts each stand for the other.
+export function lacksPart(
+  lacked: readonly LatePart[],
+  part: LatePart,
+): boolean {
+  if (lacked.includes(part)) return true;
+  if (part === "files") return lacked.some((p) => p.startsWith("file:"));
+  return part.startsWith("file:") && lacked.includes("files");
+}
 
 // Which messages a thread message holds only in part, and which parts it lacks: written on a turn's
 // input beside the message-ids stamp (a voice note still waiting on its words is there as a
@@ -186,10 +205,7 @@ export function stampedPendingParts(
   for (const [key, parts] of Object.entries(raw as Record<string, unknown>)) {
     const id = Number(key);
     if (!Number.isInteger(id) || !Array.isArray(parts)) continue;
-    out.set(
-      id,
-      parts.filter((p): p is LatePart => LATE_PARTS.includes(p as LatePart)),
-    );
+    out.set(id, parts.filter(isLatePart));
   }
   return out;
 }

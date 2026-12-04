@@ -1427,9 +1427,10 @@ model Conversation {
   @@map("conversations")
 }
 
-// WHY A MESSAGE WILL NEVER BE ANSWERED AGAIN, and the two words are deliberately both terminal
-// (issue #690). The decision asks only whether a row EXISTS — both close the message — so this
-// column steers nothing. It exists because the question that arrives in production is "why did this
+// WHY A MESSAGE WILL NEVER BE ANSWERED AGAIN, and the words are deliberately all terminal
+// (issue #690). The claim asks only whether a row EXISTS — every reason closes the message — and the
+// column steers only what a redelivery folds into memory (SCREENED) and what the operator's click
+// may overturn. It exists because the question that arrives in production is "why did this
 // message never get a reply", and without it the answer is "cannot tell": a claim that was made and
 // a deliberate skip look identical once both are a row.
 enum ReplyClaimReason {
@@ -1438,6 +1439,9 @@ enum ReplyClaimReason {
   // Something closed this message on purpose without answering it: the cap dropping it out of a
   // burst, a turn that ran and said nothing.
   DISPENSED
+  // The input screening stopped this message and kept it out of the thread. Closed like a
+  // dispensal, and a redelivery folds in only what completes a message the thread already names.
+  SCREENED
 }
 
 // ONE OWNER PER MESSAGE, which is the fact `conversations.last_replied_message_id` cannot hold

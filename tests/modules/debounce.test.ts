@@ -1449,6 +1449,46 @@ describe.skipIf(!dbUp)("debounce", () => {
   // let a redelivery of a message answered long ago overturn the record of its own answer. The
   // caller says which it is, and the word is required so a path added later cannot inherit the
   // forgiving one by omission.
+  test("the input screening's dispensal is overturned by the operator's click as any other", async () => {
+    const convId = 8981;
+    await seedConversation(convId);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    const claim = (initiatedBy: "automatic" | "operator") =>
+      claimReplyBurst({
+        tenantId,
+        conversationDbId: id,
+        toMessageId: 1001,
+        maxHandledAllowed: 1001,
+        messageIds: [1001],
+        initiatedBy,
+        base: appDb,
+      });
+    await advanceHandledWatermark({
+      tenantId,
+      conversationDbId: id,
+      toMessageId: 1001,
+      dispensed: { kind: "messages", messageIds: [1001], screenedIds: [1001] },
+      base: appDb,
+    });
+    const reason = async () =>
+      (
+        await suDb.messageReplyClaim.findFirstOrThrow({
+          where: { conversationId: id, messageId: 1001 },
+          select: { reason: true },
+        })
+      ).reason;
+    expect(await reason()).toBe("SCREENED");
+    expect(await claim("automatic")).toEqual({
+      won: false,
+      reason: "claimed",
+    });
+    expect(await claim("operator")).toEqual({ won: true });
+    expect(await reason()).toBe("CLAIMED");
+  });
+
   test("a redelivery cannot overturn a dispensal that an operator's click can", async () => {
     const convId = 899;
     await seedConversation(convId);

@@ -1,6 +1,7 @@
 import type { BaseMessage } from "@langchain/core/messages";
 import {
   type LatePart,
+  lacksPart,
   stampedMessageIds,
   stampedPendingParts,
 } from "./markers";
@@ -96,14 +97,22 @@ export function heldParts(
   messages: readonly BaseMessage[],
   messageId: number,
 ): { mentioned: boolean; pending: LatePart[] } {
-  let pending: LatePart[] | null = null;
+  const mentions: LatePart[][] = [];
   for (const m of messages) {
     if (!namesMessage(m, messageId)) continue;
-    const lacked = stampedPendingParts(m).get(messageId) ?? [];
-    pending =
-      pending === null ? lacked : pending.filter((p) => lacked.includes(p));
+    mentions.push(stampedPendingParts(m).get(messageId) ?? []);
   }
-  return { mentioned: pending !== null, pending: pending ?? [] };
+  const named = new Set(mentions.flat());
+  return {
+    mentioned: mentions.length > 0,
+    // NOTE: `files` survives only where every mention lacks every file: beside a per-file mention it
+    // would read as lacking a file that mention holds.
+    pending: [...named].filter((p) =>
+      mentions.every((lacked) =>
+        p === "files" ? lacked.includes(p) : lacksPart(lacked, p),
+      ),
+    ),
+  };
 }
 
 // Whether the thread holds the words of every one of these messages. The channel answers first: a
@@ -118,4 +127,23 @@ export function threadHoldsWords(
     const held = heldParts(messages, id);
     return held.mentioned ? held.pending.length === 0 : ingested.includes(id);
   });
+}
+
+// What a message still lacks once a completion wrote `completes`: what it lacked and the completion
+// did not bring, or brings while this delivery still waits on more of it. The one `files` part,
+// completed file by file, becomes the files this delivery has not read, which is what is left.
+export function afterCompletion(
+  held: readonly LatePart[],
+  completes: readonly LatePart[],
+  stillPending: readonly LatePart[],
+): LatePart[] {
+  const perFile = completes.some((p) => p.startsWith("file:"));
+  const expanded = held.flatMap((p) =>
+    p === "files" && perFile
+      ? stillPending.filter((q) => q.startsWith("file:"))
+      : [p],
+  );
+  return [...new Set(expanded)].filter(
+    (p) => !completes.includes(p) || stillPending.includes(p),
+  );
 }

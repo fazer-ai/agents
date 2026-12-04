@@ -32,6 +32,9 @@ export interface RenderableMessage {
   attachmentTypes: string[];
   // Images the mailbox kept in the email body: no attachment type, read by vision.
   bodyImages?: number | null;
+  // The file name of each image or file attachment, in order: the label vision writes before each
+  // file's extraction when a message has several.
+  fileNames?: (string | null)[];
   // Best-effort file name of the first attachment (for the "could not extract" marker).
   attachmentName?: string | null;
   // NOTE: The first usable location attachment's content (coordinates/title), or null/absent.
@@ -110,6 +113,14 @@ export function lateParts(m: RenderableMessage): {
     if (words) blocks.audio = `<mensagem-de-audio>${words}</mensagem-de-audio>`;
     else pending.push("audio");
   }
+  const perFile = filesByLabel(m);
+  if (perFile !== null) {
+    for (const { part, block } of perFile) {
+      if (block === null) pending.push(part);
+      else blocks[part] = block;
+    }
+    return { pending, blocks };
+  }
   // Both blocks as one part, in the renderer's order and separator, so it is one substring of
   // the rendering. Pending while any file is unread, which an extraction of a sibling does not end.
   const description = (m.imageDescription ?? "").trim();
@@ -125,6 +136,58 @@ export function lateParts(m: RenderableMessage): {
   if (hasFiles && (read.length === 0 || unread)) pending.push("files");
   if (read.length > 0) blocks.files = read.join("\n");
   return { pending, blocks };
+}
+
+// The files of a message with several named attachments and no image in an email body, each with
+// the block of its own extraction, cut at the labels vision writes (`[name] `, at the start or after a
+// blank line), or null while it is unread. A repeated name is told apart by its order. Null when the
+// message is not that shape, or no extraction carries the label of one of its files.
+function filesByLabel(
+  m: RenderableMessage,
+): { part: `file:${string}`; block: string | null }[] | null {
+  const names = m.fileNames ?? [];
+  if (names.length < 2 || (m.bodyImages ?? 0) > 0) return null;
+  if (names.some((n) => !n)) return null;
+  const parts: { name: string; part: `file:${string}` }[] = [];
+  const seen = new Map<string, number>();
+  for (const name of names as string[]) {
+    const k = (seen.get(name) ?? 0) + 1;
+    seen.set(name, k);
+    // NOTE: The name is the customer's text, and the part rides the job's plain payload: hashed.
+    parts.push({ name, part: `file:${Bun.hash(`${name}#${k}`).toString(36)}` });
+  }
+  const segments = new Map<string, string[]>();
+  for (const [tag, raw] of [
+    ["imagem", m.imageDescription],
+    ["documento", m.extractedText],
+  ] as const) {
+    const text = (raw ?? "").trim();
+    if (!text) continue;
+    const starts: { at: number; name: string }[] = [];
+    for (const name of new Set(names as string[])) {
+      const label = `[${name}] `;
+      for (
+        let at = text.indexOf(label);
+        at >= 0;
+        at = text.indexOf(label, at + 1)
+      )
+        if (at === 0 || text.slice(at - 2, at) === "\n\n")
+          starts.push({ at, name });
+    }
+    starts.sort((a, b) => a.at - b.at);
+    starts.forEach(({ at, name }, i) => {
+      const next = starts[i + 1];
+      const end = next !== undefined ? next.at - 2 : text.length;
+      const list = segments.get(name) ?? [];
+      list.push(`<${tag}>${text.slice(at, end)}</${tag}>`);
+      segments.set(name, list);
+    });
+  }
+  if (segments.size === 0) return null;
+  return parts.map(({ name, part }) => ({
+    part,
+    block: segments.get(name)?.shift() ?? null,
+  }));
 }
 
 // The part of a files block (`lateParts`) the thread does not hold yet. The vision pass writes one

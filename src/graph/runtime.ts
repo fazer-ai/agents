@@ -422,6 +422,10 @@ export interface RunLoadedTurnParams {
   // Called as each tool call starts, before it can act. Past the first, the turn may have acted
   // outside the database, so a caller must not run it again on its own; a model call alone has not.
   onToolStart?: () => void;
+  // Called when the input screening stops the message with no reply of its own (silent, or a
+  // hand-over with no line): the message stays out of the thread on purpose, and the caller dispenses
+  // it as screened so a redelivery does not fold it back into memory.
+  onInputScreened?: () => void;
   // Called at most once, on the way out of the turn (a throw included), with whether an answer reached
   // the customer: `delivered` for a reply balloon, a transfer's closing line or an attachment, and
   // `unconfirmed` when nothing was confirmed but a refused send may still have landed (its
@@ -2644,7 +2648,10 @@ async function runScopedTurnBody(
           handoffFailed = "input";
           return "empty";
         }
-        if (inReply === null) return "blocked";
+        if (inReply === null) {
+          params.onInputScreened?.();
+          return "blocked";
+        }
         if (!(await claimTransferLine())) return "superseded";
         await client.sendMessage(conversationId, inReply);
         deliveredBalloons = 1;
@@ -2660,6 +2667,7 @@ async function runScopedTurnBody(
         deliveredBalloons = 1;
         return "posted";
       }
+      params.onInputScreened?.();
       return "blocked";
     }
 
@@ -3998,7 +4006,11 @@ export async function runAgentTurn(
     );
   // Set when the turn stood down before its model on a reply claim already taken.
   const claimStandDown = { onClaim: false };
+  let inputScreened = false;
   const ran = await runLoadedTurn({
+    onInputScreened: () => {
+      inputScreened = true;
+    },
     ...(params.onFoldedIn ? { onFoldedIn: params.onFoldedIn } : {}),
     ...(params.onToolStart ? { onToolStart: params.onToolStart } : {}),
     ...(params.onAnswerDelivery
@@ -4112,7 +4124,13 @@ export async function runAgentTurn(
         dispensed:
           outcome === "posted" || outcome === "posted-partial"
             ? { kind: "claimed" }
-            : { kind: "messages", messageIds: [n.message.id] },
+            : {
+                kind: "messages",
+                messageIds: [n.message.id],
+                ...(outcome === "blocked" && inputScreened
+                  ? { screenedIds: [n.message.id] }
+                  : {}),
+              },
         base,
       });
     } catch (e) {

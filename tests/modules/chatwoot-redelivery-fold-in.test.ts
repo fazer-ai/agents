@@ -14,10 +14,12 @@ import { armIngest, ingestDedupeKey } from "@/graph/ingest-job";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { flushDebounceJob } from "@/modules/debounce/handler";
 import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { runClaimed } from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { guardrailModel } from "../utils/scripted-models";
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -45,11 +47,13 @@ const suDb = su as PrismaClient;
 const INBOX = 98;
 const OUR_BOT = 19;
 const REPLY = "Certo!";
+const GUARD_MODEL = "guard-fold-in";
 
 let tenantId = 0n;
 let instanceId = 0n;
 let agentId = 0n;
 let deliverySeq = 0;
+let guardRef = "";
 let stamp = Math.floor(Date.now() / 1000);
 const realFetch = globalThis.fetch;
 const contactInboxOf = (conv: number) => 98_000 + conv;
@@ -73,6 +77,18 @@ const pdf = (id: number): Attachment => ({
   file_type: "file",
   data_url: `https://chat.fold-in.example/${id}.pdf`,
 });
+// A named file of a multi-attachment message (email, API), with what vision wrote back on its meta.
+const named = (
+  id: number,
+  name: string,
+  fileType: "file" | "image",
+  meta?: Record<string, string>,
+): Attachment => ({
+  id: 80_000 + id,
+  file_type: fileType,
+  data_url: `https://chat.fold-in.example/files/${name}`,
+  ...(meta ? { meta } : {}),
+});
 
 describe.skipIf(!dbUp)(
   "a redelivery that stands down keeps what only it carries (issue #1929)",
@@ -94,6 +110,11 @@ describe.skipIf(!dbUp)(
         adminToken: encryptJson("ADMIN"),
       });
       instanceId = inst.id;
+      const guardKey = await suDb.vaultEntry.create({
+        data: { tenantId, name: "guard-key", secret: encryptJson("sk-guard") },
+        select: { id: true },
+      });
+      guardRef = `vault:${guardKey.id}`;
       const agent = await suDb.agent.create({
         data: {
           tenantId,
@@ -134,7 +155,8 @@ describe.skipIf(!dbUp)(
       if (!dbUp) return;
       const cp = await getCheckpointer();
       for (const conv of [
-        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810,
+        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812, 9813,
+        9814, 9815, 9816, 9817, 9818, 9819, 9820,
       ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
@@ -152,6 +174,7 @@ describe.skipIf(!dbUp)(
         "inboxes",
         "chatwoot_agent_bots",
         "agents",
+        "vault_entries",
         "chatwoot_instances",
         "chatwoot_deployments",
       ]) {
@@ -183,7 +206,15 @@ describe.skipIf(!dbUp)(
 
     // The model's first round reacts to the customer's message, the next one replies.
     const counts = { rounds: 0 };
-    const makeModel = () => {
+    const makeModel = (cfg?: { model?: string }) => {
+      if (cfg?.model === GUARD_MODEL)
+        return guardrailModel(async () => ({
+          content: JSON.stringify({
+            violated: true,
+            categories: ["toxicity"],
+            rationale: "screened",
+          }),
+        }));
       let n = 0;
       return {
         invoke: async () => new AIMessage(REPLY),
@@ -211,6 +242,8 @@ describe.skipIf(!dbUp)(
     const sent: string[] = [];
     const reactions: number[] = [];
     const pages = new Map<number, number[]>();
+    // What the Chatwoot page lists as a message's attachments, meta included, when a case sets it.
+    const pageAttachments = new Map<number, Attachment[]>();
     const client = {
       getMessages: async (conv: number) => ({
         payload: (pages.get(conv) ?? []).map((id) => ({
@@ -218,6 +251,9 @@ describe.skipIf(!dbUp)(
           content: `mensagem ${id}`,
           message_type: 0,
           private: false,
+          ...(pageAttachments.has(id)
+            ? { attachments: pageAttachments.get(id) }
+            : {}),
         })),
       }),
       getLatestIncomingMessage: async (conv: number) => ({
@@ -259,6 +295,14 @@ describe.skipIf(!dbUp)(
       onRow?: (id: bigint) => void;
       // A payload that names no contact-inbox, so the conversation keys its own thread.
       noContactInbox?: boolean;
+      // The image descriptions the eager vision pass read on this delivery.
+      described?: string;
+      // Leaves the queued jobs undrained, so a later delivery re-arms them.
+      drain?: boolean;
+      // The ledger row as the receiver writes it, naming the conversation and the message.
+      realRow?: boolean;
+      // Replays this row as the sweep's recovery does: claimed from DEAD, with the duty it recorded.
+      replayOf?: bigint;
     }): Promise<string | null> {
       stamp += 1;
       const page = pages.get(args.conv) ?? [];
@@ -293,18 +337,40 @@ describe.skipIf(!dbUp)(
       });
       if (!n) throw new Error("payload did not normalize");
       if (args.extracted && n.message) n.message.extractedText = args.extracted;
+      if (args.described && n.message)
+        n.message.imageDescription = args.described;
       if (args.unread && n.message) n.message.attachmentsUnread = args.unread;
       deliverySeq += 1;
-      const delivery = await suDb.chatwootWebhookDelivery.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          deliveryId: `fi-${process.pid}-${deliverySeq}`,
-          event: args.event ?? "message_created",
-          status: "PENDING",
-        },
-        select: { id: true },
-      });
+      const recorded =
+        args.replayOf === undefined
+          ? null
+          : await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+              where: { id: args.replayOf },
+              select: {
+                id: true,
+                owesMemoryOnly: true,
+                settleScopedToThisDelivery: true,
+              },
+            });
+      const delivery =
+        recorded ??
+        (await suDb.chatwootWebhookDelivery.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            deliveryId: `fi-${process.pid}-${deliverySeq}`,
+            event: args.event ?? "message_created",
+            status: "PENDING",
+            ...(args.realRow
+              ? {
+                  conversationId: args.conv,
+                  inboundMessageId: args.messageId,
+                  routeObserved: false,
+                }
+              : {}),
+          },
+          select: { id: true },
+        }));
       const seen: { outcome: string | null } = { outcome: null };
       args.onRow?.(delivery.id);
       await processChatwootDelivery({
@@ -314,6 +380,14 @@ describe.skipIf(!dbUp)(
         agentBotId: OUR_BOT,
         normalized: n,
         base: args.base ?? appDb,
+        ...(recorded
+          ? {
+              claimFrom: "DEAD" as const,
+              owesMemoryOnly: recorded.owesMemoryOnly === true,
+              settleScopedToThisDelivery:
+                recorded.settleScopedToThisDelivery ?? undefined,
+            }
+          : {}),
         onDirectTurn: (r) => {
           seen.outcome = r.kind === "outcome" ? r.outcome : "error";
         },
@@ -323,8 +397,36 @@ describe.skipIf(!dbUp)(
           sleep: async () => {},
         },
       });
-      await drainJobs();
+      if (args.drain !== false) await drainJobs();
       return seen.outcome;
+    }
+
+    // Runs the coalescing flush that is armed, ahead of its window, with this file's model and client.
+    async function flush(): Promise<void> {
+      const armed = await suDb.schedulerJob.findMany({
+        where: { tenantId, kind: "DEBOUNCE", status: "PENDING" },
+        select: { id: true, payload: true, claimSeq: true },
+      });
+      for (const row of armed) {
+        await flushDebounceJob({
+          job: {
+            id: row.id,
+            tenantId,
+            kind: "DEBOUNCE",
+            payload: row.payload as Record<string, unknown>,
+            attempts: 0,
+            claimSeq: row.claimSeq,
+          },
+          base: appDb,
+          deps: {
+            makeModel,
+            makeClient: async () => client,
+            sleep: async () => {},
+          },
+        });
+        await suDb.schedulerJob.delete({ where: { id: row.id } });
+      }
+      await drainJobs();
     }
 
     async function thread(conv: number): Promise<BaseMessage[]> {
@@ -819,6 +921,389 @@ describe.skipIf(!dbUp)(
       });
       expect(after.status).toBe("PROCESSING");
       expect(after.owesMemoryOnly).toBe(true);
+    });
+
+    // An injected scheduler that refuses to queue an ingestion.
+    const refusingIngest = () =>
+      appDb.$extends({
+        query: {
+          schedulerJob: {
+            async $allOperations({ args, query }) {
+              const shape = JSON.stringify(args, (_k, v) =>
+                typeof v === "bigint" ? String(v) : v,
+              );
+              if (shape.includes("INGEST_MESSAGE"))
+                throw new Error("injected: scheduler unavailable");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+
+    // The input screening stops every customer message in silence.
+    async function screenInput(debounce: boolean): Promise<void> {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: {
+          settings: {
+            debounce: { enabled: debounce },
+            split: { enabled: false },
+            guardrails: {
+              enabled: true,
+              provider: "openai",
+              model: GUARD_MODEL,
+              credentialRef: guardRef,
+              input: {
+                enabled: true,
+                action: "silent",
+                checks: {
+                  toxicity: true,
+                  unsafeContent: false,
+                  competitorMentions: false,
+                  promptAdherence: false,
+                },
+              },
+              output: { enabled: false },
+            },
+          },
+        },
+      });
+    }
+
+    test("a message the input screening stopped in silence stays out of memory when it is delivered again", async () => {
+      await screenInput(false);
+      try {
+        expect(
+          await deliver({
+            conv: 9812,
+            messageId: 120,
+            heldByPerson: false,
+            content: "triada-m",
+          }),
+        ).toBe("blocked");
+        expect(await occurrences(9812, "triada-m")).toBe(0);
+        const before = snapshot();
+
+        await deliver({
+          conv: 9812,
+          messageId: 120,
+          heldByPerson: false,
+          content: "triada-m",
+        });
+        expect(snapshot()).toEqual(before);
+        expect(await occurrences(9812, "triada-m")).toBe(0);
+      } finally {
+        await setDebounce(false);
+      }
+    });
+
+    test("a burst the screening stopped in the flush stays out of memory when one of its messages is delivered again", async () => {
+      await screenInput(true);
+      try {
+        await deliver({
+          conv: 9820,
+          messageId: 200,
+          heldByPerson: false,
+          content: "triada-s",
+        });
+        const before = snapshot();
+        await flush();
+        expect(await occurrences(9820, "triada-s")).toBe(0);
+        await deliver({
+          conv: 9820,
+          messageId: 200,
+          heldByPerson: false,
+          content: "triada-s",
+        });
+        expect(snapshot()).toEqual(before);
+        expect(await occurrences(9820, "triada-s")).toBe(0);
+      } finally {
+        await setDebounce(false);
+      }
+    });
+
+    test("a stood-down redelivery on a real ledger row stays open when its ingestion cannot be queued", async () => {
+      expect(
+        await deliver({
+          conv: 9813,
+          messageId: 130,
+          heldByPerson: false,
+          content: "segue o pdf",
+          attachments: [pdf(130)],
+        }),
+      ).toBe("posted");
+      let row = 0n;
+      await expect(
+        deliver({
+          conv: 9813,
+          messageId: 130,
+          heldByPerson: false,
+          content: "segue o pdf",
+          attachments: [pdf(130)],
+          extracted: "conteudo-pdf-n",
+          base: refusingIngest(),
+          realRow: true,
+          onRow: (id) => {
+            row = id;
+          },
+        }),
+      ).rejects.toThrow();
+      const after = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: row },
+        select: { status: true, owesMemoryOnly: true },
+      });
+      expect(after.status).toBe("PROCESSING");
+      expect(after.owesMemoryOnly).toBe(true);
+      expect(await occurrences(9813, "conteudo-pdf-n")).toBe(0);
+    });
+
+    test("the replay of a stood-down redelivery whose reply another turn claimed only completes, and settles only its own row", async () => {
+      expect(
+        await deliver({
+          conv: 9814,
+          messageId: 140,
+          heldByPerson: false,
+          content: "primeira",
+        }),
+      ).toBe("posted");
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 9814 },
+        select: { id: true },
+      });
+      await suDb.messageReplyClaim.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId: 141,
+          reason: "CLAIMED",
+        },
+      });
+      // Another route's delivery of the same message, still in flight.
+      const other = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `fi-${process.pid}-other-141`,
+          event: "message_created",
+          status: "PROCESSING",
+          conversationId: 9814,
+          inboundMessageId: 141,
+          routeObserved: false,
+        },
+        select: { id: true },
+      });
+      const before = snapshot();
+      let row = 0n;
+      await expect(
+        deliver({
+          conv: 9814,
+          messageId: 141,
+          heldByPerson: false,
+          content: "recusada-o",
+          base: refusingIngest(),
+          realRow: true,
+          onRow: (id) => {
+            row = id;
+          },
+        }),
+      ).rejects.toThrow();
+      // The sweep reports the stranded row and its recovery replays it.
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: row },
+        data: { status: "DEAD" },
+      });
+      await deliver({
+        conv: 9814,
+        messageId: 141,
+        heldByPerson: false,
+        content: "recusada-o",
+        replayOf: row,
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9814, "recusada-o")).toBe(0);
+      const rows = await suDb.chatwootWebhookDelivery.findMany({
+        where: { id: { in: [row, other.id] } },
+        select: { id: true, status: true },
+      });
+      expect(rows.find((r) => r.id === row)?.status).toBe("PROCESSED");
+      expect(rows.find((r) => r.id === other.id)?.status).toBe("PROCESSING");
+    });
+
+    test("with debounce on and no contact-inbox, a message a dispensal range covers runs no model and no tool", async () => {
+      expect(
+        await deliver({
+          conv: 9815,
+          messageId: 150,
+          heldByPerson: false,
+          content: "primeira",
+          noContactInbox: true,
+        }),
+      ).toBe("posted");
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 9815 },
+        select: { id: true },
+      });
+      await suDb.replyDispensal.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          fromMessageId: 150,
+          toMessageId: 155,
+        },
+      });
+      const before = snapshot();
+      await setDebounce(true);
+      try {
+        await deliver({
+          conv: 9815,
+          messageId: 151,
+          heldByPerson: false,
+          content: "tardia-p",
+          noContactInbox: true,
+        });
+        await flush();
+      } finally {
+        await setDebounce(false);
+      }
+      expect(snapshot()).toEqual(before);
+      const cp = await getCheckpointer();
+      await cp.deleteThread(`${tenantId}:${instanceId}:9815`);
+    });
+
+    test("a queued copy with two files is not trimmed by a later copy that read only one of them", async () => {
+      const files = [
+        named(1, "a-160.pdf", "file"),
+        named(2, "b-160.pdf", "file"),
+      ];
+      await deliver({
+        conv: 9816,
+        messageId: 160,
+        heldByPerson: true,
+        content: "dois anexos",
+        attachments: files,
+        extracted: "[a-160.pdf] arquivo-a\n\n[b-160.pdf] arquivo-b",
+        drain: false,
+      });
+      await deliver({
+        conv: 9816,
+        messageId: 160,
+        heldByPerson: true,
+        content: "dois anexos",
+        attachments: files,
+        extracted: "[a-160.pdf] arquivo-a",
+        unread: 1,
+        drain: false,
+      });
+      await drainJobs();
+      expect(await occurrences(9816, "arquivo-a")).toBe(1);
+      expect(await occurrences(9816, "arquivo-b")).toBe(1);
+    });
+
+    test("a file still unread when the flush re-read the conversation after a restart is kept when a redelivery reads it", async () => {
+      // The page carries what vision wrote back on each file's meta, and this process remembers
+      // nothing of an earlier read.
+      pageAttachments.set(170, [
+        named(3, "a-170.pdf", "file", { extracted_text: "texto-a-170" }),
+        named(4, "b-170.pdf", "file"),
+      ]);
+      await setDebounce(true);
+      try {
+        await deliver({
+          conv: 9817,
+          messageId: 170,
+          heldByPerson: false,
+          content: "dois anexos",
+          attachments: [
+            named(3, "a-170.pdf", "file", { extracted_text: "texto-a-170" }),
+            named(4, "b-170.pdf", "file"),
+          ],
+        });
+        const sentBefore = sent.length;
+        await flush();
+        expect(sent.length).toBe(sentBefore + 1);
+        expect(await occurrences(9817, "texto-a-170")).toBe(1);
+        const before = snapshot();
+
+        await deliver({
+          conv: 9817,
+          messageId: 170,
+          heldByPerson: false,
+          content: "dois anexos",
+          attachments: [
+            named(3, "a-170.pdf", "file", { extracted_text: "texto-a-170" }),
+            named(4, "b-170.pdf", "file", { extracted_text: "texto-b-170" }),
+          ],
+          extracted: "[a-170.pdf] texto-a-170\n\n[b-170.pdf] texto-b-170",
+        });
+        expect(snapshot()).toEqual(before);
+      } finally {
+        await setDebounce(false);
+      }
+      expect(await occurrences(9817, "texto-a-170")).toBe(1);
+      expect(await occurrences(9817, "texto-b-170")).toBe(1);
+    });
+
+    test("a paragraph two documents share is kept in the second one", async () => {
+      const files = [
+        named(5, "a-180.pdf", "file"),
+        named(6, "b-180.pdf", "file"),
+      ];
+      expect(
+        await deliver({
+          conv: 9818,
+          messageId: 180,
+          heldByPerson: false,
+          content: "dois contratos",
+          attachments: files,
+          extracted: "[a-180.pdf] texto-a-180\n\nparagrafo-comum",
+          unread: 1,
+        }),
+      ).toBe("posted");
+      const before = snapshot();
+      await deliver({
+        conv: 9818,
+        messageId: 180,
+        heldByPerson: false,
+        content: "dois contratos",
+        attachments: files,
+        extracted:
+          "[a-180.pdf] texto-a-180\n\nparagrafo-comum\n\n[b-180.pdf] texto-b-180\n\nparagrafo-comum",
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9818, "texto-a-180")).toBe(1);
+      expect(await occurrences(9818, "texto-b-180")).toBe(1);
+      expect(await occurrences(9818, "paragrafo-comum")).toBe(2);
+    });
+
+    test("an image already held is not written again when a later delivery describes it differently", async () => {
+      const files = [
+        named(7, "x-190.jpg", "image"),
+        named(8, "y-190.jpg", "image"),
+      ];
+      expect(
+        await deliver({
+          conv: 9819,
+          messageId: 190,
+          heldByPerson: false,
+          content: "duas fotos",
+          attachments: files,
+          described: "[x-190.jpg] gato-preto",
+          unread: 1,
+        }),
+      ).toBe("posted");
+      const before = snapshot();
+      await deliver({
+        conv: 9819,
+        messageId: 190,
+        heldByPerson: false,
+        content: "duas fotos",
+        attachments: files,
+        described: "[x-190.jpg] gato-escuro\n\n[y-190.jpg] cachorro-q",
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9819, "gato-preto")).toBe(1);
+      expect(await occurrences(9819, "gato-escuro")).toBe(0);
+      expect(await occurrences(9819, "cachorro-q")).toBe(1);
     });
   },
 );

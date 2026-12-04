@@ -13,7 +13,7 @@ import {
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { type IngestRole, ingestMessageIntoThread } from "./ingest";
-import type { LatePart } from "./markers";
+import { isLatePart, type LatePart, lacksPart } from "./markers";
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -102,23 +102,32 @@ export interface ArmIngestParams {
   base?: PrismaClient;
 }
 
-const LATE_PART_NAMES: readonly LatePart[] = ["audio", "files"];
-
-// Where each block sits in the text, as `[start, end)`. A block not found in the text is left out,
-// which reads as this delivery not carrying it.
+// Where each block sits in the text, as `[start, end)`. A file's block that is not a substring, one
+// of several extractions cut out of its tag, is found by what is inside the tag and carries the tag as
+// a third element. A block not found in the text is left out, which reads as this delivery not
+// carrying it.
 function lateRanges(
   text: string,
   blocks: Partial<Record<LatePart, string>>,
-): Partial<Record<LatePart, [number, number]>> {
-  const out: Partial<Record<LatePart, [number, number]>> = {};
-  for (const part of LATE_PART_NAMES) {
-    const block = blocks[part];
+): Record<string, [number, number] | [number, number, string]> {
+  const out: Record<string, [number, number] | [number, number, string]> = {};
+  for (const [part, block] of Object.entries(blocks)) {
     if (block === undefined) continue;
     const at = text.indexOf(block);
-    if (at >= 0) out[part] = [at, at + block.length];
+    if (at >= 0) {
+      out[part] = [at, at + block.length];
+      continue;
+    }
+    const tagged = TAGGED.exec(block);
+    const inner = tagged?.[2];
+    if (tagged?.[1] === undefined || inner === undefined) continue;
+    const innerAt = text.indexOf(inner);
+    if (innerAt >= 0) out[part] = [innerAt, innerAt + inner.length, tagged[1]];
   }
   return out;
 }
+
+const TAGGED = /^<(imagem|documento)>([\s\S]*)<\/\1>$/;
 
 // The parts back from the payload. A payload armed before they existed has none, and reads as whole.
 function latePartsFrom(
@@ -130,24 +139,21 @@ function latePartsFrom(
   if (!Array.isArray(pending)) return undefined;
   const blocks: Partial<Record<LatePart, string>> = {};
   if (ranges !== null && typeof ranges === "object" && !Array.isArray(ranges)) {
-    for (const part of LATE_PART_NAMES) {
-      const r = (ranges as Record<string, unknown>)[part];
+    for (const [part, r] of Object.entries(ranges as Record<string, unknown>)) {
       if (
-        Array.isArray(r) &&
-        r.length === 2 &&
-        Number.isInteger(r[0]) &&
-        Number.isInteger(r[1])
-      ) {
-        blocks[part] = text.slice(r[0] as number, r[1] as number);
-      }
+        !isLatePart(part) ||
+        !Array.isArray(r) ||
+        !Number.isInteger(r[0]) ||
+        !Number.isInteger(r[1])
+      )
+        continue;
+      const inner = text.slice(r[0] as number, r[1] as number);
+      if (r.length === 2) blocks[part] = inner;
+      else if (r.length === 3 && (r[2] === "imagem" || r[2] === "documento"))
+        blocks[part] = `<${r[2]}>${inner}</${r[2]}>`;
     }
   }
-  return {
-    pending: pending.filter((p): p is LatePart =>
-      LATE_PART_NAMES.includes(p as LatePart),
-    ),
-    blocks,
-  };
+  return { pending: pending.filter(isLatePart), blocks };
 }
 
 // This arm with what the copy still waiting for the same message carries and this one lacks. A
@@ -182,7 +188,7 @@ async function withQueuedParts(
     decryptJson<string>(queued.payloadSecret),
   );
   if (theirs === undefined) return params;
-  const missing = LATE_PART_NAMES.filter(
+  const missing = (Object.keys(theirs.blocks) as LatePart[]).filter(
     (p) => mine.blocks[p] === undefined && theirs.blocks[p] !== undefined,
   );
   if (missing.length === 0) return params;
@@ -197,7 +203,7 @@ async function withQueuedParts(
     ...params,
     text,
     lateParts: {
-      pending: mine.pending.filter((p) => theirs.pending.includes(p)),
+      pending: mine.pending.filter((p) => lacksPart(theirs.pending, p)),
       blocks,
     },
   };

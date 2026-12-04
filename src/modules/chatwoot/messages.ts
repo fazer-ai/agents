@@ -188,20 +188,32 @@ function metaStringFrom(attachments: unknown, key: string): string | null {
 }
 
 // Every attachment that carries the key, labelled by file name when there is more than one (vision
-// writes back per attachment, so reading only the first throws the others away). One attachment
-// returns exactly what `metaStringFrom` returns, so the common case keeps its wording.
+// writes back per attachment, so reading only the first throws the others away), or when the one that
+// carries it has a sibling of its own type, whose text may still come: the label says which file a text
+// belongs to. One attachment returns exactly what `metaStringFrom` returns, so the common case keeps
+// its wording.
 function metaJoinedFrom(attachments: unknown, key: string): string | null {
   if (!Array.isArray(attachments)) return null;
+  const typeOf = (a: unknown): string | null =>
+    isRecord(a) && typeof a.file_type === "string" ? a.file_type : null;
+  const sameType = (a: unknown): number =>
+    attachments.filter(
+      (b) => isVisualFileType(typeOf(b)) && typeOf(b) === typeOf(a),
+    ).length;
+  let carrier: unknown = null;
   const partes: { nome: string | null; texto: string }[] = [];
   for (const a of attachments) {
     if (!isRecord(a)) continue;
     const meta = isRecord(a.meta) ? a.meta : null;
     const t = meta?.[key];
-    if (typeof t === "string" && t.trim())
+    if (typeof t === "string" && t.trim()) {
       partes.push({ nome: fileNameOfUrl(a.data_url), texto: t });
+      carrier = a;
+    }
   }
   if (partes.length === 0) return null;
-  if (partes.length === 1) return partes[0]?.texto ?? null;
+  if (partes.length === 1 && sameType(carrier) <= 1)
+    return partes[0]?.texto ?? null;
   return partes
     .map((p, i) => `[${p.nome ?? `arquivo ${i + 1}`}] ${p.texto}`)
     .join("\n\n");
@@ -443,6 +455,9 @@ export function toRenderable(row: ChatwootMessageRow): RenderableMessage {
     unreadFiles: row.unreadFiles,
     attachmentTypes: row.attachmentTypes,
     bodyImages: row.bodyImages,
+    fileNames: (row.visuals ?? [])
+      .filter((v) => v.id !== null)
+      .map((v) => v.name),
     attachmentName: row.attachmentName,
     location: row.location,
     inReplyTo: row.inReplyTo,

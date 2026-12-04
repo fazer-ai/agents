@@ -31,8 +31,13 @@ export type WatermarkDispensal =
   | { kind: "claimed" }
   // The messages this decision consumed, by id. Used by every caller that fetched the burst,
   // including the posting ones: a turn that answered `[1003,1004]` while the cap dropped
-  // `[1001,1002]` names the two it dropped.
-  | { kind: "messages"; messageIds: readonly number[] }
+  // `[1001,1002]` names the two it dropped. `screenedIds`: those of them the input screening stopped
+  // and kept out of the thread, so a redelivery may only complete what the thread already names.
+  | {
+      kind: "messages";
+      messageIds: readonly number[];
+      screenedIds?: readonly number[];
+    }
   // For callers that cannot name the members: a gate exit decides before any Chatwoot fetch. The
   // lower bound is exclusive, so it never reaches back past the mark it read. Sound only when the
   // decision was taken over the span itself ("not ours to answer right now"); the hull of messages
@@ -148,12 +153,15 @@ export async function advanceHandledWatermark(
     const d = params.dispensed;
     if (d.kind === "messages" && d.messageIds.length > 0) {
       const ids = [...new Set(d.messageIds)].sort((a, b) => a - b);
+      const screened = [...new Set(d.screenedIds ?? [])];
       // NOTE: `ON CONFLICT DO NOTHING` makes the first writer win in both orders: a claimed message
       // stays claimed, and a message dispensed here cannot be claimed later.
       await db.$executeRaw`
         INSERT INTO "message_reply_claims"
                ("tenant_id", "conversation_id", "message_id", "reason")
-        SELECT ${params.tenantId}, ${params.conversationDbId}, m, 'DISPENSED'::"ReplyClaimReason"
+        SELECT ${params.tenantId}, ${params.conversationDbId}, m,
+               CASE WHEN m = ANY(${screened}::int[]) THEN 'SCREENED'::"ReplyClaimReason"
+                    ELSE 'DISPENSED'::"ReplyClaimReason" END
           FROM unnest(${ids}::int[]) AS m
          ORDER BY m
             ON CONFLICT ("conversation_id", "message_id") DO NOTHING`;
@@ -314,7 +322,7 @@ export async function claimReplyBurst(params: {
            ORDER BY m
               ON CONFLICT ("conversation_id", "message_id") DO UPDATE
                  SET "reason" = 'CLAIMED'::"ReplyClaimReason"
-               WHERE "message_reply_claims"."reason" = 'DISPENSED'::"ReplyClaimReason"
+               WHERE "message_reply_claims"."reason" <> 'CLAIMED'::"ReplyClaimReason"
            RETURNING "message_id"`
         : await db.$queryRaw<Array<{ message_id: number }>>`
           INSERT INTO "message_reply_claims"
@@ -400,9 +408,9 @@ export async function claimReplyBurst(params: {
 // with cover (`all`, `some` with every other member still open, `none`). A `CLAIMED` row was taken after
 // its turn read the message; a `DISPENSED` one was written by id by whatever decided not to answer it,
 // and counts only for an automatic caller, since the operator's click overturns it. It does not say the
-// thread holds the message, so `dispensedIds` names the members only such a row decides. The handled
-// mark and a dispensal range cover a span, so they never count. Only a loss is decisive: claims only
-// accumulate, and the real claim still settles a race. A read that fails is inconclusive.
+// thread holds the message, so `dispensedIds` names the members only such a row decides (a `SCREENED`
+// row is left out: the message is out of the thread on purpose). The handled mark and a dispensal
+// range cover a span, so they never count. Claims only accumulate, so only a loss is decisive.
 export async function peekReplyClaim(params: {
   tenantId: bigint;
   conversationDbId: bigint;
@@ -430,6 +438,7 @@ export async function peekReplyClaim(params: {
           floor: number | null;
           id: number;
           replied: boolean;
+          screened: boolean;
           held: boolean;
           ranged: boolean;
         }>
@@ -441,6 +450,10 @@ export async function peekReplyClaim(params: {
                       WHERE r."conversation_id" = c."id"
                         AND r."message_id" = m
                         AND r."reason" = 'CLAIMED'::"ReplyClaimReason") AS "replied",
+             EXISTS (SELECT 1 FROM "message_reply_claims" r
+                      WHERE r."conversation_id" = c."id"
+                        AND r."message_id" = m
+                        AND r."reason" = 'SCREENED'::"ReplyClaimReason") AS "screened",
              EXISTS (SELECT 1 FROM "message_reply_claims" r
                       WHERE r."conversation_id" = c."id"
                         AND r."message_id" = m) AS "held",
@@ -465,7 +478,7 @@ export async function peekReplyClaim(params: {
           ? "some"
           : "none";
       const dispensedIds = each
-        .filter((m) => rowRefuses(m) && !m.replied)
+        .filter((m) => rowRefuses(m) && !m.replied && !m.screened)
         .map((m) => m.id);
       const refusal = scalarClaimRefusal(row, params, lowest);
       if (refusal) return { loss: refusal, decided, dispensedIds };

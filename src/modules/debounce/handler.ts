@@ -1181,7 +1181,11 @@ export async function coalesceAndRunTurn(
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
+  let inputScreened = false;
   const outcome = await runLoadedTurn({
+    onInputScreened: () => {
+      inputScreened = true;
+    },
     signal: ctx.signal,
     afterThrow: ctx.afterThrow,
     // NOTE: Media extraction turns the window between the re-engage's owner check and the invoke
@@ -1333,6 +1337,9 @@ export async function coalesceAndRunTurn(
           outcome === "posted" || outcome === "posted-partial"
             ? dropped.map((m) => m.id)
             : [...pending, ...dropped].map((m) => m.id),
+        ...(outcome === "blocked" && inputScreened
+          ? { screenedIds: inTurn.map((m) => m.id) }
+          : {}),
       },
       base,
     });

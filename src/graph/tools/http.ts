@@ -400,7 +400,10 @@ export function scrubCredentialValues(
   values: readonly string[],
   clipped = false,
 ): string {
-  const forms = credentialSpellings(values);
+  const forms = credentialSpellings(values).map((f) => ({
+    text: f,
+    fail: prefixFunction(f),
+  }));
   if (forms.length === 0) return text;
   const decodedPass = rewriteEscapedStrings(text, (token, terminated) => {
     const body = terminated ? token : withoutSplitEscape(token);
@@ -422,6 +425,12 @@ export function scrubCredentialValues(
     return terminated ? encoded : encoded.slice(0, -1);
   });
   return redactSpellings(decodedPass, forms, clipped, true);
+}
+
+// A spelling with its KMP failure table, built once per scrub.
+interface Spelling {
+  text: string;
+  fail: Int32Array;
 }
 
 // Every spelling a value can travel in. Each encoding is computed on its own: `encodeURIComponent`
@@ -463,16 +472,22 @@ function credentialSpellings(values: readonly string[]): string[] {
 // `jsonNumbers`, a range that is a whole JSON number token outside any string becomes a JSON string.
 function redactSpellings(
   t: string,
-  forms: readonly string[],
+  forms: readonly Spelling[],
   clipped: boolean,
   jsonNumbers: boolean,
 ): string {
   const reach = new Int32Array(t.length + 1);
   let any = false;
-  for (const f of forms) {
-    for (let i = t.indexOf(f); i !== -1; i = t.indexOf(f, i + 1)) {
-      if (i + f.length > (reach[i] as number)) reach[i] = i + f.length;
-      any = true;
+  for (const { text: f, fail } of forms) {
+    if (f.length > t.length) continue;
+    for (let i = 0, k = 0; i < t.length; i++) {
+      while (k > 0 && t[i] !== f[k]) k = fail[k - 1] as number;
+      if (t[i] === f[k]) k += 1;
+      if (k === f.length) {
+        if (i + 1 > (reach[i + 1 - k] as number)) reach[i + 1 - k] = i + 1;
+        any = true;
+        k = fail[k - 1] as number;
+      }
     }
   }
   const cut = clipped ? clippedValueStart(t, forms) : 0;
@@ -484,23 +499,74 @@ function redactSpellings(
   const inString = jsonNumbers ? stringMask(t) : null;
   let out = "";
   let at = 0;
+  // The run of number characters outside any string that the current range starts in, measured
+  // once per run so a run holding many matches is read once.
+  let runStart = 0;
+  let runEnd = -1;
+  let runIsNumber = false;
+  let runIsToken = false;
+  // A match that is a whole number token becomes a JSON string anywhere. Digits around a match are
+  // taken into it only when the whole body parses as JSON, so plain text (`[INFO] Order ID: 9…0`)
+  // keeps every digit it did not match, and so does a body the read cap cut short of parsing.
+  let jsonBody: boolean | undefined;
   for (let i = 0; i < t.length; i++) {
-    let end = reach[i] as number;
+    let end = coveredEnd(reach, i + 1, reach[i] as number);
     if (end <= i) continue;
-    for (let k = i + 1; k < end; k++) {
-      if ((reach[k] as number) > end) end = reach[k] as number;
-    }
-    out += t.slice(at, i);
-    out +=
+    let start = i;
+    let quoted = false;
+    if (
       inString &&
       !(cut > 0 && end === t.length) &&
-      isJsonNumberToken(t, inString, i, end)
-        ? `"${SCRUBBED}"`
-        : SCRUBBED;
+      isNumberChar(t, inString, i)
+    ) {
+      if (i >= runEnd) {
+        runStart = i;
+        while (runStart > 0 && isNumberChar(t, inString, runStart - 1))
+          runStart--;
+        runEnd = i + 1;
+        while (runEnd < t.length && isNumberChar(t, inString, runEnd)) runEnd++;
+        runIsNumber = isJsonNumberToken(t, inString, runStart, runEnd);
+        jsonBody ??= parsesAsJson(t);
+        runIsToken = runIsNumber && jsonBody;
+      }
+      const exact = runIsNumber && runStart === i && runEnd === end;
+      if ((runIsToken || exact) && runStart >= at && end <= runEnd) {
+        if (coveredEnd(reach, end, runEnd) === runEnd) {
+          start = runStart;
+          end = runEnd;
+          quoted = true;
+        }
+      }
+    }
+    out += t.slice(at, start);
+    out += quoted ? `"${SCRUBBED}"` : SCRUBBED;
     at = end;
     i = end - 1;
   }
   return out + t.slice(at);
+}
+
+// The farthest end reached by the ranges starting in `[from, end)`, following each one that reaches
+// past the current end, so overlapping and touching ranges join.
+function coveredEnd(reach: Int32Array, from: number, end: number): number {
+  for (let k = from; k < end; k++) {
+    if ((reach[k] as number) > end) end = reach[k] as number;
+  }
+  return end;
+}
+
+function parsesAsJson(t: string): boolean {
+  try {
+    JSON.parse(t);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A character a JSON number is written with, outside any string.
+function isNumberChar(t: string, inString: Uint8Array, k: number): boolean {
+  return !inString[k] && /[-+.eE0-9]/.test(t[k] as string);
 }
 
 // Marks each position inside a JSON string (between a quote and the next quote no backslash
@@ -596,19 +662,25 @@ function withoutSplitEscape(token: string): string {
   return token;
 }
 
+// KMP failure table: for each prefix of `f`, the length of its longest proper prefix that is also
+// its suffix.
+function prefixFunction(f: string): Int32Array {
+  const fail = new Int32Array(f.length);
+  for (let i = 1, k = 0; i < f.length; i++) {
+    while (k > 0 && f[i] !== f[k]) k = fail[k - 1] as number;
+    if (f[i] === f[k]) k += 1;
+    fail[i] = k;
+  }
+  return fail;
+}
+
 // The length of the longest proper start of any form that the text ends on, found with a KMP
 // automaton over the text's last `length - 1` characters (too few to hold a whole form): linear in
 // the form, whatever the text repeats.
-function clippedValueStart(text: string, forms: readonly string[]): number {
+function clippedValueStart(text: string, forms: readonly Spelling[]): number {
   let best = 0;
-  for (const f of forms) {
+  for (const { text: f, fail } of forms) {
     if (f.length < 2) continue;
-    const fail = new Array<number>(f.length).fill(0);
-    for (let i = 1, k = 0; i < f.length; i++) {
-      while (k > 0 && f[i] !== f[k]) k = fail[k - 1] as number;
-      if (f[i] === f[k]) k += 1;
-      fail[i] = k;
-    }
     let state = 0;
     for (
       let i = Math.max(0, text.length - f.length + 1);

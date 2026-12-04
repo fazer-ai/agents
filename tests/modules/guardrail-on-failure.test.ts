@@ -13,6 +13,7 @@ import {
 } from "@/modules/guardrails/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
+import { captureProcessLog } from "../utils/process-log";
 import {
   EMPTY_FAILURES,
   passRawModelFailures,
@@ -571,5 +572,68 @@ describe("the note a held message leaves", () => {
     } as GuardrailReport);
     expect(notes[0]).toContain("toxicity 0.05 (threshold 0.80)");
     expect(notes[0]).toContain("unsafeContent ? (threshold 0.80)");
+  });
+});
+
+// A screening's provider rejects the prompt and quotes it back. The process log writes provider
+// errors whole, except while the turn has read a sensitive tool's call or result: then the screening's
+// failures reach it with the status and without the text, and the decision still follows onFailure.
+describe.skipIf(!dbUp)("a screening that failed in a sensitive turn", () => {
+  const QUOTED = "RESULTADO-SENSIVEL-6e02";
+  const MARK = "TRIAGEM-RECUSADA-48ad";
+  const quotingChat = (() =>
+    guardrailModel(async (msgs) => {
+      throw Object.assign(new Error(`${MARK}: ${JSON.stringify(msgs)}`), {
+        status: 400,
+      });
+    })) as never;
+
+  beforeAll(async () => {
+    tenantId = (
+      await suDb.tenant.create({
+        data: { name: "HeldSens", slug: `held-sens-${process.pid}` },
+      })
+    ).id;
+  });
+
+  afterAll(async () => {
+    if (tenantId) {
+      await clearFlowLog(suDb, { tenantId });
+      await suDb.$executeRawUnsafe(
+        `DELETE FROM tenants WHERE id = ${tenantId}`,
+      );
+    }
+  });
+
+  async function screenOutput(sensitive: boolean): Promise<string> {
+    const gate = buildGuardrailGate({
+      langfuseCfg: null,
+      cfg: cfg(),
+      apiKey: "k",
+      flow: flow(),
+      makeModel: quotingChat,
+      sensitiveRead: () => sensitive,
+    });
+    const capture = captureProcessLog();
+    try {
+      expect((await gate("output", `Seu resultado: ${QUOTED}`)).kind).toBe(
+        "unavailable",
+      );
+    } finally {
+      capture.stop();
+    }
+    return capture.lines.join("");
+  }
+
+  test("logs the rejection without its text", async () => {
+    const log = await screenOutput(true);
+    expect(log).toContain('"status":400');
+    expect(log).not.toContain(QUOTED);
+    expect(log).not.toContain(MARK);
+  });
+
+  test("a turn that read nothing sensitive logs the provider's text", async () => {
+    const log = await screenOutput(false);
+    expect(log).toContain(MARK);
   });
 });

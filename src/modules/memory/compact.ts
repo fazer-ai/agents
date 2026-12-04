@@ -21,6 +21,7 @@ import { turnOwnsThread } from "@/graph/thread-claim";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import { carriesSensitiveTool, markedSensitive } from "@/graph/tools/sensitive";
 import { withKeyedQueue } from "@/lib/locks";
+import { withSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { isMonitoring } from "@/modules/agents/mode";
 import { emitCapacityWait } from "@/modules/flowlog/capacity";
@@ -440,41 +441,47 @@ export async function runCompaction(
     if (!built.ok) return { outcome: "fail", error: built.error };
     const { model, mc } = built;
     // Outside every lock: holding one across a provider round-trip would block ingestion.
-    // Carries the turn's usage/trace handlers under its own node, since the call is billed.
-    const result = await summarizeAttendance(
-      model,
-      cut.closed,
-      buildCallbacks(cfg, {
-        tenantId,
-        threadId: graphThreadId,
-        node: "memory_compact",
-        // NOTE: the SEGMENT's conversation, matching the row and the flow event.
-        conversationId: segment?.id ?? null,
-        // NOTE: the model that actually ran, which is what the cost break-down reads.
-        billedModel: mc,
-        source: "inbox",
-        base,
-        ...(stretchSensitive ? { redactAll: true } : {}),
-      }),
-      cfg.maxHistoryTokens,
-      {
-        primary: { provider: mc.provider, model: mc.model },
-        onPermitWait: (wait) =>
-          emitCapacityWait(
-            {
-              tenantId,
-              turnId: crypto.randomUUID(),
-              source: "inbox",
-              agentId,
-              threadId: graphThreadId,
-              conversationId: segment?.id ?? cfg.conversationDbId,
-              inboxId: cfg.inboxDbId,
-              base,
-            },
-            "model_semaphore",
-            wait,
-          ),
-      },
+    // Carries the turn's usage/trace handlers under its own node, since the call is billed. Inside a
+    // sensitive scope that answers for the stretch, so a rejection quoting the transcript reaches the
+    // process log without its text (src/lib/sensitive-scope.ts).
+    const result = await withSensitiveScope(
+      () => stretchSensitive,
+      () =>
+        summarizeAttendance(
+          model,
+          cut.closed,
+          buildCallbacks(cfg, {
+            tenantId,
+            threadId: graphThreadId,
+            node: "memory_compact",
+            // NOTE: the SEGMENT's conversation, matching the row and the flow event.
+            conversationId: segment?.id ?? null,
+            // NOTE: the model that actually ran, which is what the cost break-down reads.
+            billedModel: mc,
+            source: "inbox",
+            base,
+            ...(stretchSensitive ? { redactAll: true } : {}),
+          }),
+          cfg.maxHistoryTokens,
+          {
+            primary: { provider: mc.provider, model: mc.model },
+            onPermitWait: (wait) =>
+              emitCapacityWait(
+                {
+                  tenantId,
+                  turnId: crypto.randomUUID(),
+                  source: "inbox",
+                  agentId,
+                  threadId: graphThreadId,
+                  conversationId: segment?.id ?? cfg.conversationDbId,
+                  inboxId: cfg.inboxDbId,
+                  base,
+                },
+                "model_semaphore",
+                wait,
+              ),
+          },
+        ),
     );
     if (result.error) return { outcome: "fail", error: result.error };
     summary = result.summary;

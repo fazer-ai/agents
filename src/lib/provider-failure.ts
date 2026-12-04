@@ -209,6 +209,19 @@ export function asProviderFailure(err: unknown, timedOut = false): Error {
   return out;
 }
 
+// What the process log keeps of an error it writes without text (src/lib/sensitive-scope.ts): a
+// fixed label, the numeric status, and the failure class from the closed vocabulary above. Never the
+// message, the cause, the stack or `name`, which is writable.
+export function errorWithoutText(err: unknown): Record<string, unknown> {
+  const status = statusOf(err);
+  return {
+    type: "Error",
+    ...(status === null ? {} : { status }),
+    failure: providerFailure(err),
+    message: "(text withheld: the work read a sensitive tool's call or result)",
+  };
+}
+
 // The boundary itself, for a call with nothing special to say about its own faults. `runModelCall`
 // does not use it: it recognises one fault of its own (an empty completion) and names that before
 // falling through to this rule.

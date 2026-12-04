@@ -39,6 +39,7 @@ import { runCompaction } from "@/modules/memory/compact";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { otlpBodyText } from "../utils/otlp-capture";
+import { captureProcessLog } from "../utils/process-log";
 
 // Memory compaction flattens the attendance it folds into a transcript the summarizer reads, and the
 // summary may repeat what it read. When the folded stretch holds a sensitive tool's call or result,
@@ -90,6 +91,26 @@ class SummarizerModel extends BaseChatModel {
     return {
       generations: [{ text: this.reply, message: new AIMessage(this.reply) }],
     };
+  }
+}
+
+const REJECTION_MARK = "REJEITADO-PELO-PROVEDOR-9c3d";
+
+// A provider that refuses the prompt and quotes it in its error, as a 400 from a real vendor does.
+class QuotingRejectionModel extends BaseChatModel {
+  calls = 0;
+  constructor() {
+    super({});
+  }
+  _llmType() {
+    return "fake-quoting-rejection";
+  }
+  async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+    this.calls += 1;
+    const prompt = messages.map((m) => String(m.content)).join("\n");
+    throw Object.assign(new Error(`${REJECTION_MARK}: ${prompt}`), {
+      status: 400,
+    });
   }
 }
 
@@ -534,5 +555,53 @@ describe.skipIf(!dbUp)("memory compaction of a sensitive stretch", () => {
     const after = await readThread(saver, threadId);
     expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);
     expect(after[0]?.additional_kwargs?.[SENSITIVE_KWARG]).toBeUndefined();
+  });
+
+  // The summarizer's provider rejects the transcript and quotes it back. The process log writes a
+  // provider's error whole, except while the work has read a sensitive call or result.
+  async function failedCompaction(sensitive: boolean, contactInboxId: number) {
+    const saver = new MemorySaver();
+    const threadId = contactInboxThreadId(tenantId, instanceId, contactInboxId);
+    const closedId = contactInboxId * 10;
+    await seedThread(
+      saver,
+      threadId,
+      contactInboxId,
+      attendance(closedId, closedId + 1, sensitive),
+    );
+    const model = new QuotingRejectionModel();
+    const capture = captureProcessLog();
+    try {
+      const res = await runCompaction(
+        tenantId,
+        {
+          instanceId,
+          contactInboxId,
+          conversationId: closedId,
+          agentId,
+          reason: "new_attendance",
+        },
+        appDb,
+        { checkpointer: saver, makeModel: () => model },
+      );
+      expect(res.outcome).toBe("fail");
+    } finally {
+      capture.stop();
+    }
+    expect(model.calls).toBeGreaterThan(0);
+    return capture.lines.join("");
+  }
+
+  test("a summarizer rejection quoting a sensitive stretch leaves no text of it in the process log", async () => {
+    const log = await failedCompaction(true, 6106);
+    expect(log).toContain("summary failed");
+    expect(log).not.toContain(RESULT_PRIVATE);
+    expect(log).not.toContain(REJECTION_MARK);
+  });
+
+  test("a summarizer rejection on a plain stretch is logged with the provider's text", async () => {
+    const log = await failedCompaction(false, 6107);
+    expect(log).toContain(REJECTION_MARK);
+    expect(log).toContain(OPEN_TEXT);
   });
 });

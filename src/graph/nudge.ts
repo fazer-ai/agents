@@ -6,6 +6,7 @@ import { NUDGE_RETRY_BACKOFF_MS, NUDGE_RETRY_LIMIT } from "@/graph/nudge-retry";
 import { caseHoldOn } from "@/graph/resolve-labels";
 import { parseDbId } from "@/lib/db-id";
 import { withKeyedQueue } from "@/lib/locks";
+import { withLateSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText, clipTextEnd } from "@/lib/text";
 import { agentStillSpeaks } from "@/modules/agents/speaks";
@@ -635,8 +636,19 @@ interface NudgeClosing {
 // the conversation over with a note, and a generation that failed can still deliver a promised
 // handoff line before it throws. Written here, around the whole turn, for whichever way it ended
 // without that line, so no message the turn created goes unnamed.
-export async function runAgentNudge(
+// The whole turn, its closing lines included, runs inside a sensitive scope that asks the turn's
+// TurnValueLog once one exists (src/lib/sensitive-scope.ts).
+export function runAgentNudge(
   params: RunAgentNudgeParams,
+): Promise<RunAgentNudgeOutcome> {
+  return withLateSensitiveScope((bindSensitive) =>
+    runScopedAgentNudge(params, bindSensitive),
+  );
+}
+
+async function runScopedAgentNudge(
+  params: RunAgentNudgeParams,
+  bindSensitive: (sensitive: () => boolean) => void,
 ): Promise<RunAgentNudgeOutcome> {
   const turnStartedAt = performance.now();
   const closing: NudgeClosing = {
@@ -652,7 +664,12 @@ export async function runAgentNudge(
   };
   let threw = false;
   try {
-    return await runAgentNudgeBody(params, closing, turnStartedAt);
+    return await runAgentNudgeBody(
+      params,
+      closing,
+      turnStartedAt,
+      bindSensitive,
+    );
   } catch (err) {
     threw = true;
     throw err;
@@ -698,6 +715,7 @@ async function runAgentNudgeBody(
   params: RunAgentNudgeParams,
   closing: NudgeClosing,
   turnStartedAt: number,
+  bindSensitive: (sensitive: () => boolean) => void,
 ): Promise<RunAgentNudgeOutcome> {
   const base = params.base ?? basePrisma;
   const parsed = parseThreadId(params.threadId);
@@ -2102,6 +2120,7 @@ async function runAgentNudgeBody(
     sensitiveToolNames(tools),
   );
   turnValues.calledBy(() => toolLogger.calledTools());
+  bindSensitive(turnValues.sensitive);
   if (cfg.turnErrors !== "off") {
     const format = cfg.turnErrors;
     closing.turnErrors = async () => {

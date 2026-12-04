@@ -24,6 +24,7 @@ import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import { until } from "../utils/poll";
+import { captureProcessLog } from "../utils/process-log";
 import {
   EmptyThenReplyModel,
   ResolveAndHandoffModel,
@@ -3470,6 +3471,97 @@ describe.skipIf(!dbUp)("the OBSERVE job", () => {
       await suDb.agentToolSelection.deleteMany({ where: { id: sel.id } });
       await suDb.toolDefinition.deleteMany({ where: { id: def.id } });
     }
+  });
+
+  // A watcher that reads a sensitive HTTP tool and then has its next model request rejected by a
+  // provider that quotes the prompt. The process log writes provider errors whole, except in work that
+  // has read a sensitive call or result: the quoted result must not reach it, and the status does.
+  test("an observation that read a sensitive tool logs a model rejection without its text", async () => {
+    const log: ClientLog = { labelsWritten: [], notes: [], publicSends: 0 };
+    const client = stubClient([message(1, "e o laudo?")], [], log);
+    const QUOTED = "LAUDO-PRIVADO-3f1a";
+    const MARK = "OBS-RECUSA-77d2";
+    let fetched = 0;
+    const def = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: `laudo_${process.pid}`,
+        label: "Laudo",
+        method: "GET",
+        urlTemplate: "https://8.8.8.8/laudo",
+        allowedHosts: ["8.8.8.8"],
+        sensitive: true,
+      },
+    });
+    const sel = await suDb.agentToolSelection.create({
+      data: {
+        tenantId,
+        agentId,
+        source: "HTTP",
+        toolDefinitionId: def.id,
+        knowledgeBaseIds: [],
+        enabledTools: [def.name],
+      },
+    });
+    let rejected = 0;
+    const capture = captureProcessLog();
+    try {
+      const model = {
+        async invoke(): Promise<AIMessage> {
+          return new AIMessage("pronto");
+        },
+        bindTools() {
+          let n = 0;
+          return {
+            async invoke(messages: BaseMessage[]): Promise<AIMessage> {
+              n++;
+              if (n === 1)
+                return new AIMessage({
+                  content: "",
+                  tool_calls: [{ name: def.name, args: {}, id: "call_laudo" }],
+                });
+              rejected++;
+              throw Object.assign(
+                new Error(`${MARK}: ${JSON.stringify(messages)}`),
+                { status: 400 },
+              );
+            },
+          };
+        },
+      };
+      await runObserve(
+        tenantId,
+        {
+          instanceId,
+          conversationId: CONV,
+          agentId,
+          reason: "burst",
+          atMessageId: null,
+        },
+        appDb,
+        {
+          makeClient: async () => client,
+          makeModel: () => model as unknown as BaseChatModel,
+          outboundFetch: (async () => {
+            fetched++;
+            return new Response(JSON.stringify({ laudo: QUOTED }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }) as unknown as typeof fetch,
+        },
+      ).catch(() => undefined);
+    } finally {
+      capture.stop();
+      await suDb.agentToolSelection.deleteMany({ where: { id: sel.id } });
+      await suDb.toolDefinition.deleteMany({ where: { id: def.id } });
+    }
+    expect(fetched).toBe(1);
+    expect(rejected).toBeGreaterThan(0);
+    const text = capture.lines.join("");
+    expect(text).toContain('"status":400');
+    expect(text).not.toContain(QUOTED);
+    expect(text).not.toContain(MARK);
   });
 
   // NOTE: a watcher that transferred and then tried to close. An observation hands no `turnState`

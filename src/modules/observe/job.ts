@@ -26,10 +26,12 @@ import {
   type HandoffTurnState,
   sharedWriteKey,
 } from "@/graph/tools/native";
+import { sensitiveToolNames, TurnValueLog } from "@/graph/tools/sensitive";
 import { recordDirectUsage } from "@/graph/usage";
 import { parseDbId } from "@/lib/db-id";
 import { withEntityLock } from "@/lib/locks";
 import { failureDetail, providerFailure } from "@/lib/provider-failure";
+import { withSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -2146,66 +2148,78 @@ export async function runObserve(
 
   const startedAt = Date.now();
   let toolCalls = 0;
+  // Whether the observation has read a sensitive tool's call or result: what its model calls were
+  // handed and answered, and the tools it started. Its thread is fresh, so nothing older replays.
+  const observedValues = new TurnValueLog(
+    cfg.logToolValues,
+    sensitiveToolNames(tools),
+  );
   const toolLogger = new ToolFlowLogger(flow, {
     logValues: cfg.logToolValues,
     tools,
+    onModelInput: (m) => observedValues.heard(m),
     handedOff: () => handoffState.completed === true,
   });
+  observedValues.calledBy(() => toolLogger.calledTools());
   // NOTE: A DEADLINE, because this tick holds a slot of the scheduler's drain (see `OBSERVE_TIMEOUT_MS`).
   // Both halves: the config's signal cancels the provider request, and `underSignal` guarantees
   // this function stops waiting whatever a link in the chain does with the signal.
   try {
     promptSent = true;
+    // An error the process log writes during the graph keeps no text once the observation read a
+    // sensitive call or result (src/lib/sensitive-scope.ts).
     const result = await underSignal(
-      graph.invoke(
-        {
-          messages: [
-            new HumanMessage(
-              observeTurnText(
-                transcript,
-                currentForPrompt,
-                notes,
-                // NOTE: EMPTY IS A CLAIM, made only when BOTH lists were read: each recognises
-                // changes the other cannot (a label removed in the window, a title the model
-                // invented). Recognised lines are still shown, with the reading marked incomplete.
-                {
-                  lines: labelChanges.lines,
-                  complete:
-                    vocabLabels !== null &&
-                    current !== null &&
-                    labelChanges.omitted === 0,
-                },
+      withSensitiveScope(observedValues.sensitive, () =>
+        graph.invoke(
+          {
+            messages: [
+              new HumanMessage(
+                observeTurnText(
+                  transcript,
+                  currentForPrompt,
+                  notes,
+                  // NOTE: EMPTY IS A CLAIM, made only when BOTH lists were read: each recognises
+                  // changes the other cannot (a label removed in the window, a title the model
+                  // invented). Recognised lines are still shown, with the reading marked incomplete.
+                  {
+                    lines: labelChanges.lines,
+                    complete:
+                      vocabLabels !== null &&
+                      current !== null &&
+                      labelChanges.omitted === 0,
+                  },
+                ),
               ),
-            ),
-          ],
-        },
-        {
-          signal: deadline,
-          // The budget the operator set is only reachable if the graph is allowed the steps it
-          // takes: LangGraph counts super-steps and its default runs out at about twelve rounds.
-          recursionLimit: recursionLimitFor(cfg.maxToolCalls),
-          configurable: { thread_id: graphThreadId },
-          // THE TOOL LOGGER TOO, exactly as the reactive runtime installs it. `buildCallbacks`
-          // carries usage capture and the optional trace; the per-tool line is separate, and
-          // without it a watcher whose HTTP or MCP tool answers `toolFailure` finishes the graph
-          // normally and this job reports `ok` with `acted: true` — a tool error with no line and
-          // no alert. There is no second copy to fall back on either: the observer's checkpoint is
-          // thrown away, so an install without Langfuse loses the diagnostic entirely.
-          callbacks: [
-            ...buildCallbacks(cfg, {
-              tenantId,
-              threadId,
-              node: "observer",
-              billedModel: cfg.mc,
-              conversationId: conv?.id ?? null,
-              source: "inbox",
-              turnId,
-              base,
-              tools,
-            }),
-            toolLogger,
-          ],
-        },
+            ],
+          },
+          {
+            signal: deadline,
+            // The budget the operator set is only reachable if the graph is allowed the steps it
+            // takes: LangGraph counts super-steps and its default runs out at about twelve rounds.
+            recursionLimit: recursionLimitFor(cfg.maxToolCalls),
+            configurable: { thread_id: graphThreadId },
+            // THE TOOL LOGGER TOO, exactly as the reactive runtime installs it. `buildCallbacks`
+            // carries usage capture and the optional trace; the per-tool line is separate, and
+            // without it a watcher whose HTTP or MCP tool answers `toolFailure` finishes the graph
+            // normally and this job reports `ok` with `acted: true` — a tool error with no line and
+            // no alert. There is no second copy to fall back on either: the observer's checkpoint is
+            // thrown away, so an install without Langfuse loses the diagnostic entirely.
+            callbacks: [
+              ...buildCallbacks(cfg, {
+                tenantId,
+                threadId,
+                node: "observer",
+                billedModel: cfg.mc,
+                conversationId: conv?.id ?? null,
+                source: "inbox",
+                turnId,
+                base,
+                tools,
+              }),
+              toolLogger,
+            ],
+          },
+        ),
       ),
       deadline,
     );

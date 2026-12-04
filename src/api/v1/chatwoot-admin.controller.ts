@@ -492,9 +492,10 @@ export const chatwootAdminController = new Elysia({
     },
   )
   // Live agents + teams for the handoff-targeting picker, scoped to the accounts the agent serves
-  // (via the inboxes it answers or observes). `accounts` lists those accounts: 0 ⇒ no inbox bound, 1 ⇒ agents/teams
-  // populated from that account, ≥2 ⇒ ambiguous (pinned disabled in the editor). Agents/teams are
-  // account-scoped, so a pinned target only makes sense within a single account.
+  // (via the inboxes it answers or observes). The agents are the members of those inboxes. `accounts`
+  // lists those accounts: 0 ⇒ no inbox bound, 1 ⇒ agents/teams populated from that account, ≥2 ⇒
+  // ambiguous (pinned disabled in the editor). `inboxesWithoutMembers` names the bound inboxes nobody
+  // is a member of.
   .get(
     "/agents-teams/:agentId",
     async ({ tenantContext, params }) => ({
@@ -508,7 +509,7 @@ export const chatwootAdminController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "List agents and teams",
-        "Read live agents and teams from the accounts an agent serves (for handoff targeting).",
+        "Read live handoff targets for an agent: the members of the inboxes it is bound to (answering or observing) and the account's teams, plus the bound inboxes that have no members (for handoff targeting).",
       ),
       params: t.Object({
         agentId: t.String({ description: "Agent id (BigInt string)." }),

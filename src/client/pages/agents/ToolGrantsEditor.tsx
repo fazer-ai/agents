@@ -751,6 +751,7 @@ export function ToolGrantsEditor({
       accountId: number;
       accountName: string | null;
     }>;
+    inboxesWithoutMembers: Array<{ id: string; name: string }>;
   } | null>(null);
   useEffect(() => {
     if (!handoffEnabled || handoffData) return;
@@ -765,11 +766,22 @@ export function ToolGrantsEditor({
                 agents: data.agents,
                 teams: data.teams,
                 accounts: data.accounts,
+                inboxesWithoutMembers: data.inboxesWithoutMembers ?? [],
               }
-            : { agents: [], teams: [], accounts: [] },
+            : {
+                agents: [],
+                teams: [],
+                accounts: [],
+                inboxesWithoutMembers: [],
+              },
         );
       } catch {
-        setHandoffData({ agents: [], teams: [], accounts: [] });
+        setHandoffData({
+          agents: [],
+          teams: [],
+          accounts: [],
+          inboxesWithoutMembers: [],
+        });
       }
     })();
   }, [handoffEnabled, handoffData, agentId]);
@@ -1876,6 +1888,19 @@ export function ToolGrantsEditor({
                 ]}
               />
             </FormField>
+            {!!handoffData?.inboxesWithoutMembers.length && (
+              <p className="text-warning text-xs" role="status">
+                {t(
+                  "editor.handoffInboxWithoutMembers",
+                  "These inboxes have no members in Chatwoot: {{inboxes}}. Nobody can receive a handoff from their conversations until you add members to the inbox in Chatwoot.",
+                  {
+                    inboxes: handoffData.inboxesWithoutMembers
+                      .map((i) => i.name)
+                      .join(", "),
+                  },
+                )}
+              </p>
+            )}
             {handoffData && !pinnedOfferable && !pinnedKept && (
               <p className="text-text-muted text-xs">{pinnedHint}</p>
             )}
@@ -1898,7 +1923,7 @@ export function ToolGrantsEditor({
                 group
                 description={t(
                   "editor.handoffPickHint",
-                  "Loaded from your Chatwoot instance.",
+                  "The members of this agent's inboxes and the account's teams, loaded from Chatwoot.",
                 )}
               >
                 <Dropdown
@@ -1941,7 +1966,7 @@ export function ToolGrantsEditor({
               <p className="text-text-muted text-xs">
                 {t(
                   "editor.handoffAgentChoiceHint",
-                  "The AI automatically sees your Chatwoot agents and teams and picks one when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
+                  "The AI sees the members of the conversation's inbox and your Chatwoot teams, and picks one when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
                 )}
               </p>
             )}

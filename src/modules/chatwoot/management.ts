@@ -2593,10 +2593,21 @@ export interface HandoffAccountDto {
   accountName: string | null;
 }
 
+// An inbox the agent is bound to (answering or observing) whose Chatwoot member list is empty: no
+// person can receive a handoff from it, so the editor says to add members in Chatwoot.
+export interface InboxWithoutMembersDto {
+  id: string;
+  name: string;
+}
+
 // Agents/teams for the handoff "pinned" picker, scoped to the accounts the agent serves (via its
-// bound inboxes). A pinned target is account-scoped, so agents/teams are listed ONLY when the agent
-// serves exactly one account; with 0 (no inbox) or ≥2 (multi-account) the lists stay empty and the
-// editor disables pinning. `accounts` always reports the distinct accounts (for the disabled hint).
+// bound inboxes). The agents are the members of those inboxes and nobody else: someone outside every
+// inbox of the agent never sees its conversations, and the runtime does not assign a pinned agent
+// outside the conversation's inbox. A pinned target is account-scoped, so agents/teams are listed ONLY
+// when the agent serves exactly one account; with 0 (no inbox) or ≥2 (multi-account) the lists stay
+// empty and the editor disables pinning. `accounts` always reports the distinct accounts (for the
+// disabled hint), and `inboxesWithoutMembers` the bound inboxes whose member list came back empty
+// (an account that could not be read contributes none).
 export async function listAgentsAndTeams(
   ctx: TenantContext,
   agentId: bigint,
@@ -2606,6 +2617,7 @@ export async function listAgentsAndTeams(
   agents: AgentTeamDto[];
   teams: AgentTeamDto[];
   accounts: HandoffAccountDto[];
+  inboxesWithoutMembers: InboxWithoutMembersDto[];
 }> {
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
@@ -2615,10 +2627,14 @@ export async function listAgentsAndTeams(
     db.inbox.findMany({
       where: { OR: [{ agentId }, { observers: { some: { agentId } } }] },
       select: {
+        id: true,
+        name: true,
+        chatwootInboxId: true,
         instance: {
           select: { id: true, accountId: true, accountName: true },
         },
       },
+      orderBy: { id: "asc" },
     }),
   );
   const byId = new Map<string, HandoffAccountDto>();
@@ -2630,20 +2646,55 @@ export async function listAgentsAndTeams(
     });
   }
   const accounts = [...byId.values()];
-  const only = accounts[0];
-  if (accounts.length !== 1 || !only) {
-    return { agents: [], teams: [], accounts };
+  const single = accounts.length === 1;
+  // One member read per bound inbox, account by account. With one account a failed read fails the
+  // listing (the picker must not offer a partial list); with several the reads only feed the hint,
+  // and an account that does not answer is left out of it.
+  const perAccount = await Promise.allSettled(
+    accounts.map(async (account) => {
+      // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
+      const instanceId = BigInt(account.instanceId);
+      const client = await loadChatwootClient(tenantId, instanceId, {
+        base,
+        makeClient: deps.makeClient,
+      });
+      const inboxes = rows.filter((r) => r.instance.id === instanceId);
+      const [members, teams] = await Promise.all([
+        Promise.all(
+          inboxes.map(async (r) => ({
+            inbox: r,
+            members: await client.listInboxMembers(r.chatwootInboxId),
+          })),
+        ),
+        single ? client.listTeams() : Promise.resolve([]),
+      ]);
+      return { members, teams };
+    }),
+  );
+  const inboxesWithoutMembers: InboxWithoutMembersDto[] = [];
+  for (const settled of perAccount) {
+    if (settled.status === "rejected") {
+      if (single) throw settled.reason;
+      continue;
+    }
+    for (const { inbox, members } of settled.value.members) {
+      if (members.length === 0)
+        inboxesWithoutMembers.push({ id: String(inbox.id), name: inbox.name });
+    }
   }
-  // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
-  const client = await loadChatwootClient(tenantId, BigInt(only.instanceId), {
-    base,
-    makeClient: deps.makeClient,
-  });
-  const [agents, teams] = await Promise.all([
-    client.listAgents(),
-    client.listTeams(),
-  ]);
-  return { agents, teams, accounts };
+  const only = perAccount[0];
+  if (!single || only?.status !== "fulfilled") {
+    return { agents: [], teams: [], accounts, inboxesWithoutMembers };
+  }
+  const agents = new Map<number, AgentTeamDto>();
+  for (const { members } of only.value.members)
+    for (const m of members) if (!agents.has(m.id)) agents.set(m.id, m);
+  return {
+    agents: [...agents.values()],
+    teams: only.value.teams,
+    accounts,
+    inboxesWithoutMembers,
+  };
 }
 
 // The synced definition, so the editor can count a template's parameters and preview it.

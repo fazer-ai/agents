@@ -326,6 +326,16 @@ export async function runApprovalOutcome(
         conversationId,
         instanceId: target.conv.chatwootInstanceId,
         handoff: target.handoff,
+        flow: {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: request.conversationId,
+          agentId: target.agentId,
+          threadId: target.conv.threadId,
+          fullDetail: target.fullDetail,
+          base,
+        },
         logLabel: "document approval rejected",
       });
     }

@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { type CallReport, withFenceReporter } from "@/graph/tools/fence-report";
@@ -21,6 +21,7 @@ import {
 } from "@/modules/chatwoot/client";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
+import { __resetHandoffTargetsCache } from "@/modules/handoff/targets";
 import { until } from "@/tests/utils/poll";
 import { fakeChatwootAttributeStore } from "../utils/chatwoot-attribute-store";
 
@@ -2972,9 +2973,15 @@ describe("native tools", () => {
 });
 
 describe("handoff targeting", () => {
+  beforeEach(() => __resetHandoffTargetsCache());
+  // The conversation's inbox: who may receive the handoff is a member of it.
+  const INBOX = { instanceId: 1n, inboxId: 4 };
+  // `agents` are the inbox's members; `roster` is the whole account (`GET /agents`), which carries
+  // people outside the inbox and must never be offered.
   function targetingClient(
     agents: Array<{ id: number; name: string }> = [],
     teams: Array<{ id: number; name: string }> = [],
+    roster: Array<{ id: number; name: string }> = agents,
   ) {
     const calls: Array<[string, unknown[]]> = [];
     const rec =
@@ -2988,7 +2995,11 @@ describe("handoff targeting", () => {
       toggleStatus: rec("toggleStatus"),
       assignToAgent: rec("assignToAgent"),
       assignTeam: rec("assignTeam"),
-      listAgents: async () => agents,
+      listAgents: async () => roster,
+      listInboxMembers: async (inboxId: number) => {
+        calls.push(["listInboxMembers", [inboxId]]);
+        return agents;
+      },
       listTeams: async () => teams,
     } as unknown as ChatwootClient;
     return { client, calls };
@@ -3012,10 +3023,11 @@ describe("handoff targeting", () => {
   });
 
   test("pinned mode assigns the configured agent", async () => {
-    const { client, calls } = targetingClient();
+    const { client, calls } = targetingClient([{ id: 7, name: "Ana" }]);
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "pinned",
         targetAgentId: 7,
@@ -3053,6 +3065,7 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3072,6 +3085,7 @@ describe("handoff targeting", () => {
   // and neither assigned nor told in a note that nobody was found.
   test("a /reset landing while agent_choice reads the targets stops the assignment and the note", async () => {
     for (const assignTo of ["maria", "ninguém"]) {
+      __resetHandoffTargetsCache();
       const { client, calls } = targetingClient(
         [{ id: 9, name: "Maria" }],
         [{ id: 2, name: "Vendas" }],
@@ -3079,15 +3093,16 @@ describe("handoff targeting", () => {
       let wanted = true;
       const reading = {
         ...client,
-        listAgents: async () => {
+        listInboxMembers: async (inboxId: number) => {
           wanted = false;
-          return client.listAgents();
+          return client.listInboxMembers(inboxId);
         },
       } as unknown as ChatwootClient;
       const tools = buildNativeTools({
         client: reading,
         conversationId: 5,
         stillWanted: async () => wanted,
+        handoffInbox: INBOX,
         handoff: {
           mode: "agent_choice",
           targetAgentId: null,
@@ -3114,6 +3129,7 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3142,6 +3158,7 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3162,6 +3179,7 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3184,6 +3202,7 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3217,8 +3236,10 @@ describe("handoff targeting", () => {
       assignToAgent: rec("assignToAgent"),
       assignTeam: rec("assignTeam"),
       // Must NOT be hit when targets are pre-resolved — throwing makes a regression fail loudly.
-      listAgents: async () => {
-        throw new Error("listAgents should not be called when pre-resolved");
+      listInboxMembers: async () => {
+        throw new Error(
+          "listInboxMembers should not be called when pre-resolved",
+        );
       },
       listTeams: async () => {
         throw new Error("listTeams should not be called when pre-resolved");
@@ -3227,6 +3248,7 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3248,6 +3270,7 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffInbox: INBOX,
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3265,6 +3288,134 @@ describe("handoff targeting", () => {
       calls.some((c) => c[0] === "assignToAgent" || c[0] === "assignTeam"),
     ).toBe(false);
     expect(calls.some((c) => c[0] === "sendPrivateNote")).toBe(true);
+  });
+
+  const owner = { id: 1, name: "Dono do token" };
+  const maria = { id: 9, name: "Maria" };
+  const handoffMode = (
+    mode: "pinned" | "agent_choice",
+    targetAgentId: number | null = null,
+  ) => ({
+    mode,
+    targetAgentId,
+    targetTeamId: null,
+    targetInstanceId: null,
+    instructions: null,
+  });
+
+  test("agent_choice reads the conversation's inbox members, never the account roster", async () => {
+    const { client, calls } = targetingClient([maria], [], [maria, owner]);
+    const tools = buildNativeTools({
+      client,
+      conversationId: 5,
+      handoffInbox: INBOX,
+      handoff: handoffMode("agent_choice"),
+    });
+    const out = String(
+      await byName(tools, "handoff_to_human").invoke({
+        assignTo: owner.name,
+        customerMessage: "",
+      }),
+    );
+    expect(calls).toContainEqual(["listInboxMembers", [INBOX.inboxId]]);
+    expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+    expect(out).toContain(`No agent/team named "${owner.name}"`);
+  });
+
+  test("agent_choice in an inbox with no members assigns no agent, and a team still works", async () => {
+    const cases: Array<[string, [string, unknown[]] | null]> = [
+      ["Maria", null],
+      ["Vendas", ["assignTeam", [5, 2]]],
+    ];
+    for (const [assignTo, effect] of cases) {
+      __resetHandoffTargetsCache();
+      const { client, calls } = targetingClient(
+        [],
+        [{ id: 2, name: "Vendas" }],
+        [maria],
+      );
+      const tools = buildNativeTools({
+        client,
+        conversationId: 5,
+        handoffInbox: INBOX,
+        handoff: handoffMode("agent_choice"),
+      });
+      await byName(tools, "handoff_to_human").invoke({
+        assignTo,
+        customerMessage: "",
+      });
+      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+      if (effect) expect(calls).toContainEqual(effect);
+    }
+  });
+
+  test("a pinned agent outside the conversation's inbox is not assigned, and the reason is reported", async () => {
+    const { client, calls } = targetingClient([maria]);
+    const reports: Array<{ phase: string; detail?: unknown }> = [];
+    const tools = buildNativeTools({
+      client,
+      conversationId: 5,
+      handoffInbox: INBOX,
+      handoff: handoffMode("pinned", 7),
+      onSideEffectError: (e) =>
+        reports.push({ phase: e.phase, detail: e.detail }),
+    });
+    const out = String(
+      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+    );
+    expect(calls.map((c) => c[0])).toContain("toggleStatus");
+    expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+    expect(out).toContain("not a member of this conversation's inbox");
+    expect(reports).toEqual([
+      {
+        phase: "pinned_not_inbox_member",
+        detail: { mode: "pinned", agentId: 7, inboxId: INBOX.inboxId },
+      },
+    ]);
+  });
+
+  test("a pinned agent whose inbox membership cannot be read is still assigned", async () => {
+    const { client, calls } = targetingClient();
+    const failing = {
+      ...client,
+      listInboxMembers: async () => {
+        throw new Error("chatwoot down");
+      },
+    } as unknown as ChatwootClient;
+    const tools = buildNativeTools({
+      client: failing,
+      conversationId: 5,
+      handoffInbox: INBOX,
+      handoff: handoffMode("pinned", 7),
+    });
+    await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
+    expect(calls).toContainEqual(["assignToAgent", [5, 7]]);
+  });
+
+  // The membership read is a wait: a turn withdrawn during it is transferred already, and not
+  // followed by the assignment.
+  test("a /reset landing while the pinned agent's membership is read stops the assignment", async () => {
+    const { client, calls } = targetingClient([{ id: 7, name: "Ana" }]);
+    let wanted = true;
+    const reading = {
+      ...client,
+      listInboxMembers: async (inboxId: number) => {
+        wanted = false;
+        return client.listInboxMembers(inboxId);
+      },
+    } as unknown as ChatwootClient;
+    const tools = buildNativeTools({
+      client: reading,
+      conversationId: 5,
+      stillWanted: async () => wanted,
+      handoffInbox: INBOX,
+      handoff: handoffMode("pinned", 7),
+    });
+    const out = String(
+      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+    );
+    expect(out).toContain("Not assigned (the run was called off)");
+    expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
   });
 
   const guidanceKanban = {

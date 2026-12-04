@@ -1757,15 +1757,24 @@ export class ChatwootClient {
     }));
   }
 
-  // Agents + teams for the handoff targeting picker. Admin token (neither is in the bot allowlist).
-  // Confirmed against the chatwoot-pro fork: `/agents` and `/teams` index views render a
-  // bare `json.array!` whose items carry `id` + `name`. Returned normalized to {id,name}.
-  async listAgents(): Promise<Array<{ id: number; name: string }>> {
+  // The people a conversation in this inbox can be handed to: the inbox's members and nobody else.
+  // `GET /inbox_members/:id` renders `{ payload: [agent] }` with the members only, where
+  // `/assignable_agents` adds every administrator of the account whether or not they work the inbox.
+  // Admin token: `InboxPolicy#show?` lets an administrator read any inbox of the account.
+  async listInboxMembers(
+    inboxId: number,
+  ): Promise<Array<{ id: number; name: string }>> {
     return normalizeIdName(
-      await this.request(this.config.adminToken, "GET", "/agents"),
+      await this.request(
+        this.config.adminToken,
+        "GET",
+        `/inbox_members/${inboxId}`,
+      ),
     );
   }
 
+  // Teams for handoff targeting. Admin token (not in the bot allowlist); the index view renders a
+  // bare `json.array!` whose items carry `id` + `name`.
   async listTeams(): Promise<Array<{ id: number; name: string }>> {
     return normalizeIdName(
       await this.request(this.config.adminToken, "GET", "/teams"),

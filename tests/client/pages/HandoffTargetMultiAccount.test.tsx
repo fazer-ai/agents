@@ -52,14 +52,17 @@ const ACCOUNT_TWO: Account = {
 // `agents-teams` answers with the accounts the agent's bound inboxes live in, and deliberately with
 // an EMPTY listing whenever that is more than one: agent and team ids are account-scoped, so there
 // is no single account whose names could be offered.
-function stubAgentsTeams(accounts: Account[]): void {
+function stubAgentsTeams(
+  accounts: Account[],
+  inboxesWithoutMembers: Array<{ id: string; name: string }> = [],
+): void {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
     // The other live reads the tab fires on mount, answered in their real SHAPE rather than with an
     // empty object: a picker that gets `{}` reads `undefined.filter` and takes the whole tree down,
     // and a crashed render is indistinguishable here from a component that decided to write nothing.
     const body = url.pathname.includes("/agents-teams/")
-      ? { agents: [], teams: [], accounts }
+      ? { agents: [], teams: [], accounts, inboxesWithoutMembers }
       : url.pathname.includes("/custom-attributes/")
         ? { attributes: [], accountCount: accounts.length }
         : url.pathname.includes("/labels/")
@@ -534,5 +537,34 @@ describe("pinned handoff target, on an agent serving several accounts", () => {
     expect(menuOpened).toBe(true);
     expect(modes.includes("agent_choice")).toBe(false);
     expect(instanceIds.includes(null)).toBe(false);
+  });
+});
+
+// An inbox nobody is a member of gives the handoff nobody to land on: the settings say so, naming
+// the inbox, and point at Chatwoot, where members are added.
+describe("an inbox with no members", () => {
+  const openHandoffSettings = async () => {
+    await settle();
+    const gears = screen.getAllByLabelText(/^settings$|^configurações$/i);
+    fireEvent.click(gears[0] as HTMLElement);
+    await settle();
+  };
+  const hint =
+    /have no members in Chatwoot: Caixa vazia\.|não têm membros no Chatwoot: Caixa vazia\./i;
+
+  test("is named in the handoff settings", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    renderPinned(1);
+    await openHandoffSettings();
+    expect(screen.queryAllByText(hint).length).toBe(1);
+  });
+
+  test("no hint when every inbox has members", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], []);
+    renderPinned(1);
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(/no members in Chatwoot|não têm membros/i).length,
+    ).toBe(0);
   });
 });

@@ -78,7 +78,9 @@ import {
 import type { HandoffConfig } from "@/modules/handoff/settings";
 import {
   type HandoffTargets,
+  loadHandoffTargets,
   matchHandoffTarget,
+  pinnedAgentMembership,
 } from "@/modules/handoff/targets";
 import {
   fetchImageForDelivery,
@@ -509,6 +511,10 @@ export interface ToolCtx {
   // so the model picks a real name, and used to resolve that name → id. Absent ⇒ resolved live at
   // call time (and the description falls back to generic text).
   handoffTargets?: HandoffTargets;
+  // The conversation's inbox, as its Chatwoot instance knows it: who may receive the handoff is a
+  // member of it (agent_choice's live read, and the pinned agent's check). `inboxId` null when the
+  // conversation's inbox is not mirrored. Absent off a real conversation (playground).
+  handoffInbox?: { instanceId: bigint; inboxId: number | null };
   // For set_voice_preference (a DB write to Contact.voiceReply, RLS-scoped). Absent on paths
   // without a mirrored contact (the tool then no-ops with a message).
   tenantId?: bigint;
@@ -881,11 +887,40 @@ function handoffTool(ctx: ToolCtx) {
           if (!(await wanted(true))) {
             assigned = " Not assigned (the run was called off).";
           } else if (mode === "pinned") {
-            if (ctx.handoff?.targetAgentId) {
-              await ctx.client.assignToAgent(
-                ctx.conversationId,
-                ctx.handoff.targetAgentId,
-              );
+            const agentId = ctx.handoff?.targetAgentId;
+            const inbox = ctx.handoffInbox;
+            // A pinned agent outside this conversation's inbox does not see it: the transfer stands
+            // (the status already changed) and Chatwoot's routing assigns, as for a pin that is
+            // invalid here. Unreadable membership assigns: the editor only offers members.
+            const membership =
+              agentId && inbox?.inboxId != null
+                ? await pinnedAgentMembership(
+                    ctx.client,
+                    inbox.instanceId,
+                    inbox.inboxId,
+                    agentId,
+                  )
+                : "unknown";
+            if (agentId && membership === "not_member") {
+              assigned =
+                " Not assigned: the configured agent is not a member of this conversation's inbox, so it was left for default routing.";
+              ctx.onSideEffectError?.({
+                tool: "handoff_to_human",
+                phase: "pinned_not_inbox_member",
+                detail: { mode, agentId, inboxId: inbox?.inboxId ?? null },
+                err: new Error(
+                  "the pinned agent is not a member of the conversation's inbox",
+                ),
+              });
+            } else if (
+              agentId &&
+              inbox?.inboxId != null &&
+              !(await wanted(true))
+            ) {
+              // NOTE: asked again after the membership read, which is a wait, right before the write.
+              assigned = " Not assigned (the run was called off).";
+            } else if (agentId) {
+              await ctx.client.assignToAgent(ctx.conversationId, agentId);
               assigned = " Assigned to the configured agent.";
             } else if (ctx.handoff?.targetTeamId) {
               await ctx.client.assignTeam(
@@ -897,10 +932,15 @@ function handoffTool(ctx: ToolCtx) {
           } else if (agentChoice && assignTo?.trim()) {
             // Resolve against the list grounded at turn prep; fall back to a live read only if it was
             // not pre-resolved (e.g. the prep-time fetch failed).
-            const targets = ctx.handoffTargets ?? {
-              agents: await ctx.client.listAgents(),
-              teams: await ctx.client.listTeams(),
-            };
+            const targets =
+              ctx.handoffTargets ??
+              (ctx.handoffInbox
+                ? await loadHandoffTargets(
+                    ctx.client,
+                    ctx.handoffInbox.instanceId,
+                    ctx.handoffInbox.inboxId,
+                  )
+                : { agents: [], teams: await ctx.client.listTeams() });
             const target = matchHandoffTarget(targets, assignTo);
             // Asked again after the live read of the targets, which is a wait, and right before
             // the write: the assignment, or the note that says nobody was found.

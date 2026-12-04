@@ -24,7 +24,12 @@ export class GuardrailHandoffFailedError extends Error {
 export async function applyGuardrailHandoff(params: {
   client: Pick<
     ChatwootClient,
-    "toggleStatus" | "assignToAgent" | "assignTeam" | "sendPrivateNote"
+    | "toggleStatus"
+    | "assignToAgent"
+    | "assignTeam"
+    | "sendPrivateNote"
+    | "getConversation"
+    | "listInboxMembers"
   >;
   conversationId: number;
   instanceId: bigint;
@@ -70,6 +75,7 @@ export async function applyGuardrailHandoff(params: {
     instanceId: params.instanceId,
     handoff: params.handoff,
     stillWanted: params.stillWanted,
+    flow,
     logLabel: "guardrail handoff",
   });
   emitFlowEvent(flow, {

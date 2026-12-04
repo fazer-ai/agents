@@ -60879,7 +60879,7 @@
           "Channels"
         ],
         "summary": "List agents and teams",
-        "description": "Read live agents and teams from the accounts an agent serves (for handoff targeting).",
+        "description": "Read live handoff targets for an agent: the members of the inboxes it is bound to (answering or observing) and the account's teams, plus the bound inboxes that have no members (for handoff targeting).",
         "parameters": [
           {
             "name": "agentId",

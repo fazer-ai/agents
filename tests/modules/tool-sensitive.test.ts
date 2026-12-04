@@ -423,4 +423,96 @@ describe.skipIf(!dbUp)("the sensitive switch, stored and read back", () => {
       third.warnings.filter((w) => w.code.endsWith("ReusedNotSensitive")),
     ).toEqual([]);
   });
+
+  // A reused tool the bundle marks sensitive is read by the row the reuse already resolved: the
+  // import reads the tenant's tool list as many times as it would for the same bundle unmarked, on a
+  // path that runs under the tool-namespace lock.
+  test("checking a reused sensitive tool reads no extra tool list", async () => {
+    const agent = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "sens-reads",
+        systemPrompt: "x",
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+      },
+    });
+    for (let i = 0; i < 3; i++) {
+      const t = await createToolDefinition(
+        ctx(),
+        httpInput(`rd_http_${i}`, { sensitive: true }),
+        appDb,
+      );
+      const { tool } = await createCodeTool(
+        ctx(),
+        codeInput(`rd_code_${i}`, { sensitive: true }),
+        appDb,
+      );
+      for (const g of [
+        { source: "HTTP" as const, toolDefinitionId: BigInt(t.id) },
+        { source: "CODE" as const, codeToolDefinitionId: BigInt(tool.id) },
+      ]) {
+        await suDb.agentToolSelection.create({
+          data: {
+            agentId: agent.id,
+            tenantId,
+            knowledgeBaseIds: [],
+            enabledTools: [],
+            ...g,
+          },
+        });
+      }
+    }
+    const marked = await exportAgent(ctx(), agent.id, appDb, {
+      includeComponents: true,
+    });
+    // The destination holds every tool already, recording values.
+    await importAgent(ctxFor(otherTenant), marked, appDb);
+    await suDb.toolDefinition.updateMany({
+      where: { tenantId: otherTenant, name: { startsWith: "rd_" } },
+      data: { sensitive: false },
+    });
+    await suDb.codeToolDefinition.updateMany({
+      where: { tenantId: otherTenant, name: { startsWith: "rd_" } },
+      data: { sensitive: false },
+    });
+    const unmarked = JSON.parse(
+      JSON.stringify(marked).replaceAll(
+        '"sensitive":true',
+        '"sensitive":false',
+      ),
+    ) as typeof marked;
+
+    let listReads = 0;
+    const counting = appDb.$extends({
+      query: {
+        toolDefinition: {
+          findMany: ({ args, query }) => {
+            listReads++;
+            return query(args);
+          },
+        },
+        codeToolDefinition: {
+          findMany: ({ args, query }) => {
+            listReads++;
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    const readsFor = async (bundle: typeof marked) => {
+      listReads = 0;
+      const res = await importAgent(ctxFor(otherTenant), bundle, counting);
+      return { reads: listReads, warnings: res.warnings };
+    };
+    const a = await readsFor(marked);
+    const b = await readsFor(unmarked);
+    expect(
+      a.warnings.filter((w) => w.code.endsWith("ReusedNotSensitive")),
+    ).toHaveLength(6);
+    expect(
+      b.warnings.filter((w) => w.code.endsWith("ReusedNotSensitive")),
+    ).toEqual([]);
+    expect(a.reads).toBeGreaterThan(0);
+    expect(a.reads).toBe(b.reads);
+  });
 });

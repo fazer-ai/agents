@@ -101,6 +101,7 @@ export function appointmentSideEffects(
           calendarLabel: a.calendarLabel,
           credentialRef: a.credentialRef,
           reminders: a.reminders,
+          ...(a.sensitive ? { sensitive: true } : {}),
           // NOTE: NOT `reminders: null`, which means "the policy was switched off, retire what is
           // armed" and would have an observation cancelling the responder's reminders.
           ...(deps.armReminders === false ? { recordOnly: true } : {}),

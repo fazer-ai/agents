@@ -429,22 +429,29 @@ type ExportedBusinessHours = z.infer<typeof exportedBusinessHoursSchema>;
 // Whether the row a reuse binds the agent to records what the bundle marked sensitive: the import never
 // changes a shared tool, so a source tool whose values were kept out of the flow log and Langfuse would
 // have them recorded here. Said as its own warning, naming the downgrade (docs/logs.md, "Sensitive
-// tools win over the switch").
+// tools win over the switch"). Read by the row's id when the reuse already holds it; only the insert
+// that lost a race has to find the row by its model-facing name.
 async function reusedNotSensitive(
   db: ScopedDb,
-  name: string,
+  reused: { id: bigint } | { name: string },
   kind: "http" | "code",
 ): Promise<boolean> {
-  const match = await toolUnderModelName(db, name, kind);
-  if (match.kind !== "one") return false;
+  let id: bigint;
+  if ("id" in reused) {
+    id = reused.id;
+  } else {
+    const match = await toolUnderModelName(db, reused.name, kind);
+    if (match.kind !== "one") return false;
+    id = match.id;
+  }
   const row =
     kind === "http"
       ? await db.toolDefinition.findUnique({
-          where: { id: match.id },
+          where: { id },
           select: { sensitive: true },
         })
       : await db.codeToolDefinition.findUnique({
-          where: { id: match.id },
+          where: { id },
           select: { sensitive: true },
         });
   return row !== null && !row.sensitive;
@@ -2304,7 +2311,10 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "tool", name },
       });
-      if (tdef.sensitive && (await reusedNotSensitive(db, name, "http")))
+      if (
+        tdef.sensitive &&
+        (await reusedNotSensitive(db, { id: existing }, "http"))
+      )
         warnings.push({
           code: "httpToolReusedNotSensitive",
           params: { name },
@@ -2438,7 +2448,7 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "tool", name },
       });
-      if (tdef.sensitive && (await reusedNotSensitive(db, name, "http")))
+      if (tdef.sensitive && (await reusedNotSensitive(db, { name }, "http")))
         warnings.push({
           code: "httpToolReusedNotSensitive",
           params: { name },
@@ -2528,7 +2538,10 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "codeTool", name },
       });
-      if (tdef.sensitive && (await reusedNotSensitive(db, name, "code")))
+      if (
+        tdef.sensitive &&
+        (await reusedNotSensitive(db, { id: existing }, "code"))
+      )
         warnings.push({
           code: "codeToolReusedNotSensitive",
           params: { name },
@@ -2597,7 +2610,7 @@ async function createMissingComponents(
         params: { name },
         target: { kind: "codeTool", name },
       });
-      if (tdef.sensitive && (await reusedNotSensitive(db, name, "code")))
+      if (tdef.sensitive && (await reusedNotSensitive(db, { name }, "code")))
         warnings.push({
           code: "codeToolReusedNotSensitive",
           params: { name },

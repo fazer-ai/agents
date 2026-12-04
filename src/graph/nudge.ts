@@ -182,7 +182,11 @@ import {
   ownTransfer,
   transferUnderClaim,
 } from "./tools/native";
-import { sensitiveToolNames, TurnValueLog } from "./tools/sensitive";
+import {
+  markedSensitive,
+  sensitiveToolNames,
+  TurnValueLog,
+} from "./tools/sensitive";
 
 // agentNudge consumption: an inbound domain event (correlated to a conversation thread) is
 // injected into that thread as a NORMALIZED system turn (never the raw external JSON, so injection
@@ -225,6 +229,10 @@ export interface AgentNudge {
   // reminder that already went unanswered is the reason this one is due, not a duplicate of it.
   framing?: "operator_event" | "snoozed_reminder";
   instructions?: string;
+  // The occasion carries what a sensitive tool answered (a reminder of the booking it declared):
+  // the directive is marked like the call (tools/sensitive.ts), so no trace or later replay records
+  // it with content. Never rendered.
+  sensitive?: boolean;
   // For a follow-up sequence: the 1-based step that fired. Surfaced on the conversation timeline
   // ("Follow-up N enviado") and in the flow log. Undefined for non-sequenced nudges (inbound events).
   step?: number;
@@ -672,6 +680,10 @@ export async function runAgentNudge(
       });
     }
   }
+}
+
+function directiveMarked<M extends BaseMessage>(m: M, nudge: AgentNudge): M {
+  return nudge.sensitive === true ? markedSensitive(m) : m;
 }
 
 function promptCapture(closing: NudgeClosing): {
@@ -2687,17 +2699,20 @@ async function runAgentNudgeBody(
             // The deferred note, before the directive, for the reason the reactive turn gives at its
             // own invoke (../graph/runtime.ts): the write had to wait, the correction did not.
             ...(carriedHandback ? [humanHandbackMessage(conversationId)] : []),
-            nudgeMessage(
-              renderNudge(
-                params.nudge,
-                canMessagePre,
-                // Asked of THIS turn's assembled toolset, not of the config that asked for it: a
-                // grant that produced no bound tool would otherwise have the directive name one.
-                followupSilenceChannel(nudgeCfg, tools),
+            directiveMarked(
+              nudgeMessage(
+                renderNudge(
+                  params.nudge,
+                  canMessagePre,
+                  // Asked of THIS turn's assembled toolset, not of the config that asked for it: a
+                  // grant that produced no bound tool would otherwise have the directive name one.
+                  followupSilenceChannel(nudgeCfg, tools),
+                ),
+                conversationId,
+                nudgeOccasionKey(instanceId, conversationId, params.nudge),
+                turnInputId(directiveKey, before, isNudgeTurn),
               ),
-              conversationId,
-              nudgeOccasionKey(instanceId, conversationId, params.nudge),
-              turnInputId(directiveKey, before, isNudgeTurn),
+              params.nudge,
             ),
           ],
         },

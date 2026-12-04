@@ -19,6 +19,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
+import { clearTurnInFlight, markTurnInFlight } from "@/graph/inflight";
 import {
   conversationDividerMessage,
   conversationStamp,
@@ -73,7 +74,11 @@ const OPEN_TEXT = "HORARIO-ABERTO-77c0";
 
 class SummarizerModel extends BaseChatModel {
   calls = 0;
-  constructor(private readonly reply: string) {
+  constructor(
+    private readonly reply: string,
+    // What happens elsewhere while the summarizer is reading, outside every lock.
+    private readonly during?: () => Promise<void>,
+  ) {
     super({});
   }
   _llmType() {
@@ -81,6 +86,7 @@ class SummarizerModel extends BaseChatModel {
   }
   async _generate(_messages: BaseMessage[]): Promise<ChatResult> {
     this.calls += 1;
+    await this.during?.();
     return {
       generations: [{ text: this.reply, message: new AIMessage(this.reply) }],
     };
@@ -167,6 +173,8 @@ describe.skipIf(!dbUp)("memory compaction of a sensitive stretch", () => {
       for (const table of [
         "attendance_summaries",
         "execution_logs",
+        "agent_tool_selections",
+        "tool_definitions",
         "llm_usage",
         "agent_threads",
         "conversations",
@@ -355,6 +363,156 @@ describe.skipIf(!dbUp)("memory compaction of a sensitive stretch", () => {
     const after = await readThread(saver, threadId);
     expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);
     // The new head still renders the first summary, which repeats the result.
+    expect(String(after[0]?.content)).toContain(RESULT_PRIVATE);
+    expect(after[0]?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+  });
+
+  // A sensitive stretch whose summary row committed while a turn held the thread, so the rewrite was
+  // deferred. Before the retry the operator takes the tool's grant away: the stretch is still
+  // unmarked in the thread, and no name in the toolset says what it holds any more. The row does.
+  test("a deferred rewrite keeps the decision its summary was written under", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 6104;
+    const threadId = contactInboxThreadId(tenantId, instanceId, contactInboxId);
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "consultar_cadastro",
+        label: "Consultar cadastro",
+        urlTemplate: "https://cadastro.example.com/q",
+        allowedHosts: ["cadastro.example.com"],
+        sensitive: true,
+      },
+    });
+    const grant = await suDb.agentToolSelection.create({
+      data: {
+        agentId,
+        tenantId,
+        knowledgeBaseIds: [],
+        enabledTools: [],
+        source: "HTTP",
+        toolDefinitionId: tool.id,
+      },
+    });
+    try {
+      await seedThread(
+        saver,
+        threadId,
+        contactInboxId,
+        attendance(831, 832, false),
+      );
+      const model = new SummarizerModel(
+        `Cliente consultou: ${RESULT_PRIVATE}.`,
+        async () => markTurnInFlight(threadId),
+      );
+      try {
+        const first = await runCompaction(
+          tenantId,
+          {
+            instanceId,
+            contactInboxId,
+            conversationId: 831,
+            agentId,
+            reason: "new_attendance",
+          },
+          appDb,
+          { checkpointer: saver, makeModel: () => model },
+        );
+        expect(first.outcome).toBe("reschedule");
+      } finally {
+        clearTurnInFlight(threadId);
+      }
+      expect(model.calls).toBe(1);
+      expect(
+        await suDb.attendanceSummary.count({
+          where: { tenantId, contactInboxId },
+        }),
+      ).toBe(1);
+
+      await suDb.agentToolSelection.delete({ where: { id: grant.id } });
+      const retry = await runCompaction(
+        tenantId,
+        {
+          instanceId,
+          contactInboxId,
+          conversationId: 831,
+          agentId,
+          reason: "new_attendance",
+        },
+        appDb,
+        { checkpointer: saver, makeModel: () => model },
+      );
+      expect(retry).toEqual({ outcome: "done" });
+      // The row was reused, not paid for again.
+      expect(model.calls).toBe(1);
+
+      const after = await readThread(saver, threadId);
+      expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);
+      expect(String(after[0]?.content)).toContain(RESULT_PRIVATE);
+      expect(after[0]?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
+    } finally {
+      await suDb.agentToolSelection.deleteMany({
+        where: { toolDefinitionId: tool.id },
+      });
+      await suDb.toolDefinition.delete({ where: { id: tool.id } });
+    }
+  });
+
+  // A turn of an agent that flags the tool now marks the stretch's call and result while the summarizer
+  // is reading it, outside the lock. The ids do not change, so the rewrite's prefix check passes: the
+  // decision has to come from the prefix it reads under the lock too.
+  test("marks written while the summarizer ran reach the head", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 6105;
+    const threadId = contactInboxThreadId(tenantId, instanceId, contactInboxId);
+    await seedThread(
+      saver,
+      threadId,
+      contactInboxId,
+      attendance(841, 842, false),
+    );
+    const graph = buildThreadStateGraph(saver);
+    const markStretch = async () => {
+      const thread = await readThread(saver, threadId);
+      const marked = thread
+        .filter(
+          (m) =>
+            (m.getType() === "ai" &&
+              (m as AIMessage).tool_calls?.some(
+                (c) => c.name === "consultar_cadastro",
+              )) ||
+            (m.getType() === "tool" &&
+              (m as ToolMessage).name === "consultar_cadastro"),
+        )
+        .map(markedSensitive);
+      expect(marked).toHaveLength(2);
+      await graph.updateState(
+        { configurable: { thread_id: threadId } },
+        { messages: marked },
+        THREAD_STATE_NODE,
+      );
+    };
+    const model = new SummarizerModel(
+      `Cliente consultou: ${RESULT_PRIVATE}.`,
+      markStretch,
+    );
+    const res = await runCompaction(
+      tenantId,
+      {
+        instanceId,
+        contactInboxId,
+        conversationId: 841,
+        agentId,
+        reason: "new_attendance",
+      },
+      appDb,
+      { checkpointer: saver, makeModel: () => model },
+    );
+    expect(res).toEqual({ outcome: "done" });
+    expect(model.calls).toBe(1);
+
+    const after = await readThread(saver, threadId);
+    expect(String(after[0]?.content)).toStartWith(MEMORY_HEAD_OPEN);
     expect(String(after[0]?.content)).toContain(RESULT_PRIVATE);
     expect(after[0]?.additional_kwargs?.[SENSITIVE_KWARG]).toBe(true);
   });

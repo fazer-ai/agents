@@ -1600,6 +1600,9 @@ model AttendanceSummary {
   summary            String
   // How many raw messages this row replaced, for the turn trail. Never any of their text.
   messageCount       Int       @map("message_count")
+  // The stretch it summarizes held a sensitive tool's call or result, so the summary may repeat it:
+  // every memory head that renders this row carries the mark (docs/logs.md). Never set back to false.
+  sensitive          Boolean   @default(false)
   // When the attendance itself happened (the mirrored conversation's last event), NOT when the job
   // ran. Compaction can run months after the fact — the boundary trigger fires only when the contact
   // comes back — and dating the memory by the job would tell the model a returning customer's

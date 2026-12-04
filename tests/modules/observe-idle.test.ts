@@ -238,6 +238,8 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
       privateNote?: boolean;
       botSender?: boolean;
       content?: string;
+      template?: boolean;
+      platformSent?: boolean;
     } = {},
   ): Promise<number> {
     const id = opts.id ?? ++messageSeq;
@@ -249,7 +251,10 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
         content:
           opts.content ??
           "Oi! Já verifiquei seu pedido, pode confirmar o endereço?",
-        message_type: "outgoing",
+        message_type: opts.template ? "template" : "outgoing",
+        ...(opts.platformSent
+          ? { content_attributes: { fazer_ai_platform_sent: true } }
+          : {}),
         created_at: Math.floor(at.getTime() / 1000),
         sender: opts.botSender
           ? { id: OUR_BOT, name: "Observadora", type: "agent_bot" }
@@ -262,8 +267,8 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
     return id;
   }
 
-  async function customerWrites(convId: number): Promise<number> {
-    const id = ++messageSeq;
+  async function customerWrites(convId: number, at?: number): Promise<number> {
+    const id = at ?? ++messageSeq;
     await deliverRaw(
       {
         event: "message_created",
@@ -334,6 +339,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
     convId: number,
     sends: { n: number },
     customerLast = false,
+    extra: Record<string, unknown>[] = [],
   ): ChatwootClient {
     const messages = [
       {
@@ -364,6 +370,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
             },
           ]
         : []),
+      ...extra,
     ];
     void convId;
     return {
@@ -386,6 +393,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
 
   class QuietModel {
     calls = 0;
+    seen: string[] = [];
     async invoke(): Promise<AIMessage> {
       this.calls++;
       return new AIMessage("");
@@ -393,8 +401,9 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
     bindTools() {
       const self = this;
       return {
-        async invoke(): Promise<AIMessage> {
+        async invoke(input: unknown): Promise<AIMessage> {
           self.calls++;
+          self.seen.push(JSON.stringify(input));
           return new AIMessage("nada a fazer.");
         },
       };
@@ -404,15 +413,20 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
   // The observe drain, with the handler the worker registers fed a Chatwoot and a model double.
   async function drain(
     convId: number,
-    opts: { customerLast?: boolean } = {},
-  ): Promise<{ claimed: number; modelCalls: number; sends: number }> {
+    opts: { customerLast?: boolean; extra?: Record<string, unknown>[] } = {},
+  ): Promise<{
+    claimed: number;
+    modelCalls: number;
+    sends: number;
+    seen: string[];
+  }> {
     const model = new QuietModel();
     const sends = { n: 0 };
     registerJobHandler("OBSERVE", (job, base) =>
       runObserveJob(job, base, {
         makeModel: () => model as unknown as BaseChatModel,
         makeClient: async () =>
-          tickClient(convId, sends, opts.customerLast === true),
+          tickClient(convId, sends, opts.customerLast === true, opts.extra),
       }),
     );
     const tick = await runObserveTick(appDb, {
@@ -422,7 +436,12 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
       tenantId,
     });
     await tick.settled;
-    return { claimed: tick.claimed, modelCalls: model.calls, sends: sends.n };
+    return {
+      claimed: tick.claimed,
+      modelCalls: model.calls,
+      sends: sends.n,
+      seen: model.seen,
+    };
   }
 
   test("a person's reply arms one row, due the deadline after the reply was written", async () => {
@@ -685,12 +704,169 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
       instanceId,
       conversationId: 517,
       agentId,
-      cfg: readMonitoringConfig({ idle: { enabled: false, hours: HOURS } }),
+      cfg: readMonitoringConfig({
+        monitoring: { idle: { enabled: false, hours: HOURS } },
+      }),
       base: appDb,
       atMessageId: 1,
       messageAt: new Date(),
     });
     expect(res).toBe("off");
     expect(await idleRow(517)).toBeNull();
+  });
+  test("a customer message delivered after a LATER reply leaves that reply's wait standing", async () => {
+    const reply = await attendantWrites(518, new Date(Date.now() - 60_000));
+    // The customer wrote before the reply, and Chatwoot delivered it after.
+    await customerWrites(518, reply - 1);
+    expect(await pendingIdle(518)).not.toBeNull();
+  });
+
+  test("a later reply the contact gate refuses retires the wait an earlier one armed", async () => {
+    await customerWrites(519);
+    await attendantWrites(519, new Date(Date.now() - 60_000));
+    expect(await pendingIdle(519)).not.toBeNull();
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          monitoring: ON_RESOLVE,
+          contactAuth: {
+            enabled: true,
+            rule: {
+              kind: "conversation_type",
+              type: "individual",
+              effect: "exclude",
+            },
+          },
+        },
+      },
+    });
+    await attendantWrites(519, new Date());
+    expect(await pendingIdle(519)).toBeNull();
+  });
+
+  test("an agent deciding by questions and rules gets no inactivity pass", async () => {
+    const res = await armObserveIdle({
+      tenantId,
+      instanceId,
+      conversationId: 520,
+      agentId,
+      cfg: {
+        ...readMonitoringConfig({
+          monitoring: { idle: { enabled: true, hours: HOURS } },
+        }),
+        engine: "decisions",
+      },
+      base: appDb,
+      atMessageId: 1,
+      messageAt: new Date(),
+    });
+    expect(res).toBe("off");
+    expect(await idleRow(520)).toBeNull();
+  });
+
+  test("the turn reports the hours the row waited, not a setting changed since", async () => {
+    await customerWrites(521);
+    await attendantWrites(521, new Date(Date.now() - HOURS * HOUR_MS - 60_000));
+    expect(
+      ((await pendingIdle(521))?.payload as Record<string, unknown> | undefined)
+        ?.idleHours,
+    ).toBe(HOURS);
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          monitoring: { ...ON_RESOLVE, idle: { enabled: true, hours: 30 } },
+        },
+      },
+    });
+    const run = await drain(521);
+    expect(run.modelCalls).toBeGreaterThan(0);
+    const text = run.seen.join("\n");
+    expect(text).toContain(`pelo menos ${HOURS} horas`);
+    expect(text).not.toContain("pelo menos 30 horas");
+  });
+
+  test("a window of team messages alone is still observed", async () => {
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          monitoring: { ...ON_RESOLVE, window: { messages: 4 } },
+        },
+      },
+    });
+    await customerWrites(522);
+    await attendantWrites(522, new Date(Date.now() - HOURS * HOUR_MS - 60_000));
+    const team = (id: number) => ({
+      id,
+      content: `Mensagem ${id} da equipe.`,
+      message_type: 1,
+      private: false,
+      attachments: [],
+      sender: { id: 5, type: "user", name: "Ana" },
+    });
+    const run = await drain(522, { extra: [team(3), team(4), team(5)] });
+    expect(run.claimed).toBe(1);
+    expect(run.modelCalls).toBeGreaterThan(0);
+  });
+
+  test("a later reply the row was not armed on restarts the wait from it", async () => {
+    await customerWrites(523);
+    const armedOn = await attendantWrites(
+      523,
+      new Date(Date.now() - HOURS * HOUR_MS - 60_000),
+    );
+    const before = (await observeLines(523)).length;
+    const run = await drain(523, {
+      extra: [
+        {
+          id: armedOn + 10,
+          content: "Conseguiu ver?",
+          message_type: 1,
+          private: false,
+          attachments: [],
+          created_at: Math.floor(Date.now() / 1000) - 60,
+          sender: { id: 5, type: "user", name: "Ana" },
+        },
+      ],
+    });
+    expect(run.claimed).toBe(1);
+    expect(run.modelCalls).toBe(0);
+    expect((await observeLines(523)).slice(before)).toHaveLength(0);
+    const row = await pendingIdle(523);
+    expect(
+      (row?.payload as Record<string, unknown> | undefined)?.atMessageId,
+    ).toBe(armedOn + 10);
+    expect(row?.runAt.getTime() ?? 0).toBeGreaterThan(Date.now());
+  });
+
+  test("a template a person sends arms the wait, a platform post does not", async () => {
+    await customerWrites(524);
+    await attendantWrites(524, new Date(Date.now() - 60_000), {
+      template: true,
+    });
+    expect(await pendingIdle(524)).not.toBeNull();
+    await customerWrites(525);
+    await attendantWrites(525, new Date(Date.now() - 60_000), {
+      platformSent: true,
+    });
+    expect(await idleRow(525)).toBeNull();
+  });
+  test("a pass armed before the agent moved to questions and rules runs nothing", async () => {
+    await customerWrites(526);
+    await attendantWrites(526, new Date(Date.now() - HOURS * HOUR_MS - 60_000));
+    expect(await pendingIdle(526)).not.toBeNull();
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: { monitoring: { ...ON_RESOLVE, engine: "decisions" } },
+      },
+    });
+    const before = (await observeLines(526)).length;
+    const run = await drain(526);
+    expect(run.claimed).toBe(1);
+    expect(run.modelCalls).toBe(0);
+    expect((await observeLines(526)).slice(before)).toHaveLength(0);
   });
 });

@@ -115,9 +115,16 @@ export function observationToStored(
   const typed = Number(form.windowSeconds);
   if (form.windowSeconds.trim() !== "" && typed < 0)
     rest.debounce.windowSeconds = typed;
-  // Below the range is refused the same way, so 0 or a negative is not saved as one hour.
+  // Out of range or fractional is refused the same way, so it travels as typed: clamped or rounded,
+  // 0 would be saved as one hour, and a hidden typo could not be told from the stored value.
   const hours = Number(form.idleHours);
-  if (form.idleHours.trim() !== "" && hours < IDLE_HOURS_MIN)
+  if (
+    form.idleHours.trim() !== "" &&
+    Number.isFinite(hours) &&
+    (!Number.isInteger(hours) ||
+      hours < IDLE_HOURS_MIN ||
+      hours > IDLE_HOURS_MAX)
+  )
     rest.idle.hours = hours;
   // No block, no key: the reader answers null for a missing `decisions`, and writing that null
   // back would store a key the agent never had.

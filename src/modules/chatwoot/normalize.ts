@@ -815,6 +815,34 @@ export function isNewHumanReplyToCustomer(
   return newHumanReplyRoute(e, opts) !== null;
 }
 
+// A PERSON ON THE TEAM wrote to the customer, as the inactivity pass counts it: either route a
+// person answers by, or a WhatsApp template a person sent from the composer. Not a message the
+// platform posted under an admin token (`platformSent`), and not imported history.
+export function isNewTeamReplyToCustomer(
+  e: NormalizedChatwootEvent,
+  opts: { whatsappProvider: string | null },
+): boolean {
+  const m = e.message;
+  if (e.event !== "message_created" || !m) return false;
+  if (m.platformSent === true || m.imported === true) return false;
+  if (m.messageType === "template")
+    return (
+      m.private !== true && m.isReaction !== true && m.sender?.type === "user"
+    );
+  return newHumanReplyRoute(e, opts) !== null;
+}
+
+// COULD this event be a person's template, before the inbox row has been read? The superset the
+// runtime resolution asks, beside `mayBeNewHumanReply`.
+export function mayBeNewTeamTemplate(e: NormalizedChatwootEvent): boolean {
+  return (
+    e.event === "message_created" &&
+    e.message?.messageType === "template" &&
+    e.message.private !== true &&
+    e.message.sender?.type === "user"
+  );
+}
+
 // The control commands an operator types into the conversation to drive the agent (matched on the
 // trimmed, case-insensitive text content; text-only by design). `/teste` activates a test agent for
 // THIS conversation; `/reset` clears its memory/state. Both are handled by the webhook gate.

@@ -142,46 +142,50 @@ export function ObservationSection({
           />
         </FormField>
       </div>
-      <div className="mt-4 flex flex-col gap-3">
-        <div className="flex flex-col gap-1.5">
-          <SwitchField
-            checked={observation.idleEnabled}
-            onCheckedChange={(v) => patch({ idleEnabled: v })}
-            label={t(
-              "editor.observationIdle",
-              "Also look when the customer stops answering",
-            )}
-          />
-          <p className="text-text-muted text-xs">
-            {t(
-              "editor.observationIdleHint",
-              "After someone on the team writes to the customer, this agent looks at the conversation once more if the customer has not answered within the time below. A new reply from the team starts the count again. An answer from the customer, or resolving the conversation, cancels it.",
-            )}
-          </p>
-        </div>
-        {/* Hidden while the switch is off, not cleared: the hours are kept and saved either way. */}
-        {observation.idleEnabled && (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <FormField
+      {/* The language model's pass only: questions and rules read what was said, not how long
+          nobody answered. */}
+      {!decides && (
+        <div className="mt-4 flex flex-col gap-3">
+          <div className="flex flex-col gap-1.5">
+            <SwitchField
+              checked={observation.idleEnabled}
+              onCheckedChange={(v) => patch({ idleEnabled: v })}
               label={t(
-                "editor.observationIdleHours",
-                "Hours without an answer",
+                "editor.observationIdle",
+                "Also look when the customer stops answering",
               )}
-              description={t(
-                "editor.observationIdleHoursHint",
-                "Counted from the team's last message. {{min}}-{{max}} (up to 30 days).",
-                { min: lim.idleHoursMin, max: lim.idleHoursMax },
+            />
+            <p className="text-text-muted text-xs">
+              {t(
+                "editor.observationIdleHint",
+                "After someone on the team writes to the customer, this agent looks at the conversation once more if the customer has not answered within the time below. A new reply from the team starts the count again. An answer from the customer, or resolving the conversation, cancels it.",
               )}
-            >
-              <NumberInput
-                range={MONITORING_RANGES.idleHours}
-                value={observation.idleHours}
-                onChange={(e) => patch({ idleHours: e.target.value })}
-              />
-            </FormField>
+            </p>
           </div>
-        )}
-      </div>
+          {/* Hidden while the switch is off, not cleared: the hours are kept and saved either way. */}
+          {observation.idleEnabled && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                label={t(
+                  "editor.observationIdleHours",
+                  "Hours without an answer",
+                )}
+                description={t(
+                  "editor.observationIdleHoursHint",
+                  "Counted from the team's last message. {{min}}-{{max}} (up to 30 days).",
+                  { min: lim.idleHoursMin, max: lim.idleHoursMax },
+                )}
+              >
+                <NumberInput
+                  range={MONITORING_RANGES.idleHours}
+                  value={observation.idleHours}
+                  onChange={(e) => patch({ idleHours: e.target.value })}
+                />
+              </FormField>
+            </div>
+          )}
+        </div>
+      )}
     </Section>
   );
 }

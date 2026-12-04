@@ -185,6 +185,7 @@ import {
   armObserve,
   armObserveIdle,
   observeKeyPrefix,
+  retireObserveIdle,
 } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
@@ -254,7 +255,9 @@ import {
   isIncomingMessage,
   isNewHumanReplyToCustomer,
   isNewIncomingMessage,
+  isNewTeamReplyToCustomer,
   mayBeNewHumanReply,
+  mayBeNewTeamTemplate,
   messageHadTheWords,
   newHumanReplyRoute,
   newHumanReplyShape,
@@ -4779,7 +4782,11 @@ async function processDelivery(
   // (thread, message). The wire's answer is right here; later readers re-ask (`carriesTranscription`).
   const transcriptionOnTheWire = inboundTranscriptionOnUpdate(n) !== null;
   const wantsRuntime =
-    isNewIncoming || hasLateMedia || mayBeHumanReply || transcriptionOnTheWire;
+    isNewIncoming ||
+    hasLateMedia ||
+    mayBeHumanReply ||
+    transcriptionOnTheWire ||
+    mayBeNewTeamTemplate(n);
   // RETRIED, because this pair runs BEFORE the claim: a transient error rejects with the row
   // PENDING and its role unsaid, after Chatwoot's retry was spent on the ack, and the recovery refuses
   // an unstated role on a non-responder route. Same attempts, backoff and injected sleep as the ingest arm.
@@ -7251,9 +7258,11 @@ async function processDelivery(
   // contact gate as the burst; the gate is asked without a message, since the reply is not the
   // customer's. Best-effort, as the burst's.
   if (
-    humanReplyBy !== null &&
     n.conversationId !== null &&
-    controlCommand(n) === null
+    controlCommand(n) === null &&
+    isNewTeamReplyToCustomer(n, {
+      whatsappProvider: rt?.whatsappProvider ?? null,
+    })
   ) {
     const conversationId = n.conversationId;
     const bound = await boundObserverRuntime(
@@ -7291,7 +7300,17 @@ async function processDelivery(
         fetchImpl: params.deps?.contactAuthFetch,
         message: null,
       });
-      if (!permit) continue;
+      // Refused at this reply: a wait an earlier allow armed is not this agent's to observe.
+      if (!permit) {
+        await retireObserveIdle({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId,
+          agentId: watcher.agentId,
+          base,
+        });
+        continue;
+      }
       await armObserveIdle({
         tenantId: params.tenantId,
         instanceId: params.instanceId,

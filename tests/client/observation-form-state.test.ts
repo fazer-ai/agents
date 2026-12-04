@@ -182,4 +182,15 @@ describe("agent editor observation round-trip", () => {
     expect(patch.monitoring?.engine).toBe("llm");
     expect(JSON.stringify(patch)).not.toContain("decisions");
   });
+  test("an hour count above the range or fractional travels as typed", () => {
+    for (const typed of ["721", "1.5"]) {
+      const stored = observationToStored({
+        ...observationToForm({
+          monitoring: { idle: { enabled: false, hours: 24 } },
+        }),
+        idleHours: typed,
+      });
+      expect(stored.idle.hours).toBe(Number(typed));
+    }
+  });
 });

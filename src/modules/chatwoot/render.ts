@@ -65,14 +65,8 @@ export function defangMarkerText(raw: string | null | undefined): string {
     .trim();
 }
 
-// The same job as renderInboundMessage for the OTHER direction: one message a human agent sent,
-// turned into the text the agent's memory keeps of it. A separate function rather than a flag,
-// because every marker there is written from the CUSTOMER's side: an attendant's photo would render
-// as an instruction to ask the colleague to resend it. The file is always named, so an
-// attachment-only reply is not dropped, and what the media pass read of it follows the marker in the
-// same `<imagem>`/`<documento>` blocks the customer's side uses: a quote sent as a PDF is remembered
-// with its amount, not as "a file went".
-export function renderAttendantMessage(m: {
+// What `renderAttendantMessage` and `attendantLateParts` read of one message a person sent.
+export interface AttendantRenderable {
   text: string;
   attachmentTypes: string[];
   // The words an audio reply spoke. An outgoing voice note carries an EMPTY `content` (the WhatsApp
@@ -84,25 +78,76 @@ export function renderAttendantMessage(m: {
   // What the vision pass read of the attendant's image or document, from the same three places.
   imageDescription?: string | null;
   extractedText?: string | null;
-}): string {
+  // What the pass left unread, and the images an email keeps in its body, as `RenderableMessage`.
+  attachmentsUnread?: number | null;
+  unreadFiles?: UnreadFile[] | null;
+  bodyImages?: number | null;
+}
+
+// The same job as renderInboundMessage for the OTHER direction: one message a human agent sent,
+// turned into the text the agent's memory keeps of it. A separate function rather than a flag,
+// because every marker there is written from the CUSTOMER's side: an attendant's photo would render
+// as an instruction to ask the colleague to resend it. The file is always named, so an
+// attachment-only reply is not dropped, and what the media pass read follows the marker in the
+// customer side's `<imagem>`/`<documento>` blocks: a quote sent as a PDF is remembered with its
+// amount. Every attachment is asked, not the first (a voice note after a PDF, an image in an email
+// body), and a typed caption wins over a transcription.
+export function renderAttendantMessage(m: AttendantRenderable): string {
   const type = m.attachmentTypes[0];
-  const spoken =
-    type === "audio" ? cleanTranscription(m.transcribedText ?? "") : "";
-  const text = (m.text ?? "").trim() || spoken;
-  if (!type) return text;
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,
   // and "segue o orçamento" with no record of an attachment reads as a promise never kept.
-  const marker = `<atendente enviou um arquivo do tipo '${type}'>`;
+  const marker = type ? `<atendente enviou um arquivo do tipo '${type}'>` : "";
+  return [(m.text ?? "").trim() || spokenWords(m), marker, attendantFiles(m)]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function spokenWords(m: AttendantRenderable): string {
+  return m.attachmentTypes.includes("audio")
+    ? cleanTranscription(m.transcribedText ?? "")
+    : "";
+}
+
+function attendantFiles(m: AttendantRenderable): string {
   const description = (m.imageDescription ?? "").trim();
   const extracted = (m.extractedText ?? "").trim();
   return [
-    text,
-    marker,
     description ? `<imagem>${description}</imagem>` : "",
     extracted ? `<documento>${extracted}</documento>` : "",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+// `lateParts` for a person's reply: the words and the read files are the blocks, each a substring of
+// `renderAttendantMessage`, so a copy remembered before the pass read them (another route's append
+// got there first) is completed by the copy that carries them. A typed caption stands in for the
+// words, as in the rendering. Undefined for a reply with nothing a pass reads.
+export function attendantLateParts(m: AttendantRenderable):
+  | {
+      pending: LatePart[];
+      blocks: Partial<Record<LatePart, string>>;
+    }
+  | undefined {
+  const pending: LatePart[] = [];
+  const blocks: Partial<Record<LatePart, string>> = {};
+  if (m.attachmentTypes.includes("audio") && !(m.text ?? "").trim()) {
+    const words = spokenWords(m);
+    if (words) blocks.audio = words;
+    else pending.push("audio");
+  }
+  const files = attendantFiles(m);
+  const hasFiles =
+    m.attachmentTypes.includes("image") ||
+    m.attachmentTypes.includes("file") ||
+    (m.bodyImages ?? 0) > 0;
+  const unread =
+    (m.attachmentsUnread ?? 0) > 0 || (m.unreadFiles?.length ?? 0) > 0;
+  if (hasFiles && (!files || unread)) pending.push("files");
+  if (files) blocks.files = files;
+  return pending.length > 0 || Object.keys(blocks).length > 0
+    ? { pending, blocks }
+    : undefined;
 }
 
 // What of this message a later delivery could still bring (`pending`), and the blocks this delivery

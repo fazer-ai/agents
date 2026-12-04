@@ -16,6 +16,7 @@ import { transcriptFromRows } from "@/modules/chatwoot/transcript";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { runClaimed } from "@/modules/scheduler/worker";
+import { staffEndUserId } from "@/modules/vision/end-user";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
@@ -76,26 +77,34 @@ let instanceId = 0n;
 let deliverySeq = 0;
 let messageSeq = 149_000;
 let gateAsked = 0;
-const contactAuthFetch = (async () => {
+let gateRefuses = false;
+const gateBodies: string[] = [];
+const contactAuthFetch = (async (_url: unknown, init?: RequestInit) => {
   gateAsked += 1;
-  return new Response(JSON.stringify({ allow: true }), {
+  gateBodies.push(String(init?.body ?? ""));
+  return new Response(JSON.stringify({ authorized: !gateRefuses }), {
     status: 200,
     headers: { "content-type": "application/json" },
   });
 }) as unknown as typeof fetch;
+// What happened, in order: the takeover's toggle and the provider calls.
+const order: string[] = [];
 
 const calls = { stt: 0, vision: 0 };
 let sttFails = false;
 const sttFetch = (async () => {
   calls.stt += 1;
+  order.push("stt");
   if (sttFails) return new Response("down", { status: 500 });
   return new Response(JSON.stringify({ text: WORDS }), {
     status: 200,
     headers: { "content-type": "application/json" },
   });
 }) as unknown as typeof fetch;
-const visionFetch = (async () => {
+const visionBodies: string[] = [];
+const visionFetch = (async (_url: unknown, init?: RequestInit) => {
   calls.vision += 1;
+  visionBodies.push(String(init?.body ?? ""));
   return new Response(
     JSON.stringify({ choices: [{ message: { content: DOCUMENT } }] }),
     { status: 200, headers: { "content-type": "application/json" } },
@@ -114,10 +123,21 @@ const client = {
   updateAttachmentMeta: async () => ({}),
   sendMessage: async () => ({}),
   sendPrivateNote: async () => ({}),
-  toggleStatus: async () => ({}),
+  toggleStatus: async () => {
+    order.push("toggle");
+    return {};
+  },
   assignTeam: async () => ({}),
   toggleTyping: async () => ({}),
   getMessages: async () => ({ payload: [] }),
+  // The takeover's read of a conversation the bot holds (only the bot-held case reaches it).
+  getConversation: async (id: number) => ({
+    id,
+    status: "pending",
+    meta: { assignee_type: "AgentBot", assignee: { id: 61, name: "bot" } },
+    last_activity_at: Math.floor(Date.now() / 1000),
+    updated_at: Date.now() / 1000,
+  }),
 } as unknown as ChatwootClient;
 
 describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
@@ -177,7 +197,11 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
         "production",
         {
           ...media,
-          contactAuth: { enabled: true, url: "https://203.0.113.49:9/auth" },
+          contactAuth: {
+            enabled: true,
+            url: "https://203.0.113.49:9/auth",
+            includeMessageText: true,
+          },
         },
       ],
     ];
@@ -304,7 +328,7 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
       meta: {
         assignee_type: "user",
         assignee: { id: 5, name: "Ana" },
-        sender: { id: 77, name: "Cliente" },
+        sender: { id: 77, name: "Cliente", identifier: "cliente-77" },
       },
       channel: "Channel::Api",
       last_activity_at: Math.floor(Date.now() / 1000),
@@ -328,17 +352,36 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     convId: number,
     inboxId: number,
     message: Record<string, unknown>,
-    opts: { event?: string; id?: number; route?: number } = {},
+    opts: {
+      event?: string;
+      id?: number;
+      route?: number;
+      botHolds?: boolean;
+    } = {},
   ): Promise<{ id: number; status: string }> {
     deliverySeq += 1;
     const id = opts.id ?? ++messageSeq;
     const event = opts.event ?? "message_created";
+    const conv = conversation(convId, inboxId);
     const n = normalizeChatwootEvent({
       event,
       id,
       private: false,
       ...message,
-      conversation: conversation(convId, inboxId),
+      conversation: opts.botHolds
+        ? {
+            ...conv,
+            status: "pending",
+            meta: {
+              ...conv.meta,
+              assignee_type: "AgentBot",
+              assignee: {
+                id: BOT[inboxId as keyof typeof BOT],
+                name: "bot",
+              },
+            },
+          }
+        : conv,
     });
     if (!n) throw new Error("payload did not normalize");
     const delivery = await suDb.chatwootWebhookDelivery.create({
@@ -412,6 +455,10 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     calls.vision = 0;
     sttFails = false;
     gateAsked = 0;
+    gateRefuses = false;
+    gateBodies.length = 0;
+    visionBodies.length = 0;
+    order.length = 0;
     clearMediaAnnotations();
   }
 
@@ -624,19 +671,102 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     expect(lines[0]).not.toContain(WORDS);
   });
 
-  test("a gate that asks an endpoint is not asked with the attendant's words, and the voice note is read", async () => {
+  test("a gate that asks an endpoint is asked without the attendant's words, and its yes reads the voice note", async () => {
     reset();
     const convId = 7112;
     await deliver(
       convId,
       INBOX_ENDPOINT_GATE,
-      fromColleague("ok", [{ file_type: "audio", name: "nota.ogg" }]),
+      fromColleague("segue o valor combinado", [
+        { file_type: "audio", name: "nota.ogg" },
+      ]),
     );
-    expect(gateAsked).toBe(0);
+    expect(gateAsked).toBe(1);
+    expect(gateBodies[0]).not.toContain("segue o valor combinado");
     expect(calls.stt).toBe(1);
     const lines = await attendantLines(convId);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("ok");
+    expect(lines[0]).toContain("segue o valor combinado");
+  });
+
+  test("an endpoint that refuses the customer keeps the colleague's file away from the provider", async () => {
+    reset();
+    gateRefuses = true;
+    const convId = 7115;
+    await deliver(
+      convId,
+      INBOX_ENDPOINT_GATE,
+      fromColleague("", [
+        { file_type: "audio", name: "nota.ogg" },
+        { file_type: "file", name: "ORCAMENTO-1949.pdf" },
+      ]),
+    );
+    expect(gateAsked).toBe(1);
+    expect(calls).toEqual({ stt: 0, vision: 0 });
+    const lines = await attendantLines(convId);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain(WORDS);
+  });
+
+  test("a person's reply to a conversation the bot holds is taken over before its file is read", async () => {
+    reset();
+    const convId = 7116;
+    await deliver(
+      convId,
+      INBOX_HEARS,
+      fromColleague("", [{ file_type: "audio", name: "nota.ogg" }]),
+      { botHolds: true },
+    );
+    expect(order).toEqual(["toggle", "stt"]);
+    const lines = await attendantLines(convId);
+    expect(lines[0]).toContain(WORDS);
+  });
+
+  test("while the responder's delivery is unfinished the observer leaves the file to it, and the responder's words complete the copy the observer remembered", async () => {
+    reset();
+    const convId = 7117;
+    const id = ++messageSeq;
+    const message = fromColleague("", [
+      { file_type: "audio", name: "nota.ogg" },
+    ]);
+    // The responder's claim, written and not yet settled: its append is still to come.
+    await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `colmedia-${process.pid}-claimed-${id}`,
+        event: "message_created",
+        status: "PROCESSING",
+        conversationId: convId,
+        humanReplyMessageId: id,
+        routeAgentBotId: BOT[INBOX_HEARS],
+        routeRemembers: true,
+      },
+    });
+    await deliver(convId, INBOX_HEARS, message, { id, route: OBSERVER_BOT });
+    expect(calls.stt).toBe(0);
+    clearMediaAnnotations();
+    await deliver(convId, INBOX_HEARS, message, { id });
+    expect(calls.stt).toBe(1);
+    const lines = await attendantLines(convId);
+    expect(lines.join("\n")).toContain(WORDS);
+  });
+
+  test("a colleague's photo is billed to the sender at the provider, never to the customer", async () => {
+    reset();
+    const convId = 7118;
+    await deliver(
+      convId,
+      INBOX_HEARS,
+      fromColleague("", [{ file_type: "image", name: "caixa.png" }]),
+    );
+    expect(calls.vision).toBe(1);
+    const sent = JSON.parse(visionBodies[0] ?? "{}") as {
+      safety_identifier?: string;
+    };
+    expect(sent.safety_identifier).toBe(
+      staffEndUserId(tenantId, instanceId, 5),
+    );
   });
   test("an echo the inbox cannot attribute to a person is neither transcribed nor remembered", async () => {
     reset();

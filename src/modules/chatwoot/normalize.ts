@@ -11,6 +11,7 @@ import {
 } from "./constants";
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
 import {
+  type AttendantRenderable,
   cleanTranscription,
   type RenderableLocation,
   type RenderableMessage,
@@ -900,13 +901,9 @@ export function messageHadTheWords(n: NormalizedChatwootEvent): boolean {
 // The same mapping for a message a PERSON sent, which `renderAttendantMessage` reads: what the
 // media pass put on the event, else what an earlier pass wrote back on the attachments (a redelivery,
 // or the REST rebuild of the human-reply recovery, which runs no pass).
-export function attendantRenderable(n: NormalizedChatwootEvent): {
-  text: string;
-  attachmentTypes: string[];
-  transcribedText: string | null;
-  imageDescription: string | null;
-  extractedText: string | null;
-} {
+export function attendantRenderable(
+  n: NormalizedChatwootEvent,
+): AttendantRenderable {
   const attachments = n.message?.attachments ?? [];
   const joined = (key: "imageDescription" | "extractedText") => {
     const read = attachments
@@ -925,6 +922,9 @@ export function attendantRenderable(n: NormalizedChatwootEvent): {
       null,
     imageDescription: n.message?.imageDescription ?? joined("imageDescription"),
     extractedText: n.message?.extractedText ?? joined("extractedText"),
+    attachmentsUnread: n.message?.attachmentsUnread,
+    unreadFiles: n.message?.unreadFiles,
+    bodyImages: visualAttachments(n).filter((v) => v.id === null).length,
   };
 }
 

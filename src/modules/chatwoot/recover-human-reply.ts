@@ -21,7 +21,7 @@ import {
   resolveHumanReplyRoute,
 } from "./normalize";
 import { buildRecoveryPayload } from "./recover-payload";
-import { renderAttendantMessage } from "./render";
+import { attendantLateParts, renderAttendantMessage } from "./render";
 import { responderCoversMessage } from "./responder-coverage";
 import { isHumanReplyShape } from "./stranded-delivery";
 import { inboxWatchers, watcherMemoryOwner } from "./watchers";
@@ -566,7 +566,8 @@ export async function recoverStrandedHumanReply(
   // the customer-facing markers would tell the agent to ask its own colleague to retype a file. What
   // the receiver's media pass read (a voice note's words, a document's text) comes back on the
   // attachments' write-back, since this rebuild runs no pass of its own.
-  const text = renderAttendantMessage(attendantRenderable(normalized));
+  const renderable = attendantRenderable(normalized);
+  const text = renderAttendantMessage(renderable);
   // An empty reply is nothing to remember, and the receiver's ingestion answers the same way.
   if (!text.trim()) return "not-owed";
 
@@ -646,6 +647,7 @@ export async function recoverStrandedHumanReply(
       messageId,
       text,
       role: "human_agent",
+      lateParts: attendantLateParts(renderable),
       sentAt: messageCreatedAt(message),
       agentId: owner.agentId,
       compactionEnabled: readMemoryConfig(owner.settings).compaction.enabled,

@@ -5,6 +5,7 @@ import {
   normalizeChatwootEvent,
 } from "@/modules/chatwoot/normalize";
 import {
+  attendantLateParts,
   cleanTranscription,
   renderAttendantMessage,
   renderInboundMessage,
@@ -357,5 +358,61 @@ describe("renderAttendantMessage", () => {
     expect(renderAttendantMessage(attendantRenderable(n))).toBe(
       "segue\n<atendente enviou um arquivo do tipo 'file'>\n<imagem>Caixa LOTE-77</imagem>\n<documento>Total: 348 unidades</documento>",
     );
+  });
+
+  test("a voice note sent after a PDF keeps its words", () => {
+    expect(
+      renderAttendantMessage({
+        text: "",
+        attachmentTypes: ["file", "audio"],
+        transcribedText: "Confirmei sua consulta.",
+        extractedText: "Total: 348 unidades",
+      }),
+    ).toBe(
+      "Confirmei sua consulta.\n<atendente enviou um arquivo do tipo 'file'>\n<documento>Total: 348 unidades</documento>",
+    );
+  });
+
+  test("an image kept in an email body is described with no attachment to name", () => {
+    expect(
+      renderAttendantMessage({
+        text: "segue a foto",
+        attachmentTypes: [],
+        imageDescription: "Caixa LOTE-77",
+        bodyImages: 1,
+      }),
+    ).toBe("segue a foto\n<imagem>Caixa LOTE-77</imagem>");
+  });
+});
+
+describe("attendantLateParts", () => {
+  test("an unread voice note and PDF are pending, and what was read is a block of the rendering", () => {
+    const unread = {
+      text: "",
+      attachmentTypes: ["audio", "file"],
+    };
+    expect(attendantLateParts(unread)).toEqual({
+      pending: ["audio", "files"],
+      blocks: {},
+    });
+    const read = {
+      ...unread,
+      transcribedText: "Confirmei sua consulta.",
+      extractedText: "Total: 348 unidades",
+    };
+    const parts = attendantLateParts(read);
+    expect(parts?.pending).toEqual([]);
+    const rendered = renderAttendantMessage(read);
+    expect(rendered).toContain(parts?.blocks.audio as string);
+    expect(rendered).toContain(parts?.blocks.files as string);
+  });
+
+  test("a text reply and a captioned voice note carry nothing a later copy could complete", () => {
+    expect(
+      attendantLateParts({ text: "ok", attachmentTypes: [] }),
+    ).toBeUndefined();
+    expect(
+      attendantLateParts({ text: "segue o áudio", attachmentTypes: ["audio"] }),
+    ).toBeUndefined();
   });
 });

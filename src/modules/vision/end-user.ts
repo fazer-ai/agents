@@ -70,6 +70,19 @@ export async function visionEndUserId(p: {
       );
 }
 
+// A file a person of the team sent: one id per sender, never the customer's, so a staff upload is not
+// attributed to the conversation's contact. A reply typed on the paired phone names no sender, and
+// gets one id per account.
+export function staffEndUserId(
+  tenantId: bigint,
+  instanceId: bigint,
+  senderId: number | null,
+): string {
+  return senderId === null
+    ? opaque("staff-device", String(tenantId), String(instanceId))
+    : opaque("staff", String(tenantId), String(instanceId), String(senderId));
+}
+
 // The playground has no end user: the operator testing the agent is one fixed id per workspace.
 export function playgroundEndUserId(tenantId: bigint): string {
   return opaque("playground", String(tenantId));

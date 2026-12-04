@@ -74,7 +74,7 @@ export function ingestedMessages(
   // When Chatwoot recorded it. Kept even for a late message that claims no attendance: the date is
   // about the message, not about where the thread is.
   sentAt?: Date | null,
-  // The late parts a customer message still lacks, stamped on the message that carries its text.
+  // The late parts the message still lacks, stamped on the message that carries its text.
   pending: readonly LatePart[] = [],
 ): BaseMessage[] {
   // Ids derived from the Chatwoot message make a retry safe: the checkpointer append and our
@@ -85,8 +85,11 @@ export function ingestedMessages(
   // A divider names the attendance it opens, so it cannot be written by a message that is not
   // claiming one.
   const divides = writeDivider && conversationId !== null;
+  const partial =
+    messageId === undefined ? {} : pendingPartsStamp({ [messageId]: pending });
   if (role === "human_agent") {
     const reply = humanAgentMessage(conversationId, text, id, sentAt);
+    reply.additional_kwargs = { ...reply.additional_kwargs, ...partial };
     return divides
       ? [
           conversationDividerMessage(conversationId, undefined, dividerId),
@@ -94,8 +97,6 @@ export function ingestedMessages(
         ]
       : [reply];
   }
-  const partial =
-    messageId === undefined ? {} : pendingPartsStamp({ [messageId]: pending });
   if (divides) {
     const divider = conversationDividerMessage(
       conversationId,
@@ -154,9 +155,9 @@ export interface IngestMessageParams {
   // never queued. A callback because the answer lives in the scheduler and this module knows nothing
   // about jobs (same separation as ./ingest-drain.ts).
   stillWanted?: () => Promise<boolean>;
-  // A customer message's late parts (`lateParts` in ../modules/chatwoot/render.ts): what a later
-  // delivery could still bring, and the blocks this one carries. Absent reads as whole, as a message
-  // armed before the parts existed does.
+  // A message's late parts (`lateParts`, or `attendantLateParts` for a person's reply, in
+  // ../modules/chatwoot/render.ts): what a later delivery could still bring, and the blocks this one
+  // carries. Absent reads as whole, as a message armed before the parts existed does.
   lateParts?: {
     pending: readonly LatePart[];
     blocks: Partial<Record<LatePart, string>>;
@@ -218,8 +219,7 @@ export async function ingestMessageIntoThread(
           ? (preRow?.recentAgentMessageIds ?? [])
           : (preRow?.recentSyncedMessageIds ?? []);
       // The late blocks this delivery carries, which may complete a message the window remembers.
-      const blocks =
-        params.role === "customer" ? (params.lateParts?.blocks ?? {}) : {};
+      const blocks = params.lateParts?.blocks ?? {};
       // NOTE: `duplicate` ONLY; `ancient` falls through to the claim. A duplicate is work already done,
       // while an `ancient` is an append that will NOT land and must be reported, from the answer taken
       // under the claim, since this read can be stale. A delivery carrying a late block goes on, since
@@ -318,14 +318,12 @@ export async function ingestMessageIntoThread(
       const alreadyAppended = channel.some(
         (m) => m.id === `ingest:${messageId}`,
       );
-      // What the thread already holds of a customer message, from every thread message naming it (a
-      // turn's input or an append): only the late parts it still lacks, and that this delivery
-      // carries, are written, as a completion of their own. A message held whole, or held in part with
-      // nothing new here, is not written again, unless it is this append's own retry.
-      const held =
-        params.role === "customer"
-          ? heldParts(channel, messageId)
-          : { mentioned: false, pending: [] as LatePart[] };
+      // What the thread already holds of the message, from every thread message naming it (a turn's
+      // input or an append): only the late parts it still lacks, and that this delivery carries, are
+      // written, as a completion of their own. A message held whole, or held in part with nothing new
+      // here, is not written again, unless it is this append's own retry. A person's reply too: two
+      // routes append it, and the one that read its voice note or PDF may land second.
+      const held = heldParts(channel, messageId);
       const stillPending = params.lateParts?.pending ?? [];
       const additions: Partial<Record<LatePart, string>> = {};
       if (held.pending.includes("audio") && blocks.audio !== undefined)
@@ -464,30 +462,40 @@ export async function ingestMessageIntoThread(
       // NOTE: every message carries the conversation it belongs to, which the compaction cut reads.
       // Markers go through their factories because nothing else can make a message COUNT as one: the
       // text alone never does, or a customer could type it (src/graph/markers.ts).
-      if (completion)
+      if (completion) {
+        // Keyed by its content too: a later file completes the same message again, and a shared id
+        // would replace the earlier completion instead of adding to it.
+        const completionId = `ingest:${messageId}:${completes.join("+")}:${Bun.hash(completionText).toString(36)}`;
+        const stillLacks = pendingPartsStamp({
+          [messageId]: held.pending.filter(
+            (p) => !completes.includes(p) || stillPending.includes(p),
+          ),
+        });
+        // A person's reply is completed as a person's message, or the words would read as the
+        // customer's.
+        const completing =
+          params.role === "human_agent"
+            ? humanAgentMessage(
+                null,
+                completionText,
+                completionId,
+                params.sentAt,
+              )
+            : new HumanMessage({
+                id: completionId,
+                content: completionText,
+                additional_kwargs: sentAtStamp(params.sentAt),
+              });
+        completing.additional_kwargs = {
+          ...completing.additional_kwargs,
+          ...stillLacks,
+        };
         await graph.updateState(
           { configurable: { thread_id: graphThreadId } },
-          {
-            messages: [
-              new HumanMessage({
-                // NOTE: Keyed by its content too: a later file completes the same message again, and
-                // a shared id would replace the earlier completion instead of adding to it.
-                id: `ingest:${messageId}:${completes.join("+")}:${Bun.hash(completionText).toString(36)}`,
-                content: completionText,
-                additional_kwargs: {
-                  ...sentAtStamp(params.sentAt),
-                  ...pendingPartsStamp({
-                    [messageId]: held.pending.filter(
-                      (p) => !completes.includes(p) || stillPending.includes(p),
-                    ),
-                  }),
-                },
-              }),
-            ],
-          },
+          { messages: [completing] },
           THREAD_STATE_NODE,
         );
-      else if (!alreadyAppended)
+      } else if (!alreadyAppended)
         await graph.updateState(
           { configurable: { thread_id: graphThreadId } },
           {
@@ -500,9 +508,7 @@ export async function ingestMessageIntoThread(
               claim.writeDivider,
               messageId,
               params.sentAt,
-              params.role === "customer"
-                ? (params.lateParts?.pending ?? [])
-                : [],
+              params.lateParts?.pending ?? [],
             ),
           },
           THREAD_STATE_NODE,

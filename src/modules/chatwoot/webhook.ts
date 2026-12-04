@@ -263,6 +263,7 @@ import {
 import { reconcileMirrorFromLive } from "./reconcile";
 import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
+  attendantLateParts,
   cleanTranscription,
   lateParts,
   renderAttendantMessage,
@@ -2072,31 +2073,73 @@ async function mediaAdmitted(
   }
 }
 
-// Whether a colleague's media may go to the route agent's providers. The contact gate decides which
-// customers the agent serves or observes, so its CONDITIONS are asked of the conversation; its
-// endpoint is not, since its question carries the message's text, and an attendant's words put to it
-// would read as the customer's. Fail-closed, as the gate is.
+// Whether a colleague's media may go to the route agent's providers: the contact gate decides which
+// customers the agent serves or observes, and a file in their conversation is theirs too. The whole
+// gate, its conditions and its endpoint, and the endpoint WITHOUT the message's text: an attendant's
+// words put to it would read as the customer's. A stored grant answers as it does for any ask.
+// Fail-closed, as the gate is: no verdict leaves the file unread.
 async function colleagueMediaAdmitted(
-  params: { tenantId: bigint; instanceId: bigint },
+  params: { tenantId: bigint; instanceId: bigint; deps?: RuntimeDeps },
   n: NormalizedChatwootEvent,
-  rt: { agentId: bigint; settings: unknown },
+  rt: { agentId: bigint; settings: unknown; chatwootInboxId: number | null },
   base: PrismaClient,
 ): Promise<boolean> {
-  if (!readContactAuthConfig(rt.settings).enabled) return true;
-  if (n.conversationId === null) return false;
-  return (
-    (await observerRuleVerdict(
-      {
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        conversationId: n.conversationId,
-        agentId: rt.agentId,
-        settings: rt.settings,
-        base,
-      },
-      { emit: false },
-    )) === "allowed"
-  );
+  const cfg = readContactAuthConfig(rt.settings);
+  if (!cfg.enabled) return true;
+  const conversationId = n.conversationId;
+  if (conversationId === null) return false;
+  const chatwootInboxId = n.inboxId ?? rt.chatwootInboxId;
+  try {
+    const ctx = await runScopedOn(
+      base,
+      sysCtx(params.tenantId),
+      async (db) => ({
+        inbox:
+          chatwootInboxId === null
+            ? null
+            : await db.inbox.findFirst({
+                where: {
+                  chatwootInstanceId: params.instanceId,
+                  chatwootInboxId,
+                },
+                select: { channelType: true },
+              }),
+        conv: await db.conversation.findUnique({
+          where: {
+            tenantId_chatwootInstanceId_chatwootConversationId: {
+              tenantId: params.tenantId,
+              chatwootInstanceId: params.instanceId,
+              chatwootConversationId: conversationId,
+            },
+          },
+          select: { id: true, contactId: true },
+        }),
+      }),
+    );
+    const verdict = await authorizeContact({
+      tenantId: params.tenantId,
+      agentId: rt.agentId,
+      contactDbId: ctx.conv?.contactId ?? null,
+      conversationDbId: ctx.conv?.id ?? null,
+      conversationId,
+      inboxId: chatwootInboxId,
+      channelType: ctx.inbox?.channelType ?? null,
+      messageText: null,
+      requestKey: "colleague-media",
+      stage: "both",
+      cfg,
+      base,
+      fetchImpl: params.deps?.contactAuthFetch,
+    });
+    return verdict.outcome === "allowed";
+  } catch (err) {
+    logger.warn(
+      "chatwoot: a colleague's media left unread, the contact authorization could not be asked (conv=%s): %s",
+      String(conversationId),
+      errMsg(err),
+    );
+    return false;
+  }
 }
 
 // Eager media analysis: transcribe an incoming voice note and extract an incoming image or document
@@ -2288,6 +2331,16 @@ export async function runEagerMedia(
           base,
           flow: flow(),
           convLabel,
+          ...(n.message.messageType === "outgoing"
+            ? {
+                sentByStaff: {
+                  senderId:
+                    n.message.sender?.type === "user"
+                      ? (n.message.sender.id ?? null)
+                      : null,
+                },
+              }
+            : {}),
           deps: {
             makeClient: owner.deps?.makeClient,
             fetchImpl: owner.deps?.visionFetch,
@@ -2500,7 +2553,7 @@ async function ingestUnhandledMessage(args: {
               lateParts: lateParts(incomingRenderable(n)),
               ...(args.completesOnly ? { completesOnly: true } : {}),
             }
-          : {}),
+          : { lateParts: attendantLateParts(attendantRenderable(n)) }),
         agentId: args.agentId,
         compactionEnabled: args.compactionEnabled,
         ...(args.fallbackAfterMs === undefined
@@ -5853,35 +5906,6 @@ async function processDelivery(
     }
   }
 
-  // NOTE: A colleague's reply is read before the ingestion below folds it into memory, by the route that
-  // remembers it or observes it, with that agent's STT and vision switches: a voice note stating a
-  // price, or a quote sent as a PDF, otherwise reaches the agent as "a file went". Beside a responder
-  // that remembers, the responder's route reads it; among watchers, only the first (the memory
-  // owner's rule), so one file is paid once. A message_updated never runs it: a person's reply is
-  // folded in on its creation only. See docs/stt.md, "A colleague's media".
-  if (
-    rt?.enabled &&
-    isNewHumanReplyToCustomer(n, { whatsappProvider: rt.whatsappProvider }) &&
-    (observer === null
-      ? ingestsContinuously(rt.mode)
-      : !responderRemembers &&
-        watcherMemoryOwner(await watchers(), rt).agentId === rt.agentId) &&
-    (await colleagueMediaAdmitted(params, n, rt, base))
-  ) {
-    await runEagerMedia(params.tenantId, params.instanceId, n, base, {
-      conversationId: mirror.conversationRowId,
-      agentId: rt.agentId,
-      inboxId: rt.inboxId,
-      chatwootInboxId: rt.chatwootInboxId,
-      deliveryRowId: params.deliveryRowId,
-      sleep: params.deps?.sleep,
-      deps: params.deps,
-      arriving,
-      // NOTE: Answered by `colleagueMediaAdmitted` above; the pass still honours a refusal mark.
-      admission: "allowed",
-    });
-  }
-
   // NOTE: A new customer message makes a pending inactivity follow-up moot, so it is cancelled
   // regardless of the bot gate, best-effort. RETIRED, not cancelled: a cancel reaches PENDING rows,
   // and a claimed run would still send; the tombstone is what `stillWanted` (../followups/handlers.ts)
@@ -6843,6 +6867,39 @@ async function processDelivery(
       lastEventAt: mirror.lastEventAt,
       base,
       makeClient: params.deps?.makeClient,
+    });
+  }
+
+  // NOTE: A colleague's reply is read before the ingestion below folds it into memory, by the route that
+  // remembers it or observes it, with that agent's STT and vision switches: a voice note stating a
+  // price, or a quote sent as a PDF, otherwise reaches the agent as "a file went". After the takeover,
+  // which needs none of it. Beside a responder that remembers continuously, the responder's route
+  // reads it, asked of its mode, never of whether its append is done yet; among watchers only the
+  // first (the memory owner's rule), so one file is paid once. A copy another route appended first is
+  // completed by this one (`attendantLateParts`). See docs/stt.md, "A colleague's media".
+  if (
+    rt?.enabled &&
+    isNewHumanReplyToCustomer(n, { whatsappProvider: rt.whatsappProvider }) &&
+    (observer === null
+      ? ingestsContinuously(rt.mode)
+      : !(
+          responderCovers &&
+          responderRt?.enabled === true &&
+          ingestsContinuously(responderRt.mode)
+        ) && watcherMemoryOwner(await watchers(), rt).agentId === rt.agentId) &&
+    (await colleagueMediaAdmitted(params, n, rt, base))
+  ) {
+    await runEagerMedia(params.tenantId, params.instanceId, n, base, {
+      conversationId: mirror.conversationRowId,
+      agentId: rt.agentId,
+      inboxId: rt.inboxId,
+      chatwootInboxId: rt.chatwootInboxId,
+      deliveryRowId: params.deliveryRowId,
+      sleep: params.deps?.sleep,
+      deps: params.deps,
+      arriving,
+      // NOTE: Answered by `colleagueMediaAdmitted` above; the pass still honours a refusal mark.
+      admission: "allowed",
     });
   }
 

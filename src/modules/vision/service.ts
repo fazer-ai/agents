@@ -35,7 +35,11 @@ import {
 import { readImageDimensions } from "./convert/dimensions";
 import { isDecorativeImage } from "./decorative";
 import { visionAcceptsDocuments } from "./document-support";
-import { playgroundEndUserId, visionEndUserId } from "./end-user";
+import {
+  playgroundEndUserId,
+  staffEndUserId,
+  visionEndUserId,
+} from "./end-user";
 import {
   imageLimitsFor,
   normalizeMediaType,
@@ -290,6 +294,9 @@ export interface ExtractInboundParams {
   // The ledger step the call is billed under: an agent's reading by default, the occurrence
   // monitor's when it reads again what upstream Chatwoot no longer holds.
   usageNode?: Extract<UsageNode, "vision" | "occurrence_vision">;
+  // Set when a person of the team sent the file, with Chatwoot's user id (null for a reply typed on
+  // the paired phone): the provider's end-user id is then theirs, not the customer's.
+  sentByStaff?: { senderId: number | null };
 }
 
 export interface ExtractResult {
@@ -664,14 +671,20 @@ async function extractInboundOnce(
 
   // Looked up only for an endpoint that takes the id: each read holds a transaction for it, and a
   // message reads up to eight files at once.
-  const endUserId = sendsEndUserId(cfg.provider, entry.baseUrl ?? cfg.baseURL)
-    ? await visionEndUserId({
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        conversationId: params.conversationId,
-        base,
-      })
-    : null;
+  const endUserId = !sendsEndUserId(cfg.provider, entry.baseUrl ?? cfg.baseURL)
+    ? null
+    : params.sentByStaff
+      ? staffEndUserId(
+          params.tenantId,
+          params.instanceId,
+          params.sentByStaff.senderId,
+        )
+      : await visionEndUserId({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId: params.conversationId,
+          base,
+        });
   let extracted: VisionResult;
   const readStartedAt = performance.now();
   try {

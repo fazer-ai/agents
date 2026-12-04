@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import type { Pool } from "pg";
 import {
   CHECKPOINT_TABLES,
+  checkpointTransaction,
   deleteCheckpointThreads,
   deleteThreadsSql,
   SWEEP_PROBES,
@@ -370,6 +371,49 @@ describe.skipIf(!dbUp)("checkpoint sweep", () => {
     }
 
     expect(await left(ids)).toEqual(none);
+  });
+
+  // Statistics can lag the table: analyzed while it held a few rows, then loaded at once (a restore,
+  // an import, a test arrangement), the planner reads it as tiny and walks it with a scan per probe,
+  // which grows with the square of its threads. The transaction every batch runs in leaves the planner
+  // no scan to choose, so the plan does not depend on what the statistics say. Here the costs inside
+  // the transaction make a scan the cheaper plan, as stale statistics do.
+  test("a batch's transaction walks and deletes through the primary key even when a scan looks cheaper", async () => {
+    const base = `10${process.pid}`;
+    await seed(range(500, (i) => `${base}:${i % 5}:${i}`));
+    const plans = await checkpointTransaction(cp, undefined, async (query) => {
+      await query("SET LOCAL random_page_cost = 100000", []);
+      const explain = async (sql: string, params: unknown[]) =>
+        (
+          (await query(`EXPLAIN ${sql}`, params)) as {
+            rows: { "QUERY PLAN": string }[];
+          }
+        ).rows
+          .map((r) => r["QUERY PLAN"])
+          .join("\n");
+      const out: string[] = [];
+      for (const t of CHECKPOINT_TABLES) {
+        out.push(
+          await explain(walkSql(t), [
+            "",
+            SWEEP_PROBES,
+            `${base}:1:`,
+            SWEEP_THREADS,
+          ]),
+        );
+        out.push(
+          await explain(deleteThreadsSql(t), [
+            [`${base}:1:1`, `${base}:1:6`],
+            SWEEP_ROWS,
+          ]),
+        );
+      }
+      return out;
+    });
+    for (const plan of plans) {
+      expect(plan).not.toContain("Seq Scan");
+      expect(plan).toMatch(/Index|Bitmap/);
+    }
   });
 
   // The tables hold millions of rows in production, under a collation in which the prefix itself

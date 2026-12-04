@@ -936,6 +936,7 @@ export function attendantRenderable(
           ).length),
     unreadFiles: n.message?.unreadFiles,
     bodyImages: visualAttachments(n).filter((v) => v.id === null).length,
+    bodyRead: n.message?.bodyRead,
   };
 }
 

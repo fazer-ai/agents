@@ -1888,6 +1888,9 @@ export interface EagerMediaOwner {
   // another agent or message (a colleague's reply: the route agent's gate, without the text). A
   // refusal mark on the conversation is still read first.
   admit?: () => Promise<boolean>;
+  // Whether an admission given earlier in this pass still stands, asked before each later provider
+  // call beside the conversation's refusal mark, without asking a gate again (a watcher's own marks).
+  stillAdmitted?: () => boolean;
   // The delivery's claim on the conversation while a file of its message is on its way: marked by
   // the first 404 of either pass, released by the delivery itself.
   arriving?: MediaArrivingHold;
@@ -2138,14 +2141,7 @@ async function colleagueMediaAdmitted(
     // A watcher's refusal wins over any later yes, a gate switched off since included, as the
     // conversation's mark does.
     const watcherRefused = () =>
-      agents.some(
-        (a) =>
-          a.watches &&
-          refusedCovers(
-            watcherMediaRefusedThrough(params.tenantId, convDbId, a.agentId),
-            messageId,
-          ),
-      );
+      watcherRefusalCovers(params.tenantId, convDbId, agents, messageId);
     if (watcherRefused()) return false;
     for (const agent of agents) {
       if (!readContactAuthConfig(agent.settings).enabled) continue;
@@ -2238,6 +2234,24 @@ async function colleagueMediaAdmitted(
   }
 }
 
+// Whether a refusal of one of these watchers covers the message (kept in this process, apart from
+// the conversation's mark: see `recordWatcherMediaRefusal`).
+function watcherRefusalCovers(
+  tenantId: bigint,
+  conversationDbId: bigint | null,
+  agents: ReadonlyArray<{ agentId: bigint; watches: boolean }>,
+  messageId: number | null | undefined,
+): boolean {
+  return agents.some(
+    (a) =>
+      a.watches &&
+      refusedCovers(
+        watcherMediaRefusedThrough(tenantId, conversationDbId, a.agentId),
+        messageId,
+      ),
+  );
+}
+
 // The watchers Chatwoot emitted this message to: the route's own, and each attached by the time it
 // was created. A watcher attached after it never gets its delivery, so electing it would leave the
 // file to nobody. Without the message's time, the list as it is.
@@ -2327,7 +2341,9 @@ export async function runEagerMedia(
       );
       return admittedMemo;
     }
-    if (!admittedMemo || owner.conversationId === null) return admittedMemo;
+    if (!admittedMemo) return false;
+    if (owner.stillAdmitted && !owner.stillAdmitted()) return false;
+    if (owner.conversationId === null) return true;
     return !refusedCovers(
       await mediaRefusedThrough(tenantId, owner.conversationId, base),
       n.message?.id,
@@ -7005,6 +7021,25 @@ async function processDelivery(
           rt,
         ).agentId === rt.agentId)
   ) {
+    // Every agent with a say on the conversation, each asked as the watcher it is or as a responder.
+    const colleagueAgents = [
+      {
+        agentId: rt.agentId,
+        settings: rt.settings,
+        watches: observer !== null || isMonitoring(rt.mode),
+      },
+      ...(observer !== null &&
+      responderRt !== null &&
+      responderRt.agentId !== rt.agentId
+        ? [
+            {
+              agentId: responderRt.agentId,
+              settings: responderRt.settings,
+              watches: isMonitoring(responderRt.mode),
+            },
+          ]
+        : []),
+    ];
     await runEagerMedia(params.tenantId, params.instanceId, n, base, {
       conversationId: mirror.conversationRowId,
       agentId: rt.agentId,
@@ -7014,6 +7049,13 @@ async function processDelivery(
       sleep: params.deps?.sleep,
       deps: params.deps,
       arriving,
+      stillAdmitted: () =>
+        !watcherRefusalCovers(
+          params.tenantId,
+          mirror.conversationRowId,
+          colleagueAgents,
+          n.message?.id,
+        ),
       // NOTE: Asked by the pass only once a provider is configured and a file is unread; a refusal mark
       // still wins over its yes.
       admission: "unverified",
@@ -7021,24 +7063,7 @@ async function processDelivery(
         colleagueMediaAdmitted(
           params,
           n,
-          [
-            {
-              agentId: rt.agentId,
-              settings: rt.settings,
-              watches: observer !== null || isMonitoring(rt.mode),
-            },
-            ...(observer !== null &&
-            responderRt !== null &&
-            responderRt.agentId !== rt.agentId
-              ? [
-                  {
-                    agentId: responderRt.agentId,
-                    settings: responderRt.settings,
-                    watches: isMonitoring(responderRt.mode),
-                  },
-                ]
-              : []),
-          ],
+          colleagueAgents,
           {
             conversationRowId: mirror.conversationRowId,
             inboxRowId: rt.inboxId,

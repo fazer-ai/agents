@@ -7,6 +7,7 @@ import {
 import {
   attendantLateParts,
   cleanTranscription,
+  mergeFileBlocks,
   renderAttendantMessage,
   renderInboundMessage,
 } from "@/modules/chatwoot/render";
@@ -373,6 +374,40 @@ describe("renderAttendantMessage", () => {
     );
   });
 
+  test("a signature's logo is no file sent, and a logo the pass set aside is nothing left to read", () => {
+    expect(
+      renderAttendantMessage({
+        text: "Segue a resposta.",
+        attachmentTypes: [],
+        bodyImages: 1,
+      }),
+    ).toBe("Segue a resposta.");
+    const ornamentOnly = {
+      text: "",
+      attachmentTypes: [],
+      bodyImages: 1,
+      bodyRead: true,
+    };
+    expect(renderAttendantMessage(ornamentOnly)).toBe("");
+    expect(
+      attendantLateParts({ ...ornamentOnly, text: "Segue a resposta." }),
+    ).toBeUndefined();
+  });
+
+  test("an email whose only content is a body image the pass read names the file and what it shows", () => {
+    expect(
+      renderAttendantMessage({
+        text: "",
+        attachmentTypes: [],
+        bodyImages: 1,
+        bodyRead: true,
+        imageDescription: "Comprovante PIX",
+      }),
+    ).toBe(
+      "<atendente enviou um arquivo do tipo 'image'>\n<imagem>Comprovante PIX</imagem>",
+    );
+  });
+
   test("an email whose only content is a body image nobody read is still a reply with a file", () => {
     expect(
       renderAttendantMessage({ text: "", attachmentTypes: [], bodyImages: 1 }),
@@ -387,9 +422,7 @@ describe("renderAttendantMessage", () => {
         imageDescription: "Caixa LOTE-77",
         bodyImages: 1,
       }),
-    ).toBe(
-      "segue a foto\n<atendente enviou um arquivo do tipo 'image'>\n<imagem>Caixa LOTE-77</imagem>",
-    );
+    ).toBe("segue a foto\n<imagem>Caixa LOTE-77</imagem>");
   });
 });
 
@@ -446,5 +479,16 @@ describe("attendantLateParts", () => {
     expect(
       attendantLateParts({ text: "segue o áudio", attachmentTypes: ["audio"] }),
     ).toBeUndefined();
+  });
+});
+
+describe("mergeFileBlocks", () => {
+  test("a file rebuilt without its label is the same file the live pass labelled", () => {
+    expect(
+      mergeFileBlocks(
+        "<documento>Orcamento-q1</documento>",
+        "<documento>[q1.pdf] Orcamento-q1\n\n[q2.pdf] Orcamento-q2</documento>",
+      ),
+    ).toBe("<documento>Orcamento-q1\n\n[q2.pdf] Orcamento-q2</documento>");
   });
 });

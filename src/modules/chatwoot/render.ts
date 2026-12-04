@@ -82,6 +82,8 @@ export interface AttendantRenderable {
   attachmentsUnread?: number | null;
   unreadFiles?: UnreadFile[] | null;
   bodyImages?: number | null;
+  // The pass went through the body images (ornaments are left out of what it read).
+  bodyRead?: boolean | null;
 }
 
 // The same job as renderInboundMessage for the OTHER direction: one message a human agent sent,
@@ -93,15 +95,29 @@ export interface AttendantRenderable {
 // amount. Every attachment is asked, not the first (a voice note after a PDF, an image in an email
 // body), and a typed caption wins over a transcription.
 export function renderAttendantMessage(m: AttendantRenderable): string {
-  // An email's body image is a file sent too, though no attachment names it.
   const type =
-    m.attachmentTypes[0] ?? ((m.bodyImages ?? 0) > 0 ? "image" : undefined);
+    m.attachmentTypes[0] ?? (bodyImageIsTheReply(m) ? "image" : undefined);
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,
   // and "segue o orçamento" with no record of an attachment reads as a promise never kept.
   const marker = type ? `<atendente enviou um arquivo do tipo '${type}'>` : "";
   return [(m.text ?? "").trim() || spokenWords(m), marker, attendantFiles(m)]
     .filter(Boolean)
     .join("\n");
+}
+
+// An email whose only content is a body image is a reply with a file, though no attachment names it.
+// Not one with text (a signature's logo), and not one the pass went through and found no image the
+// attendant sent in (an ornament).
+function bodyImageIsTheReply(m: AttendantRenderable): boolean {
+  return (
+    (m.bodyImages ?? 0) > 0 &&
+    m.attachmentTypes.length === 0 &&
+    !(m.text ?? "").trim() &&
+    (!m.bodyRead ||
+      !!(m.imageDescription ?? "").trim() ||
+      (m.attachmentsUnread ?? 0) > 0 ||
+      (m.unreadFiles?.length ?? 0) > 0)
+  );
 }
 
 function spokenWords(m: AttendantRenderable): string {
@@ -139,10 +155,11 @@ export function attendantLateParts(m: AttendantRenderable):
     else pending.push("audio");
   }
   const files = attendantFiles(m);
+  // A body image the pass already went through is no file left to read.
   const hasFiles =
     m.attachmentTypes.includes("image") ||
     m.attachmentTypes.includes("file") ||
-    (m.bodyImages ?? 0) > 0;
+    ((m.bodyImages ?? 0) > 0 && !m.bodyRead);
   const unread =
     (m.attachmentsUnread ?? 0) > 0 || (m.unreadFiles?.length ?? 0) > 0;
   if (hasFiles && (!files || unread)) pending.push("files");
@@ -206,21 +223,44 @@ export function filesNotYetHeld(
   return out.length > 0 ? out.join("\n") : null;
 }
 
-// Two copies' file blocks as one, each file once: the files `a` holds, then those only `b` read.
+// Two copies' file blocks as one, each file once: the files `a` holds, then those only `b` read. A
+// file is the unit, never a paragraph: two quotes may share a "Total" line. With more than one file
+// the vision pass labels each extraction (`[name] text`), and a label opens a file; an unlabelled
+// block is one file. Compared without the label, since a rebuild from the write-back carries none.
 export function mergeFileBlocks(a: string, b: string): string {
   const out: string[] = [];
   for (const tag of ["imagem", "documento"]) {
-    const chunks = (block: string) =>
-      [...block.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"))]
-        .flatMap((m) => (m[1] ?? "").split("\n\n"))
-        .map((c) => c.trim())
-        .filter(Boolean);
-    const merged = [...chunks(a)];
-    for (const c of chunks(b)) if (!merged.includes(c)) merged.push(c);
+    const files = (block: string) => {
+      const units: string[] = [];
+      for (const m of block.matchAll(
+        new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"),
+      )) {
+        let current: string[] = [];
+        for (const chunk of (m[1] ?? "").split("\n\n")) {
+          if (FILE_LABEL.test(chunk) && current.length > 0) {
+            units.push(current.join("\n\n").trim());
+            current = [];
+          }
+          current.push(chunk);
+        }
+        if (current.length > 0) units.push(current.join("\n\n").trim());
+      }
+      return units.filter(Boolean);
+    };
+    const key = (unit: string) => unit.replace(FILE_LABEL, "").trim();
+    const merged = files(a);
+    const held = new Set(merged.map(key));
+    for (const unit of files(b)) {
+      if (held.has(key(unit))) continue;
+      held.add(key(unit));
+      merged.push(unit);
+    }
     if (merged.length > 0) out.push(`<${tag}>${merged.join("\n\n")}</${tag}>`);
   }
   return out.join("\n");
 }
+
+const FILE_LABEL = /^\[[^\]\n]+\] /;
 
 const AMARA = /amara\.org/i;
 

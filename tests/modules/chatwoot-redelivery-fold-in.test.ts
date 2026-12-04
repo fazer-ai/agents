@@ -900,8 +900,10 @@ describe.skipIf(!dbUp)(
           lateParts: { pending: ["files"], blocks: { files } },
           base: appDb,
         });
-      await arm("<documento>arquivo-p1\n\narquivo-p2</documento>");
-      await arm("<documento>arquivo-p1</documento>");
+      await arm(
+        "<documento>[a.pdf] arquivo-p1\n\n[b.pdf] arquivo-p2</documento>",
+      );
+      await arm("<documento>[a.pdf] arquivo-p1</documento>");
       const row = await suDb.schedulerJob.findFirstOrThrow({
         where: {
           tenantId,
@@ -916,6 +918,50 @@ describe.skipIf(!dbUp)(
       expect((row.payload as Record<string, unknown>).latePending).toEqual([
         "files",
       ]);
+      await suDb.schedulerJob.deleteMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+      });
+    });
+
+    test("two copies that read two different quotes keep both whole, a line they share included", async () => {
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxOf(9808),
+      );
+      const arm = (files: string) =>
+        armIngest({
+          tenantId,
+          instanceId,
+          conversationId: 9808,
+          contactInboxId: contactInboxOf(9808),
+          graphThreadId,
+          messageId: 86,
+          text: `<atendente enviou um arquivo do tipo 'file'>\n${files}`,
+          role: "human_agent",
+          agentId,
+          compactionEnabled: false,
+          lateParts: { pending: ["files"], blocks: { files } },
+          base: appDb,
+        });
+      await arm(
+        "<documento>[q1.pdf] Orcamento-q1\n\nTotal: 348 unidades</documento>",
+      );
+      await arm(
+        "<documento>[q2.pdf] Orcamento-q2\n\nTotal: 348 unidades</documento>",
+      );
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(graphThreadId, 86),
+        },
+        select: { payloadSecret: true },
+      });
+      const text = decryptJson<string>(row.payloadSecret ?? "");
+      expect(text).toContain("Orcamento-q1");
+      expect(text).toContain("Orcamento-q2");
+      expect(text.match(/Total: 348 unidades/g)).toHaveLength(2);
       await suDb.schedulerJob.deleteMany({
         where: { tenantId, kind: "INGEST_MESSAGE" },
       });

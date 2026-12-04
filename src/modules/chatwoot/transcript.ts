@@ -204,6 +204,7 @@ export function transcriptFromRows(
             imageDescription: m.imageDescription,
             extractedText: m.extractedText,
             bodyImages: m.bodyImages,
+            bodyRead: m.bodyRead,
           });
     const clean = stripFences(text).trim();
     if (!clean) continue;

@@ -132,9 +132,12 @@ const order: string[] = [];
 
 const calls = { stt: 0, vision: 0 };
 let sttFails = false;
+// Run while the voice note is being transcribed, before the provider answers.
+let duringStt: (() => Promise<void>) | null = null;
 const sttFetch = (async () => {
   calls.stt += 1;
   order.push("stt");
+  if (duringStt) await duringStt();
   if (sttFails) return new Response("down", { status: 500 });
   return new Response(JSON.stringify({ text: WORDS }), {
     status: 200,
@@ -636,6 +639,7 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     gateRefusesConversation = null;
     gateHoldFor = 0;
     duringGateAsk = null;
+    duringStt = null;
     visionBodies.length = 0;
     order.length = 0;
     clearMediaAnnotations();
@@ -1029,6 +1033,33 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     );
     expect(gateAsked).toBe(1);
     expect(calls.vision).toBe(0);
+  });
+
+  test("a watcher's refusal of a newer message that lands while the voice note is transcribed keeps the PDF beside it unread", async () => {
+    reset();
+    const convId = 7133;
+    const id = messageSeq + 1;
+    const watcher = await suDb.agent.findFirstOrThrow({
+      where: { tenantId, name: `colmedia-${INBOX_WATCH_ENDPOINT}` },
+      select: { id: true },
+    });
+    duringStt = async () => {
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      recordWatcherMediaRefusal(tenantId, conv.id, watcher.id, id + 1);
+    };
+    await deliver(
+      convId,
+      INBOX_WATCH_ENDPOINT,
+      fromColleague("", [
+        { file_type: "audio", name: "nota.ogg" },
+        { file_type: "file", name: "ORCAMENTO-1949.pdf" },
+      ]),
+    );
+    expect(gateAsked).toBe(1);
+    expect(calls).toEqual({ stt: 1, vision: 0 });
   });
 
   test("beside an observer, the inbox's monitoring agent is asked as the watcher it is", async () => {

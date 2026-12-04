@@ -662,7 +662,8 @@ function renderBlock(
   }
 }
 
-export async function renderDocumentPdf(
+/** Draws the PDF on the calling thread. Only the render thread calls it; everything else goes through `renderDocumentPdf`. */
+export async function renderDocumentPdfOnThisThread(
   input: DocumentRenderInput,
 ): Promise<Buffer> {
   const sheet = styles(input.style);

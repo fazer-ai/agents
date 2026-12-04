@@ -92,6 +92,7 @@
     "documentNotStored": "Não foi possível armazenar este documento",
     "documentNumberAlreadyUsed": "{{asked}} não pode ser o próximo número: {{used}} já foi emitido. Escolha {{min}} ou mais, ou troque o prefixo para começar uma nova sequência.",
     "documentNumberPrefixLength": "numberPrefix: pode ter no máximo {{max}} caracteres.",
+    "documentRenderFailed": "Não foi possível gerar o documento agora. Tente de novo em instantes.",
     "documentReservedFieldPrefix": "fields: \"{{name}}\" começa com um prefixo reservado (company_, empresa_, doc_, documento_). Esses nomes já apontam para o perfil da empresa ou para o próprio documento, e um campo com eles os esconderia sem aviso.",
     "documentRevoked": "Este documento foi cancelado e não pode ser emitido novamente",
     "documentStyleUnknownProperty": "style: \"{{property}}\" não é uma propriedade de estilo, então seria guardada e nunca teria efeito. Confira a grafia em `document_template_schema`, ou remova.",

@@ -37,7 +37,7 @@ import {
   printedDate,
   sysCtx,
 } from "./issue";
-import { renderDocumentPdf } from "./render";
+import { renderDocumentPdf } from "./render-thread";
 import { readRenderContext } from "./templates";
 
 // A document a person approves before the customer gets it (docs/documents.md, Approval). The

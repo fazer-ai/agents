@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { getDocumentProxy } from "unpdf";
-import { renderDocumentPdf } from "@/modules/documents/render";
+import { renderDocumentPdfOnThisThread as renderDocumentPdf } from "@/modules/documents/render";
 import { sampleValues } from "@/modules/documents/sample";
 import { documentStarters } from "@/modules/documents/starters";
 import { parseTemplateContent } from "@/modules/documents/validate";

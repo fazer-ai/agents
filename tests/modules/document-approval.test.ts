@@ -25,6 +25,7 @@ import {
   freezeDocumentSnapshot,
   issueDocument,
 } from "@/modules/documents/issue";
+import { __setRenderThreadForTest } from "@/modules/documents/render-thread";
 import { documentStarter } from "@/modules/documents/starters";
 import {
   createDocumentTemplate,
@@ -304,6 +305,33 @@ describe.skipIf(!dbUp)("document approval", () => {
     expect(text).toContain("numerado na aprovação");
     expect(text).not.toMatch(/ORC-\d/);
     expect(await counts()).toEqual(before);
+  });
+
+  test("a preview whose render thread does not answer is refused as a 503 and the next one renders", async () => {
+    const id = await latestRequestId();
+    __setRenderThreadForTest({
+      workerUrl: new URL(
+        "../fixtures/document-render-worker/hangs.ts",
+        import.meta.url,
+      ).href,
+      timeoutMs: 300,
+    });
+    let refused: unknown;
+    try {
+      refused = await renderApprovalPreview(ctx(tenantA), id, appDb).then(
+        () => null,
+        (e: unknown) => e,
+      );
+    } finally {
+      __setRenderThreadForTest(null);
+    }
+    expect(refused).toBeInstanceOf(AppError);
+    expect((refused as AppError).statusCode).toBe(503);
+    expect((refused as AppError).translationKey).toBe(
+      "errors.documentRenderFailed",
+    );
+    const { bytes } = await renderApprovalPreview(ctx(tenantA), id, appDb);
+    expect(await pdfText(bytes)).toContain("numerado na aprovação");
   });
 
   test("approving issues the frozen snapshot, numbered, dated as the reviewer saw it", async () => {

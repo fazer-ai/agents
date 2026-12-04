@@ -42,7 +42,7 @@ import {
   usedNumberProblem,
 } from "./numbering";
 import { unprintablePhrase } from "./printable";
-import { renderDocumentPdf } from "./render";
+import { renderDocumentPdf } from "./render-thread";
 import { sampleValues } from "./sample";
 import { documentToolName, slugifyTemplateName, slugPhrase } from "./slug";
 import {

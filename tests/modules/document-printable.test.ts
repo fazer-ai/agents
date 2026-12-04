@@ -5,7 +5,7 @@ import {
   unprintableCharacters,
   unprintableProblem,
 } from "@/modules/documents/printable";
-import { renderDocumentPdf } from "@/modules/documents/render";
+import { renderDocumentPdfOnThisThread as renderDocumentPdf } from "@/modules/documents/render";
 
 // The rule this module states is pdfkit's, not ours: the standard 14 fonts are embedded with
 // WinAnsiEncoding, and a code unit the encoder cannot map is written as its own hex — two bytes,

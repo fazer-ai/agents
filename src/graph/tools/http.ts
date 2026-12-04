@@ -400,7 +400,10 @@ export function scrubCredentialValues(
   values: readonly string[],
   clipped = false,
 ): string {
-  const forms = credentialSpellings(values);
+  const forms = credentialSpellings(values).map((f) => ({
+    text: f,
+    fail: prefixFunction(f),
+  }));
   if (forms.length === 0) return text;
   const decodedPass = rewriteEscapedStrings(text, (token, terminated) => {
     const body = terminated ? token : withoutSplitEscape(token);
@@ -422,6 +425,12 @@ export function scrubCredentialValues(
     return terminated ? encoded : encoded.slice(0, -1);
   });
   return redactSpellings(decodedPass, forms, clipped, true);
+}
+
+// A spelling with its KMP failure table, built once per scrub.
+interface Spelling {
+  text: string;
+  fail: Int32Array;
 }
 
 // Every spelling a value can travel in. Each encoding is computed on its own: `encodeURIComponent`
@@ -463,14 +472,14 @@ function credentialSpellings(values: readonly string[]): string[] {
 // `jsonNumbers`, a range that is a whole JSON number token outside any string becomes a JSON string.
 function redactSpellings(
   t: string,
-  forms: readonly string[],
+  forms: readonly Spelling[],
   clipped: boolean,
   jsonNumbers: boolean,
 ): string {
   const reach = new Int32Array(t.length + 1);
   let any = false;
-  for (const f of forms) {
-    const fail = prefixFunction(f);
+  for (const { text: f, fail } of forms) {
+    if (f.length > t.length) continue;
     for (let i = 0, k = 0; i < t.length; i++) {
       while (k > 0 && t[i] !== f[k]) k = fail[k - 1] as number;
       if (t[i] === f[k]) k += 1;
@@ -494,7 +503,14 @@ function redactSpellings(
   // once per run so a run holding many matches is read once.
   let runStart = 0;
   let runEnd = -1;
+  let runIsNumber = false;
   let runIsToken = false;
+  // A match that is a whole number token becomes a JSON string anywhere. Digits around a match are
+  // taken into it only in a JSON body (one that opens with an object or an array, or that is the
+  // number alone), so plain text such as `Order ID: 9…0` keeps every digit it did not match.
+  const first = t.search(/\S/);
+  const jsonBody = t[first] === "{" || t[first] === "[";
+  const last = t.trimEnd().length;
   for (let i = 0; i < t.length; i++) {
     let end = coveredEnd(reach, i + 1, reach[i] as number);
     if (end <= i) continue;
@@ -511,9 +527,12 @@ function redactSpellings(
           runStart--;
         runEnd = i + 1;
         while (runEnd < t.length && isNumberChar(t, inString, runEnd)) runEnd++;
-        runIsToken = isJsonNumberToken(t, inString, runStart, runEnd);
+        runIsNumber = isJsonNumberToken(t, inString, runStart, runEnd);
+        runIsToken =
+          runIsNumber && (jsonBody || (runStart === first && runEnd === last));
       }
-      if (runIsToken && runStart >= at && end <= runEnd) {
+      const exact = runIsNumber && runStart === i && runEnd === end;
+      if ((runIsToken || exact) && runStart >= at && end <= runEnd) {
         if (coveredEnd(reach, end, runEnd) === runEnd) {
           start = runStart;
           end = runEnd;
@@ -651,11 +670,10 @@ function prefixFunction(f: string): Int32Array {
 // The length of the longest proper start of any form that the text ends on, found with a KMP
 // automaton over the text's last `length - 1` characters (too few to hold a whole form): linear in
 // the form, whatever the text repeats.
-function clippedValueStart(text: string, forms: readonly string[]): number {
+function clippedValueStart(text: string, forms: readonly Spelling[]): number {
   let best = 0;
-  for (const f of forms) {
+  for (const { text: f, fail } of forms) {
     if (f.length < 2) continue;
-    const fail = prefixFunction(f);
     let state = 0;
     for (
       let i = Math.max(0, text.length - f.length + 1);

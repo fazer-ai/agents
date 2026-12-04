@@ -508,9 +508,13 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
       f: "‹redacted›",
       s: "x4‹redacted›5",
     });
-    expect(JSON.parse(scrubCredentialValues("9123", ["123"]))).toBe(
+    expect(JSON.parse(scrubCredentialValues(" 9123\n", ["123"]))).toBe(
       "‹redacted›",
     );
+    expect(JSON.parse(scrubCredentialValues("[9123, 7]", ["123"]))).toEqual([
+      "‹redacted›",
+      7,
+    ]);
     // Two values inside one number are one redaction of the whole number.
     expect(
       JSON.parse(scrubCredentialValues('{"n":112233}', ["11", "33"])),
@@ -520,6 +524,20 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
   test("a value inside digits that are not a JSON value is redacted where it matched", () => {
     expect(scrubCredentialValues("order 41235 is ready", ["123"])).toBe(
       "order 4‹redacted›5 is ready",
+    );
+    // Plain text whose number follows a colon or a comma is still not a JSON value.
+    expect(scrubCredentialValues("Order ID: 9123456780", ["12345678"])).toBe(
+      "Order ID: 9‹redacted›0",
+    );
+    expect(scrubCredentialValues("ids 1, 9123456780", ["12345678"])).toBe(
+      "ids 1, 9‹redacted›0",
+    );
+    expect(scrubCredentialValues("id 12345678 ok", ["12345678"])).toBe(
+      "id ‹redacted› ok",
+    );
+    // A whole number in plain text is quoted, as a whole match always was.
+    expect(scrubCredentialValues("Order ID: 12345678", ["12345678"])).toBe(
+      'Order ID: "‹redacted›"',
     );
     expect(scrubCredentialValues('{"a":[45, 67]}', ["5, 6"])).toBe(
       '{"a":[4‹redacted›7]}',
@@ -551,6 +569,15 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     // A JSON number holding a match at every position, the last of which runs on past it.
     expect(scrubCredentialValues(`[${"1".repeat(200000)}]`, ["1", "1]"])).toBe(
       `[${"‹redacted›".repeat(200000)}`,
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  test("many escaped strings against a long value are scrubbed in time linear in the two", () => {
+    const body = `[${Array.from({ length: 50000 }, () => '"\\/x"').join(",")}]`;
+    const started = performance.now();
+    expect(scrubCredentialValues(body, [`${"k".repeat(20000)}/`], true)).toBe(
+      body,
     );
     expect(performance.now() - started).toBeLessThan(1000);
   });

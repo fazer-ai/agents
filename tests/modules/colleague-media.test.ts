@@ -60,12 +60,15 @@ const INBOX_RULE_REFUSES = 1494;
 const INBOX_ENDPOINT_GATE = 1495;
 // An inbox no responder of ours answers, observed by the observer agent (which also observes HEARS).
 const INBOX_OBSERVED = 1496;
+// The endpoint gate with both switches off: nothing to read, so nothing to ask.
+const INBOX_ENDPOINT_DEAF = 1497;
 const BOT = {
   [INBOX_HEARS]: 61,
   [INBOX_DEAF]: 62,
   [INBOX_WATCHES]: 63,
   [INBOX_RULE_REFUSES]: 64,
   [INBOX_ENDPOINT_GATE]: 65,
+  [INBOX_ENDPOINT_DEAF]: 67,
 };
 const OBSERVER_BOT = 66;
 const CONTACT_INBOX_BASE = 149_000;
@@ -79,10 +82,22 @@ let messageSeq = 149_000;
 let gateAsked = 0;
 let gateRefuses = false;
 const gateBodies: string[] = [];
+// A conversation the endpoint refuses by its id in the request, and how many asks to hold for.
+let gateRefusesConversation: number | null = null;
+let gateHoldFor = 0;
 const contactAuthFetch = (async (_url: unknown, init?: RequestInit) => {
   gateAsked += 1;
-  gateBodies.push(String(init?.body ?? ""));
-  return new Response(JSON.stringify({ authorized: !gateRefuses }), {
+  const body = String(init?.body ?? "");
+  gateBodies.push(body);
+  for (let i = 0; i < 50 && gateAsked < gateHoldFor; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const asked = JSON.parse(body) as { conversation?: { id?: number } };
+  const refused =
+    gateRefuses ||
+    (gateRefusesConversation !== null &&
+      asked.conversation?.id === gateRefusesConversation);
+  return new Response(JSON.stringify({ authorized: !refused }), {
     status: 200,
     headers: { "content-type": "application/json" },
   });
@@ -201,6 +216,18 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
             enabled: true,
             url: "https://203.0.113.49:9/auth",
             includeMessageText: true,
+          },
+        },
+      ],
+      [
+        INBOX_ENDPOINT_DEAF,
+        "production",
+        {
+          stt: { ...media.stt, enabled: false },
+          vision: { ...media.vision, enabled: false },
+          contactAuth: {
+            enabled: true,
+            url: "https://203.0.113.49:9/auth",
           },
         },
       ],
@@ -457,6 +484,8 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     gateAsked = 0;
     gateRefuses = false;
     gateBodies.length = 0;
+    gateRefusesConversation = null;
+    gateHoldFor = 0;
     visionBodies.length = 0;
     order.length = 0;
     clearMediaAnnotations();
@@ -706,6 +735,58 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     const lines = await attendantLines(convId);
     expect(lines).toHaveLength(1);
     expect(lines[0]).not.toContain(WORDS);
+  });
+
+  test("a reply with no file asks the endpoint nothing", async () => {
+    reset();
+    const convId = 7119;
+    await deliver(
+      convId,
+      INBOX_ENDPOINT_GATE,
+      fromColleague("já confirmei com o setor", []),
+    );
+    expect(gateAsked).toBe(0);
+    const lines = await attendantLines(convId);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("já confirmei com o setor");
+  });
+
+  test("with the agent's switches off a colleague's file asks the endpoint nothing", async () => {
+    reset();
+    const convId = 7120;
+    await deliver(
+      convId,
+      INBOX_ENDPOINT_DEAF,
+      fromColleague("", [
+        { file_type: "audio", name: "nota.ogg" },
+        { file_type: "file", name: "ORCAMENTO-1949.pdf" },
+      ]),
+    );
+    expect(gateAsked).toBe(0);
+    expect(calls).toEqual({ stt: 0, vision: 0 });
+    expect(await attendantLines(convId)).toHaveLength(1);
+  });
+
+  test("two conversations of one customer are two questions to the endpoint, and its refusal of one keeps that file away", async () => {
+    reset();
+    gateHoldFor = 2;
+    gateRefusesConversation = 7122;
+    await Promise.all([
+      deliver(
+        7121,
+        INBOX_ENDPOINT_GATE,
+        fromColleague("", [{ file_type: "audio", name: "nota.ogg" }]),
+      ),
+      deliver(
+        7122,
+        INBOX_ENDPOINT_GATE,
+        fromColleague("", [{ file_type: "audio", name: "nota.ogg" }]),
+      ),
+    ]);
+    expect(gateAsked).toBe(2);
+    expect(calls.stt).toBe(1);
+    expect((await attendantLines(7121))[0]).toContain(WORDS);
+    expect((await attendantLines(7122))[0]).not.toContain(WORDS);
   });
 
   test("a person's reply to a conversation the bot holds is taken over before its file is read", async () => {

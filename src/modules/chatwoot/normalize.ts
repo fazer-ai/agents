@@ -922,7 +922,18 @@ export function attendantRenderable(
       null,
     imageDescription: n.message?.imageDescription ?? joined("imageDescription"),
     extractedText: n.message?.extractedText ?? joined("extractedText"),
-    attachmentsUnread: n.message?.attachmentsUnread,
+    // NOTE: Without the pass's own count (a rebuild from REST), a file whose write-back is missing is
+    // still unread, so a copy holding the first of two quotes stays open for the second.
+    attachmentsUnread:
+      n.message?.attachmentsUnread ??
+      (n.message?.imageDescription || n.message?.extractedText
+        ? undefined
+        : attachments.filter(
+            (a) =>
+              (a.fileType === "image" || a.fileType === "file") &&
+              !a.imageDescription?.trim() &&
+              !a.extractedText?.trim(),
+          ).length),
     unreadFiles: n.message?.unreadFiles,
     bodyImages: visualAttachments(n).filter((v) => v.id === null).length,
   };

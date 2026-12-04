@@ -1884,6 +1884,10 @@ export interface EagerMediaOwner {
     agentId: bigint,
     settings: unknown,
   ) => Promise<{ askedAt: number } | null>;
+  // The question to ask in place of the inbox agent's gate, for a pass that reads on behalf of
+  // another agent or message (a colleague's reply: the route agent's gate, without the text). A
+  // refusal mark on the conversation is still read first.
+  admit?: () => Promise<boolean>;
   // The delivery's claim on the conversation while a file of its message is on its way: marked by
   // the first 404 of either pass, released by the delivery itself.
   arriving?: MediaArrivingHold;
@@ -1948,6 +1952,7 @@ async function mediaAdmitted(
     ) {
       return false;
     }
+    if (owner.admit) return await owner.admit();
     const agentId = ctx.inbox?.agentId;
     if (!ctx.inbox || !agentId) return true;
     const cfg = readContactAuthConfig(ctx.settings);
@@ -2125,7 +2130,9 @@ async function colleagueMediaAdmitted(
       inboxId: chatwootInboxId,
       channelType: ctx.inbox?.channelType ?? null,
       messageText: null,
-      requestKey: "colleague-media",
+      // NOTE: Per conversation: the request names the conversation and its inbox, so two of one
+      // contact's conversations are two questions.
+      requestKey: `colleague-media:${conversationId}`,
       stage: "both",
       cfg,
       base,
@@ -6880,14 +6887,14 @@ async function processDelivery(
   if (
     rt?.enabled &&
     isNewHumanReplyToCustomer(n, { whatsappProvider: rt.whatsappProvider }) &&
+    (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&
     (observer === null
       ? ingestsContinuously(rt.mode)
       : !(
           responderCovers &&
           responderRt?.enabled === true &&
           ingestsContinuously(responderRt.mode)
-        ) && watcherMemoryOwner(await watchers(), rt).agentId === rt.agentId) &&
-    (await colleagueMediaAdmitted(params, n, rt, base))
+        ) && watcherMemoryOwner(await watchers(), rt).agentId === rt.agentId)
   ) {
     await runEagerMedia(params.tenantId, params.instanceId, n, base, {
       conversationId: mirror.conversationRowId,
@@ -6898,8 +6905,10 @@ async function processDelivery(
       sleep: params.deps?.sleep,
       deps: params.deps,
       arriving,
-      // NOTE: Answered by `colleagueMediaAdmitted` above; the pass still honours a refusal mark.
-      admission: "allowed",
+      // NOTE: Asked by the pass only once a provider is configured and a file is unread; a refusal mark
+      // still wins over its yes.
+      admission: "unverified",
+      admit: () => colleagueMediaAdmitted(params, n, rt, base),
     });
   }
 

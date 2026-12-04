@@ -154,7 +154,8 @@ function latePartsFrom(
 // re-arm replaces the waiting row, so an older delivery arriving after a richer one (the creation's
 // placeholder after the update with the words) would otherwise put the poorer copy in its place. A
 // late block only the waiting copy has is appended to this arm's text, and a part stays pending only
-// when both lack it.
+// when both lack it. A CLAIMED copy counts as waiting: the re-arm sends it back to pending and its
+// run stands down at the append's fence, so what it carried survives only here.
 async function withQueuedParts(
   params: ArmIngestParams,
   kind: "INGEST_MESSAGE" | "INGEST_FALLBACK",
@@ -171,7 +172,7 @@ async function withQueuedParts(
           tenantId: params.tenantId,
           kind,
           dedupeKey,
-          status: "PENDING",
+          status: { in: ["PENDING", "CLAIMED"] },
         },
         select: { payload: true, payloadSecret: true },
       }),

@@ -407,6 +407,30 @@ describe("attendantLateParts", () => {
     expect(rendered).toContain(parts?.blocks.files as string);
   });
 
+  test("a reply rebuilt from REST with one of its two files read leaves the files open", () => {
+    const n = normalizeChatwootEvent({
+      event: "message_created",
+      id: 9,
+      message_type: "outgoing",
+      private: false,
+      content: "",
+      sender: { id: 5, type: "user" },
+      attachments: [
+        {
+          id: 1,
+          file_type: "file",
+          data_url: "https://x/a.pdf",
+          meta: { extracted_text: "Total: 348 unidades" },
+        },
+        { id: 2, file_type: "file", data_url: "https://x/b.pdf" },
+      ],
+      conversation: { id: 1, inbox_id: 1 },
+    });
+    if (!n) throw new Error("payload did not normalize");
+    const parts = attendantLateParts(attendantRenderable(n));
+    expect(parts?.pending).toContain("files");
+  });
+
   test("a text reply and a captioned voice note carry nothing a later copy could complete", () => {
     expect(
       attendantLateParts({ text: "ok", attachmentTypes: [] }),

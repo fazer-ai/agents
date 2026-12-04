@@ -774,6 +774,56 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("a placeholder armed while the copy with the words is claimed does not replace them", async () => {
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxOf(9808),
+      );
+      const arm = (text: string, pending: ("audio" | "files")[]) =>
+        armIngest({
+          tenantId,
+          instanceId,
+          conversationId: 9808,
+          contactInboxId: contactInboxOf(9808),
+          graphThreadId,
+          messageId: 83,
+          text,
+          role: "customer",
+          agentId,
+          compactionEnabled: false,
+          lateParts: {
+            pending,
+            blocks:
+              pending.length === 0
+                ? { audio: "<mensagem-de-audio>palavras-m</mensagem-de-audio>" }
+                : {},
+          },
+          base: appDb,
+        });
+      const where = {
+        tenantId,
+        kind: "INGEST_MESSAGE" as const,
+        dedupeKey: ingestDedupeKey(graphThreadId, 83),
+      };
+      await arm("<mensagem-de-audio>palavras-m</mensagem-de-audio>", []);
+      await suDb.schedulerJob.updateMany({
+        where,
+        data: { status: "CLAIMED", claimedAt: new Date() },
+      });
+      await arm("<mensagem de áudio não audível>", ["audio"]);
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where,
+        select: { payloadSecret: true },
+      });
+      expect(decryptJson<string>(row.payloadSecret ?? "")).toContain(
+        "palavras-m",
+      );
+      await suDb.schedulerJob.deleteMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+      });
+    });
+
     test("a redelivery whose append cannot be queued leaves its row for the sweep, owing memory only", async () => {
       expect(
         await deliver({

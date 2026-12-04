@@ -48,6 +48,8 @@ import {
 // translate('errors.vaultRefNotFound', 'That vault reference does not point to any credential: {{ref}}')
 // translate('errors.vaultFieldWhitespace', 'The "{{field}}" field must not begin or end with a space or line break. Remove it and save again.')
 // translate('errors.vaultSecretWhitespace', 'A vault secret must not begin or end with a space or line break. Remove it and save again.')
+// translate('errors.vaultFieldIllFormed', 'The "{{field}}" field holds an invalid character (an unpaired UTF-16 surrogate) that cannot be sent to the provider. Type or paste the value again and save.')
+// translate('errors.vaultSecretIllFormed', 'A vault secret holds an invalid character (an unpaired UTF-16 surrogate) that cannot be sent to the provider. Type or paste the value again and save.')
 
 function ctxOrThrow(ctx: TenantContext | null): TenantContext {
   if (!ctx) throw new ForbiddenError();

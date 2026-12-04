@@ -737,6 +737,32 @@ function assertNoSurroundingWhitespace(
   );
 }
 
+// A value with an unpaired UTF-16 surrogate has no one spelling on the wire: `fetch` sends U+FFFD in
+// its place and `encodeURIComponent` throws, so no form the response scrub matches is the one the
+// provider received and echoes. Refused at the write, like padding, because no repair keeps the bytes
+// the operator meant.
+function assertWellFormed(
+  value: string,
+  field?: string,
+  path: string | undefined = field,
+): void {
+  if (value.isWellFormed()) return;
+  if (field !== undefined) {
+    throw new AppError(
+      `value.${field} must be well-formed text (it holds an unpaired surrogate)`,
+      400,
+      "errors.vaultFieldIllFormed",
+      { field },
+      path,
+    );
+  }
+  throw new AppError(
+    "vault secret must be well-formed text (it holds an unpaired surrogate)",
+    400,
+    "errors.vaultSecretIllFormed",
+  );
+}
+
 // Validates the secret value against the kind's declared shape.
 // - kinds with `fields` declared: must be a Record<string, string> with exactly those keys, all non-empty.
 // - all other kinds: must be a non-empty string.
@@ -782,6 +808,7 @@ function validateVaultValue(kind: string, value: unknown): void {
           key,
         );
       }
+      assertWellFormed(v, key);
       assertNoSurroundingWhitespace(v, key);
     }
     // Reject extra keys not in the declared field list.
@@ -804,6 +831,7 @@ function validateVaultValue(kind: string, value: unknown): void {
         "errors.emptyVaultSecret",
       );
     }
+    assertWellFormed(value);
     assertNoSurroundingWhitespace(value);
   }
 }
@@ -851,6 +879,7 @@ function validateOperatorFields(value: unknown): void {
         path,
       );
     }
+    assertWellFormed(v, key, path);
     assertNoSurroundingWhitespace(v, key, path);
     // A value is scrubbed out of every response by its literal spelling, and a short one would
     // match ordinary text (a word, a year, an id) and still be guessable. Refused instead.

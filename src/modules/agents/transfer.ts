@@ -72,6 +72,7 @@ import {
 import { parseAuthoredTemplate } from "@/modules/documents/validate";
 import { disarmFullDetail } from "@/modules/flowlog/settings";
 import {
+  GROUNDING_LEGACY_STORE_SCOPE,
   MAX_REFERENCE_KNOWLEDGE_BASES,
   readReferenceKnowledgeBaseIds,
 } from "@/modules/guardrails/settings";
@@ -678,6 +679,29 @@ function referenceBasesByName(
 
 // In place, on the bag about to be stored: the names back to this tenant's ids, a name with no base
 // here dropped with a warning, and any id the bundle carries dropped, since it was another tenant's.
+// The grounding block always names its scope on export, blank for the default, so an import can tell a
+// bundle written before the scope existed (no key) from one that chose the default.
+function groundingScopeNamed(
+  settings: Record<string, unknown>,
+): Record<string, unknown> {
+  const fg = groundingBlock(settings);
+  if (!fg || "scopeGuidance" in fg) return settings;
+  const gr = settings.guardrails as Record<string, unknown>;
+  return {
+    ...settings,
+    guardrails: { ...gr, factualGrounding: { ...fg, scopeGuidance: "" } },
+  };
+}
+
+// In place: a grounding block from a bundle exported before the scope existed reviewed under the
+// previous core's store rule, so it gets that rule as its scope, as the migration gave the agents
+// stored then.
+export function legacyGroundingScopeInPlace(settings: unknown): void {
+  const fg = groundingBlock(settings);
+  if (fg && !("scopeGuidance" in fg))
+    fg.scopeGuidance = GROUNDING_LEGACY_STORE_SCOPE;
+}
+
 async function referenceBasesById(
   db: ScopedDb,
   settings: unknown,
@@ -1194,9 +1218,8 @@ export async function exportAgent(
       string,
       unknown
     >;
-    const settings = referenceBasesByName(
-      withoutCallsAgentId(exported),
-      kbNameById,
+    const settings = groundingScopeNamed(
+      referenceBasesByName(withoutCallsAgentId(exported), kbNameById),
     );
 
     // Translate component credential refs id→name (deletes the ref when the id no longer resolves).
@@ -1521,6 +1544,7 @@ export async function importAgent(
     // at the keyboard and can trim it), but a bundle authored somewhere else would be rejected whole
     // over a long note, and the readers would clip it on every read anyway. Clamping also keeps the
     // imported agent saveable: an over-cap value stored here would make its first save fail.
+    legacyGroundingScopeInPlace(settings);
     for (const clipped of clampOversizedTextInPlace(settings)) {
       warnings.push({
         code: "guidanceClipped",

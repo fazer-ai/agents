@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { groundingMessages } from "@/modules/guardrails/grounding";
 import {
   GROUNDING_DEFAULT_SCOPE,
+  GROUNDING_LEGACY_STORE_SCOPE,
   readGuardrailsConfig,
 } from "@/modules/guardrails/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -120,7 +121,7 @@ describe.skipIf(!dbUp)("migration: grounding scope guidance", () => {
       const s = await settingsOf(name);
       const fg = (s.guardrails as Record<string, unknown>)
         .factualGrounding as Record<string, unknown>;
-      expect(typeof fg.scopeGuidance).toBe("string");
+      expect(fg.scopeGuidance).toBe(GROUNDING_LEGACY_STORE_SCOPE);
       const sys = systemFor(s);
       expect(sys).toContain("the orders area");
       expect(sys).toContain("The checkout page is not a SOURCE");

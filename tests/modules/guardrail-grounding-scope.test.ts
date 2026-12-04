@@ -80,7 +80,9 @@ describe("the business scope in the system message", () => {
     const sys = systemOf({
       ...UNSOURCED,
       scopeGuidance: CLINIC,
-      reference: [{ base: "Clínica", title: "Unidades", content: "Unidade Centro" }],
+      reference: [
+        { base: "Clínica", title: "Unidades", content: "Unidade Centro" },
+      ],
     });
     const scope = sys.indexOf(CLINIC);
     expect(scope).toBeGreaterThan(0);

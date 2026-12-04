@@ -195,6 +195,12 @@ export interface GuardrailGroundingConfig {
 export const GROUNDING_DEFAULT_SCOPE =
   "General guidance about how the service works, the same for every case: where something is found, how to access the service or recover access, how a common procedure is carried out, through which channel something is done (this conversation, a site, an app, in person), and that prices, rules and conditions are set by the business or by whoever provides the service and cannot be changed in this conversation.";
 
+// An online store's general-guidance rule, as a scope: the migration
+// `20261203200000_grounding_scope_guidance` writes it into every agent that stored a grounding block
+// without a scope, and the import into a bundle whose grounding block names no scope.
+export const GROUNDING_LEGACY_STORE_SCOPE =
+  "General guidance about how the service or platform works, the same for every product or offer, is not an in-scope claim: where something is found in the customer's account (the orders area, the order details, the confirmation e-mail), how to sign in, activate the account or recover access, how to buy, use, open, download, transfer or return a purchase, how a product page and the purchase flow work (choosing among the options shown there, no outside link is needed), that purchases are made on the site or app and not in this chat, that prices, rules and conditions are set by the business or provider of the offer and cannot be changed in this conversation. In-scope facts are about a specific product, plan or offer. Saying the customer can buy a given quantity, or buy for a given person, is not general guidance: it is availability and eligibility, in scope, and advice to buy for someone the SOURCES exclude is a contradiction. The checkout page is not a SOURCE: saying it shows or does not show something, when no result describes it, is unsupported. General guidance becomes in scope when the SOURCES of this review address that very point and say something different or narrower.";
+
 export const MAX_SOURCE_TOOLS = 50;
 export const MAX_REFERENCE_KNOWLEDGE_BASES = 20;
 export const MAX_TOOL_NAME_LEN = 128;

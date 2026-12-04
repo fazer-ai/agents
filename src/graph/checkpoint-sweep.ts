@@ -116,6 +116,11 @@ async function inTransaction<T>(
   };
   try {
     await client.query("BEGIN");
+    // NOTE: every statement on these tables has a path through the primary key, and a scan per probe
+    // of the walk grows with the square of the table. Statistics taken while a table was small (then
+    // loaded at once by a restore or an import) make the planner pick that scan, so the transaction
+    // leaves it no scan to pick.
+    await client.query("SET LOCAL enable_seqscan = off");
     const out = await fn(query);
     if (guard) {
       await guard.beforeCommit();

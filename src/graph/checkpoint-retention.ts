@@ -315,14 +315,8 @@ export async function retainCheckpointBatch(
       next,
     };
     if (owned.length === 0) return result;
-    // Every statement below has a path through the primary key, and the pass is housekeeping that must
-    // not read a whole table: on a small one the planner would rather scan it all. Local to each
-    // transaction.
     const indexed = <T>(fn: (query: Bounded) => Promise<T>) =>
-      checkpointTransaction(pool, guard, async (query) => {
-        await query("SET LOCAL enable_seqscan = off", []);
-        return fn(query);
-      });
+      checkpointTransaction(pool, guard, fn);
     const newest = await indexed(
       async (query) =>
         (

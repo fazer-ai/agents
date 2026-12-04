@@ -1,6 +1,7 @@
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  GROUNDING_SCOPE_MAX,
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import {
@@ -256,6 +257,15 @@ export function readGuardrailsFormState(settings: unknown): GuardrailsConfig {
       ),
     },
     customPolicy: raw(bag.customPolicy, read.customPolicy, CUSTOM_POLICY_MAX),
+    factualGrounding: {
+      ...read.factualGrounding,
+      scopeGuidance: raw(
+        (bag.factualGrounding as Record<string, unknown> | undefined)
+          ?.scopeGuidance,
+        read.factualGrounding.scopeGuidance,
+        GROUNDING_SCOPE_MAX,
+      ),
+    },
     input: direction(bag.input, read.input),
     output: direction(bag.output, read.output),
   };

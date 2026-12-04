@@ -11,6 +11,7 @@ import {
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  GROUNDING_SCOPE_MAX,
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import { readGuardrailsConfig } from "@/modules/guardrails/settings";
@@ -32,6 +33,27 @@ describe("guardrails form state", () => {
     expect(readGuardrailsConfig(settings).customPolicy.length).toBe(
       CUSTOM_POLICY_MAX,
     );
+  });
+
+  test("an over-cap grounding scope hydrates whole, and the rest of the grounding block still comes from the reader", () => {
+    const settings = {
+      guardrails: {
+        factualGrounding: {
+          enabled: true,
+          sourceTools: [" catalogo "],
+          scopeGuidance: over(GROUNDING_SCOPE_MAX),
+        },
+      },
+    };
+    const fg = readGuardrailsFormState(settings).factualGrounding;
+    expect([fg.scopeGuidance.length, fg.enabled, fg.sourceTools]).toEqual([
+      GROUNDING_SCOPE_MAX + 500,
+      true,
+      ["catalogo"],
+    ]);
+    expect(
+      readGuardrailsConfig(settings).factualGrounding.scopeGuidance.length,
+    ).toBe(GROUNDING_SCOPE_MAX);
   });
 
   test("both directions hydrate their over-cap template and generation text whole", () => {

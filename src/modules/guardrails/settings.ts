@@ -9,6 +9,7 @@ import { GUARDRAIL_RANGES } from "@/modules/agents/number-ranges";
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  GROUNDING_SCOPE_MAX,
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import {
@@ -184,7 +185,15 @@ export interface GuardrailGroundingConfig {
   model: string;
   credentialRef: string | null;
   baseURL: string | null;
+  // What counts as general guidance about how this business works, appended to the reviewer's fixed
+  // core (`groundingScopeBlock`). Blank reviews under `GROUNDING_DEFAULT_SCOPE`.
+  scopeGuidance: string;
 }
+
+// The business scope an agent with none of its own is reviewed under (./grounding.ts): general
+// guidance, described by kind, for any domain.
+export const GROUNDING_DEFAULT_SCOPE =
+  "General guidance about how the service works, the same for every case: where something is found, how to access the service or recover access, how a common procedure is carried out, through which channel something is done (this conversation, a site, an app, in person), and that prices, rules and conditions are set by the business or by whoever provides the service and cannot be changed in this conversation.";
 
 export const MAX_SOURCE_TOOLS = 50;
 export const MAX_REFERENCE_KNOWLEDGE_BASES = 20;
@@ -529,6 +538,7 @@ export const GUARDRAILS_DEFAULTS: GuardrailsConfig = {
     model: "",
     credentialRef: null,
     baseURL: null,
+    scopeGuidance: "",
   },
   turnReview: {
     enabled: false,
@@ -748,6 +758,7 @@ function readGrounding(v: unknown): GuardrailGroundingConfig {
     model: str(b.model) ?? "",
     credentialRef: str(b.credentialRef),
     baseURL: str(b.baseURL),
+    scopeGuidance: clipText(str(b.scopeGuidance) ?? "", GROUNDING_SCOPE_MAX),
   };
 }
 

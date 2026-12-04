@@ -111,6 +111,7 @@ export interface GuardrailsRefusals {
   externalUrl: string | null;
   externalSecret: string | null;
   groundingCredential: string | null;
+  groundingScope: string | null;
   // The server's refusal of each turn review rule's pattern, by the rule's place.
   turnRulePatterns: readonly (string | null)[];
 }

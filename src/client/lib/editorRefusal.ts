@@ -80,6 +80,11 @@ const TEXT_TARGETS: ReadonlyArray<{ match: RegExp } & EditorTarget> = [
     sectionId: "gr-policy",
   },
   {
+    match: /^guardrails\.factualGrounding\.scopeGuidance$/,
+    tab: "guardrails",
+    sectionId: "gr-grounding",
+  },
+  {
     match: /^guardrails\.(classifier$|decisions\.)/,
     tab: "guardrails",
     sectionId: "gr-model",
@@ -317,6 +322,12 @@ const OWNED_FIELDS: readonly OwnedField[] = [
     field: "guardrails.customPolicy",
     tab: "guardrails",
     needs: "guardrailsEnabled",
+  },
+  // NOTE: Drawn with the rest of the check's fields, under the same switches as its own model.
+  {
+    field: "guardrails.factualGrounding.scopeGuidance",
+    tab: "guardrails",
+    needs: "guardrailsGroundingModelShown",
   },
   {
     field: "guardrails.input.templateMessage",

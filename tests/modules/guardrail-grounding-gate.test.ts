@@ -21,6 +21,7 @@ import {
 } from "@/modules/guardrails/grounding";
 import { buildGroundingGate } from "@/modules/guardrails/grounding-gate";
 import {
+  GROUNDING_DEFAULT_SCOPE,
   type GroundingAction,
   GUARDRAILS_DEFAULTS,
   type GuardrailsConfig,
@@ -309,6 +310,28 @@ describe.skipIf(!dbUp)("a reviewed turn", () => {
       line?.verdict,
       line?.sourced,
     ]).toEqual([false, "clean", true]);
+  });
+
+  test("the agent's business scope reaches the reviewer's system message, never its user message", async () => {
+    const r = reviewer(CLEAN);
+    const scope =
+      "Explicar como pedir retorno pela conversa é orientação geral.";
+    const c = cfg("observe");
+    c.factualGrounding = { ...c.factualGrounding, scopeGuidance: scope };
+    await buildGroundingGate({
+      langfuseCfg: null,
+      clock: CLOCK,
+      cfg: c,
+      reviewer: RUNS,
+      flow: flow(),
+      makeModel: r.make,
+    })?.review(turn());
+    const [system, user] = (r.calls[0] ?? []) as BaseMessage[];
+    expect([
+      String(system?.content).includes(scope),
+      String(system?.content).includes(GROUNDING_DEFAULT_SCOPE),
+      String(user?.content).includes(scope),
+    ]).toEqual([true, false, false]);
   });
 
   test("observe records the claims and the evidence, and leaves the reply alone", async () => {

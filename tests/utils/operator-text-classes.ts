@@ -41,7 +41,10 @@ export const NEWER_THAN_THE_LAST_RENAME = [
 // separates it from the two guardrail prompts above, which no `has tools` test can tell apart.
 // The snoozed ladder's step instructions are the same kind: its turn is bound no tools at all
 // (`holder: "snoozed-human"` in `src/graph/nudge.ts`), so a tool name there names nothing it can call.
+// The grounding reviewer's business scope is read by a reviewer with no tools, and it says what counts
+// as general guidance about the business, not what the agent may call.
 export const NO_TOOL_MEANING = [
+  "guardrails.factualGrounding.scopeGuidance",
   "snoozedFollowUp.cadences[*].steps[*].instructions",
   "vision.extractionPrompt",
 ];

@@ -2315,6 +2315,7 @@
     "fallbackTimeoutHint": "Empty = {{seconds}} s ({{min}}-{{max}}). Past it, the request goes to the fallback; the fallback gets the same time.",
     "fieldSize": {
       "followUp": "{{n}} tokens · {{chars}} characters, sent on each call of this follow-up step",
+      "grounding": "{{n}} tokens · {{chars}} characters, sent on each factual-grounding review",
       "guardrail": "{{n}} tokens · {{chars}} characters, sent on each guardrail check",
       "redirectFollowUp": "{{n}} tokens · {{chars}} characters, sent on the chat follow-up's call",
       "spokenNotice": "{{n}} tokens · {{chars}} characters, sent on each turn answered by audio",
@@ -2479,6 +2480,9 @@
       "groundingReviseTools": "Let the rewrite consult the source tools",
       "groundingReviseToolsHelp": "The rewrite may call the source tools above that only read, never a transfer, a label, a case or another tool with an effect. The new reply is reviewed once more against what they returned, and if it is still flagged the Output template is sent.\n\nOff, the rewrite runs without tools and can only drop the claims or say the information is not available.",
       "groundingSameModel": "Same as the guardrails",
+      "groundingScope": "What needs no source",
+      "groundingScopeHelp": "Describe kinds of guidance, not answers: “how to schedule through this chat, what to bring to an appointment”. A source that says something different or narrower on the same point still wins.",
+      "groundingScopeHint": "General guidance about how your service works that the reviewer accepts without a source. Added to the reviewer's fixed rules, which it cannot remove. Blank uses the default shown.",
       "groundingSourceAdd": "Another tool, by name",
       "groundingSources": "Source tools",
       "groundingSourcesHint": "The tools whose results count as sources, such as a catalog or the knowledge search. With no source tool and no reference base, the check does not run.",

@@ -1297,6 +1297,12 @@ const guardrails = z
         model: z.string().nullable().optional(),
         credentialRef: credentialRef(),
         baseURL: baseURL(),
+        scopeGuidance: z
+          .string()
+          .optional()
+          .describe(
+            "general guidance that needs no source, after the reviewer's fixed rules (blank = default)",
+          ),
       })
       .optional()
       .describe("reviews the reply against recent source results"),

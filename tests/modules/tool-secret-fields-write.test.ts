@@ -6,7 +6,10 @@ import { AppError } from "@/lib/errors";
 import { exportAgent, importAgent } from "@/modules/agents/transfer";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { toolCreate, toolUpdate } from "@/modules/mcp/write-agents";
-import { createToolDefinition } from "@/modules/tool-definitions/service";
+import {
+  createToolDefinition,
+  updateToolDefinition,
+} from "@/modules/tool-definitions/service";
 import { runToolTest } from "@/modules/tool-definitions/test-run";
 import { resolveCredentialFields } from "@/modules/vault/injectable";
 import {
@@ -884,6 +887,211 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
       appDb,
     );
     expect(r.warnings.map((w) => w.code)).toContain("httpToolSecretUnusable");
+    expect(await su?.toolDefinition.count({ where: { tenantId } })).toBe(
+      before,
+    );
+  });
+  test("a patch that only changes the credential reads a legacy {secret} as the runtime does", async () => {
+    // A row from before the write normalized single braces: `buildHttpTool` still sends `{secret}`.
+    const legacy = await su?.toolDefinition.create({
+      data: {
+        tenantId,
+        name: `legacy_${n++}`,
+        label: "legacy",
+        method: "GET",
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        headers: { Authorization: "Bearer {secret}" },
+        credentialRef: genericRef,
+      },
+    });
+    const id = legacy?.id as bigint;
+    await expect(
+      updateToolDefinition(ctx(), id, { credentialRef: multiRef }, appDb),
+    ).rejects.toThrow("several fields");
+    for (const dry_run of [undefined, false]) {
+      const u = await toolUpdate(
+        principal(),
+        {
+          tool_id: String(id),
+          credential_ref: multiRef,
+          dry_run,
+        } as Parameters<typeof toolUpdate>[1],
+        { base: appDb },
+      );
+      expect(errorOf(u)).toContain("several fields");
+    }
+    const kept = await su?.toolDefinition.findUnique({ where: { id } });
+    expect(kept?.credentialRef).toBe(genericRef);
+    expect(kept?.headers).toEqual({ Authorization: "Bearer {secret}" });
+    const other = await createVaultEntry(
+      ctx(),
+      { name: `single-${n++}`, value: "otherTOKEN123", kind: "generic" },
+      undefined,
+      undefined,
+      appDb,
+    );
+    const moved = await updateToolDefinition(
+      ctx(),
+      id,
+      { credentialRef: other.ref },
+      appDb,
+    );
+    expect(moved.credentialRef).toBe(other.ref);
+  });
+
+  test("a relative URL is refused when the credential's base URL puts a field in the host", async () => {
+    const hostBased = await createVaultEntry(
+      ctx(),
+      {
+        name: `host-based-${n++}`,
+        value: FIELDS,
+        kind: "multi_field",
+        baseUrl: "https://{{secret.cf_client_id}}.partner.example",
+      },
+      undefined,
+      undefined,
+      appDb,
+    );
+    const pathBased = await createVaultEntry(
+      ctx(),
+      {
+        name: `path-based-${n++}`,
+        value: FIELDS,
+        kind: "multi_field",
+        baseUrl: `https://${PUBLIC}/{{secret.cf_client_id}}`,
+      },
+      undefined,
+      undefined,
+      appDb,
+    );
+    const relative = {
+      label: "relative",
+      method: "GET" as const,
+      urlTemplate: "/v1/thing",
+      allowedHosts: [],
+      headers: { "X-A": "{{secret.api_token}}" },
+    };
+    await expect(
+      createToolDefinition(
+        ctx(),
+        { ...relative, name: `host_${n++}`, credentialRef: hostBased.ref },
+        appDb,
+      ),
+    ).rejects.toThrow("origin");
+    for (const dry_run of [undefined, false]) {
+      const r = await create({
+        credential_ref: hostBased.ref,
+        url_template: "/v1/thing",
+        allowed_hosts: [],
+        headers: { "X-A": "{{secret.api_token}}" },
+        dry_run,
+      });
+      expect(errorOf(r)).toContain("origin");
+    }
+    const saved = await createToolDefinition(
+      ctx(),
+      { ...relative, name: `path_${n++}`, credentialRef: pathBased.ref },
+      appDb,
+    );
+    await expect(
+      updateToolDefinition(
+        ctx(),
+        BigInt(saved.id),
+        { credentialRef: hostBased.ref },
+        appDb,
+      ),
+    ).rejects.toThrow("origin");
+    for (const dry_run of [undefined, false]) {
+      const u = await toolUpdate(
+        principal(),
+        {
+          tool_id: String(saved.id),
+          credential_ref: hostBased.ref,
+          dry_run,
+        } as Parameters<typeof toolUpdate>[1],
+        { base: appDb },
+      );
+      expect(errorOf(u)).toContain("origin");
+    }
+    const kept = await su?.toolDefinition.findUnique({
+      where: { id: BigInt(saved.id) },
+    });
+    expect(kept?.credentialRef).toBe(pathBased.ref);
+    const absolute = await createToolDefinition(
+      ctx(),
+      {
+        ...relative,
+        name: `absolute_${n++}`,
+        urlTemplate: `https://${PUBLIC}/v1/thing`,
+        allowedHosts: [PUBLIC],
+        credentialRef: hostBased.ref,
+      },
+      appDb,
+    );
+    expect(absolute.credentialRef).toBe(hostBased.ref);
+  });
+
+  test("the agent import skips a relative tool whose credential's base URL puts a field in the host", async () => {
+    const credName = `host-import-${n++}`;
+    await createVaultEntry(
+      ctx(),
+      {
+        name: credName,
+        value: FIELDS,
+        kind: "multi_field",
+        baseUrl: "https://{{secret.cf_client_id}}.partner.example",
+      },
+      undefined,
+      undefined,
+      appDb,
+    );
+    const bundle = {
+      version: 1,
+      kind: "fazer-ai.agent",
+      agent: {
+        name: `Imported-${n++}`,
+        systemPrompt: "p",
+        modelConfig: {},
+        settings: {},
+        transferWithSummary: false,
+        businessHours: null,
+        followUpHours: null,
+        tools: [],
+        credentials: [{ name: credName, kind: "multi_field" }],
+      },
+      components: {
+        mcpServers: [],
+        integrations: [],
+        knowledgeBases: [],
+        httpTools: [
+          {
+            name: `imported_host_${n++}`,
+            label: "Imported",
+            description: null,
+            method: "GET",
+            urlTemplate: "/v1/thing",
+            allowedHosts: [],
+            headers: { "X-A": "{{secret.api_token}}" },
+            inputSchema: {},
+            outputSchema: {},
+            body: {},
+            credentialRef: credName,
+            riskTier: "medium",
+            ackEnabled: false,
+          },
+        ],
+      },
+    };
+    const before = await su?.toolDefinition.count({ where: { tenantId } });
+    const r = await importAgent(
+      ctx(),
+      bundle as unknown as Parameters<typeof importAgent>[1],
+      appDb,
+    );
+    expect(r.warnings.map((w) => w.code)).toContain(
+      "httpToolUrlTemplateUnusable",
+    );
     expect(await su?.toolDefinition.count({ where: { tenantId } })).toBe(
       before,
     );

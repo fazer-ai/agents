@@ -40,6 +40,7 @@ import {
 // translate('errors.urlTemplateNotAUrl', 'The request URL must be an http(s) URL, or a path starting with / when the credential carries a base URL')
 // translate('errors.urlTemplateNotHttp', 'The request URL must use http or https; {{protocol}} is not sent by this tool')
 // translate('errors.urlTemplateOriginInterpolated', 'The request URL may not put a placeholder in the scheme, host or port: the origin is fixed when the tool is written')
+// translate('errors.urlTemplateBaseOriginInterpolated', 'The base URL of the credential attached to this tool puts a placeholder in the scheme, host or port, so the request origin would change on every call. Keep the placeholder in the base URL path, or write a full request URL.')
 // translate('errors.urlTemplateRelativeWithoutBase', 'A request URL starting with / takes its host from the credential base URL, and no credential here supplies one')
 
 // Custom HTTP tool definitions (per-tenant). TENANT_ADMIN; the scoped service is the hard

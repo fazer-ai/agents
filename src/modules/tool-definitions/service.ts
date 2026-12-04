@@ -580,8 +580,6 @@ export async function assertRelativeTemplateHasBase(
       "the attached credential's base URL puts a placeholder in the scheme, host or port, so this tool's request origin would move on every call: keep the placeholder in the base URL's path, or write an absolute urlTemplate",
       400,
       "errors.urlTemplateBaseOriginInterpolated",
-      undefined,
-      "credentialRef",
     );
   }
   throw new AppError(

@@ -972,13 +972,16 @@ describe.skipIf(!dbUp)("multi_field credentials and {{secret.<field>}}", () => {
       allowedHosts: [],
       headers: { "X-A": "{{secret.api_token}}" },
     };
-    await expect(
-      createToolDefinition(
-        ctx(),
-        { ...relative, name: `host_${n++}`, credentialRef: hostBased.ref },
-        appDb,
-      ),
-    ).rejects.toThrow("origin");
+    // The refusal is about the pair (template and credential), so it names neither input: an
+    // operator who switches to an absolute URL must not keep an error on the credential picker.
+    const refused = await createToolDefinition(
+      ctx(),
+      { ...relative, name: `host_${n++}`, credentialRef: hostBased.ref },
+      appDb,
+    ).catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(AppError);
+    expect((refused as AppError).message).toContain("origin");
+    expect((refused as AppError).field).toBeUndefined();
     for (const dry_run of [undefined, false]) {
       const r = await create({
         credential_ref: hostBased.ref,

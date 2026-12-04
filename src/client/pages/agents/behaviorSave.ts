@@ -20,7 +20,7 @@ import {
 // in the code would no longer reach it, and the stored settings would stop saying what the operator
 // chose.
 
-const MONITORING_TIMING = ["analysis", "window", "debounce"] as const;
+const MONITORING_TIMING = ["analysis", "window", "debounce", "idle"] as const;
 
 /** The blocks of `settings` a Behavior save writes. The save writes only these, each after comparing
  * its form state with the server's, and the dirty snapshot reads the same states, so a block left off
@@ -107,6 +107,7 @@ const NUMBER_FIELDS: Partial<
     [["window", "messages"], at(MONITORING_RANGES.windowMessages)],
     [["debounce", "windowSeconds"], at(MONITORING_RANGES.windowSeconds)],
     [["debounce", "maxWindowSeconds"], at(MONITORING_RANGES.maxWindowSeconds)],
+    [["idle", "hours"], at(MONITORING_RANGES.idleHours)],
   ],
 };
 

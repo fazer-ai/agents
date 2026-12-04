@@ -1,7 +1,12 @@
 import { Eye } from "lucide-react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
-import { FormField, NumberInput, Select } from "@/client/components";
+import {
+  FormField,
+  NumberInput,
+  Select,
+  SwitchField,
+} from "@/client/components";
 import { MONITORING_RANGES } from "@/modules/agents/number-ranges";
 import {
   OBSERVATION_LIMITS,
@@ -38,11 +43,11 @@ export function ObservationSection({
         decides
           ? t(
               "editor.observationHelpDecisions",
-              "A monitoring agent reads every message of the inboxes it observes and answers none of them. This one decides with questions and rules: what it asks and what each answer does is on the Questions and rules tab, and the classifier that answers is on General.\n\nThis block is only about when it looks. It runs after each burst of customer messages, or only when the conversation is resolved. To switch it off, disable the agent or take it off the inbox.",
+              "A monitoring agent reads every message of the inboxes it observes and answers none of them. This one decides with questions and rules: what it asks and what each answer does is on the Questions and rules tab, and the classifier that answers is on General.\n\nThis block is only about when it looks. It runs after each burst of customer messages, or only when the conversation is resolved, and, if you switch it on, once more when the customer leaves a reply from the team unanswered for some hours. To switch it off, disable the agent or take it off the inbox.",
             )
           : t(
               "editor.observationHelp",
-              "A monitoring agent reads every message of the inboxes it observes and answers none of them. It is the ordinary agent, with its prompt, its tools, its knowledge and its MCP servers, minus the one thing it cannot do: post something the customer sees.\n\nSo what it DOES is configured where every agent's behaviour is: the prompt says what to watch for, and the Tools tab says what it may act with. Labelling the conversation, leaving a private note, setting an attribute and moving a card are all tools it can be given.\n\nThis block is only about when it looks. It runs after each burst of customer messages, or only when the conversation is resolved. To switch it off, disable the agent or take it off the inbox.",
+              "A monitoring agent reads every message of the inboxes it observes and answers none of them. It is the ordinary agent, with its prompt, its tools, its knowledge and its MCP servers, minus the one thing it cannot do: post something the customer sees.\n\nSo what it DOES is configured where every agent's behaviour is: the prompt says what to watch for, and the Tools tab says what it may act with. Labelling the conversation, leaving a private note, setting an attribute and moving a card are all tools it can be given.\n\nThis block is only about when it looks. It runs after each burst of customer messages, or only when the conversation is resolved, and, if you switch it on, once more when the customer leaves a reply from the team unanswered for some hours. To switch it off, disable the agent or take it off the inbox.",
             )
       }
     >
@@ -136,6 +141,46 @@ export function ObservationSection({
             onChange={(e) => patch({ maxWindowSeconds: e.target.value })}
           />
         </FormField>
+      </div>
+      <div className="mt-4 flex flex-col gap-3">
+        <div className="flex flex-col gap-1.5">
+          <SwitchField
+            checked={observation.idleEnabled}
+            onCheckedChange={(v) => patch({ idleEnabled: v })}
+            label={t(
+              "editor.observationIdle",
+              "Also look when the customer stops answering",
+            )}
+          />
+          <p className="text-text-muted text-xs">
+            {t(
+              "editor.observationIdleHint",
+              "After someone on the team writes to the customer, this agent looks at the conversation once more if the customer has not answered within the time below. A new reply from the team starts the count again. An answer from the customer, or resolving the conversation, cancels it.",
+            )}
+          </p>
+        </div>
+        {/* Hidden while the switch is off, not cleared: the hours are kept and saved either way. */}
+        {observation.idleEnabled && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField
+              label={t(
+                "editor.observationIdleHours",
+                "Hours without an answer",
+              )}
+              description={t(
+                "editor.observationIdleHoursHint",
+                "Counted from the team's last message. {{min}}-{{max}} (up to 30 days).",
+                { min: lim.idleHoursMin, max: lim.idleHoursMax },
+              )}
+            >
+              <NumberInput
+                range={MONITORING_RANGES.idleHours}
+                value={observation.idleHours}
+                onChange={(e) => patch({ idleHours: e.target.value })}
+              />
+            </FormField>
+          </div>
+        )}
       </div>
     </Section>
   );

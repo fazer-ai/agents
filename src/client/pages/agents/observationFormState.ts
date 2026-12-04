@@ -1,5 +1,7 @@
 import { decisionsIssues } from "@/modules/decisions/config";
 import {
+  IDLE_HOURS_MAX,
+  IDLE_HOURS_MIN,
   MONITORING_DEFAULTS,
   type MonitoringAnalysis,
   type MonitoringConfig,
@@ -47,6 +49,8 @@ export interface ObservationState {
   windowMessages: string;
   windowSeconds: string;
   maxWindowSeconds: string;
+  idleEnabled: boolean;
+  idleHours: string;
 }
 
 export const OBSERVATION_LIMITS = Object.freeze({
@@ -54,6 +58,8 @@ export const OBSERVATION_LIMITS = Object.freeze({
   windowMessagesMax: WINDOW_MESSAGES_MAX,
   secondsMin: OBSERVE_WINDOW_MIN_SECONDS,
   secondsMax: OBSERVE_WINDOW_MAX_SECONDS,
+  idleHoursMin: IDLE_HOURS_MIN,
+  idleHoursMax: IDLE_HOURS_MAX,
 });
 
 export function observationToForm(settings: unknown): ObservationState {
@@ -81,6 +87,8 @@ export function observationToForm(settings: unknown): ObservationState {
     windowMessages: String(c.window.messages),
     windowSeconds: String(c.debounce.windowSeconds),
     maxWindowSeconds: String(c.debounce.maxWindowSeconds),
+    idleEnabled: c.idle.enabled,
+    idleHours: String(c.idle.hours),
   };
 }
 
@@ -107,6 +115,10 @@ export function observationToStored(
   const typed = Number(form.windowSeconds);
   if (form.windowSeconds.trim() !== "" && typed < 0)
     rest.debounce.windowSeconds = typed;
+  // Below the range is refused the same way, so 0 or a negative is not saved as one hour.
+  const hours = Number(form.idleHours);
+  if (form.idleHours.trim() !== "" && hours < IDLE_HOURS_MIN)
+    rest.idle.hours = hours;
   // No block, no key: the reader answers null for a missing `decisions`, and writing that null
   // back would store a key the agent never had.
   return decisions === null ? rest : { ...rest, decisions };
@@ -206,6 +218,10 @@ function draftFromForm(
         intOr(form.maxWindowSeconds, d.debounce.maxWindowSeconds),
       ),
     },
+    idle: {
+      enabled: form.idleEnabled,
+      hours: intOr(form.idleHours, d.idle.hours),
+    },
   };
 }
 
@@ -274,6 +290,8 @@ export function timingOf(form: ObservationState): string {
     windowMessages: form.windowMessages,
     windowSeconds: form.windowSeconds,
     maxWindowSeconds: form.maxWindowSeconds,
+    idleEnabled: form.idleEnabled,
+    idleHours: form.idleHours,
   });
 }
 

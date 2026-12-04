@@ -4066,6 +4066,70 @@ describe.skipIf(!dbUp)("the OBSERVE job", () => {
     }
   });
 
+  test("an inactivity pass switched off while the model answered acts on nothing", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    const log: ClientLog = { labelsWritten: [], notes: [], publicSends: 0 };
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          monitoring: { ...MONITORING, idle: { enabled: true, hours: 24 } },
+        },
+      },
+    });
+    try {
+      const res = await runObserve(
+        tenantId,
+        {
+          instanceId,
+          conversationId: CONV,
+          agentId,
+          reason: "idle",
+          atMessageId: null,
+        },
+        appDb,
+        {
+          makeClient: async () =>
+            stubClient(
+              [
+                message(1, "quero cancelar"),
+                message(2, "Pode confirmar o pedido?", "outgoing", {
+                  sender: { id: 5, type: "user", name: "Ana" },
+                }),
+              ],
+              [],
+              log,
+            ),
+          makeModel: () =>
+            new LabellingModel(["cancelamento"], () =>
+              suDb.agent.update({
+                where: { id: agentId },
+                data: {
+                  settings: {
+                    monitoring: {
+                      ...MONITORING,
+                      idle: { enabled: false, hours: 24 },
+                    },
+                  },
+                },
+              }),
+            ) as unknown as BaseChatModel,
+        },
+      );
+      expect(res).toEqual({ outcome: "done" });
+      expect(log.labelsWritten).toEqual([]);
+      expect(log.publicSends).toBe(0);
+      const lines = await observeLines();
+      expect(detailOf(lines, -1).skipped).toBe("idle_off");
+      expect(lines.at(-1)?.level).toBe("info");
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: { monitoring: MONITORING } },
+      });
+    }
+  });
+
   test("an observer taken off the inbox while the model answered acts on nothing", async () => {
     await clearFlowLog(suDb, { tenantId });
     const log: ClientLog = { labelsWritten: [], notes: [], publicSends: 0 };

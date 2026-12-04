@@ -1562,6 +1562,15 @@ const monitoringShape = (decisions: z.ZodType<Record<string, unknown>>) => ({
     .describe(
       "burst window in seconds (0: every message, no coalescing); default 20s with a 60s ceiling from the START of the burst",
     ),
+  idle: z
+    .looseObject({
+      enabled: z.boolean().optional(),
+      hours: ranged(MONITORING_RANGES.idleHours).optional(),
+    })
+    .optional()
+    .describe(
+      "observe `hours` after the team's last unanswered reply; default off, 24",
+    ),
 });
 // The engine and its block are one choice: `decisions` without a block would skip every tick.
 // `wholeBlock`, so any edit of the monitoring block re-asks it (see decisionsSchema).

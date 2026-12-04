@@ -109,6 +109,8 @@ export const MONITORING_RANGES = {
   windowSeconds: intRange(0, 600),
   // The reader also lifts a ceiling stored below the window up to it.
   maxWindowSeconds: intRange(0, 600),
+  // Hours after a person's last reply with no answer from the customer; 720 is 30 days.
+  idleHours: intRange(1, 720),
 } as const;
 
 // A guardrail check's probability; at or above it the check trips.

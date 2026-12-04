@@ -159,3 +159,32 @@ describe("a channel redirect saved with a follow-up off", () => {
     expect(out.maxResends).toBe(CHANNEL_REDIRECT_DEFAULTS.maxResends);
   });
 });
+
+// The inactivity pass is Behavior's half of `monitoring` too: an edited hour count reaches the
+// save, and one typed out of range and then hidden by its switch goes back as stored.
+describe("the inactivity pass in a Behavior save", () => {
+  const stored = {
+    analysis: "on_resolve",
+    idle: { enabled: true, hours: 1 },
+    decisions: { questions: [] },
+  };
+
+  test("an edited hour count is written, over the stored block", () => {
+    const out = edited(
+      "monitoring",
+      { analysis: "on_resolve", idle: { enabled: true, hours: 48 } },
+      stored,
+    );
+    expect(out.idle).toEqual({ enabled: true, hours: 48 });
+    expect(out.decisions).toEqual({ questions: [] });
+  });
+
+  test("an hour count typed out of range under a switch turned off goes back as stored", () => {
+    const out = edited(
+      "monitoring",
+      { analysis: "on_resolve", idle: { enabled: false, hours: 0 } },
+      stored,
+    );
+    expect(out.idle).toEqual({ enabled: false, hours: 1 });
+  });
+});

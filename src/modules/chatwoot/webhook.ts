@@ -181,7 +181,11 @@ import { recordIngressLag } from "@/modules/instance-health/ingress";
 import { armCompaction } from "@/modules/memory/compact";
 import { clearContactMemory } from "@/modules/memory/reset";
 import { readMemoryConfig } from "@/modules/memory/settings";
-import { armObserve, observeKeyPrefix } from "@/modules/observe/job";
+import {
+  armObserve,
+  armObserveIdle,
+  observeKeyPrefix,
+} from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
@@ -7236,6 +7240,67 @@ async function processDelivery(
         atMessageId: n.message?.id ?? null,
         attaching: watcher.agentId === attachingAgentId,
         gateAskedAt: permit.askedAt,
+        base,
+      });
+    }
+  }
+
+  // NOTE: The inactivity pass: a person's reply to the customer arms, for each watcher that has it
+  // switched on, one observation due `monitoring.idle.hours` after the reply, retired when the
+  // customer answers (the burst arm above) or the conversation is resolved. Same watchers and same
+  // contact gate as the burst; the gate is asked without a message, since the reply is not the
+  // customer's. Best-effort, as the burst's.
+  if (
+    humanReplyBy !== null &&
+    n.conversationId !== null &&
+    controlCommand(n) === null
+  ) {
+    const conversationId = n.conversationId;
+    const bound = await boundObserverRuntime(
+      params.tenantId,
+      params.instanceId,
+      params.agentBotId,
+      {
+        chatwootInboxId: n.inboxId,
+        chatwootConversationId: conversationId,
+      },
+      base,
+    ).catch((err) => {
+      logger.warn(
+        "chatwoot: reading the inbox's observer binding for the inactivity pass failed (conv=%s): %s",
+        String(conversationId),
+        errMsg(err),
+      );
+      return null;
+    });
+    const watchers = rt?.enabled && observing ? [rt] : [];
+    if (bound?.enabled && !watchers.some((w) => w.agentId === bound.agentId))
+      watchers.push(bound);
+    const attachingAgentId =
+      rt !== null && observerAttaching ? rt.agentId : null;
+    for (const watcher of watchers) {
+      const cfg = readMonitoringConfig(watcher.settings);
+      if (!cfg.idle.enabled) continue;
+      const permit = await observerArmPermit({
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        conversationId,
+        agentId: watcher.agentId,
+        settings: watcher.settings,
+        base,
+        fetchImpl: params.deps?.contactAuthFetch,
+        message: null,
+      });
+      if (!permit) continue;
+      await armObserveIdle({
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        conversationId,
+        agentId: watcher.agentId,
+        cfg,
+        atMessageId: n.message?.id ?? null,
+        messageAt: n.message?.createdAt ?? null,
+        attaching: watcher.agentId === attachingAgentId,
         base,
       });
     }

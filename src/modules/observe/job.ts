@@ -32,7 +32,7 @@ import { parseDbId } from "@/lib/db-id";
 import { withEntityLock } from "@/lib/locks";
 import { failureDetail, providerFailure } from "@/lib/provider-failure";
 import { withSensitiveScope } from "@/lib/sensitive-scope";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow } from "@/modules/agents/speaks";
@@ -114,7 +114,9 @@ import { type MonitoringConfig, readMonitoringConfig } from "./settings";
 // `buildModelAndGraph`): this file only guarantees that nothing reaches the customer and that the
 // tick stops when the world moves.
 
-export type ObserveReason = "burst" | "resolved";
+// `idle`: the inactivity pass, due `monitoring.idle.hours` after a person on the team last wrote to
+// the customer with no answer since. Its own row (`observeIdleDedupeKey`), beside the burst's.
+export type ObserveReason = "burst" | "resolved" | "idle";
 
 // THE WHOLE TICK'S BUDGET, discovery included: a tick holds one of the observe drain's slots and a
 // provider permit the shared tick's follow-ups also wait for, so an MCP server that never answers
@@ -143,6 +145,7 @@ const REFUSAL_ENDING = {
   agent_no_longer_on_inbox: "info",
   contact_auth_refused: "info",
   contact_auth_unreadable: "retry",
+  idle_off: "info",
 } as const satisfies Record<string, "retry" | "info" | "warn">;
 type Refusal = keyof typeof REFUSAL_ENDING;
 
@@ -177,6 +180,107 @@ export function observeDedupeKey(threadId: string, agentId: bigint): string {
 // the agent, so a conversation's rows are a prefix and not a key.
 export function observeKeyPrefix(threadId: string): string {
   return `observe:${threadId}:`;
+}
+
+// THE INACTIVITY PASS'S ROW, one per conversation and agent, apart from the burst's: a burst re-arms
+// and claims its own row, and the idle deadline must survive it untouched until the customer
+// answers. Under `observeKeyPrefix`, so `/reset` retires it with the rest.
+export function observeIdleDedupeKey(
+  threadId: string,
+  agentId: bigint,
+): string {
+  return `${observeKeyPrefix(threadId)}idle:${String(agentId)}`;
+}
+
+// Retires this agent's pending inactivity pass on the conversation (the customer answered, or the
+// conversation was resolved), inside the arm's lock the caller already holds. The claim sequence
+// moves too, so a tick already claimed stops at its fence instead of writing.
+async function retireIdleRowOn(
+  db: ScopedDb,
+  threadId: string,
+  agentId: bigint,
+): Promise<void> {
+  await db.schedulerJob.updateMany({
+    where: {
+      kind: "OBSERVE",
+      dedupeKey: observeIdleDedupeKey(threadId, agentId),
+      status: { in: ["PENDING", "CLAIMED"] },
+    },
+    data: { status: "DONE", claimSeq: { increment: 1 } },
+  });
+}
+
+export interface ArmObserveIdleParams {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  agentId: bigint;
+  cfg: MonitoringConfig;
+  base: PrismaClient;
+  now?: Date;
+  // The person's message the deadline counts from: its Chatwoot id orders a redelivery (or a
+  // recovery after a restart) against the row it already armed, and its creation time is when the
+  // wait started. A message stamped in the future counts from now.
+  atMessageId: number | null;
+  messageAt?: Date | null;
+  attaching?: boolean;
+}
+
+// Arms the inactivity pass on a person's reply to the customer: due `idle.hours` after it, pushed
+// forward by every later reply, retired by the customer answering (`armObserve` on a burst) or by a
+// resolve. `off` when the pass is switched off, or when this reply (or a newer one) already armed it.
+// No drain wake: the observe drain claims due rows every few seconds, and a deadline hours away is
+// past what a timer can hold.
+export async function armObserveIdle(
+  p: ArmObserveIdleParams,
+): Promise<"armed" | "off" | "failed"> {
+  if (!p.cfg.idle.enabled) return "off";
+  const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
+  const dedupeKey = observeIdleDedupeKey(threadId, p.agentId);
+  const nowMs = (p.now ?? new Date()).getTime();
+  const fromMs = Math.min(p.messageAt?.getTime() ?? nowMs, nowMs);
+  let armed = true;
+  try {
+    await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+      withEntityLock(db, `observe-arm:${threadId}`, async () => {
+        const existing = await db.schedulerJob.findFirst({
+          where: { kind: "OBSERVE", dedupeKey },
+          select: { payload: true },
+        });
+        const armedOn = readAtMessageId(existing?.payload);
+        if (
+          p.atMessageId != null &&
+          armedOn !== null &&
+          armedOn >= p.atMessageId
+        ) {
+          armed = false;
+          return;
+        }
+        await upsertJobRow(db, {
+          tenantId: p.tenantId,
+          kind: "OBSERVE",
+          dedupeKey,
+          runAt: new Date(fromMs + p.cfg.idle.hours * 3_600_000),
+          payload: {
+            instanceId: String(p.instanceId),
+            conversationId: p.conversationId,
+            agentId: String(p.agentId),
+            reason: "idle",
+            ...(p.atMessageId != null ? { atMessageId: p.atMessageId } : {}),
+            ...(p.attaching === true ? { attaching: true } : {}),
+          },
+          rearm: "new-work",
+        });
+      }),
+    );
+    return armed ? "armed" : "off";
+  } catch (err) {
+    logger.warn(
+      { err },
+      `observe: could not arm the inactivity pass (conv=${String(p.conversationId)})`,
+    );
+    return "failed";
+  }
 }
 
 // The watcher's endpoint refused this conversation at an arm: retires its queued observation unless
@@ -284,10 +388,26 @@ function readResolveMark(payload: unknown): number | null {
 export async function armObserve(
   p: ArmObserveParams,
 ): Promise<"armed" | "off" | "failed"> {
+  const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
   // NOTE: OBSERVATION IS THE MODE, and nothing else switches it on: an enabled monitoring agent on
   // the inbox is one the operator wants looking. Switching it off is disabling it or taking it off.
-  if (p.reason === "burst" && p.cfg.analysis !== "incremental") return "off";
-  const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
+  // The customer answering, or the conversation resolved, ends the wait the inactivity pass counts.
+  // Asked before the `analysis` refusal: an agent that looks only at the end still has the pass.
+  if (p.reason === "burst" && p.cfg.analysis !== "incremental") {
+    try {
+      await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
+        withEntityLock(db, `observe-arm:${threadId}`, () =>
+          retireIdleRowOn(db, threadId, p.agentId),
+        ),
+      );
+    } catch (err) {
+      logger.warn(
+        { err },
+        `observe: could not retire the inactivity pass (conv=${String(p.conversationId)})`,
+      );
+    }
+    return "off";
+  }
   const dedupeKey = observeDedupeKey(threadId, p.agentId);
   const nowMs = (p.now ?? new Date()).getTime();
   let armed = true;
@@ -295,6 +415,7 @@ export async function armObserve(
   try {
     await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
       withEntityLock(db, `observe-arm:${threadId}`, async () => {
+        await retireIdleRowOn(db, threadId, p.agentId);
         const existing = await db.schedulerJob.findFirst({
           where: { kind: "OBSERVE", dedupeKey },
           select: { status: true, payload: true },
@@ -444,7 +565,10 @@ export function parseObservePayload(
     instanceId,
     agentId,
     conversationId,
-    reason: payload.reason === "resolved" ? "resolved" : "burst",
+    reason:
+      payload.reason === "resolved" || payload.reason === "idle"
+        ? payload.reason
+        : "burst",
     atMessageId:
       typeof payload.atMessageId === "number" &&
       Number.isFinite(payload.atMessageId)
@@ -518,9 +642,16 @@ export function observeTurnText(
   // block says which. Otherwise the lines AND whether they are all of them, so the block can say
   // "here is what I read, and it is not all of it".
   labelChanges: LabelHistoryForPrompt | null = null,
+  // Set on the inactivity pass: the hours the conversation has waited on the customer.
+  idleHours: number | null = null,
 ): string {
   return [
     "Turno de observação: você está acompanhando esta conversa e NÃO responde a ninguém.",
+    ...(idleHours !== null
+      ? [
+          `Este turno foi disparado por inatividade: a equipe escreveu ao cliente há pelo menos ${idleHours} ${idleHours === 1 ? "hora" : "horas"} e o cliente ainda não respondeu.`,
+        ]
+      : []),
     "Não existe canal de resposta aqui: qualquer texto que você escrever não chega a lugar nenhum, nem ao cliente nem à equipe.",
     "O que você faz neste turno é agir sobre a conversa com as ferramentas que tem: etiquetar, anotar em nota privada, registrar atributo, mover o card, o que o seu papel pedir.",
     "Cada turno começa do zero: o que você já fez nesta conversa está no que está registrado nela, não na sua memória.",
@@ -1119,6 +1250,8 @@ export async function runObserve(
     // NOTE: THE ARM'S OWN REFUSAL, asked again against the configuration now: a burst queued while
     // the agent was `incremental` outlives a flip to `on_resolve`, which does not retire the row.
     if (p.reason === "burst" && mon.analysis !== "incremental") return null;
+    // The inactivity pass switched off after it was armed runs nothing.
+    if (p.reason === "idle" && !mon.idle.enabled) return null;
     const fills = attributeFillsOf(mon);
     const conv = await db.conversation.findUnique({
       where: {
@@ -1148,6 +1281,8 @@ export async function runObserve(
           : {}),
       },
     });
+    // A resolved conversation is not waiting on anybody: its resolve tick is the pass it gets.
+    if (p.reason === "idle" && conv?.status === "resolved") return null;
     const cfg = await loadAgentConfig(
       db,
       { tenantId, instanceId, conversationId, agentId, threadId },
@@ -1434,6 +1569,16 @@ export async function runObserve(
     );
     return { outcome: "done" };
   }
+  // THE CUSTOMER ANSWERED, in the conversation as Chatwoot has it now: the receiver retires the row
+  // on a customer message it sees, and this covers one it did not (the agent off when it came, a
+  // lost delivery). Nothing to observe, and no line: the wait the pass counts is over.
+  if (reason === "idle" && transcript.at(-1)?.role === "customer") {
+    logger.info(
+      "observe: the customer answered before the inactivity pass (conv=%s); nothing to do",
+      String(conversationId),
+    );
+    return { outcome: "done" };
+  }
   const {
     current,
     currentForPrompt,
@@ -1505,6 +1650,10 @@ export async function runObserve(
       monNow.analysis !== "incremental"
     ) {
       refusal = "analysis_changed";
+      return false;
+    }
+    if (reason === "idle" && !monNow.idle.enabled) {
+      refusal = "idle_off";
       return false;
     }
     // The engine, asked again: an operator switching engines while the call is in flight has refused
@@ -2188,6 +2337,7 @@ export async function runObserve(
                       current !== null &&
                       labelChanges.omitted === 0,
                   },
+                  reason === "idle" ? mon.idle.hours : null,
                 ),
               ),
             ],

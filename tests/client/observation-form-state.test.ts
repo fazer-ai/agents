@@ -127,6 +127,29 @@ describe("agent editor observation round-trip", () => {
     }
   });
 
+  test("the inactivity pass round-trips, and opens off with 24 hours", () => {
+    const fresh = observationToForm({});
+    expect(fresh.idleEnabled).toBe(false);
+    expect(fresh.idleHours).toBe("24");
+    const stored = { monitoring: { idle: { enabled: true, hours: 6 } } };
+    const form = observationToForm(stored);
+    expect(form.idleEnabled).toBe(true);
+    expect(form.idleHours).toBe("6");
+    expect(observationToStored(form).idle).toEqual({ enabled: true, hours: 6 });
+  });
+
+  test("an emptied hours field is the default, a negative one travels as typed", () => {
+    const on = { ...observationToForm({}), idleEnabled: true };
+    expect(observationToStored({ ...on, idleHours: "" }).idle.hours).toBe(24);
+    expect(observationToStored({ ...on, idleHours: "abc" }).idle.hours).toBe(
+      24,
+    );
+    expect(observationToStored({ ...on, idleHours: "-3" }).idle.hours).toBe(-3);
+    expect(observationToStored({ ...on, idleHours: "0" }).idle.hours).toBe(0);
+    expect(OBSERVATION_LIMITS.idleHoursMin).toBe(1);
+    expect(OBSERVATION_LIMITS.idleHoursMax).toBe(720);
+  });
+
   // The save replaces `monitoring` for an agent that HAS the block or is a watcher. An answering
   // agent whose settings never carried it saves without it: an unchanged save writes nothing new.
   test("an answering agent with no monitoring block saves without one", () => {

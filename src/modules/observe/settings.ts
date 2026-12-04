@@ -28,6 +28,9 @@ export interface MonitoringConfig {
   // The burst window the OBSERVE job coalesces on, separate from the responder's debounce because
   // a watcher's work can wait longer than a reply.
   debounce: { windowSeconds: number; maxWindowSeconds: number };
+  // The inactivity pass: one observation `hours` after a person on the team last wrote to the
+  // customer, when the customer has not answered since. Off unless switched on.
+  idle: { enabled: boolean; hours: number };
 }
 
 export const MONITORING_DEFAULTS: Readonly<MonitoringConfig> = Object.freeze({
@@ -36,6 +39,7 @@ export const MONITORING_DEFAULTS: Readonly<MonitoringConfig> = Object.freeze({
   analysis: "incremental",
   window: { messages: 20 },
   debounce: { windowSeconds: 20, maxWindowSeconds: 60 },
+  idle: { enabled: false, hours: 24 },
 });
 
 export const WINDOW_MESSAGES_MIN = MONITORING_RANGES.windowMessages.min;
@@ -46,6 +50,8 @@ export const WINDOW_MESSAGES_MAX = MONITORING_RANGES.windowMessages.max;
 // a window below the drain's interval is honored and not rounded up to it.
 export const OBSERVE_WINDOW_MIN_SECONDS = MONITORING_RANGES.windowSeconds.min;
 export const OBSERVE_WINDOW_MAX_SECONDS = MONITORING_RANGES.windowSeconds.max;
+export const IDLE_HOURS_MIN = MONITORING_RANGES.idleHours.min;
+export const IDLE_HOURS_MAX = MONITORING_RANGES.idleHours.max;
 
 function clampInt(v: unknown, min: number, max: number, fallback: number) {
   if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
@@ -63,6 +69,7 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
       ...def,
       window: { ...def.window },
       debounce: { ...def.debounce },
+      idle: { ...def.idle },
     };
   }
   const bag = m as Record<string, unknown>;
@@ -73,6 +80,10 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
   const debounce =
     bag.debounce && typeof bag.debounce === "object"
       ? (bag.debounce as Record<string, unknown>)
+      : {};
+  const idle =
+    bag.idle && typeof bag.idle === "object"
+      ? (bag.idle as Record<string, unknown>)
       : {};
   const windowSeconds = clampInt(
     debounce.windowSeconds,
@@ -99,5 +110,14 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
       ),
     },
     debounce: { windowSeconds, maxWindowSeconds },
+    idle: {
+      enabled: idle.enabled === true,
+      hours: clampInt(
+        idle.hours,
+        IDLE_HOURS_MIN,
+        IDLE_HOURS_MAX,
+        def.idle.hours,
+      ),
+    },
   };
 }

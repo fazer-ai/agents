@@ -1,5 +1,6 @@
 import { MODEL_PROVIDERS, type ModelConfig } from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
+import { modelEndpointVerdict } from "@/graph/model-endpoint";
 import { resolveModelOverride } from "@/graph/model-override";
 import { parseDbId } from "@/lib/db-id";
 import { clampToRange } from "@/lib/number-range";
@@ -346,7 +347,8 @@ export function chatKeyBesideDecisions(
     : null;
 }
 
-// That key as the configuration health reads it, saved agent and editor alike.
+// That key as the configuration health reads it, saved agent and editor alike. A keyless chat
+// model has no key to check: its endpoint is checked instead (`guardrailsHealthInput`).
 export function chatKeyBesideDecisionsInput(
   g: GuardrailsConfig,
   endpoints: GroundingKeyEndpoints = {},
@@ -356,8 +358,97 @@ export function chatKeyBesideDecisionsInput(
 } {
   const who = chatKeyBesideDecisions(g, endpoints);
   const ref = g.credentialRef ?? "";
-  if (who === "turnReview") return { turnReviewCredentialRef: ref };
+  if (who === "turnReview")
+    return chatAsksNoKey(g) ? {} : { turnReviewCredentialRef: ref };
   return who === "grounding" ? { groundingChatCredentialRef: ref } : {};
+}
+
+// The guardrails chat model authenticates by its address alone: an OpenAI-compatible endpoint with
+// no credential configured. Whether it can RUN is a question about that address
+// (`resolveGuardrailsChatModel`). A configured credential that did not resolve is never this.
+const chatAsksNoKey = (g: GuardrailsConfig): boolean =>
+  g.provider === "openai-compatible" && !g.credentialRef;
+
+// The guardrails chat model as every reader runs it: the screening gate, the turn reviewer, the
+// configuration health and the playground. `key` is what its credential resolved to ("" when it
+// did not, or when none is configured) and `credentialBaseUrl` the endpoint that credential
+// carries, which outranks the typed one. Runnable on that key, or on none for a keyless
+// OpenAI-compatible endpoint; never where the endpoint it needs is missing or is not http(s).
+export function resolveGuardrailsChatModel(
+  g: GuardrailsConfig,
+  key: string,
+  credentialBaseUrl: string | null,
+): GroundingReviewerModel {
+  const who = { provider: g.provider, model: g.model };
+  if (!key && !chatAsksNoKey(g))
+    return { runnable: false, reason: "credential_not_found", ...who };
+  const baseURL = credentialBaseUrl ?? g.baseURL;
+  if (modelEndpointVerdict(g.provider, baseURL) !== null)
+    return { runnable: false, reason: "endpoint_unusable", ...who };
+  return { runnable: true, ...who, baseURL, apiKey: key };
+}
+
+// Whether a configured check dials the guardrails chat model's endpoint: the chat classifier's
+// screening, the turn reviewer, or a grounding reviewer with a source that inherits the endpoint
+// (the parent's provider, and no key or URL of its own, which is when `resolveModelOverride` hands
+// it the parent's). Asked apart from the key, since a
+// keyless parent has none to inherit.
+// Whether the factual-grounding reviewer dials the guardrails chat model's endpoint: it names the
+// same provider (or none) and no key or URL of its own. Endpoint inheritance, apart from the key's:
+// a keyless parent hands down no key, and still its URL.
+export function groundingOnChatEndpoint(g: GuardrailsConfig): boolean {
+  const fg = g.factualGrounding;
+  return (
+    (fg.provider === null || fg.provider === g.provider) &&
+    !fg.credentialRef &&
+    !fg.baseURL
+  );
+}
+
+function chatEndpointUsed(g: GuardrailsConfig): boolean {
+  if (!g.enabled) return false;
+  return (
+    (g.classifier === "chat" && guardrailsScreen(g)) ||
+    turnReviewJudges(g) ||
+    (groundingRuns(g) && groundingOnChatEndpoint(g))
+  );
+}
+
+// The guardrails fields of the configuration health input, for the saved agent and the editor
+// alike, so both read the chat model by one rule. A keyless chat model is checked for its
+// endpoint, never for a key.
+export function guardrailsHealthInput(
+  g: GuardrailsConfig,
+  endpoints: GroundingKeyEndpoints = {},
+): {
+  guardrailsEnabled: boolean;
+  guardrailsCredentialRef: string;
+  guardrailsKeyUnused: boolean;
+  turnReviewCredentialRef?: string;
+  groundingChatCredentialRef?: string;
+  guardrailsChatModel?: {
+    provider: string;
+    credentialRef: string;
+    baseURL: string;
+  };
+} {
+  const used = chatEndpointUsed(g);
+  return {
+    guardrailsEnabled: g.enabled,
+    guardrailsCredentialRef: guardrailCredentialRef(g) ?? "",
+    guardrailsKeyUnused:
+      !guardrailsKeyUsed(g) || (g.classifier === "chat" && chatAsksNoKey(g)),
+    ...chatKeyBesideDecisionsInput(g, endpoints),
+    ...(used
+      ? {
+          guardrailsChatModel: {
+            provider: g.provider,
+            credentialRef: g.credentialRef ?? "",
+            baseURL: endpoints.parent ?? g.baseURL ?? "",
+          },
+        }
+      : {}),
+  };
 }
 
 // An endpoint the operator runs that judges a reply before it is delivered (./external.ts). Active

@@ -8,10 +8,11 @@ import {
   type GuardrailDirectionConfig,
   type GuardrailsConfig,
   groundingHasSources,
+  groundingOnChatEndpoint,
   groundingOnChatKey,
-  guardrailCredentialRef,
   readGuardrailsConfig,
   readStoredTurnRules,
+  resolveGuardrailsChatModel,
   turnReviewJudges,
   turnRulePatternProblem,
 } from "@/modules/guardrails/settings";
@@ -30,10 +31,12 @@ export function guardrailsChatModelShown(
     (g.classifier !== "decisions" ||
       turnReviewJudges(g) ||
       // Factual grounding runs on these fields too when it inherits them: set to "Same as the
-      // guardrails", or on a model of its own on the same provider with no key of its own.
+      // guardrails", or on a model of its own on the same provider with no key of its own, which
+      // inherits the endpoint even when the parent is keyless and so hands down no key.
       (g.factualGrounding.enabled &&
         (g.factualGrounding.provider === null ||
-          groundingOnChatKey(g, endpoints))))
+          groundingOnChatKey(g, endpoints) ||
+          groundingOnChatEndpoint(g))))
   );
 }
 
@@ -126,24 +129,29 @@ export function withoutIncompleteTurnRules(
   };
 }
 
-// Whether the playground's "Run guardrails" toggle is usable: the same hard requirements the runtime
-// has (modules/guardrails/gate), the feature switched on and its OWN credential. Under `hold` a
-// missing credential still screens (every turn is held), so the operator has to be able to turn it
-// off. Turn-review rules need no credential and still act on the turn. A configured external check calls out on every turn, and so does a factual-grounding reviewer
-// with its own key on a turn a source answered, so both need the switch. A direction
-// being off is not checked here: the gate returns "not-run" for it at no cost.
-// `credBaseUrls` are the endpoints the vault holds on the guardrails credential and on the reviewer's
-// own one, which outrank the typed fields exactly as they do at runtime.
+// Whether the playground's "Run guardrails" toggle is usable, by the runtime's own requirements
+// (modules/guardrails/gate): a chat model that runs by `resolveGuardrailsChatModel`, or the Decisions
+// classifier's credential. Under `hold` a check that cannot run still holds every turn, and the
+// turn-review rules, an external check and a grounding reviewer on its own key all act, so each
+// needs the switch. A direction switched off is "not-run" at no cost. `credBaseUrls` are the
+// endpoints the vault holds on the guardrails and the reviewer's credentials, as at runtime.
 export function playgroundGuardrailsUsable(
   g: GuardrailsConfig,
   credBaseUrls: GroundingCredBaseUrls = NO_CRED_BASE_URLS,
 ): boolean {
+  // The editor has the credential's ref, not its key: a configured ref stands for a key, as it
+  // does everywhere the editor judges a configuration before the turn resolves it.
+  const chatRuns = resolveGuardrailsChatModel(
+    g,
+    g.credentialRef ?? "",
+    credBaseUrls.guardrails,
+  ).runnable;
   return (
     g.enabled &&
-    (!!guardrailCredentialRef(g) ||
+    ((g.classifier === "decisions" ? !!g.decisions.credentialRef : chatRuns) ||
       g.onFailure === "hold" ||
       !!g.external.url ||
-      (turnReviewJudges(g) && !!g.credentialRef) ||
+      (turnReviewJudges(g) && chatRuns) ||
       (g.turnReview.enabled && g.turnReview.rules.length > 0) ||
       (g.factualGrounding.enabled &&
         groundingHasSources(g.factualGrounding) &&

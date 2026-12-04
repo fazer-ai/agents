@@ -123,11 +123,9 @@ import {
 } from "@/modules/decisions/config";
 import { isFullDetailWindowOpen } from "@/modules/flowlog/settings";
 import {
-  chatKeyBesideDecisionsInput,
   GUARDRAILS_DEFAULTS,
   type GuardrailsConfig,
-  guardrailCredentialRef,
-  guardrailsKeyUsed,
+  guardrailsHealthInput,
 } from "@/modules/guardrails/settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import type { MonitoringEngine } from "@/modules/observe/settings";
@@ -1242,6 +1240,10 @@ function AgentEditor() {
   const guardrailsWholeRules = useRef<LastWholeTurnRules>([]);
   // The version of each rule the server holds, to go back to when a save it refused is hidden.
   const guardrailsStoredRules = useRef<LastWholeTurnRules>([]);
+  // The chat model's last http(s) endpoint (GuardrailsTab), beside the draft it belongs to.
+  const guardrailsGoodBaseUrl = useRef<string | null>(null);
+  // The chat model's endpoint as the server holds it (GuardrailsTab).
+  const guardrailsStoredBaseUrl = useRef<string | null>(null);
   // The server's refusals of rule patterns, by row of the draft (GuardrailsTab).
   const guardrailsRuleRefusals = useRef<TurnRuleRefusals>(noTurnRuleRefusals());
   const [guardrails, setGuardrails] = useState<GuardrailsConfig>(() =>
@@ -1252,6 +1254,8 @@ function AgentEditor() {
     const form = readGuardrailsFormState(settings);
     guardrailsWholeRules.current = storedWholeTurnRules(form.turnReview.rules);
     guardrailsStoredRules.current = guardrailsWholeRules.current;
+    guardrailsGoodBaseUrl.current = form.baseURL;
+    guardrailsStoredBaseUrl.current = form.baseURL;
     guardrailsRuleRefusals.current = noTurnRuleRefusals();
     setGuardrails(form);
   }, []);
@@ -2893,6 +2897,8 @@ function AgentEditor() {
   // t('editor.configIssue.vision', 'Image/document reading is on but has no API key set.')
   // t('editor.configIssue.decisions', 'This agent decides with questions and rules, but its classifier has no API key set, so it decides nothing.')
   // t('editor.configIssue.guardrails', 'Guardrails are on but have no API key set, so no check can run: messages go out unscreened, unless “When a check cannot run” is set to hold them.')
+  // t('editor.configIssue.guardrailsNoEndpoint', 'The guardrails chat model is OpenAI-compatible and has no base URL, so the checks that run on it cannot reach it and do not run.')
+  // t('editor.configIssue.guardrailsBadEndpoint', 'The guardrails chat model\'s base URL is not an http(s) address, so the checks that run on it cannot reach it and do not run.')
   // t('editor.configIssue.turnReview', 'Turn review is on but the guardrails chat model it runs on has no API key set, so the reviewer checks no step (your rules still run): calls run and replies go out without its review, unless “When a check cannot run” is set to hold them.')
   // t('editor.configIssuePending.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, is referenced but not filled in yet, so the reviewer checks no step (your rules still run).')
   // t('editor.configIssueUnresolved.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, no longer exists, so the reviewer checks no step (your rules still run).')
@@ -3073,10 +3079,7 @@ function AgentEditor() {
     contactAuthIncludeMessageText: contactAuth.includeMessageText,
     contactAuthHandoffEnabled: contactAuth.handoffEnabled,
     contactAuthDenyMessage: contactAuth.denyMessage,
-    guardrailsEnabled: guardrails.enabled,
-    guardrailsCredentialRef: guardrailCredentialRef(guardrails) ?? "",
-    guardrailsKeyUnused: !guardrailsKeyUsed(guardrails),
-    ...chatKeyBesideDecisionsInput(guardrails, {
+    ...guardrailsHealthInput(guardrails, {
       parent: vaultBaseUrl(guardrails.credentialRef ?? ""),
       own: vaultBaseUrl(guardrails.factualGrounding.credentialRef ?? ""),
     }),
@@ -5634,6 +5637,8 @@ function AgentEditor() {
                 setGuardrails={setGuardrails}
                 wholeRules={guardrailsWholeRules}
                 storedRules={guardrailsStoredRules}
+                goodBaseUrl={guardrailsGoodBaseUrl}
+                storedBaseUrl={guardrailsStoredBaseUrl}
                 ruleRefusals={guardrailsRuleRefusals}
                 guardrailsCredBaseUrl={vaultBaseUrl(
                   guardrails.credentialRef ?? "",

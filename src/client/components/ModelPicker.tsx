@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/client/lib/api";
+import { isValidHttpUrl } from "@/client/lib/validation";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
 import { ComboBox, type ComboItem } from "./ComboBox";
 
@@ -18,6 +19,9 @@ type ModelCapability = "chat" | "transcription" | "vision";
 // agents sharing a credential also share the cache. TTL keeps newly released models reachable without a
 // page reload; errors are never cached (next open retries).
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+// How long a typed endpoint stays unchanged before the picker lists it.
+const ENDPOINT_SETTLE_MS = 400;
+
 const modelsCache = new Map<string, { models: ProviderModel[]; at: number }>();
 
 function cacheKey(
@@ -79,7 +83,17 @@ export function ModelPicker({
   "aria-label": ariaLabel,
 }: Props) {
   const { t } = useTranslation();
-  const key = cacheKey(provider, credentialRef, baseURL, capability);
+  // The address as the runtime dials it: trimmed, and none when blank.
+  const endpoint = baseURL?.trim() || undefined;
+  const key = cacheKey(provider, credentialRef, endpoint, capability);
+  // An OpenAI-compatible endpoint lists with no credential, at the address it runs on, once that
+  // address is an http(s) URL, for the capabilities the listing serves it under (no vision).
+  const keyless =
+    capability !== "vision" &&
+    !credentialRef &&
+    provider === "openai-compatible" &&
+    !!endpoint &&
+    isValidHttpUrl(endpoint);
   // An empty field still shows this text, so it has to be the model the runtime would actually
   // use; only chat has a per-provider table here. A caller's placeholder wins even when it is "": the
   // vision and STT tabs pass `X_DEFAULT_MODEL[provider] ?? ""`, and openai-compatible holds "" because
@@ -99,11 +113,11 @@ export function ModelPicker({
   const loader = useCallback(async (): Promise<ComboItem[]> => {
     const cached = readCache(key);
     if (cached) return toItems(cached);
-    if (!credentialRef) return [];
+    if (!credentialRef && !keyless) return [];
     const { data, error } = await api.api.v1.agents.models.list.post({
       provider,
       credentialRef,
-      baseURL,
+      baseURL: endpoint,
       capability,
     });
     if (error || !data) throw new Error("model list failed");
@@ -112,7 +126,7 @@ export function ModelPicker({
     // so we must refetch once it's filled instead of serving a stale empty list for the whole TTL.
     if (models.length > 0) modelsCache.set(key, { models, at: Date.now() });
     return toItems(models);
-  }, [key, provider, credentialRef, baseURL, capability]);
+  }, [key, provider, credentialRef, endpoint, capability, keyless]);
 
   return (
     <ComboBox
@@ -121,7 +135,9 @@ export function ModelPicker({
       loader={loader}
       loaderKey={key}
       eager
-      needsCredential={!credentialRef}
+      // An endpoint is typed a keystroke at a time: each prefix that parses would be dialed.
+      eagerDelayMs={endpoint ? ENDPOINT_SETTLE_MS : undefined}
+      needsCredential={!credentialRef && !keyless}
       placeholder={shown}
       searchPlaceholder={t("editor.modelPickerSearch", "Search models…")}
       disabled={disabled}

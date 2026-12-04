@@ -48,6 +48,9 @@ type CommonProps = {
   // Load on mount/loaderKey change (not just on first open), so the trigger can show the selected
   // option's human label without the dropdown being opened. Off by default (load lazily on open).
   eager?: boolean;
+  // Waits this long after the key settles before the eager load (a typed endpoint), so no load
+  // starts for each keystroke; opening the menu still loads at once.
+  eagerDelayMs?: number;
   placeholder?: string;
   searchPlaceholder?: string;
   disabled?: boolean;
@@ -93,6 +96,7 @@ export function ComboBox(props: ComboBoxProps) {
     loaderKey,
     allowCustom = true,
     eager,
+    eagerDelayMs,
     placeholder,
     searchPlaceholder,
     disabled,
@@ -106,25 +110,28 @@ export function ComboBox(props: ComboBoxProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [loadState, setLoadState] = useState<LoadState>({ status: "idle" });
-  const inFlight = useRef(false);
   // The loaderKey we've already loaded (or are loading), so doLoad is idempotent without depending on
   // the loadState closure (which would be stale when called right after a reset).
   const loadedKey = useRef<string | undefined>(undefined);
+  // The key on screen now. A load answers only for the key it was asked for: a key that changed
+  // while it ran (an endpoint typed on) starts its own load, and the late answer is dropped.
+  const currentKey = useRef(loaderKey);
+  currentKey.current = loaderKey;
 
   async function doLoad() {
-    if (!loader || inFlight.current) return;
+    if (!loader) return;
     if (loadedKey.current === loaderKey) return;
-    inFlight.current = true;
-    loadedKey.current = loaderKey;
+    const key = loaderKey;
+    loadedKey.current = key;
     setLoadState({ status: "loading" });
     try {
       const items = await loader();
+      if (currentKey.current !== key) return;
       setLoadState({ status: "ok", items });
     } catch {
+      if (currentKey.current !== key) return;
       loadedKey.current = undefined; // allow a retry on the next open
       setLoadState({ status: "error" });
-    } finally {
-      inFlight.current = false;
     }
   }
 
@@ -134,7 +141,13 @@ export function ComboBox(props: ComboBoxProps) {
     if (!loader) return;
     loadedKey.current = undefined;
     setLoadState({ status: "idle" });
-    if (eager && !needsCredential) void doLoad();
+    if (!eager || needsCredential) return;
+    if (!eagerDelayMs) {
+      void doLoad();
+      return;
+    }
+    const timer = setTimeout(() => void doLoad(), eagerDelayMs);
+    return () => clearTimeout(timer);
   }, [loaderKey]);
 
   const loaded = loadState.status === "ok" ? loadState.items : [];

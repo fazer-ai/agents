@@ -19,6 +19,8 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   modelNoEndpoint: "blocking",
   modelBadEndpoint: "blocking",
   guardrails: "blocking",
+  guardrailsNoEndpoint: "blocking",
+  guardrailsBadEndpoint: "blocking",
   guardrailsFailing: "blocking",
   turnReview: "blocking",
   groundingKey: "blocking",

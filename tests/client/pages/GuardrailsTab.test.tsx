@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -1277,5 +1278,405 @@ describe("GuardrailsTab turn review rules", () => {
     ]).toEqual(["SELECT", ["", ...TURN_RULE_EXCUSING_TOOLS], "None"]);
     fireEvent.change(field, { target: { value: "handoff_to_human" } });
     expect(form?.turnReview.rules[0]?.unlessTool).toBe("handoff_to_human");
+  });
+});
+
+describe("GuardrailsTab chat model base URL", () => {
+  const LOCAL = "http://127.0.0.1:18870/v1";
+  const CRED = "http://127.0.0.1:18871/v1";
+  let previousFetch: typeof globalThis.fetch;
+  let modelLists: { baseURL?: string; credentialRef?: string }[] = [];
+  beforeAll(() => {
+    previousFetch = globalThis.fetch;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (String(input).includes("/models/list")) {
+        modelLists.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ models: [] }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ entries: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof globalThis.fetch;
+  });
+  afterEach(() => {
+    cleanup();
+    modelLists = [];
+  });
+  afterAll(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  let saved: GuardrailsConfig | null = null;
+  function Stateful({
+    initial,
+    credBaseUrl = null,
+  }: {
+    initial: GuardrailsConfig;
+    credBaseUrl?: string | null;
+  }) {
+    const [g, setG] = useState(initial);
+    saved = g;
+    return (
+      <GuardrailsTab
+        agentId="7"
+        guardrails={g}
+        setGuardrails={setG as never}
+        refusals={NO_REFUSALS}
+        dirty
+        saving={false}
+        onSave={() => {}}
+        onDiscard={() => {}}
+        guardrailsCredBaseUrl={credBaseUrl}
+      />
+    );
+  }
+  const modelCard = () => document.getElementById("gr-model") as HTMLElement;
+  const baseUrlField = () =>
+    within(modelCard()).queryAllByLabelText("Base URL")[0] as
+      | HTMLInputElement
+      | undefined;
+  const chat = (over: Partial<GuardrailsConfig> = {}): GuardrailsConfig => ({
+    ...structuredClone(GUARDRAILS_DEFAULTS),
+    enabled: true,
+    output: { ...GUARDRAILS_DEFAULTS.output, enabled: true },
+    ...over,
+  });
+  const saveDisabled = () =>
+    (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+      .disabled;
+
+  // The bug it catches: a keyless compatible guardrails model the console cannot finish, since
+  // nothing in the tab sets its endpoint.
+  test("a compatible model takes its endpoint in the card, stored as typed", () => {
+    render(<Stateful initial={chat({ provider: "openai-compatible" })} />);
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: `${LOCAL}/` },
+    });
+    expect([saved?.baseURL, saveDisabled()]).toEqual([`${LOCAL}/`, false]);
+  });
+
+  test("a keyed vendor with nothing stored draws no Base URL", () => {
+    render(<Stateful initial={chat({ provider: "openai" })} />);
+    expect(baseUrlField() === undefined).toBe(true);
+  });
+
+  // The bug it catches: the model list asked of the typed host while the field shows, and the
+  // runtime dials, the credential's.
+  test("a credential's endpoint is shown read-only, and the model list asks that host", async () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+          baseURL: LOCAL,
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    const field = baseUrlField() as HTMLInputElement;
+    await waitFor(() => expect(modelLists.length > 0).toBe(true));
+    expect([
+      field.value,
+      field.disabled,
+      modelLists.map((b) => b.baseURL),
+      !!within(modelCard()).queryByText("Defined by the selected credential."),
+    ]).toEqual([CRED, true, [CRED], true]);
+  });
+
+  // The bug it catches: an invalid URL hidden under a credential's, which the server then refuses
+  // on every save with nothing on screen to fix.
+  test("an endpoint that is not http(s) stays editable under its error while a credential takes over", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+          baseURL: "not-a-url",
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    const field = baseUrlField() as HTMLInputElement;
+    const before = [field.value, field.disabled, saveDisabled()];
+    fireEvent.change(field, { target: { value: "" } });
+    const after = baseUrlField() as HTMLInputElement;
+    expect([before, [after.value, after.disabled, saveDisabled()]]).toEqual([
+      ["not-a-url", false, false],
+      [CRED, true, false],
+    ]);
+  });
+
+  // The bug it catches: correcting the invalid URL one keystroke at a time locked the field at the
+  // first prefix that parsed (`https://g`), showing the credential's URL over the half-typed draft,
+  // which removing the credential later put in effect.
+  test("a URL corrected under a credential stays editable until the operator leaves the field", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+          baseURL: "not-a-url",
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    const field = baseUrlField() as HTMLInputElement;
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "https://g" } });
+    const typing = baseUrlField() as HTMLInputElement;
+    const midway = [typing.value, typing.disabled];
+    fireEvent.change(typing, { target: { value: LOCAL } });
+    fireEvent.blur(baseUrlField() as HTMLInputElement);
+    const left = baseUrlField() as HTMLInputElement;
+    expect([midway, [left.value, left.disabled, saved?.baseURL]]).toEqual([
+      ["https://g", false],
+      [CRED, true, LOCAL],
+    ]);
+  });
+
+  // The bug it catches: under Decisions with turn review off, a factual-grounding reviewer with a
+  // model of its own on the same keyless compatible provider runs on the guardrails endpoint, and
+  // the health issue for a missing one pointed at this card while its Base URL field was hidden.
+  test("the endpoint shows when factual grounding inherits it from a keyless model", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          classifier: "decisions",
+          factualGrounding: {
+            ...GUARDRAILS_DEFAULTS.factualGrounding,
+            enabled: true,
+            provider: "openai-compatible",
+            model: "local-judge",
+          },
+        })}
+      />,
+    );
+    expect(baseUrlField() !== undefined).toBe(true);
+  });
+
+  // The bug it catches: a URL loaded for one provider kept after a switch, or the credential's
+  // URL written into the field the operator never typed in.
+  test("switching provider clears the stored endpoint and never stores the credential's", () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: LOCAL })}
+      />,
+    );
+    fireEvent.change(
+      within(modelCard()).getAllByLabelText("Provider")[0] as HTMLElement,
+      {
+        target: { value: "openrouter" },
+      },
+    );
+    const first = saved?.baseURL;
+    cleanup();
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          credentialRef: "vault:3",
+        })}
+        credBaseUrl={CRED}
+      />,
+    );
+    fireEvent.change(
+      within(modelCard()).getAllByLabelText("Provider")[0] as HTMLElement,
+      {
+        target: { value: "openrouter" },
+      },
+    );
+    expect([first, saved?.baseURL, saved?.credentialRef]).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  // The bug it catches: an endpoint shown as the one in effect on an adapter that never sends it,
+  // or hidden so nothing says the screening goes to the vendor's own host.
+  test("a credential's endpoint on a provider that does not send it is shown as not sent", async () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai", credentialRef: "vault:3" })}
+        credBaseUrl={CRED}
+      />,
+    );
+    const field = baseUrlField() as HTMLInputElement;
+    await waitFor(() => expect(modelLists.length > 0).toBe(true));
+    const card = within(modelCard());
+    expect([
+      field.value,
+      field.disabled,
+      !!card.queryByText(/does not send a base URL/),
+      !!card.queryByText("Defined by the selected credential."),
+      modelLists.map((b) => b.baseURL ?? null),
+    ]).toEqual([CRED, true, true, false, [null]]);
+  });
+
+  // The bug it catches: a keyless compatible model that lists no models, since the picker asked
+  // for a credential first.
+  test("a keyless compatible model lists models from the typed endpoint", async () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: LOCAL })}
+      />,
+    );
+    await waitFor(() => expect(modelLists.length > 0).toBe(true));
+    expect(modelLists.map((b) => [b.baseURL, b.credentialRef ?? null])).toEqual(
+      [[LOCAL, null]],
+    );
+  });
+
+  // The bug it catches: the last good endpoint kept by the tab alone, lost when another editor tab
+  // unmounts it while the draft survives, so the hidden draft refuses the next save.
+  test("the last good endpoint outlives the tab, with the draft", () => {
+    const good = { current: LOCAL as string | null };
+    // The stored endpoint outlives the tab too, as the editor holds it: remounted with the draft,
+    // the tab would otherwise take the draft for the stored value.
+    const stored = { current: LOCAL as string | null };
+    let show: (v: boolean) => void = () => {};
+    function Parent() {
+      const [g, setG] = useState(
+        chat({ provider: "openai-compatible", baseURL: LOCAL }),
+      );
+      const [shown, setShown] = useState(true);
+      show = setShown;
+      saved = g;
+      return shown ? (
+        <GuardrailsTab
+          agentId="7"
+          guardrails={g}
+          setGuardrails={setG as never}
+          refusals={NO_REFUSALS}
+          dirty
+          saving={false}
+          onSave={() => {}}
+          onDiscard={() => {}}
+          goodBaseUrl={good}
+          storedBaseUrl={stored}
+        />
+      ) : null;
+    }
+    render(<Parent />);
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "http//incompleto" },
+    });
+    act(() => show(false));
+    act(() => show(true));
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect(saved?.baseURL).toBe(LOCAL);
+  });
+
+  // The bug it catches: backspacing through the endpoint recorded every prefix that still parsed
+  // (`https://j`) as the one to go back to, so switching the guardrails off mid-edit restored, and
+  // saved, a host the operator never chose.
+  test("a field left mid-edit goes back to the endpoint before the edit, not a prefix of it", () => {
+    const JUDGE = "https://judge.example/v1";
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: JUDGE })}
+      />,
+    );
+    fireEvent.focus(baseUrlField() as HTMLInputElement);
+    for (const value of ["https://j", "https:/"])
+      fireEvent.change(baseUrlField() as HTMLInputElement, {
+        target: { value },
+      });
+    fireEvent.blur(baseUrlField() as HTMLInputElement);
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect(saved?.baseURL).toBe(JUDGE);
+  });
+
+  // The bug it catches: a stored legacy URL typed back after a valid one was read as a refused
+  // draft, so switching the guardrails off replaced it with the URL the operator had discarded.
+  test("a stored legacy URL put back stays when the field leaves the screen", () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: "llama:8080" })}
+      />,
+    );
+    for (const value of ["https://ok.example/v1", "llama:8080"]) {
+      fireEvent.focus(baseUrlField() as HTMLInputElement);
+      fireEvent.change(baseUrlField() as HTMLInputElement, {
+        target: { value },
+      });
+      fireEvent.blur(baseUrlField() as HTMLInputElement);
+    }
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect(saved?.baseURL).toBe("llama:8080");
+  });
+
+  // The bug it catches: clearing a stored OpenRouter endpoint to type its replacement unmounted the
+  // field, since it showed only while it held text, and the new address could not be typed.
+  test("a cleared endpoint stays on screen while the operator types its replacement", () => {
+    const GW = "https://gw.example/api/v1";
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openrouter",
+          baseURL: "https://openrouter.ai/api/v1",
+        })}
+      />,
+    );
+    fireEvent.focus(baseUrlField() as HTMLInputElement);
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "" },
+    });
+    const cleared = baseUrlField() !== undefined;
+    if (cleared) {
+      fireEvent.change(baseUrlField() as HTMLInputElement, {
+        target: { value: GW },
+      });
+      fireEvent.blur(baseUrlField() as HTMLInputElement);
+    }
+    expect([cleared, saved?.baseURL]).toEqual([true, GW]);
+  });
+
+  // The bug it catches: a URL stored before the http(s) check held every save of the tab, though
+  // the server takes it back unchanged; only a value the operator typed holds it.
+  test("a stored legacy URL keeps its error without holding the save, a newly typed one holds it", () => {
+    render(
+      <Stateful
+        initial={chat({
+          provider: "openai-compatible",
+          baseURL: " llama:8080 ",
+        })}
+      />,
+    );
+    const card = within(modelCard());
+    const before = [
+      saveDisabled(),
+      !!card.queryByText("Must be a valid http(s) URL."),
+    ];
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "llama:9090" },
+    });
+    expect([before, saveDisabled()]).toEqual([[false, true], true]);
+  });
+
+  // The bug it catches: a draft the server refuses left in a field that leaves the screen, so every
+  // later save of the tab is refused with nothing on screen to fix.
+  test("a refused draft goes back to the last good endpoint when the field leaves the screen", () => {
+    render(
+      <Stateful
+        initial={chat({ provider: "openai-compatible", baseURL: LOCAL })}
+      />,
+    );
+    fireEvent.change(baseUrlField() as HTMLInputElement, {
+      target: { value: "http//incompleto" },
+    });
+    const typed = saved?.baseURL;
+    fireEvent.click(screen.getByRole("switch", { name: "Enable guardrails" }));
+    expect([typed, saved?.baseURL, saveDisabled()]).toEqual([
+      "http//incompleto",
+      LOCAL,
+      false,
+    ]);
   });
 });

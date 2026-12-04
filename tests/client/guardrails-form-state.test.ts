@@ -164,8 +164,9 @@ describe("guardrailsChatModelShown", () => {
         }),
       ),
     ]).toEqual([false, true, true, false, false]);
-    // The chat model's endpoint can live on its vault credential alone: the runtime resolves
-    // with it, so the fields show for a reviewer on that same compatible provider.
+    // The chat model's endpoint can live on its vault credential alone, and a reviewer on that same
+    // compatible provider with nothing of its own dials it either way: before the vault is read the
+    // fields show too, since a missing endpoint is fixed in them.
     const compatible = {
       ...grounded({ provider: "openai-compatible", model: "local" }),
       provider: "openai-compatible" as const,
@@ -177,7 +178,32 @@ describe("guardrailsChatModelShown", () => {
       guardrailsChatModelShown(compatible, {
         parent: "https://modelo.example.com/v1",
       }),
-    ]).toEqual([false, true]);
+    ]).toEqual([true, true]);
+  });
+});
+
+// The bug it catches: a reviewer on the same keyless compatible provider inherits the parent's
+// endpoint and no key, so a key-only reading hid the Base URL the health issue sent the operator to.
+// One on another provider inherits nothing, keyless parent or not.
+describe("guardrailsChatModelShown with a keyless parent", () => {
+  test("the fields show for a reviewer inheriting the endpoint, not for one on another provider", () => {
+    const on = readGuardrailsFormState({ guardrails: { enabled: true } });
+    const keyless = (own: Partial<typeof on.factualGrounding>) => ({
+      ...on,
+      classifier: "decisions" as const,
+      provider: "openai-compatible" as const,
+      credentialRef: null,
+      baseURL: null,
+      factualGrounding: { ...on.factualGrounding, enabled: true, ...own },
+    });
+    expect([
+      guardrailsChatModelShown(
+        keyless({ provider: "openai-compatible", model: "local-judge" }),
+      ),
+      guardrailsChatModelShown(
+        keyless({ provider: "anthropic", model: "claude-haiku-5-5" }),
+      ),
+    ]).toEqual([true, false]);
   });
 });
 

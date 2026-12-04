@@ -34,7 +34,11 @@ import type { ExternalReport } from "./external";
 import type { FACTUAL_GROUNDING_KEY, GroundingClaim } from "./grounding";
 import { loggableCategories } from "./log-categories";
 import { judgesAnything } from "./prompts";
-import type { GuardrailAction, GuardrailsConfig } from "./settings";
+import {
+  type GuardrailAction,
+  type GuardrailsConfig,
+  resolveGuardrailsChatModel,
+} from "./settings";
 import type { TURN_REVIEW_KEY } from "./turn-review";
 import { analysisFailed } from "./verdict";
 
@@ -406,20 +410,32 @@ export function buildGuardrailGate(p: GuardrailGateParams): GuardrailGate {
     direction: "input" | "output",
   ): BaseChatModel | null => {
     if (model === undefined) {
-      // NOTE: a key that never resolved is a gate configured to run that cannot, the same answer as a
-      // model that refuses to build. Kept apart from "the operator switched this off", or a deleted
-      // vault entry would read as "no guardrail ran" and stay invisible. `credential_not_found` is the
+      // A key that never resolved is a gate configured to run that cannot, the same answer as a model
+      // that refuses to build. Kept apart from "the operator switched this off", or a deleted vault
+      // entry would read as "no guardrail ran" and stay invisible. `credential_not_found` is the
       // fleet's name for this, used by the speech normalizer, vision, STT, TTS and memory compaction.
-      if (!p.apiKey) {
+      const chat = resolveGuardrailsChatModel(
+        gr,
+        p.apiKey,
+        p.credentialBaseUrl ?? null,
+      );
+      if (!chat.runnable) {
         model = null;
-        buildFailure = { outcome: "credential_not_found" };
+        buildFailure =
+          chat.reason === "credential_not_found"
+            ? { outcome: "credential_not_found" }
+            : {
+                outcome: "model_unavailable",
+                message:
+                  "the guardrails model's base URL is missing or is not an http(s) URL",
+              };
       } else {
         try {
           model = (p.makeModel ?? createChatModel)({
-            provider: gr.provider,
-            model: gr.model,
-            baseURL: p.credentialBaseUrl ?? gr.baseURL ?? undefined,
-            apiKey: p.apiKey,
+            provider: chat.provider,
+            model: chat.model,
+            baseURL: chat.baseURL ?? undefined,
+            apiKey: chat.apiKey,
             temperature: 0,
           });
         } catch (e) {

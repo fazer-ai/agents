@@ -201,6 +201,32 @@ describe("listProviderModels", () => {
     ]);
   });
 
+  // The bug it catches: a keyless compatible endpoint, which runs with no credential, listing no
+  // models until one is picked; and a key resolver asked for a credential nobody named.
+  test("openai-compatible with no credential lists from its URL, with no Authorization and no vault read", async () => {
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    let resolved = 0;
+    const result = await listProviderModels(
+      ctx,
+      { provider: "openai-compatible", baseURL: "http://127.0.0.1:18870/v1" },
+      noDb,
+      (async (url: string, init: RequestInit) => {
+        seen.push({ url, headers: init.headers as Record<string, string> });
+        return { ok: true, json: async () => ({ data: [{ id: "gr-judge" }] }) };
+      }) as unknown as typeof fetch,
+      passthroughSafe,
+      async () => {
+        resolved += 1;
+        return "should-not-be-read";
+      },
+    );
+    expect([result, seen, resolved]).toEqual([
+      [{ id: "gr-judge" }],
+      [{ url: "http://127.0.0.1:18870/v1/models", headers: {} }],
+      0,
+    ]);
+  });
+
   test("openai-compatible without baseURL → AppError 400", async () => {
     await expect(
       listProviderModels(

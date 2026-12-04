@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidHttpUrl } from "@/client/lib/validation";
 import { MODEL_PROVIDERS } from "@/graph/model-config";
 import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
 import { inRange, type NumberRange } from "@/lib/number-range";
@@ -1115,6 +1116,20 @@ const guardrailDecisions = z.looseObject({
     ),
 });
 
+// An endpoint that is not an http(s) URL. Empty and null pass: they clear the field. `trimmed`: the
+// reader trims it, so a value that differs from the stored one only by padding is the stored one.
+function refineHttpBaseUrl(
+  v: string | null | undefined,
+  ctx: z.core.$RefinementCtx,
+) {
+  if (typeof v !== "string" || isValidHttpUrl(v)) return;
+  ctx.addIssue({
+    code: "custom",
+    message: "must be an http(s) URL",
+    params: { wholeBlock: 0, expected: "httpUrl", trimmed: true },
+  });
+}
+
 // One rule of the turn review (docs/turn-review.md). The pattern is refused here, on the write, when
 // it does not compile or passes its cap: the reader drops such a rule, so a stored one would be a
 // rule that silently never fires.
@@ -1622,7 +1637,10 @@ export const BLOCK_REFINEMENTS: Record<string, z.ZodType> = {
   monitoring: z.looseObject({}).superRefine(refineMonitoringEngine),
   // A rule's required fields, asked also when another field of the rule fails: a stored tool
   // outside the closed list is tolerated unchanged, and must not hide a note the write removed.
+  // The chat model's endpoint, asked of the merged block so a value stored before the check is
+  // tolerated while it is sent back unchanged, by REST and MCP alike.
   guardrails: z.looseObject({
+    baseURL: z.string().nullable().optional().superRefine(refineHttpBaseUrl),
     turnReview: z
       .looseObject({
         rules: z

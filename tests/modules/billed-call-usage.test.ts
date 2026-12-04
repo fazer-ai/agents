@@ -202,6 +202,7 @@ describe.skipIf(!dbUp)("billed model calls reach the usage ledger", () => {
             provider: "openai-compatible",
             model: GUARDRAIL_MODEL,
             credentialRef: `vault:${guardKey.id}`,
+            baseURL: "http://guard.local/v1",
             input: { enabled: true, action: "block" },
             output: { enabled: false },
           },

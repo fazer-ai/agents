@@ -122,6 +122,7 @@ import { setUpAgentCalls } from "@/modules/voice-call/setup";
 // translate('errors.settingsExpectedMaxChars', 'a text of at most {{max}} characters')
 // translate('errors.settingsExpectedNotEmpty', 'a text that is not empty')
 // translate('errors.settingsExpectedRegex', 'a regular expression that compiles')
+// translate('errors.settingsExpectedHttpUrl', 'an http(s) URL')
 // translate('errors.unknownSettingsField', 'Unknown field `{{field}}`: it no longer exists, so it is not stored. Remove it from the request.')
 // translate('errors.debugWindowTooLong', 'The log debug mode can be armed for at most {{hours}}h at a time.')
 // translate('errors.invalidToolPrecondition', '`{{tool}}` has an invalid precondition: every condition is a customer choice or names an attribute scope and key, and a list holds 1 to 10 conditions.')

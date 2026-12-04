@@ -506,11 +506,9 @@ function redactSpellings(
   let runIsNumber = false;
   let runIsToken = false;
   // A match that is a whole number token becomes a JSON string anywhere. Digits around a match are
-  // taken into it only in a JSON body (one that opens with an object or an array, or that is the
-  // number alone), so plain text such as `Order ID: 9…0` keeps every digit it did not match.
-  const first = t.search(/\S/);
-  const jsonBody = t[first] === "{" || t[first] === "[";
-  const last = t.trimEnd().length;
+  // taken into it only when the whole body parses as JSON, so plain text (`[INFO] Order ID: 9…0`)
+  // keeps every digit it did not match, and so does a body the read cap cut short of parsing.
+  let jsonBody: boolean | undefined;
   for (let i = 0; i < t.length; i++) {
     let end = coveredEnd(reach, i + 1, reach[i] as number);
     if (end <= i) continue;
@@ -528,8 +526,8 @@ function redactSpellings(
         runEnd = i + 1;
         while (runEnd < t.length && isNumberChar(t, inString, runEnd)) runEnd++;
         runIsNumber = isJsonNumberToken(t, inString, runStart, runEnd);
-        runIsToken =
-          runIsNumber && (jsonBody || (runStart === first && runEnd === last));
+        jsonBody ??= parsesAsJson(t);
+        runIsToken = runIsNumber && jsonBody;
       }
       const exact = runIsNumber && runStart === i && runEnd === end;
       if ((runIsToken || exact) && runStart >= at && end <= runEnd) {
@@ -555,6 +553,15 @@ function coveredEnd(reach: Int32Array, from: number, end: number): number {
     if ((reach[k] as number) > end) end = reach[k] as number;
   }
   return end;
+}
+
+function parsesAsJson(t: string): boolean {
+  try {
+    JSON.parse(t);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // A character a JSON number is written with, outside any string.

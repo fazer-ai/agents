@@ -532,6 +532,13 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     expect(scrubCredentialValues("ids 1, 9123456780", ["12345678"])).toBe(
       "ids 1, 9‹redacted›0",
     );
+    expect(
+      scrubCredentialValues("[INFO] Order ID: 9123456780", ["12345678"]),
+    ).toBe("[INFO] Order ID: 9‹redacted›0");
+    // A body the read cap cut does not parse as JSON, so its digits are kept too.
+    expect(
+      scrubCredentialValues('{"id":9123456780,"name":"x', ["12345678"], true),
+    ).toBe('{"id":9‹redacted›0,"name":"x');
     expect(scrubCredentialValues("id 12345678 ok", ["12345678"])).toBe(
       "id ‹redacted› ok",
     );

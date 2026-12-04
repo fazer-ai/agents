@@ -435,6 +435,8 @@ interface Spelling {
 
 // Every spelling a value can travel in. Each encoding is computed on its own: `encodeURIComponent`
 // throws on an ill-formed string, `URLSearchParams` does not (it sends U+FFFD's encoding instead).
+// The vault refuses an ill-formed value at the write, so only a row stored before that rule reaches
+// here with one.
 function credentialSpellings(values: readonly string[]): string[] {
   const spellings = new Set<string>();
   for (const v of values) {

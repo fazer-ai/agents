@@ -17,6 +17,10 @@
 -- GROUNDING_SCOPE_MAX (src/modules/agents/text-caps.ts), and it holds no semicolon, which the
 -- migration test splits statements on.
 --
+-- `updated_at` moves on every row written: an editor opened before the upgrade sends the block it
+-- loaded, with no scope, and the stale-save check answers it with a conflict instead of letting the
+-- save drop the rule.
+--
 -- One transaction, because the RLS lift below must not outlive a failure: FORCE ROW LEVEL SECURITY
 -- binds the table owner too, so the UPDATE would otherwise reach zero rows.
 -- `tests/prisma/grounding-scope-guidance-migration.test.ts` asks for this file by name.
@@ -26,7 +30,8 @@ BEGIN;
 ALTER TABLE "agents" NO FORCE ROW LEVEL SECURITY;
 
 UPDATE "agents"
-SET "settings" = jsonb_set(
+SET "updated_at" = NOW(),
+    "settings" = jsonb_set(
   "settings",
   '{guardrails,factualGrounding,scopeGuidance}',
   to_jsonb('General guidance about how the service or platform works, the same for every product or offer, is not an in-scope claim: where something is found in the customer''s account (the orders area, the order details, the confirmation e-mail), how to sign in, activate the account or recover access, how to buy, use, open, download, transfer or return a purchase, how a product page and the purchase flow work (choosing among the options shown there, no outside link is needed), that purchases are made on the site or app and not in this chat, that prices, rules and conditions are set by the business or provider of the offer and cannot be changed in this conversation. In-scope facts are about a specific product, plan or offer. Saying the customer can buy a given quantity, or buy for a given person, is not general guidance: it is availability and eligibility, in scope, and advice to buy for someone the SOURCES exclude is a contradiction. The checkout page is not a SOURCE: saying it shows or does not show something, when no result describes it, is unsupported. General guidance becomes in scope when the SOURCES of this review address that very point and say something different or narrower.'::text)

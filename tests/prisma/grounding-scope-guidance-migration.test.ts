@@ -60,13 +60,35 @@ let tenantId = 0n;
 const ids: Record<string, bigint> = {};
 const before: Record<string, unknown> = {};
 let migrationError: string | null = null;
+// Read inside the replay, before its rollback: after one run, and after a second one.
+type Row = { settings: Record<string, unknown>; moved: boolean };
+const first = new Map<string, Row>();
+const second = new Map<string, Row>();
 
-async function settingsOf(name: string): Promise<Record<string, unknown>> {
-  const r = await suDb.query('SELECT "settings" FROM "agents" WHERE id = $1', [
-    String(ids[name]),
-  ]);
-  return r.rows[0]?.settings ?? {};
+// One statement at a time, as `migrate deploy` runs them. The comments are dropped first and the
+// split is at a semicolon that ends a line: the store text has none.
+function statementsOf(text: string): string[] {
+  return text
+    .replace(/^\s*--.*$/gm, "")
+    .split(/;\s*\n/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => `${x};`);
 }
+
+async function readAll(into: Map<string, Row>, since: Date): Promise<void> {
+  for (const [name, id] of Object.entries(ids)) {
+    const r = await suDb.query(
+      'SELECT "settings", "updated_at" FROM "agents" WHERE id = $1',
+      [String(id)],
+    );
+    into.set(name, {
+      settings: r.rows[0]?.settings ?? {},
+      moved: (r.rows[0]?.updated_at as Date) > since,
+    });
+  }
+}
+const settingsOf = (name: string, run = first) => run.get(name)?.settings ?? {};
 
 const systemFor = (settings: unknown) =>
   String(
@@ -95,10 +117,26 @@ describe.skipIf(!dbUp)("migration: grounding scope guidance", () => {
       ids[name] = BigInt(r.rows[0].id);
       before[name] = settings;
     }
+    // Replayed inside a transaction that is rolled back once this suite has read what it wrote: the
+    // migration updates every agent in the database, and another suite's fixtures share it. Its own
+    // BEGIN and COMMIT are left out so the rollback covers every statement.
+    const seeded = (await suDb.query("SELECT clock_timestamp() AS t")).rows[0]
+      ?.t as Date;
+    await suDb.query("BEGIN");
     try {
-      await suDb.query(sql);
+      const statements = statementsOf(sql).filter(
+        (x) => !/^(BEGIN|COMMIT);$/.test(x),
+      );
+      for (const x of statements) await suDb.query(x);
+      await readAll(first, seeded);
+      const between = (await suDb.query("SELECT clock_timestamp() AS t"))
+        .rows[0]?.t as Date;
+      for (const x of statements) await suDb.query(x);
+      await readAll(second, between);
     } catch (e) {
       migrationError = e instanceof Error ? e.message : String(e);
+    } finally {
+      await suDb.query("ROLLBACK");
     }
   });
 
@@ -118,7 +156,8 @@ describe.skipIf(!dbUp)("migration: grounding scope guidance", () => {
 
   test("an agent with a grounding block, on or off, keeps the store examples its reviewer read", async () => {
     for (const name of ["grounding-on", "grounding-off"]) {
-      const s = await settingsOf(name);
+      const s = settingsOf(name);
+      expect(first.get(name)?.moved).toBe(true);
       const fg = (s.guardrails as Record<string, unknown>)
         .factualGrounding as Record<string, unknown>;
       expect(fg.scopeGuidance).toBe(GROUNDING_LEGACY_STORE_SCOPE);
@@ -135,10 +174,10 @@ describe.skipIf(!dbUp)("migration: grounding scope guidance", () => {
   });
 
   test("a scope already stored, blank included, is left as it is", async () => {
-    expect(await settingsOf("own-scope")).toEqual(before["own-scope"] as never);
-    expect(await settingsOf("blank-scope")).toEqual(
-      before["blank-scope"] as never,
-    );
+    for (const name of ["own-scope", "blank-scope"]) {
+      expect(settingsOf(name)).toEqual(before[name] as never);
+      expect(first.get(name)?.moved).toBe(false);
+    }
   });
 
   test("an agent that never stored a grounding block gains no key and reviews under the default", async () => {
@@ -151,15 +190,20 @@ describe.skipIf(!dbUp)("migration: grounding scope guidance", () => {
       "grounding-is-an-array",
       "guardrails-is-an-array",
     ]) {
-      const s = await settingsOf(name);
+      const s = settingsOf(name);
       expect(s).toEqual(before[name] as never);
+      expect(first.get(name)?.moved).toBe(false);
       expect(systemFor(s)).toContain(GROUNDING_DEFAULT_SCOPE);
     }
   });
 
-  test("a second run changes nothing", async () => {
-    const first = await settingsOf("grounding-on");
-    await suDb.query(sql);
-    expect(await settingsOf("grounding-on")).toEqual(first);
+  test("a second run changes nothing", () => {
+    for (const name of Object.keys(ids)) {
+      expect([name, settingsOf(name, second)]).toEqual([
+        name,
+        settingsOf(name),
+      ]);
+      expect([name, second.get(name)?.moved]).toEqual([name, false]);
+    }
   });
 });

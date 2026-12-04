@@ -579,6 +579,8 @@ const BARE_SLICES: Record<
   // A stored skip line cut at its ": " (a position found in it), and the page of rounds off the row
   // ARRAY read one past the limit.
   "src/modules/occurrences/runs.ts": [2, "index + array"],
+  // The thread's prefix the rewrite consumes, an ARRAY of messages.
+  "src/modules/memory/compact.ts": [1, "array"],
   "src/modules/memory/cut.ts": [2, "index + array"],
   // Two: the notes window and the label-change window. Both slice an ARRAY of rows, so neither can
   // land inside a surrogate pair.

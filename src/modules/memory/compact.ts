@@ -420,9 +420,10 @@ export async function runCompaction(
   // summarizer reads and may quote, which no longer carries the mark, so the trace is sent without
   // content and the head that replaces the stretch carries the mark on (docs/logs.md, "Sensitive tools
   // win over the switch").
+  const sensitiveNames = sensitiveToolNamesOf(cfg);
   const stretchSensitive = carriesSensitiveTool(
     [...(cut.head ? [cut.head] : []), ...cut.closed],
-    sensitiveToolNamesOf(cfg),
+    sensitiveNames,
   );
   let summary: string;
   if (existing) {
@@ -504,8 +505,13 @@ export async function runCompaction(
             summary,
             messageCount: cut.closed.length,
             attendanceAt: segmentAt,
+            sensitive: stretchSensitive,
           },
-          update: { summary, messageCount: cut.closed.length },
+          update: {
+            summary,
+            messageCount: cut.closed.length,
+            ...(stretchSensitive ? { sensitive: true } : {}),
+          },
         });
         return true;
       }),
@@ -553,7 +559,12 @@ export async function runCompaction(
             { id: "desc" },
           ],
           take: MEMORY_HEAD_MAX_ATTENDANCES,
-          select: { conversationId: true, summary: true, attendanceAt: true },
+          select: {
+            conversationId: true,
+            summary: true,
+            attendanceAt: true,
+            sensitive: true,
+          },
         }),
       )
     ).reverse();
@@ -564,8 +575,14 @@ export async function runCompaction(
     // The summaries may repeat a sensitive result the stretch or the older head held, so the head
     // keeps the mark, across repeated compactions as the hand-back stamp does. `consumed` is that same
     // head and stretch, checked by id against the thread just read.
+    // Asked again of the prefix just read: a turn may have marked it while the summarizer ran, which
+    // keeps every id, and a row the head renders carries the decision it was written under.
+    const headSensitive =
+      stretchSensitive ||
+      rows.some((r) => r.sensitive) ||
+      carriesSensitiveTool(current.slice(0, consumed.length), sensitiveNames);
     const headFor = <M extends BaseMessage>(m: M): M =>
-      stretchSensitive ? markedSensitive(m) : m;
+      headSensitive ? markedSensitive(m) : m;
     const head =
       renderMemoryHead(rows, cfg.timezone) ??
       (owedHandback ? renderEmptyMemoryHead() : null);

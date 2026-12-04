@@ -337,12 +337,16 @@ export async function ingestMessageIntoThread(
         // label, and the one `files` part writes only the extractions the thread does not hold yet,
         // whether or not a sibling is still unread on this delivery.
         // A thread stamped with the one `files` part holds files by their text, so a file part it
-        // stands for is written only when that file's text is not there yet.
+        // stands for is written only when that file's text is not inside a file block there yet.
         const heldByText =
           part.startsWith("file:") &&
           !held.pending.includes(part) &&
-          textNaming(channel, messageId).includes(
-            block.replace(/^<[^>]+>|<\/[^>]+>$/g, ""),
+          fileTextsHeld(textNaming(channel, messageId)).some((t) =>
+            t.includes(
+              block
+                .replace(/^<[^>]+>|<\/[^>]+>$/g, "")
+                .replace(/^\[[^\]]*\] /, ""),
+            ),
           );
         const fresh =
           part === "files"
@@ -619,4 +623,11 @@ export async function ingestMessageIntoThread(
     await params.onAttendanceClosed?.(done.closedConversationId);
   }
   return done.outcome;
+}
+
+// What the file blocks of a held text say, without the caption or any other text beside them.
+function fileTextsHeld(text: string): string[] {
+  return [...text.matchAll(/<(imagem|documento)>([\s\S]*?)<\/\1>/g)].map(
+    (m) => m[2] ?? "",
+  );
 }

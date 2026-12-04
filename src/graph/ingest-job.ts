@@ -157,8 +157,9 @@ function latePartsFrom(
 }
 
 // What the merged copy still lacks: what both copies lack, and never a part the merge just carried
-// over. The one `files` part of a copy that read no file yet stands for the queued copy's own pending
-// files, which are the ones known to be missing.
+// over, except the one `files` part, whose block can hold some files while others are unread. The
+// one `files` part of a copy that read no file yet stands for the queued copy's own pending files,
+// which are the ones known to be missing.
 function mergedPending(
   mine: readonly LatePart[],
   theirs: NonNullable<ArmIngestParams["lateParts"]>,
@@ -173,7 +174,9 @@ function mergedPending(
       : [p],
   );
   return [...new Set(expanded)].filter(
-    (p) => lacksPart(theirs.pending, p) && blocks[p] === undefined,
+    (p) =>
+      lacksPart(theirs.pending, p) &&
+      (p === "files" || blocks[p] === undefined),
   );
 }
 

@@ -61,6 +61,8 @@ export interface VisualAttachment {
 // message holds each file by (`lateParts`).
 export interface FileRead {
   id: number;
+  // The attachment's file name, which labels its text when the message has several files.
+  name?: string | null;
   kind: "image" | "document";
   text: string;
 }
@@ -327,6 +329,7 @@ export async function extractMessageVisuals(params: {
     if (id != null)
       files.push({
         id,
+        name: nome,
         kind: r.kind === "image" ? "image" : "document",
         text: r.text,
       });

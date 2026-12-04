@@ -45,6 +45,7 @@ import {
   dispenseMessagesFromReply,
   peekReplyClaim,
   readSelectionState,
+  selectOpenMessages,
 } from "@/modules/debounce/watermark";
 import { settleFlowEvents } from "@/modules/flowlog/scheduled";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -1548,6 +1549,45 @@ describe.skipIf(!dbUp)("debounce", () => {
     });
     expect([...state.dispensed]).toEqual([]);
     expect([...state.claimed]).toEqual([1003]);
+  });
+
+  test("a message the screening stopped before any claim is kept out of the observer's memory", async () => {
+    const convId = 8983;
+    await seedConversation(convId);
+    const { id } = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { id: true },
+    });
+    await advanceHandledWatermark({
+      tenantId,
+      conversationDbId: id,
+      toMessageId: 1001,
+      dispensed: { kind: "messages", messageIds: [1001], screenedIds: [1001] },
+      base: appDb,
+    });
+    const state = await readSelectionState({
+      tenantId,
+      conversationDbId: id,
+      messageIds: [1001, 1002],
+      base: appDb,
+    });
+    expect(state.floor).toBeNull();
+    const row = (msgId: number) =>
+      ({
+        id: msgId,
+        content: `m${msgId}`,
+        messageType: "incoming",
+        private: false,
+        attachmentTypes: [],
+        transcribedText: null,
+      }) as never;
+    const open = selectOpenMessages({
+      page: [row(1001), row(1002)],
+      scalarFloor: null,
+      state,
+      purpose: "memory",
+    });
+    expect(open.map((m) => m.id)).toEqual([1002]);
   });
 
   test("a redelivery cannot overturn a dispensal that an operator's click can", async () => {

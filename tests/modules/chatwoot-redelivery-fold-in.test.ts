@@ -156,7 +156,8 @@ describe.skipIf(!dbUp)(
       const cp = await getCheckpointer();
       for (const conv of [
         9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812, 9813,
-        9814, 9815, 9816, 9817, 9818, 9819, 9820, 9821, 9822, 9823, 9824,
+        9814, 9815, 9816, 9817, 9818, 9819, 9820, 9821, 9822, 9823, 9824, 9825,
+        9826, 9827,
       ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
@@ -303,6 +304,8 @@ describe.skipIf(!dbUp)(
       realRow?: boolean;
       // Replays this row as the sweep's recovery does: claimed from DEAD, with the duty it recorded.
       replayOf?: bigint;
+      // Images the mailbox kept in an email body, by their urls.
+      bodyImages?: string[];
     }): Promise<string | null> {
       stamp += 1;
       const page = pages.get(args.conv) ?? [];
@@ -340,6 +343,8 @@ describe.skipIf(!dbUp)(
       if (args.described && n.message)
         n.message.imageDescription = args.described;
       if (args.unread && n.message) n.message.attachmentsUnread = args.unread;
+      if (args.bodyImages && n.message)
+        n.message.emailBodyImages = args.bodyImages;
       deliverySeq += 1;
       const recorded =
         args.replayOf === undefined
@@ -1489,6 +1494,130 @@ describe.skipIf(!dbUp)(
       expect(snapshot()).toEqual(before);
       expect(await occurrences(9824, "arquivo-a-240")).toBe(1);
       expect(await occurrences(9824, "arquivo-b-240")).toBe(1);
+    });
+
+    test("a screened message stays out of memory when it is delivered again outside business hours", async () => {
+      await screenInput(false);
+      try {
+        expect(
+          await deliver({
+            conv: 9825,
+            messageId: 250,
+            heldByPerson: false,
+            content: "triada-f",
+          }),
+        ).toBe("blocked");
+      } finally {
+        await setDebounce(false);
+      }
+      const day = (offset: number) =>
+        new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+      const hours = await suDb.businessHours.create({
+        data: {
+          tenantId,
+          name: "Fechado",
+          timezone: "America/Sao_Paulo",
+          windows: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
+            day: d,
+            start: "00:00",
+            end: "23:59",
+          })),
+          exceptions: [
+            { date: day(-1), dateEnd: day(2), label: "Recesso", ranges: [] },
+          ],
+        },
+        select: { id: true },
+      });
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { businessHoursId: hours.id },
+      });
+      try {
+        const before = snapshot();
+        await deliver({
+          conv: 9825,
+          messageId: 250,
+          heldByPerson: false,
+          content: "triada-f",
+        });
+        expect(snapshot()).toEqual(before);
+        expect(await occurrences(9825, "triada-f")).toBe(0);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { businessHoursId: null },
+        });
+        await suDb.businessHours.delete({ where: { id: hours.id } });
+      }
+    });
+
+    test("an email whose queued copy read one body image still waits for the other after a poorer copy merges in", async () => {
+      const body = [
+        "https://chat.fold-in.example/rails/x-260.png",
+        "https://chat.fold-in.example/rails/y-260.png",
+      ];
+      await deliver({
+        conv: 9826,
+        messageId: 260,
+        heldByPerson: true,
+        content: "segue o e-mail",
+        bodyImages: body,
+        described: "[x-260.png] foto-a-260",
+        unread: 1,
+        drain: false,
+      });
+      await deliver({
+        conv: 9826,
+        messageId: 260,
+        heldByPerson: true,
+        content: "segue o e-mail",
+        bodyImages: body,
+        unread: 2,
+        drain: false,
+      });
+      await drainJobs();
+      expect(await occurrences(9826, "foto-a-260")).toBe(1);
+      await deliver({
+        conv: 9826,
+        messageId: 260,
+        heldByPerson: true,
+        content: "segue o e-mail",
+        bodyImages: body,
+        described: "[x-260.png] foto-a-260\n\n[y-260.png] foto-b-260",
+      });
+      expect(await occurrences(9826, "foto-a-260")).toBe(1);
+      expect(await occurrences(9826, "foto-b-260")).toBe(1);
+    });
+
+    test("a file whose text the caption already says is still written when its files start coming one by one", async () => {
+      expect(
+        await deliver({
+          conv: 9827,
+          messageId: 270,
+          heldByPerson: false,
+          content: "segue a nota 4471",
+          attachments: [
+            named(13, "a-270.pdf", "file"),
+            named(14, "b-270.pdf", "file"),
+          ],
+          extracted: "[a-270.pdf] arquivo-a-270",
+          unread: 1,
+        }),
+      ).toBe("posted");
+      expect(await occurrences(9827, "4471")).toBe(1);
+      await deliver({
+        conv: 9827,
+        messageId: 270,
+        heldByPerson: false,
+        content: "segue a nota 4471",
+        attachments: [
+          named(13, "a-270.pdf", "file", { extracted_text: "arquivo-a-270" }),
+          named(14, "b-270.pdf", "file", { extracted_text: "4471" }),
+        ],
+        extracted: "[a-270.pdf] arquivo-a-270\n\n[b-270.pdf] 4471",
+      });
+      expect(await occurrences(9827, "arquivo-a-270")).toBe(1);
+      expect(await occurrences(9827, "4471")).toBe(2);
     });
   },
 );

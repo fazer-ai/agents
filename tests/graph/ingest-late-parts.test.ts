@@ -274,8 +274,8 @@ describe("one part per file of a message with several files", () => {
     );
     expect(fileIds).toEqual([11, 12, 13]);
     expect(fileReads).toEqual([
-      { id: 11, kind: "image", text: "uma foto" },
-      { id: 13, kind: "document", text: "contrato" },
+      { id: 11, name: null, kind: "image", text: "uma foto" },
+      { id: 13, name: null, kind: "document", text: "contrato" },
     ]);
     const parts = lateParts({
       text: "",
@@ -313,6 +313,36 @@ describe("lacksPart", () => {
     expect(lacksPart(["audio"], "files")).toBe(false);
     expect(lacksPart(["files"], "file:x")).toBe(true);
     expect(lacksPart(["file:y"], "file:x")).toBe(false);
+  });
+});
+
+describe("a file's block keeps its name", () => {
+  test("labelled as the rendering labels it, so the model tells the files apart", () => {
+    const parts = lateParts({
+      text: "",
+      attachmentTypes: ["file", "file"],
+      fileIds: [11, 12],
+      extractedText: "[a.pdf] um\n\n[b.pdf] dois",
+      fileReads: [
+        { id: 11, name: "a.pdf", kind: "document", text: "um" },
+        { id: 12, name: "b.pdf", kind: "document", text: "dois" },
+      ],
+    });
+    expect(parts.blocks).toEqual({
+      "file:11": "<documento>[a.pdf] um</documento>",
+      "file:12": "<documento>[b.pdf] dois</documento>",
+    });
+  });
+
+  test("unlabelled where the rendering is, so the block is still found in it", () => {
+    const parts = lateParts({
+      text: "",
+      attachmentTypes: ["file", "file"],
+      fileIds: [11, 12],
+      extractedText: "um",
+      fileReads: [{ id: 11, name: "a.pdf", kind: "document", text: "um" }],
+    });
+    expect(parts.blocks).toEqual({ "file:11": "<documento>um</documento>" });
   });
 });
 

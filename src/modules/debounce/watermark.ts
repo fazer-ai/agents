@@ -560,6 +560,18 @@ export async function readSelectionState(params: {
     });
     const floor = conv?.replyClaimFloorMessageId ?? null;
     const resetAt = conv?.resetAtMessageId ?? null;
+    const screened = new Set(
+      (
+        await db.messageReplyClaim.findMany({
+          where: {
+            conversationId: params.conversationDbId,
+            messageId: { in: [...params.messageIds] },
+            reason: "SCREENED",
+          },
+          select: { messageId: true },
+        })
+      ).map((r) => r.messageId),
+    );
     const ids =
       floor === null ? [] : params.messageIds.filter((m) => m > floor);
     if (ids.length === 0) {
@@ -568,6 +580,7 @@ export async function readSelectionState(params: {
         resetAt,
         claimed: new Set<number>(),
         dispensed: new Set<number>(),
+        screened,
       };
     }
     const lowest = Math.min(...ids);
@@ -611,7 +624,7 @@ export async function readSelectionState(params: {
         dispensed.add(id);
       }
     }
-    return { floor, resetAt, claimed, dispensed };
+    return { floor, resetAt, claimed, dispensed, screened };
   });
 }
 
@@ -672,6 +685,9 @@ export interface SelectionState {
   resetAt: number | null;
   claimed: Set<number>;
   dispensed: Set<number>;
+  // Kept out of memory by the input screening, on either side of the floor: a screening that wrote
+  // no claim leaves the floor unset.
+  screened?: Set<number>;
 }
 
 // "May I reply?": a reply somebody else wrote closes a message, and so does a dispensal.
@@ -686,6 +702,20 @@ export type SelectionPurpose =
 // drift. `scalarFloor` is `max(last_handled, last_replied)` and decides below the per-message floor;
 // above it a message is open unless a row or a fence closes it (see `docs/debounce.md`).
 export function selectOpenMessages(
+  params: {
+    page: readonly ChatwootMessageRow[];
+    scalarFloor: number | null;
+    state: SelectionState;
+  } & SelectionPurpose,
+): ChatwootMessageRow[] {
+  const open = openOnPage(params);
+  // The screening's decision outlives the floor and the mark: the text it stopped is never memory.
+  return params.purpose === "memory"
+    ? open.filter((m) => !params.state.screened?.has(m.id))
+    : open;
+}
+
+function openOnPage(
   params: {
     page: readonly ChatwootMessageRow[];
     scalarFloor: number | null;

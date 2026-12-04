@@ -155,9 +155,15 @@ function filesById(
     const read = reads.find((r) => r.id === id);
     const tag = read?.kind === "image" ? "imagem" : "documento";
     const text = read?.text.trim();
+    if (!text) return { part: `file:${id}`, block: null };
+    // Labelled as the rendering labels it, so the model tells the files apart and the block is still
+    // a substring of the rendering.
+    const labelled = read?.name ? `[${read.name}] ${text}` : null;
+    const shown =
+      (read?.kind === "image" ? m.imageDescription : m.extractedText) ?? "";
     return {
       part: `file:${id}`,
-      block: text ? `<${tag}>${text}</${tag}>` : null,
+      block: `<${tag}>${labelled && shown.includes(labelled) ? labelled : text}</${tag}>`,
     };
   });
 }
@@ -167,6 +173,7 @@ function filesById(
 export function filesOf(
   visuals: readonly {
     id: number | null;
+    name?: string | null;
     imageDescription?: string | null;
     extractedText?: string | null;
   }[],
@@ -175,10 +182,13 @@ export function filesOf(
   const fileIds = visuals.flatMap((v) => (v.id === null ? [] : [v.id]));
   const fromMeta = visuals.flatMap((v): FileRead[] => {
     if (v.id === null) return [];
+    const name = v.name ?? null;
     const image = v.imageDescription?.trim();
-    if (image) return [{ id: v.id, kind: "image", text: image }];
+    if (image) return [{ id: v.id, name, kind: "image", text: image }];
     const document = v.extractedText?.trim();
-    return document ? [{ id: v.id, kind: "document", text: document }] : [];
+    return document
+      ? [{ id: v.id, name, kind: "document", text: document }]
+      : [];
   });
   const known = new Set((reads ?? []).map((r) => r.id));
   return {

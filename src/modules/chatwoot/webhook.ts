@@ -2352,8 +2352,9 @@ async function ingestUnhandledMessage(args: {
   // memory the append is for (see INGEST_ARM_ATTEMPTS).
   retryArm: boolean;
   // Arm the append to write only what completes a message the thread already names
-  // (`IngestMessageParams.completesOnly`).
-  completesOnly?: boolean;
+  // (`IngestMessageParams.completesOnly`). Asked only when a customer message is about to be
+  // written, so a gate that consumed the turn is asked as well.
+  completesOnly?: boolean | (() => Promise<boolean>);
   // Armed as the memory owner's fallback (`armIngest`), for a watcher that left the append to it.
   fallbackAfterMs?: number;
   // The Chatwoot bot routes of the owner and of this watcher, so the fallback weighs the owner's
@@ -2455,6 +2456,11 @@ async function ingestUnhandledMessage(args: {
         // shares: a second copy drifts (it dropped subject-only emails).
         renderInboundMessage(incomingRenderable(n));
   if (!text.trim()) return "nothing";
+  const completesOnly =
+    role === "customer" &&
+    (typeof args.completesOnly === "function"
+      ? await args.completesOnly()
+      : args.completesOnly === true);
   // QUEUED, not appended: a turn owning the channel erases anything written beside it, and the
   // append can say "not now" (../../graph/ingest-job.ts). The webhook keeps the RENDERING, which reads
   // eager media the job cannot re-derive. No turn reads a colleague's reply, so it retries like
@@ -2479,7 +2485,7 @@ async function ingestUnhandledMessage(args: {
         ...(role === "customer"
           ? {
               lateParts: lateParts(incomingRenderable(n)),
-              ...(args.completesOnly ? { completesOnly: true } : {}),
+              ...(completesOnly ? { completesOnly: true } : {}),
             }
           : {}),
         agentId: args.agentId,
@@ -6880,8 +6886,8 @@ async function processDelivery(
   }
   // A customer message no turn covers here is owed to memory whole, unless a reply claim another turn
   // took or the input screening covers it: then the thread names it or keeps it out on purpose, and
-  // only a completion is owed, whatever route carries it (a person holding the conversation, a
-  // memory-only replay, a late transcription). Read from the claim rows, which outlive the pass that
+  // only a completion is owed, whatever route carries it (a person holding the conversation, a gate
+  // that consumed the turn, a memory-only replay, a late transcription). Read from the claim rows, which outlive the pass that
   // decided. A failed read throws, leaving the delivery for the sweep.
   const owedOnlyAsCompletion = async (): Promise<boolean> => {
     const messageId = n.message?.id;
@@ -6980,7 +6986,7 @@ async function processDelivery(
         foldRedeliveryIn,
       completesOnly: foldRedeliveryIn
         ? foldOnlyCompletes
-        : !ingestAct && (await owedOnlyAsCompletion()),
+        : owedOnlyAsCompletion,
       sleep: params.deps?.sleep,
       base,
     });

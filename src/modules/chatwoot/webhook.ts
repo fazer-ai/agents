@@ -185,7 +185,6 @@ import {
   armObserve,
   armObserveIdle,
   observeKeyPrefix,
-  retireObserveIdle,
 } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
@@ -7289,7 +7288,10 @@ async function processDelivery(
       rt !== null && observerAttaching ? rt.agentId : null;
     for (const watcher of watchers) {
       const cfg = readMonitoringConfig(watcher.settings);
-      if (!cfg.idle.enabled) continue;
+      // The same skip `armObserveIdle` makes, before the gate is asked: a hidden switch left on under
+      // the decisions engine must not put an endpoint question (and its refusal's retirement) on
+      // every reply.
+      if (!cfg.idle.enabled || cfg.engine === "decisions") continue;
       const permit = await observerArmPermit({
         tenantId: params.tenantId,
         instanceId: params.instanceId,
@@ -7300,17 +7302,9 @@ async function processDelivery(
         fetchImpl: params.deps?.contactAuthFetch,
         message: null,
       });
-      // Refused at this reply: a wait an earlier allow armed is not this agent's to observe.
-      if (!permit) {
-        await retireObserveIdle({
-          tenantId: params.tenantId,
-          instanceId: params.instanceId,
-          conversationId,
-          agentId: watcher.agentId,
-          base,
-        });
-        continue;
-      }
+      // Refused at this reply: an endpoint's no retires a wait an earlier allow armed, ordered by
+      // when each was asked (`retireRefusedObserve`), and the conditions are asked again at the tick.
+      if (!permit) continue;
       await armObserveIdle({
         tenantId: params.tenantId,
         instanceId: params.instanceId,
@@ -7320,6 +7314,7 @@ async function processDelivery(
         atMessageId: n.message?.id ?? null,
         messageAt: n.message?.createdAt ?? null,
         attaching: watcher.agentId === attachingAgentId,
+        gateAskedAt: permit.askedAt,
         base,
       });
     }

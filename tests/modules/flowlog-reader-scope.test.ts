@@ -256,7 +256,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/memory-compaction.test.ts": 3,
   "tests/modules/memory-dead-letter.test.ts": 1,
   "tests/modules/observe-decisions.test.ts": 1,
-  "tests/modules/observe-idle.test.ts": 1,
+  "tests/modules/observe-idle.test.ts": 2,
   "tests/modules/observe-job.test.ts": 2,
   "tests/modules/playground-fallback-log.test.ts": 1,
   "tests/modules/playground-guardrails.test.ts": 1,

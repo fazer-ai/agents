@@ -222,30 +222,6 @@ async function retireIdleRowOn(
   });
 }
 
-// Retires the inactivity pass of one agent on one conversation, under the arm's lock: the contact
-// gate refused the agent at a later reply, so the wait an earlier allow armed is not its to observe.
-export async function retireObserveIdle(p: {
-  tenantId: bigint;
-  instanceId: bigint;
-  conversationId: number;
-  agentId: bigint;
-  base: PrismaClient;
-}): Promise<void> {
-  const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
-  try {
-    await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
-      withEntityLock(db, `observe-arm:${threadId}`, () =>
-        retireIdleRowOn(db, threadId, p.agentId),
-      ),
-    );
-  } catch (err) {
-    logger.warn(
-      { err },
-      `observe: could not retire the inactivity pass (conv=${String(p.conversationId)})`,
-    );
-  }
-}
-
 export interface ArmObserveIdleParams {
   tenantId: bigint;
   instanceId: bigint;
@@ -260,6 +236,9 @@ export interface ArmObserveIdleParams {
   atMessageId: number | null;
   messageAt?: Date | null;
   attaching?: boolean;
+  // When the contact gate allowed this reply (`ObserverPermit.askedAt`): an endpoint refusal asked
+  // at or after it, already on the row (`retireRefusedObserve`), wins and nothing is armed.
+  gateAskedAt?: number;
 }
 
 // Arms the inactivity pass on a person's reply to the customer: due `idle.hours` after it, pushed
@@ -286,14 +265,23 @@ export async function armObserveIdle(
           select: { payload: true },
         });
         const armedOn = readAtMessageId(existing?.payload);
+        const gateRefusedAt = readGateMark(existing?.payload, "gateRefusedAt");
         if (
-          p.atMessageId != null &&
-          armedOn !== null &&
-          armedOn >= p.atMessageId
+          (p.atMessageId != null &&
+            armedOn !== null &&
+            armedOn >= p.atMessageId) ||
+          (p.gateAskedAt != null &&
+            gateRefusedAt !== null &&
+            gateRefusedAt >= p.gateAskedAt)
         ) {
           armed = false;
           return;
         }
+        const allowedBefore = readGateMark(existing?.payload, "gateAllowedAt");
+        const gateAllowedAt =
+          p.gateAskedAt != null || allowedBefore !== null
+            ? Math.max(p.gateAskedAt ?? 0, allowedBefore ?? 0)
+            : null;
         await upsertJobRow(db, {
           tenantId: p.tenantId,
           kind: "OBSERVE",
@@ -309,6 +297,8 @@ export async function armObserveIdle(
             idleHours: p.cfg.idle.hours,
             ...(p.atMessageId != null ? { atMessageId: p.atMessageId } : {}),
             ...(p.attaching === true ? { attaching: true } : {}),
+            ...(gateRefusedAt !== null ? { gateRefusedAt } : {}),
+            ...(gateAllowedAt !== null ? { gateAllowedAt } : {}),
           },
           rearm: "new-work",
         });
@@ -354,6 +344,22 @@ export async function retireRefusedObserve(p: {
           instanceId: String(p.instanceId),
           conversationId: p.conversationId,
           agentId: String(p.agentId),
+        },
+      });
+      // The inactivity pass is the same agent observing the same conversation, so the refusal
+      // retires it on the same terms, and its mark keeps an older allow from arming it again.
+      await retireUnlessAllowedLaterOn(db, {
+        tenantId: p.tenantId,
+        kind: "OBSERVE",
+        dedupeKey: observeIdleDedupeKey(threadId, p.agentId),
+        at: p.askedAt,
+        allowedField: "gateAllowedAt",
+        refusedField: "gateRefusedAt",
+        createPayload: {
+          instanceId: String(p.instanceId),
+          conversationId: p.conversationId,
+          agentId: String(p.agentId),
+          reason: "idle",
         },
       });
     }),
@@ -1633,50 +1639,44 @@ export async function runObserve(
   }
   // THE CUSTOMER ANSWERED, in the conversation as Chatwoot has it now: the receiver retires the row
   // on a customer message it sees, and this covers one it did not (the agent off when it came, a
-  // lost delivery). Nothing to observe, and no line: the wait the pass counts is over.
-  if (reason === "idle" && transcript.at(-1)?.role === "customer") {
+  // lost delivery). Any customer message after the reply the row was armed on counts, even with a
+  // bot's post after it, and the last line counts when the ids cannot say. Nothing to observe, and
+  // no line: the wait the pass counts is over.
+  if (
+    reason === "idle" &&
+    (transcript.at(-1)?.role === "customer" ||
+      (p.atMessageId !== null &&
+        transcript.some(
+          (l) =>
+            l.role === "customer" &&
+            l.messageId !== undefined &&
+            l.messageId > (p.atMessageId ?? 0),
+        )))
+  ) {
     logger.info(
       "observe: the customer answered before the inactivity pass (conv=%s); nothing to do",
       String(conversationId),
     );
     return { outcome: "done" };
   }
-  // A LATER REPLY BY A PERSON that this row was not armed on (the agent was off when it was
-  // written, so the receiver armed nothing): the wait is counted from it, and the row moves there.
-  if (reason === "idle") {
-    let newer: TranscriptLine | null = null;
-    for (const l of transcript) {
-      if (
+  // A LATER REPLY BY A PERSON that this row was not armed on: the receiver arms each reply it is
+  // allowed to, so one it did not arm was written while the agent was off or the gate said no, and
+  // its wait is not this row's to count. Ends with no turn; the receiver arms it if it gets there.
+  if (
+    reason === "idle" &&
+    p.atMessageId !== null &&
+    transcript.some(
+      (l) =>
         l.role === "person" &&
         l.messageId !== undefined &&
-        p.atMessageId !== null &&
-        l.messageId > p.atMessageId
-      )
-        newer = l;
-    }
-    const newerAt = newer?.at?.getTime() ?? null;
-    if (
-      newer !== null &&
-      newerAt !== null &&
-      newerAt + mon.idle.hours * 3_600_000 > Date.now()
-    ) {
-      await armObserveIdle({
-        tenantId,
-        instanceId,
-        conversationId,
-        agentId,
-        cfg: mon,
-        base,
-        atMessageId: newer.messageId ?? null,
-        messageAt: newer.at ?? null,
-      });
-      logger.info(
-        "observe: a later reply restarts the inactivity pass (conv=%s message=%s)",
-        String(conversationId),
-        String(newer.messageId),
-      );
-      return { outcome: "done" };
-    }
+        l.messageId > (p.atMessageId ?? 0),
+    )
+  ) {
+    logger.info(
+      "observe: a later reply the inactivity pass was not armed on (conv=%s); nothing to do",
+      String(conversationId),
+    );
+    return { outcome: "done" };
   }
   const {
     current,

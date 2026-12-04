@@ -21,6 +21,7 @@ import {
   armObserveIdle,
   observeDedupeKey,
   observeIdleDedupeKey,
+  retireRefusedObserve,
   runObserveJob,
 } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
@@ -203,6 +204,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
     raw: Record<string, unknown>,
     convId: number,
     inbound: number | null,
+    contactAuthFetch?: typeof fetch,
   ) {
     const n = normalizeChatwootEvent(raw);
     if (!n) throw new Error("payload did not normalize");
@@ -226,6 +228,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
       agentBotId: OUR_BOT,
       normalized: n,
       base: appDb,
+      ...(contactAuthFetch ? { deps: { contactAuthFetch } } : {}),
     });
   }
 
@@ -240,6 +243,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
       content?: string;
       template?: boolean;
       platformSent?: boolean;
+      contactAuthFetch?: typeof fetch;
     } = {},
   ): Promise<number> {
     const id = opts.id ?? ++messageSeq;
@@ -263,6 +267,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
       },
       convId,
       null,
+      opts.contactAuthFetch,
     );
     return id;
   }
@@ -721,9 +726,9 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
     expect(await pendingIdle(518)).not.toBeNull();
   });
 
-  test("a later reply the contact gate refuses retires the wait an earlier one armed", async () => {
+  test("a later reply the contact conditions refuse leaves the earlier wait to the tick's gate", async () => {
     await customerWrites(519);
-    await attendantWrites(519, new Date(Date.now() - 60_000));
+    await attendantWrites(519, new Date(Date.now() - HOURS * HOUR_MS - 60_000));
     expect(await pendingIdle(519)).not.toBeNull();
     await suDb.agent.update({
       where: { id: agentId },
@@ -742,7 +747,9 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
       },
     });
     await attendantWrites(519, new Date());
-    expect(await pendingIdle(519)).toBeNull();
+    const run = await drain(519);
+    expect(run.claimed).toBe(1);
+    expect(run.modelCalls).toBe(0);
   });
 
   test("an agent deciding by questions and rules gets no inactivity pass", async () => {
@@ -811,7 +818,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
     expect(run.modelCalls).toBeGreaterThan(0);
   });
 
-  test("a later reply the row was not armed on restarts the wait from it", async () => {
+  test("a later reply the row was not armed on ends the pass and arms nothing", async () => {
     await customerWrites(523);
     const armedOn = await attendantWrites(
       523,
@@ -826,7 +833,7 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
           message_type: 1,
           private: false,
           attachments: [],
-          created_at: Math.floor(Date.now() / 1000) - 60,
+          created_at: Math.floor(Date.now() / 1000) - HOURS * 3600 - 30,
           sender: { id: 5, type: "user", name: "Ana" },
         },
       ],
@@ -834,11 +841,129 @@ describe.skipIf(!dbUp)("the inactivity pass of a monitoring agent", () => {
     expect(run.claimed).toBe(1);
     expect(run.modelCalls).toBe(0);
     expect((await observeLines(523)).slice(before)).toHaveLength(0);
-    const row = await pendingIdle(523);
-    expect(
-      (row?.payload as Record<string, unknown> | undefined)?.atMessageId,
-    ).toBe(armedOn + 10);
-    expect(row?.runAt.getTime() ?? 0).toBeGreaterThan(Date.now());
+    expect(await pendingIdle(523)).toBeNull();
+  });
+
+  test("a customer answer followed by a bot's post still ends the pass", async () => {
+    await customerWrites(527);
+    const armedOn = await attendantWrites(
+      527,
+      new Date(Date.now() - HOURS * HOUR_MS - 60_000),
+    );
+    const run = await drain(527, {
+      extra: [
+        {
+          id: armedOn + 5,
+          content: "Confirmo.",
+          message_type: 0,
+          private: false,
+          attachments: [],
+          sender: { id: 88, type: "contact" },
+        },
+        {
+          id: armedOn + 6,
+          content: "Obrigado, já registramos.",
+          message_type: 1,
+          private: false,
+          attachments: [],
+          sender: { id: OUR_BOT, type: "agent_bot", name: "Observadora" },
+        },
+      ],
+    });
+    expect(run.claimed).toBe(1);
+    expect(run.modelCalls).toBe(0);
+    expect(await pendingIdle(527)).toBeNull();
+  });
+
+  test("an endpoint refusal retires the pass, ordered by when each verdict was asked", async () => {
+    const cfg = readMonitoringConfig({ monitoring: ON_RESOLVE });
+    const arm = (atMessageId: number, gateAskedAt: number) =>
+      armObserveIdle({
+        tenantId,
+        instanceId,
+        conversationId: 528,
+        agentId,
+        cfg,
+        base: appDb,
+        atMessageId,
+        messageAt: new Date(),
+        gateAskedAt,
+      });
+    const refuse = (askedAt: number) =>
+      retireRefusedObserve({
+        tenantId,
+        instanceId,
+        conversationId: 528,
+        agentId,
+        askedAt,
+        base: appDb,
+      });
+    const t = Date.now();
+    expect(await arm(1, t)).toBe("armed");
+    // A refusal asked before the allow that armed the row leaves it standing.
+    await refuse(t - 1_000);
+    expect(await pendingIdle(528)).not.toBeNull();
+    // One asked after it retires the row...
+    await refuse(t + 1_000);
+    expect(await pendingIdle(528)).toBeNull();
+    // ...an allow asked before that refusal and delivered late arms nothing...
+    expect(await arm(2, t + 500)).toBe("off");
+    expect(await pendingIdle(528)).toBeNull();
+    // ...and one asked after it arms again.
+    expect(await arm(3, t + 2_000)).toBe("armed");
+    expect(await pendingIdle(528)).not.toBeNull();
+  });
+
+  test("the decisions engine puts no contact gate question on a team reply", async () => {
+    const gateLines = async (convId: number) => {
+      await settleFlowEvents();
+      return (
+        await flowLogRows(suDb, {
+          where: {
+            conversationId: await convRowId(convId),
+            stage: "contact_auth",
+          },
+          orderBy: { id: "asc" },
+          select: { id: true },
+        })
+      ).length;
+    };
+    const asked = { n: 0 };
+    const endpoint = (async () => {
+      asked.n++;
+      return new Response(JSON.stringify({ authorized: true }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+    const contactAuth = {
+      enabled: true,
+      url: "https://auth.idle.example/check",
+    };
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: { settings: { monitoring: ON_RESOLVE, contactAuth } },
+    });
+    await customerWrites(529);
+    const before = await gateLines(529);
+    await attendantWrites(529, new Date(), { contactAuthFetch: endpoint });
+    // The gate is asked on this path when the pass can run, so the counts below mean something.
+    expect(await gateLines(529)).toBeGreaterThan(before);
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          monitoring: { ...ON_RESOLVE, engine: "decisions" },
+          contactAuth,
+        },
+      },
+    });
+    asked.n = 0;
+    await customerWrites(530);
+    const quiet = await gateLines(530);
+    await attendantWrites(530, new Date(), { contactAuthFetch: endpoint });
+    expect(await gateLines(530)).toBe(quiet);
+    expect(asked.n).toBe(0);
+    expect(await pendingIdle(530)).toBeNull();
   });
 
   test("a template a person sends arms the wait, a platform post does not", async () => {

@@ -113,7 +113,7 @@ import {
   assertSecretPlaceholdersFit,
   type HttpToolMethod,
   readHttpMethod,
-  relativeTemplateHasBase,
+  relativeTemplateProblem,
   TOOL_LABEL_MAX,
   urlTemplateProblem,
 } from "@/modules/tool-definitions/service";
@@ -2383,10 +2383,12 @@ async function createMissingComponents(
     // And the pairing the write asks, on the row about to be stored. A relative template (`/...`)
     // with no credential base URL makes `buildHttpTool` THROW out of `buildHttpTools`, a bare `.map`
     // in the toolset literal, so the agent would lose every tool, not just this one. So it is
-    // skipped, not left to be completed later like a pending credential.
+    // skipped, not left to be completed later like a pending credential. A base URL with a
+    // placeholder in its host is skipped too: the runtime refuses every call of that tool.
     const credentialRef = resolveCredName(tdef.credentialRef);
     if (
-      !(await relativeTemplateHasBase(db, storedUrlTemplate, credentialRef))
+      (await relativeTemplateProblem(db, storedUrlTemplate, credentialRef)) !==
+      null
     ) {
       warnings.push({
         code: "httpToolUrlTemplateUnusable",

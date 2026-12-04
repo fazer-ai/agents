@@ -440,6 +440,7 @@
     "unsupportedAudioType": "Tipo de áudio não suportado",
     "unsupportedFileType": "Tipo de arquivo não suportado: {{type}}",
     "unsupportedImageType": "Tipo de imagem não suportado. Permitidos: {{allowed}}",
+    "urlTemplateBaseOriginInterpolated": "A URL base da credencial desta ferramenta tem placeholder no esquema, no host ou na porta, e com isso a origem da requisição mudaria a cada chamada. Deixe o placeholder no caminho da URL base, ou escreva a URL completa da requisição.",
     "urlTemplateNotAUrl": "A URL da requisição deve ser uma URL http(s), ou um caminho começando com / quando a credencial tem uma URL base",
     "urlTemplateNotHttp": "A URL da requisição deve usar http ou https; {{protocol}} não é enviado por esta ferramenta",
     "urlTemplateOriginInterpolated": "A URL da requisição não pode ter placeholder no esquema, no host ou na porta: a origem é fixada quando a ferramenta é escrita",

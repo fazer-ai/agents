@@ -547,19 +547,25 @@ export function urlTemplateProblem(
 
 // A relative template (`/path`) needs a credential whose base URL `buildHttpTool` can prepend, or
 // the tool throws on its first call. Read through `dialableBaseUrl`, the runtime's own reader: a
-// credential kind whose base URL it ignores supplies no host either.
-export async function relativeTemplateHasBase(
+// credential kind whose base URL it ignores supplies no host either. The URL the runtime dials is
+// that base joined to the template, so its origin is asked the question an absolute template is
+// asked: a field in the base's host moves the origin, and the runtime refuses every such call.
+export async function relativeTemplateProblem(
   db: ScopedDb,
   urlTemplate: string | null | undefined,
   credentialRef: string | null | undefined,
-): Promise<boolean> {
+): Promise<"no-base" | "origin-interpolated" | null> {
   if (typeof urlTemplate !== "string" || !urlTemplate.startsWith("/")) {
-    return true;
+    return null;
   }
   const facts = credentialRef
     ? await readVaultRefFacts(db, credentialRef)
     : null;
-  return facts != null && dialableBaseUrl(facts.kind, facts.baseUrl) != null;
+  const base = facts ? dialableBaseUrl(facts.kind, facts.baseUrl) : null;
+  if (base == null) return "no-base";
+  return urlTemplateProblem(`${base}${urlTemplate}`) === "origin-interpolated"
+    ? "origin-interpolated"
+    : null;
 }
 
 export async function assertRelativeTemplateHasBase(
@@ -567,7 +573,15 @@ export async function assertRelativeTemplateHasBase(
   urlTemplate: string | null | undefined,
   credentialRef: string | null | undefined,
 ): Promise<void> {
-  if (await relativeTemplateHasBase(db, urlTemplate, credentialRef)) return;
+  const problem = await relativeTemplateProblem(db, urlTemplate, credentialRef);
+  if (problem === null) return;
+  if (problem === "origin-interpolated") {
+    throw new AppError(
+      "the attached credential's base URL puts a placeholder in the scheme, host or port, so this tool's request origin would move on every call: keep the placeholder in the base URL's path, or write an absolute urlTemplate",
+      400,
+      "errors.urlTemplateBaseOriginInterpolated",
+    );
+  }
   throw new AppError(
     "a urlTemplate starting with / takes its host from the credential's base URL, and no credential here supplies one",
     400,
@@ -664,7 +678,8 @@ export function assertNoSecretFieldsUnattached(
 
 // The `{{secret}}` family a tool renders, the credential's base URL included when the template is
 // relative: `buildHttpTool` prepends that base before it interpolates anything, so a placeholder
-// stored there is rendered on every call like one the tool wrote itself.
+// stored there is rendered on every call like one the tool wrote itself. The templates are read
+// normalized, as `buildHttpTool` reads them: a stored row may still hold a single-brace `{secret}`.
 export function secretPlaceholderNames(
   shapes: Parameters<typeof renderedVariableNames>[0],
   dialableBase: string | null,
@@ -672,8 +687,18 @@ export function secretPlaceholderNames(
   const relative =
     typeof shapes.urlTemplate === "string" &&
     shapes.urlTemplate.startsWith("/");
+  const normalized = normalizeToolShapes({
+    urlTemplate:
+      typeof shapes.urlTemplate === "string" ? shapes.urlTemplate : undefined,
+    headers: shapes.headers,
+    query: shapes.query,
+    body: shapes.body,
+    inputSchema: shapes.inputSchema,
+  }).shapes;
   const names = new Set(
-    [...renderedVariableNames(shapes)].filter(isSecretName),
+    [...renderedVariableNames({ ...normalized, method: shapes.method })].filter(
+      isSecretName,
+    ),
   );
   if (relative && dialableBase) {
     for (const n of renderedVariableNames({ urlTemplate: dialableBase })) {

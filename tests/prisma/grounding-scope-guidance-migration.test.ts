@@ -14,7 +14,7 @@ import { dbProbeFailed } from "@/tests/db-gate";
 
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 const MIGRATION =
-  "prisma/migrations/20261203200000_grounding_scope_guidance/migration.sql";
+  "prisma/migrations/20261204200000_grounding_scope_guidance/migration.sql";
 
 let dbUp = false;
 let sql = "";
@@ -60,6 +60,10 @@ let tenantId = 0n;
 const ids: Record<string, bigint> = {};
 const before: Record<string, unknown> = {};
 let migrationError: string | null = null;
+// Fixed stamps, far from NOW(): whether the migration moved `updated_at` is then a comparison with a
+// known value, not with a clock read a millisecond before it.
+const SEEDED = new Date("2020-01-01T00:00:00Z");
+const BETWEEN = new Date("2020-01-02T00:00:00Z");
 // Read inside the replay, before its rollback: after one run, and after a second one.
 type Row = { settings: Record<string, unknown>; moved: boolean };
 const first = new Map<string, Row>();
@@ -84,7 +88,9 @@ async function readAll(into: Map<string, Row>, since: Date): Promise<void> {
     );
     into.set(name, {
       settings: r.rows[0]?.settings ?? {},
-      moved: (r.rows[0]?.updated_at as Date) > since,
+      moved:
+        (r.rows[0]?.updated_at as Date | undefined)?.getTime() !==
+        since.getTime(),
     });
   }
 }
@@ -111,8 +117,8 @@ describe.skipIf(!dbUp)("migration: grounding scope guidance", () => {
     for (const [name, settings] of SHAPES) {
       const r = await suDb.query(
         `INSERT INTO "agents" (tenant_id, name, system_prompt, model_config, settings, created_at, updated_at)
-         VALUES ($1, $2, 'p', '{}'::jsonb, $3::jsonb, NOW(), NOW()) RETURNING id`,
-        [String(tenantId), `agent-${name}`, JSON.stringify(settings)],
+         VALUES ($1, $2, 'p', '{}'::jsonb, $3::jsonb, NOW(), $4) RETURNING id`,
+        [String(tenantId), `agent-${name}`, JSON.stringify(settings), SEEDED],
       );
       ids[name] = BigInt(r.rows[0].id);
       before[name] = settings;
@@ -120,19 +126,20 @@ describe.skipIf(!dbUp)("migration: grounding scope guidance", () => {
     // Replayed inside a transaction that is rolled back once this suite has read what it wrote: the
     // migration updates every agent in the database, and another suite's fixtures share it. Its own
     // BEGIN and COMMIT are left out so the rollback covers every statement.
-    const seeded = (await suDb.query("SELECT clock_timestamp() AS t")).rows[0]
-      ?.t as Date;
     await suDb.query("BEGIN");
     try {
       const statements = statementsOf(sql).filter(
         (x) => !/^(BEGIN|COMMIT);$/.test(x),
       );
       for (const x of statements) await suDb.query(x);
-      await readAll(first, seeded);
-      const between = (await suDb.query("SELECT clock_timestamp() AS t"))
-        .rows[0]?.t as Date;
+      await readAll(first, SEEDED);
+      // A known stamp again, so a second write shows whatever NOW() the transaction holds.
+      await suDb.query(
+        'UPDATE "agents" SET "updated_at" = $1 WHERE tenant_id = $2',
+        [BETWEEN, String(tenantId)],
+      );
       for (const x of statements) await suDb.query(x);
-      await readAll(second, between);
+      await readAll(second, BETWEEN);
     } catch (e) {
       migrationError = e instanceof Error ? e.message : String(e);
     } finally {

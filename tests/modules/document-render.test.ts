@@ -10,7 +10,7 @@ import type { CompanyLogo } from "@/modules/documents/company";
 import {
   FOOTER_MAX_LINES,
   footerReserve,
-  renderDocumentPdf,
+  renderDocumentPdfOnThisThread as renderDocumentPdf,
 } from "@/modules/documents/render";
 import { sampleValues } from "@/modules/documents/sample";
 import { documentStarters } from "@/modules/documents/starters";

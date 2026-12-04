@@ -13,6 +13,7 @@ import {
   revokeIssuedDocument,
   storageKey,
 } from "@/modules/documents/issue";
+import { __setRenderThreadForTest } from "@/modules/documents/render-thread";
 import { documentStarter } from "@/modules/documents/starters";
 import {
   createDocumentTemplate,
@@ -71,6 +72,10 @@ const appDb = app as PrismaClient;
 const suDb = su as PrismaClient;
 
 const DIR = `/tmp/fazerai-documents-${process.pid}`;
+const HANGS = new URL(
+  "../fixtures/document-render-worker/hangs.ts",
+  import.meta.url,
+).href;
 let tenantA = 0n;
 let tenantB = 0n;
 let templateId = 0n;
@@ -622,6 +627,78 @@ describe.skipIf(!dbUp)("document templates + issuance", () => {
       appDb,
       DIR,
     );
+    expect(pdfHeader(bytes)).toBe("%PDF-");
+  });
+
+  // A render thread that does not answer refuses the issuance with the translatable 503, and leaves
+  // the numbered row PENDING for the retry under the same key to finish.
+  test("an issuance whose render thread does not answer stays PENDING and the retry completes it", async () => {
+    const key = `hung-${process.pid}`;
+    __setRenderThreadForTest({ workerUrl: HANGS, timeoutMs: 300 });
+    let refused: unknown;
+    try {
+      refused = await issueDocument({
+        ctx: ctx(tenantA),
+        templateId,
+        idempotencyKey: key,
+        values: VALUES,
+        base: appDb,
+        storageDir: DIR,
+      }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+    } finally {
+      __setRenderThreadForTest(null);
+    }
+    expect(refused).toBeInstanceOf(AppError);
+    expect((refused as AppError).statusCode).toBe(503);
+    expect((refused as AppError).translationKey).toBe(
+      "errors.documentRenderFailed",
+    );
+    const held = await suDb.issuedDocument.findFirst({
+      where: { tenantId: tenantA, idempotencyKey: key },
+      select: { status: true, number: true, pdfStorageKey: true },
+    });
+    expect(held?.status).toBe("PENDING");
+    expect(held?.pdfStorageKey).toBeNull();
+
+    const healed = await issueDocument({
+      ctx: ctx(tenantA),
+      templateId,
+      idempotencyKey: key,
+      values: VALUES,
+      base: appDb,
+      storageDir: DIR,
+    });
+    expect(healed.status).toBe("READY");
+    // Same number: the retry adopted the row the refused render left, it did not take another.
+    expect(held?.number).not.toBeNull();
+    expect(healed.number).toBe(`ORC-${String(held?.number).padStart(4, "0")}`);
+    const { bytes } = await getIssuedDocumentPdf(
+      ctx(tenantA),
+      BigInt(healed.id),
+      appDb,
+      DIR,
+    );
+    expect(pdfHeader(bytes)).toBe("%PDF-");
+  });
+
+  test("a preview whose render thread does not answer is refused as a 503 and the next one renders", async () => {
+    const draft = { id: templateId };
+    __setRenderThreadForTest({ workerUrl: HANGS, timeoutMs: 300 });
+    let refused: unknown;
+    try {
+      refused = await previewDocumentTemplate(ctx(tenantA), draft, appDb).then(
+        () => null,
+        (e: unknown) => e,
+      );
+    } finally {
+      __setRenderThreadForTest(null);
+    }
+    expect(refused).toBeInstanceOf(AppError);
+    expect((refused as AppError).statusCode).toBe(503);
+    const bytes = await previewDocumentTemplate(ctx(tenantA), draft, appDb);
     expect(pdfHeader(bytes)).toBe("%PDF-");
   });
 

@@ -6,7 +6,7 @@ import { DOCUMENT_STYLE_DEFAULTS } from "@/modules/documents/blocks";
 const BODY_ONLY = { ...DOCUMENT_STYLE_DEFAULTS, showPageNumbers: false };
 
 import { documentDraws } from "@/modules/documents/draws";
-import { renderDocumentPdf } from "@/modules/documents/render";
+import { renderDocumentPdfOnThisThread as renderDocumentPdf } from "@/modules/documents/render";
 import type { CompanySettings } from "@/modules/tenant-settings/service";
 
 // This rule restates the renderer's own conditions, and a restatement goes stale in silence. So it

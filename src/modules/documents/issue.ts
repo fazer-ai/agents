@@ -24,7 +24,7 @@ import { documentVerdict } from "./deliverable";
 import { documentDraws } from "./draws";
 import { formatDate, formatDocumentNumber } from "./format";
 import { lockNumbering, nextNumberFor } from "./numbering";
-import { renderDocumentPdf } from "./render";
+import { renderDocumentPdf } from "./render-thread";
 import { readRenderContext } from "./templates";
 import {
   type DocumentValues,

@@ -92,6 +92,7 @@
     "documentNotStored": "This document could not be stored",
     "documentNumberAlreadyUsed": "{{asked}} cannot be the next number: {{used}} was already issued. Choose {{min}} or above, or change the prefix to start a new sequence.",
     "documentNumberPrefixLength": "numberPrefix: must be at most {{max}} characters.",
+    "documentRenderFailed": "The document could not be generated right now. Try again in a moment.",
     "documentReservedFieldPrefix": "fields: \"{{name}}\" starts with a reserved prefix (company_, empresa_, doc_, documento_) — those names already resolve to the company profile or the document itself, and a field would shadow them silently.",
     "documentRevoked": "This document was revoked and cannot be issued again",
     "documentStyleUnknownProperty": "style: \"{{property}}\" is not a style property, so it would be stored and never take effect. Check the spelling against document_template_schema, or remove it.",

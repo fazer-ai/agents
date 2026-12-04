@@ -3,9 +3,11 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
+import jpeg from "jpeg-js";
 import { translateWithLocale } from "@/api/lib/i18n";
 import logger from "@/api/lib/logger";
 import { AppError } from "@/lib/errors";
+import { renderDocumentPdfOnThisThread } from "@/modules/documents/render";
 import {
   __setRenderThreadForTest,
   DocumentRenderError,
@@ -130,6 +132,20 @@ describe("renderDocumentPdf runs off the event loop", () => {
     expect(drawnText(plain)).toContain("Ateliê São João".slice(0, 6));
     expect(withLogo.toString("latin1")).toContain("/Subtype /Image");
     expect(plain.toString("latin1")).not.toContain("/Subtype /Image");
+  });
+
+  test("draws a JPEG letterhead as the calling thread does", async () => {
+    const jpg = Buffer.from(
+      jpeg.encode(
+        { data: Buffer.alloc(8 * 8 * 4, 200), width: 8, height: 8 },
+        90,
+      ).data,
+    );
+    const input = { ...quote(1), logo: { data: jpg, format: "jpg" as const } };
+    const here = await renderDocumentPdfOnThisThread(input);
+    const there = await renderDocumentPdf(input);
+    expect(here.toString("latin1")).toContain("/Subtype /Image");
+    expect(there.toString("latin1")).toContain("/Subtype /Image");
   });
 
   test("a renderer error reaches the caller as an Error, not as the thread's refusal", async () => {

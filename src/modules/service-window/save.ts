@@ -61,16 +61,39 @@ export function stepTemplateChoices(
 }
 
 // The step templates this write sets or changes: one the write leaves as it was is not re-judged.
+// Steps carry no identity, and deleting a cadence or a step moves every later one, so a choice is
+// matched by its content against the stored ones, each stored choice standing for one step: a new
+// step copying a stored choice is still a new use and is judged, and so is a choice moved from one
+// ladder to the other. A step still at its stored path claims its match first, so a refusal names
+// the copy and not the step that was left alone.
 function changedStepChoices(
   settings: unknown,
   stored: unknown,
 ): Array<{ where: string; choice: TemplateChoice }> {
-  const before = new Map(
-    stepTemplateChoices(stored).map((c) => [c.where, JSON.stringify(c.choice)]),
+  const storedAt = new Map<string, string>();
+  const unmatched = new Map<string, number>();
+  const keyOf = (where: string, choice: TemplateChoice) =>
+    `${where.split(".")[0]} ${JSON.stringify(choice)}`;
+  for (const { where, choice } of stepTemplateChoices(stored)) {
+    const key = keyOf(where, choice);
+    storedAt.set(where, key);
+    unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
+  }
+  const take = (key: string) => {
+    const left = unmatched.get(key) ?? 0;
+    if (left > 0) unmatched.set(key, left - 1);
+    return left > 0;
+  };
+  const submitted = stepTemplateChoices(settings).map((c) => ({
+    ...c,
+    key: keyOf(c.where, c.choice),
+  }));
+  const inPlace = new Set(
+    submitted.filter((c) => storedAt.get(c.where) === c.key && take(c.key)),
   );
-  return stepTemplateChoices(settings).filter(
-    (c) => before.get(c.where) !== JSON.stringify(c.choice),
-  );
+  return submitted
+    .filter((c) => !inPlace.has(c) && !take(c.key))
+    .map(({ where, choice }) => ({ where, choice }));
 }
 
 // A follow-up step has no appointment, so an appointment placeholder in its template would go out

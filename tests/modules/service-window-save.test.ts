@@ -583,6 +583,240 @@ describe.skipIf(!dbUp)("service-window templates at save", () => {
       expect(requests).toBe(0);
     });
 
+    test("deleting an earlier cadence or step does not re-judge the unchanged templates that moved", async () => {
+      const retired = { ...ok, name: "retirado" };
+      const twoCadences = {
+        snoozedFollowUp: {
+          cadences: [
+            { label: null, steps: [{ delayValue: 1 }] },
+            { label: "lento", steps: [{ delayValue: 2, template: retired }] },
+          ],
+        },
+      };
+      const twoSteps = {
+        followUp: {
+          steps: [{ delayValue: 1 }, { delayValue: 2, template: retired }],
+        },
+      };
+      requests = 0;
+      expect(
+        await refusal(
+          check(
+            {
+              snoozedFollowUp: {
+                cadences: [twoCadences.snoozedFollowUp.cadences[1]],
+              },
+            },
+            twoCadences,
+          ),
+        ),
+      ).toBeNull();
+      expect(
+        await refusal(
+          check(
+            { followUp: { steps: [twoSteps.followUp.steps[1]] } },
+            twoSteps,
+          ),
+        ),
+      ).toBeNull();
+      expect(
+        await refusal(
+          check(
+            {
+              followUp: {
+                steps: [
+                  { delayValue: 1, template: retired },
+                  { delayValue: 2 },
+                ],
+              },
+              snoozedFollowUp: {
+                cadences: [{ label: null, steps: [{ delayValue: 1 }] }],
+              },
+            },
+            { ...twoSteps, ...twoCadences },
+          ),
+        ),
+      ).toBeNull();
+      expect(requests).toBe(0);
+    });
+
+    test("a moved step whose template changed, or a new step copying a stored one, is judged by its submitted path", async () => {
+      const retired = { ...ok, name: "retirado" };
+      const storedBag = {
+        snoozedFollowUp: {
+          cadences: [
+            { label: null, steps: [{ delayValue: 1 }] },
+            { label: "lento", steps: [{ delayValue: 2, template: ok }] },
+          ],
+        },
+      };
+      const changed = await refusal(
+        check(
+          {
+            snoozedFollowUp: {
+              cadences: [
+                {
+                  label: "lento",
+                  steps: [{ delayValue: 2, template: retired }],
+                },
+              ],
+            },
+          },
+          storedBag,
+        ),
+      );
+      expect(changed?.translationParams?.where).toBe(
+        "snoozedFollowUp.cadences.0.steps.0.template",
+      );
+      const reparam = await refusal(
+        check(
+          {
+            followUp: {
+              steps: [
+                { delayValue: 2, template: { ...retired, params: ["a"] } },
+              ],
+            },
+          },
+          {
+            followUp: {
+              steps: [{ delayValue: 1 }, { delayValue: 2, template: retired }],
+            },
+          },
+        ),
+      );
+      expect(reparam?.translationParams?.where).toBe(
+        "followUp.steps.0.template",
+      );
+      const kept = {
+        label: "lento",
+        steps: [{ delayValue: 2, template: retired }],
+      };
+      const copied = await refusal(
+        check(
+          {
+            snoozedFollowUp: {
+              cadences: [
+                { label: null, steps: [{ delayValue: 1 }] },
+                {
+                  ...kept,
+                  steps: [...kept.steps, { delayValue: 3, template: retired }],
+                },
+              ],
+            },
+          },
+          {
+            snoozedFollowUp: {
+              cadences: [{ label: null, steps: [{ delayValue: 1 }] }, kept],
+            },
+          },
+        ),
+      );
+      expect(copied?.translationKey).toBe(
+        "errors.serviceWindowTemplateNotFound",
+      );
+      expect(copied?.translationParams?.where).toBe(
+        "snoozedFollowUp.cadences.1.steps.1.template",
+      );
+      const copiedBefore = await refusal(
+        check(
+          {
+            followUp: {
+              steps: [
+                { delayValue: 1, template: retired },
+                { delayValue: 2, template: retired },
+              ],
+            },
+          },
+          {
+            followUp: {
+              steps: [{ delayValue: 1 }, { delayValue: 2, template: retired }],
+            },
+          },
+        ),
+      );
+      expect(copiedBefore?.translationParams?.where).toBe(
+        "followUp.steps.0.template",
+      );
+      const otherLadder = await refusal(
+        check(
+          {
+            followUp: { steps: [{ delayValue: 1, template: retired }] },
+            snoozedFollowUp: {
+              cadences: [{ label: null, steps: [{ delayValue: 1 }] }],
+            },
+          },
+          {
+            snoozedFollowUp: {
+              cadences: [
+                { label: null, steps: [{ delayValue: 1, template: retired }] },
+              ],
+            },
+          },
+        ),
+      );
+      expect(otherLadder?.translationParams?.where).toBe(
+        "followUp.steps.0.template",
+      );
+    });
+
+    test("REST deletes the cadence before a retired template's step, and the row keeps only the moved one", async () => {
+      const retired = { ...ok, name: "retirado" };
+      try {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: {
+            settings: {
+              snoozedFollowUp: {
+                enabled: true,
+                cadences: [
+                  { label: null, steps: [{ delayValue: 1 }] },
+                  {
+                    label: "lento",
+                    steps: [{ delayValue: 2, template: retired }],
+                  },
+                ],
+              },
+            },
+          },
+        });
+        await updateAgent(
+          ctx(),
+          agentId,
+          {
+            settings: {
+              snoozedFollowUp: {
+                enabled: true,
+                cadences: [
+                  {
+                    label: "lento",
+                    steps: [{ delayValue: 2, template: retired }],
+                  },
+                ],
+              },
+            },
+          },
+          suDb,
+          { chatwoot: deps },
+        );
+        const saved = (await stored()) as {
+          snoozedFollowUp: {
+            cadences: Array<{
+              label: string | null;
+              steps: Array<{ template?: { name: string } }>;
+            }>;
+          };
+        };
+        expect(saved.snoozedFollowUp.cadences.map((c) => c.label)).toEqual([
+          "lento",
+        ]);
+        expect(
+          saved.snoozedFollowUp.cadences[0]?.steps[0]?.template?.name,
+        ).toBe("retirado");
+      } finally {
+        await reset();
+      }
+    });
+
     test("REST saves it, reads it back, removes it with null, and refuses a malformed one by its path", async () => {
       try {
         await updateAgent(

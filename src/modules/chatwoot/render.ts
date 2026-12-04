@@ -206,6 +206,22 @@ export function filesNotYetHeld(
   return out.length > 0 ? out.join("\n") : null;
 }
 
+// Two copies' file blocks as one, each file once: the files `a` holds, then those only `b` read.
+export function mergeFileBlocks(a: string, b: string): string {
+  const out: string[] = [];
+  for (const tag of ["imagem", "documento"]) {
+    const chunks = (block: string) =>
+      [...block.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"))]
+        .flatMap((m) => (m[1] ?? "").split("\n\n"))
+        .map((c) => c.trim())
+        .filter(Boolean);
+    const merged = [...chunks(a)];
+    for (const c of chunks(b)) if (!merged.includes(c)) merged.push(c);
+    if (merged.length > 0) out.push(`<${tag}>${merged.join("\n\n")}</${tag}>`);
+  }
+  return out.join("\n");
+}
+
 const AMARA = /amara\.org/i;
 
 // Whisper hallucinates "…Amara.org" subtitle credits on silent/near-silent audio. Drop it.

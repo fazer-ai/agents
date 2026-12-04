@@ -5,6 +5,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { mergeFileBlocks } from "@/modules/chatwoot/render";
 import { armCompaction } from "@/modules/memory/compact";
 import {
   type ClaimedJob,
@@ -183,18 +184,27 @@ async function withQueuedParts(
     decryptJson<string>(queued.payloadSecret),
   );
   if (theirs === undefined) return params;
-  // A part this copy holds only in part (one of two files read) gives way to the waiting copy's
-  // whole block.
-  const fuller = (p: LatePart) =>
-    theirs.blocks[p] !== undefined &&
-    (mine.blocks[p] === undefined ||
-      (mine.pending.includes(p) && !theirs.pending.includes(p)));
-  const missing = LATE_PART_NAMES.filter(fuller);
-  if (missing.length === 0) return params;
+  // Files are merged one by one, so a copy that read some of them does not take the place of one that
+  // read others.
+  const merged: Partial<Record<LatePart, string>> = {};
+  for (const p of LATE_PART_NAMES) {
+    const theirBlock = theirs.blocks[p];
+    if (theirBlock === undefined) continue;
+    const mineBlock = mine.blocks[p];
+    const block =
+      mineBlock === undefined
+        ? theirBlock
+        : p === "files"
+          ? mergeFileBlocks(mineBlock, theirBlock)
+          : mineBlock;
+    if (block !== mineBlock) merged[p] = block;
+  }
+  if (Object.keys(merged).length === 0) return params;
   const blocks = { ...mine.blocks };
   let text = params.text;
-  for (const p of missing) {
-    const block = theirs.blocks[p] as string;
+  for (const p of LATE_PART_NAMES) {
+    const block = merged[p];
+    if (block === undefined) continue;
     const partial = mine.blocks[p];
     text =
       partial !== undefined && text.includes(partial)

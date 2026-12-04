@@ -18,6 +18,7 @@ import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { transcriptFromRows } from "@/modules/chatwoot/transcript";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { recordWatcherMediaRefusal } from "@/modules/contact-auth/media-refusal";
 import { observeDedupeKey } from "@/modules/observe/job";
 import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { runClaimed } from "@/modules/scheduler/worker";
@@ -71,6 +72,16 @@ const INBOX_ENDPOINT_DEAF = 1497;
 // A test responder whose conditions refuse, watched by the observer; and a watcher asking an endpoint.
 const INBOX_TEST_REFUSES = 1498;
 const INBOX_WATCH_ENDPOINT = 1499;
+// Inboxes with no responder: one watched by an agent in production mode asking an endpoint, and one
+// whose first watcher was attached after the message.
+const INBOX_PROMOTED_WATCH = 1500;
+const INBOX_LATE_WATCHER = 1501;
+const PROMOTED_BOT = 70;
+const SECOND_WATCHER_BOT = 71;
+// An inbox bound to a monitoring agent asking an endpoint, bound after the messages these tests send,
+// and watched by the observer too.
+const INBOX_LATE_MONITOR = 1502;
+const LATE_MONITOR_BOT = 72;
 const BOT = {
   [INBOX_HEARS]: 61,
   [INBOX_DEAF]: 62,
@@ -347,6 +358,102 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
       where: { tenantId, chatwootInboxId: INBOX_HEARS },
       select: { id: true },
     });
+    const extraWatcher = async (
+      name: string,
+      mode: string,
+      settings: Record<string, unknown>,
+      bot: number,
+    ) => {
+      const a = await suDb.agent.create({
+        data: {
+          tenantId,
+          name,
+          mode,
+          systemPrompt: "Você observa.",
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            credentialRef: `vault:${key.id}`,
+          },
+          settings: { debounce: { enabled: false }, ...settings },
+        },
+        select: { id: true },
+      });
+      await suDb.chatwootAgentBot.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          agentId: a.id,
+          chatwootAgentBotId: bot,
+          accessToken: encryptJson("BOT"),
+          webhookSecret: encryptJson("S"),
+          webhookRouteTokenHash: `colmedia-${process.pid}-${name}`,
+          name,
+        },
+      });
+      return a.id;
+    };
+    const unanswered = async (chatwootInboxId: number) =>
+      suDb.inbox.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootInboxId,
+          name: `colmedia-${chatwootInboxId}`,
+        },
+        select: { id: true },
+      });
+    const promoted = await extraWatcher(
+      "colmedia-promoted",
+      "production",
+      {
+        ...media,
+        contactAuth: { enabled: true, url: "https://203.0.113.49:9/auth" },
+      },
+      PROMOTED_BOT,
+    );
+    const second = await extraWatcher(
+      "colmedia-second",
+      "monitoring",
+      media,
+      SECOND_WATCHER_BOT,
+    );
+    const lateMonitor = await extraWatcher(
+      "colmedia-late-monitor",
+      "monitoring",
+      {
+        ...media,
+        contactAuth: { enabled: true, url: "https://203.0.113.49:9/auth" },
+      },
+      LATE_MONITOR_BOT,
+    );
+    const lateMonitorInbox = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: INBOX_LATE_MONITOR,
+        name: `colmedia-${INBOX_LATE_MONITOR}`,
+        agentId: lateMonitor,
+        responderBoundAt: new Date(Date.now() + 3_600_000),
+      },
+      select: { id: true },
+    });
+    const promotedInbox = await unanswered(INBOX_PROMOTED_WATCH);
+    const lateInbox = await unanswered(INBOX_LATE_WATCHER);
+    await suDb.inboxObserver.createMany({
+      data: [
+        { tenantId, inboxId: promotedInbox.id, agentId: promoted },
+        { tenantId, inboxId: lateMonitorInbox.id, agentId: observer.id },
+        // The first watcher by id, attached an hour after any message these tests send.
+        {
+          tenantId,
+          inboxId: lateInbox.id,
+          agentId: observer.id,
+          attachedAt: new Date(Date.now() + 3_600_000),
+        },
+        { tenantId, inboxId: lateInbox.id, agentId: second },
+      ],
+    });
     const testRefuses = await suDb.inbox.findFirstOrThrow({
       where: { tenantId, chatwootInboxId: INBOX_TEST_REFUSES },
       select: { id: true },
@@ -494,6 +601,7 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
   ) => ({
     content,
     message_type: "outgoing",
+    created_at: Math.floor(Date.now() / 1000),
     sender: { id: 5, name: "Ana", type: "user" },
     attachments: attachments.map((a, i) => ({
       id: messageSeq * 10 + i + 1,
@@ -818,10 +926,139 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
       { file_type: "file", name: "ORCAMENTO-1949.pdf" },
     ]);
     await deliver(convId, INBOX_WATCH_ENDPOINT, message, { id });
+    const asked = gateAsked;
     gateRefuses = false;
     clearMediaAnnotations();
     await deliver(convId, INBOX_WATCH_ENDPOINT, message, { id });
     expect(calls.vision).toBe(0);
+    expect(gateAsked).toBe(asked);
+  });
+
+  test("a colleague's file a watcher's endpoint refused is not read on a replay after its gate is switched off", async () => {
+    reset();
+    gateRefuses = true;
+    const convId = 7128;
+    const id = ++messageSeq;
+    const message = fromColleague("", [
+      { file_type: "file", name: "ORCAMENTO-1949.pdf" },
+    ]);
+    await deliver(convId, INBOX_WATCH_ENDPOINT, message, { id });
+    const name = `colmedia-${INBOX_WATCH_ENDPOINT}`;
+    const watcher = await suDb.agent.findFirstOrThrow({
+      where: { tenantId, name },
+      select: { id: true, settings: true },
+    });
+    const settings = watcher.settings as Record<string, unknown>;
+    await suDb.agent.update({
+      where: { id: watcher.id },
+      data: {
+        settings: {
+          ...settings,
+          contactAuth: { enabled: false, url: "https://203.0.113.49:9/auth" },
+        },
+      },
+    });
+    try {
+      clearMediaAnnotations();
+      await deliver(convId, INBOX_WATCH_ENDPOINT, message, { id });
+      expect(calls.vision).toBe(0);
+    } finally {
+      await suDb.agent.update({
+        where: { id: watcher.id },
+        data: { settings: settings as never },
+      });
+    }
+  });
+
+  test("an observer whose agent answers elsewhere in production is still asked as a watcher", async () => {
+    reset();
+    gateRefuses = true;
+    const convId = 7129;
+    await deliver(
+      convId,
+      INBOX_PROMOTED_WATCH,
+      fromColleague("", [{ file_type: "file", name: "ORCAMENTO-1949.pdf" }]),
+      { route: PROMOTED_BOT },
+    );
+    expect(calls.vision).toBe(0);
+    const conv = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { mediaRefusedThroughMessageId: true },
+    });
+    expect(conv.mediaRefusedThroughMessageId).toBeNull();
+    const agent = await suDb.agent.findFirstOrThrow({
+      where: { tenantId, name: "colmedia-promoted" },
+      select: { id: true },
+    });
+    const row = await suDb.schedulerJob.findFirst({
+      where: {
+        tenantId,
+        kind: "OBSERVE",
+        dedupeKey: observeDedupeKey(
+          chatwootThreadId(tenantId, instanceId, convId),
+          agent.id,
+        ),
+      },
+      select: { payload: true },
+    });
+    expect(
+      typeof (row?.payload as { gateRefusedAt?: unknown } | undefined)
+        ?.gateRefusedAt,
+    ).toBe("number");
+  });
+
+  test("a watcher's refusal of a newer message that lands while its endpoint is asked keeps the colleague's file unread", async () => {
+    reset();
+    const convId = 7131;
+    const id = messageSeq + 1;
+    const watcher = await suDb.agent.findFirstOrThrow({
+      where: { tenantId, name: `colmedia-${INBOX_WATCH_ENDPOINT}` },
+      select: { id: true },
+    });
+    duringGateAsk = async () => {
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      recordWatcherMediaRefusal(tenantId, conv.id, watcher.id, id + 1);
+    };
+    await deliver(
+      convId,
+      INBOX_WATCH_ENDPOINT,
+      fromColleague("", [{ file_type: "file", name: "ORCAMENTO-1949.pdf" }]),
+    );
+    expect(gateAsked).toBe(1);
+    expect(calls.vision).toBe(0);
+  });
+
+  test("beside an observer, the inbox's monitoring agent is asked as the watcher it is", async () => {
+    reset();
+    gateRefuses = true;
+    const convId = 7132;
+    await deliver(
+      convId,
+      INBOX_LATE_MONITOR,
+      fromColleague("", [{ file_type: "file", name: "ORCAMENTO-1949.pdf" }]),
+      { route: OBSERVER_BOT },
+    );
+    expect(calls.vision).toBe(0);
+    const conv = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { mediaRefusedThroughMessageId: true },
+    });
+    expect(conv.mediaRefusedThroughMessageId).toBeNull();
+  });
+
+  test("a watcher attached after the voice note was sent does not take its reading from the watcher that got it", async () => {
+    reset();
+    const convId = 7130;
+    await deliver(
+      convId,
+      INBOX_LATE_WATCHER,
+      fromColleague("", [{ file_type: "audio", name: "nota.ogg" }]),
+      { route: SECOND_WATCHER_BOT },
+    );
+    expect(calls.stt).toBe(1);
   });
 
   test("a refusal of a newer message that lands while the endpoint is asked keeps the colleague's file unread", async () => {

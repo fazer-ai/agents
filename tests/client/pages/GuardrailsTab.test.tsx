@@ -28,9 +28,11 @@ import type { GuardrailsRefusals } from "@/client/pages/agents/types";
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  GROUNDING_SCOPE_MAX,
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import {
+  GROUNDING_DEFAULT_SCOPE,
   GUARDRAILS_DEFAULTS,
   type GuardrailAction,
   type GuardrailsConfig,
@@ -91,6 +93,7 @@ const NO_REFUSALS: GuardrailsRefusals = {
   externalUrl: null,
   externalSecret: null,
   groundingCredential: null,
+  groundingScope: null,
   turnRulePatterns: [],
 };
 
@@ -645,6 +648,50 @@ describe("GuardrailsTab factual grounding", () => {
     expect(screen.queryByRole("switch", { name: "set_labels" }) === null).toBe(
       true,
     );
+  });
+
+  test("the business scope is drawn with the default as its placeholder, capped, and an edit reaches the form", async () => {
+    const c: GuardrailsConfig = {
+      ...structuredClone(GUARDRAILS_DEFAULTS),
+      enabled: true,
+    };
+    c.factualGrounding = { ...c.factualGrounding, enabled: true };
+    render(<Stateful initial={c} />);
+    const scope = document.querySelector<HTMLTextAreaElement>(
+      '[data-testid="gr-grounding-scope"]',
+    ) as HTMLTextAreaElement;
+    expect([
+      scope.value,
+      scope.placeholder,
+      scope.getAttribute("maxlength"),
+    ]).toEqual(["", GROUNDING_DEFAULT_SCOPE, String(GROUNDING_SCOPE_MAX)]);
+    fireEvent.change(scope, {
+      target: { value: "Como pedir retorno é orientação geral." },
+    });
+    expect(saved?.factualGrounding.scopeGuidance).toBe(
+      "Como pedir retorno é orientação geral.",
+    );
+  });
+
+  test("a refusal of the business scope lands at its field", () => {
+    const c: GuardrailsConfig = {
+      ...structuredClone(GUARDRAILS_DEFAULTS),
+      enabled: true,
+    };
+    c.factualGrounding = { ...c.factualGrounding, enabled: true };
+    render(
+      <GuardrailsTab
+        agentId="7"
+        guardrails={c}
+        setGuardrails={() => {}}
+        refusals={{ ...NO_REFUSALS, groundingScope: "refused: scope" }}
+        dirty={false}
+        saving={false}
+        onSave={() => {}}
+        onDiscard={() => {}}
+      />,
+    );
+    expect(screen.queryAllByText("refused: scope").length).toBe(1);
   });
 
   test("at the limit of source tools a new one cannot be switched on, and one can still be taken out", async () => {

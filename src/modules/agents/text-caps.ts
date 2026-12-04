@@ -9,6 +9,7 @@ export const TOOL_INSTRUCTIONS_MAX = 1500;
 export const CUSTOM_POLICY_MAX = 2000;
 export const TEMPLATE_MESSAGE_MAX = 2000;
 export const GENERATION_PROMPT_MAX = 2000;
+export const GROUNDING_SCOPE_MAX = 2000;
 export const EXTRACTION_PROMPT_MAX = 4000;
 export const FOLLOW_UP_INSTRUCTIONS_MAX = 2000;
 // TIGHTER THAN THE TEMPLATE MESSAGES ABOVE, and for a reason those do not have: a template is read
@@ -131,6 +132,15 @@ function cappedFields(settings: unknown): CappedField[] {
       "guardrails.customPolicy",
       CUSTOM_POLICY_MAX,
     );
+    const grounding = bagOf(guardrails.factualGrounding);
+    if (grounding) {
+      add(
+        grounding,
+        "scopeGuidance",
+        "guardrails.factualGrounding.scopeGuidance",
+        GROUNDING_SCOPE_MAX,
+      );
+    }
     // Per direction: the template message is what the CUSTOMER reads when a check trips, and the
     // generation prompt steers the model that rewrites the reply. Both are clamped by readDirection.
     for (const dir of ["input", "output"] as const) {

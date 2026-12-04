@@ -28,6 +28,7 @@ import {
   loadGroundingReference,
 } from "@/modules/guardrails/grounding-reference";
 import {
+  GROUNDING_LEGACY_STORE_SCOPE,
   GUARDRAILS_DEFAULTS,
   type GuardrailsConfig,
   readGuardrailsConfig,
@@ -538,7 +539,10 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
     const exp = await exportAgent(ctxA, agent.id, appDb);
     const fg = (exp.agent.settings.guardrails as { factualGrounding: object })
       .factualGrounding;
-    expect(fg).toEqual({ referenceKnowledgeBases: ["Regras A", "Regras B"] });
+    expect(fg).toEqual({
+      referenceKnowledgeBases: ["Regras A", "Regras B"],
+      scopeGuidance: "",
+    });
     // Tenant B has a base named like one of them, and an id that collides with neither name.
     const bA = await suDb.knowledgeBase.create({
       data: { tenantId: otherTenantId, name: "Regras A" },
@@ -573,6 +577,54 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
         .filter((w) => w.code === "groundingReferenceNotFound")
         .map((w) => w.params?.name),
     ]).toEqual([[String(bA.id)], ["Regras B"]]);
+  });
+
+  test("an export names the grounding scope, and a bundle from before the scope existed imports with the store rule", async () => {
+    const ctx = { tenantId, userId: null, role: "TENANT_ADMIN" } as never;
+    const source = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Escopo",
+        systemPrompt: "x",
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        settings: { guardrails: { factualGrounding: { enabled: true } } },
+      },
+    });
+    const exp = await exportAgent(ctx, source.id, appDb);
+    const exported = (
+      exp.agent.settings.guardrails as {
+        factualGrounding: Record<string, unknown>;
+      }
+    ).factualGrounding;
+    const scopeAfterImport = async (fg: Record<string, unknown>) => {
+      const { agent } = await importAgent(
+        ctx,
+        {
+          ...exp,
+          agent: {
+            ...exp.agent,
+            settings: {
+              ...exp.agent.settings,
+              guardrails: { factualGrounding: fg },
+            },
+          },
+        },
+        appDb,
+      );
+      const stored = await suDb.agent.findUniqueOrThrow({
+        where: { id: BigInt(agent.id) },
+        select: { settings: true },
+      });
+      return readGuardrailsConfig(stored.settings).factualGrounding
+        .scopeGuidance;
+    };
+    const { scopeGuidance: _named, ...legacy } = exported;
+    expect([
+      exported.scopeGuidance,
+      await scopeAfterImport(exported),
+      await scopeAfterImport(legacy),
+      await scopeAfterImport({ ...legacy, scopeGuidance: "Própria." }),
+    ]).toEqual(["", "", GROUNDING_LEGACY_STORE_SCOPE, "Própria."]);
   });
 
   test("an import keeps at most the write's limit of reference bases, and says it dropped the rest", async () => {

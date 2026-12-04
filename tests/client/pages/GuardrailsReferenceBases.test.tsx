@@ -38,6 +38,7 @@ const NO_REFUSALS: GuardrailsRefusals = {
   externalUrl: null,
   externalSecret: null,
   groundingCredential: null,
+  groundingScope: null,
   turnRulePatterns: [],
 };
 

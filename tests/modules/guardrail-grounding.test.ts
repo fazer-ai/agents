@@ -16,6 +16,7 @@ import {
   groundingMemory,
   groundingReferenceBlock,
   groundingRevision,
+  groundingScopeBlock,
   groundingToolCalls,
   groundingUserMessage,
   REVISE_NOTE_MARK,
@@ -365,7 +366,7 @@ describe("reviewGrounding", () => {
     expect(v.claims[0]?.evidence).toBe("18h");
     expect(seen[0]?.length).toBe(2);
     expect(seen[0]?.[0]?.content as MessageContent).toBe(
-      GROUNDING_SYSTEM_PROMPT,
+      `${GROUNDING_SYSTEM_PROMPT}\n\n${groundingScopeBlock()}`,
     );
     const broken = guardrailModel(async () => {
       throw new Error("boom");

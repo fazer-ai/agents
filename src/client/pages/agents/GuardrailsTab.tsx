@@ -37,6 +37,7 @@ import { GUARDRAIL_RANGES } from "@/modules/agents/number-ranges";
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  GROUNDING_SCOPE_MAX,
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import {
@@ -54,6 +55,7 @@ import type {
 } from "@/modules/guardrails/settings";
 import {
   GROUNDING_ACTIONS,
+  GROUNDING_DEFAULT_SCOPE,
   type GroundingAction,
   guardrailsScreen,
   guardrailsUseModel,
@@ -1416,6 +1418,38 @@ export function GuardrailsTab({
                           </p>
                         )}
                       </div>
+                    </FormField>
+                    <FormField
+                      label={t(
+                        "editor.guardrails.groundingScope",
+                        "What needs no source",
+                      )}
+                      error={refusals.groundingScope}
+                      description={t(
+                        "editor.guardrails.groundingScopeHint",
+                        "General guidance about how your service works that the reviewer accepts without a source. Added to the reviewer's fixed rules, which it cannot remove. Blank uses the default shown.",
+                      )}
+                      help={t(
+                        "editor.guardrails.groundingScopeHelp",
+                        "Describe kinds of guidance, not answers: “how to schedule through this chat, what to bring to an appointment”. A source that says something different or narrower on the same point still wins.",
+                      )}
+                    >
+                      <Textarea
+                        value={fg.scopeGuidance}
+                        onChange={(e) =>
+                          setGrounding({ scopeGuidance: e.target.value })
+                        }
+                        placeholder={GROUNDING_DEFAULT_SCOPE}
+                        rows={4}
+                        maxLength={GROUNDING_SCOPE_MAX}
+                        data-testid="gr-grounding-scope"
+                      />
+                      <FieldSize
+                        max={GROUNDING_SCOPE_MAX}
+                        text={fg.scopeGuidance}
+                        fallback={GROUNDING_DEFAULT_SCOPE}
+                        sentWith="grounding"
+                      />
                     </FormField>
                     <FormField
                       label={t(

@@ -2405,6 +2405,7 @@
     "fallbackTimeoutHint": "Em branco = {{seconds}} s ({{min}}-{{max}}). Passado esse tempo, o pedido vai para a reserva, que tem o mesmo tempo.",
     "fieldSize": {
       "followUp": "{{n}} tokens · {{chars}} caracteres, enviados a cada chamada desta etapa do follow-up",
+      "grounding": "{{n}} tokens · {{chars}} caracteres, enviados a cada revisão factual",
       "guardrail": "{{n}} tokens · {{chars}} caracteres, enviados a cada checagem do guardrail",
       "redirectFollowUp": "{{n}} tokens · {{chars}} caracteres, enviados na chamada do follow-up do chat",
       "spokenNotice": "{{n}} tokens · {{chars}} caracteres, enviados a cada turno respondido em áudio",
@@ -2571,6 +2572,9 @@
       "groundingReviseTools": "Deixar a reescrita consultar as ferramentas de fonte",
       "groundingReviseToolsHelp": "A reescrita pode chamar as ferramentas de fonte acima que só leem, nunca uma transferência, uma etiqueta, um caso ou outra ferramenta com efeito. A nova resposta é revisada mais uma vez com o que elas devolveram, e se ainda vier apontada vai a mensagem template de Saída.\n\nDesligado, a reescrita roda sem ferramentas e só consegue tirar as afirmações ou dizer que não tem a informação.",
       "groundingSameModel": "Igual ao dos guardrails",
+      "groundingScope": "O que não precisa de fonte",
+      "groundingScopeHelp": "Descreva tipos de orientação, não respostas: “como agendar por este chat, o que levar à consulta”. Uma fonte que diga algo diferente ou mais restrito sobre o mesmo ponto continua valendo.",
+      "groundingScopeHint": "Orientação geral sobre como o seu serviço funciona, que o revisor aceita sem fonte. Ela se soma às regras fixas do revisor e não remove nenhuma delas. Em branco, vale o padrão mostrado.",
       "groundingSourceAdd": "Outra ferramenta, pelo nome",
       "groundingSources": "Ferramentas de fonte",
       "groundingSourcesHint": "As ferramentas cujos resultados contam como fonte, como um catálogo ou a busca na base de conhecimento. Sem ferramenta de fonte e sem base de referência, a checagem não roda.",

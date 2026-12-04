@@ -311,6 +311,7 @@ export function buildGroundingGate(
         calls,
         reply,
         reference: reference.docs,
+        scopeGuidance: fg.scopeGuidance,
       },
       verdictAskMode(reviewer.provider as ModelConfig["provider"]),
       callbacks(tokens),

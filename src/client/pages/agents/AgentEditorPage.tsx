@@ -1534,6 +1534,8 @@ function AgentEditor() {
     "tts.spokenNoticeText": tts.spokenNoticeText.trim() || null,
     "tts.textChoiceNote": tts.textChoiceNote.trim() || null,
     "guardrails.customPolicy": guardrails.customPolicy,
+    "guardrails.factualGrounding.scopeGuidance":
+      guardrails.factualGrounding.scopeGuidance,
     "guardrails.input.templateMessage": guardrails.input.templateMessage,
     "guardrails.output.templateMessage": guardrails.output.templateMessage,
     "guardrails.input.handoffMessage": guardrails.input.handoffMessage,
@@ -5666,6 +5668,12 @@ function AgentEditor() {
                   customPolicy: refusal.at(
                     "guardrails.customPolicy",
                     currentRef.current["guardrails.customPolicy"],
+                  ),
+                  groundingScope: refusal.at(
+                    "guardrails.factualGrounding.scopeGuidance",
+                    currentRef.current[
+                      "guardrails.factualGrounding.scopeGuidance"
+                    ],
                   ),
                   inputTemplateMessage: refusal.at(
                     "guardrails.input.templateMessage",

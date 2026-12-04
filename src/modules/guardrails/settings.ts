@@ -9,6 +9,7 @@ import { GUARDRAIL_RANGES } from "@/modules/agents/number-ranges";
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  GROUNDING_SCOPE_MAX,
   TEMPLATE_MESSAGE_MAX,
 } from "@/modules/agents/text-caps";
 import {
@@ -184,7 +185,21 @@ export interface GuardrailGroundingConfig {
   model: string;
   credentialRef: string | null;
   baseURL: string | null;
+  // What counts as general guidance about how this business works, appended to the reviewer's fixed
+  // core (`groundingScopeBlock`). Blank reviews under `GROUNDING_DEFAULT_SCOPE`.
+  scopeGuidance: string;
 }
+
+// The business scope an agent with none of its own is reviewed under (./grounding.ts): general
+// guidance, described by kind, for any domain.
+export const GROUNDING_DEFAULT_SCOPE =
+  "General guidance about how the service works, the same for every case: where something is found, how to access the service or recover access, how a common procedure is carried out, through which channel something is done (this conversation, a site, an app, in person), and that prices, rules and conditions are set by the business or by whoever provides the service and cannot be changed in this conversation.";
+
+// An online store's general-guidance rule, as a scope: the migration
+// `20261204200000_grounding_scope_guidance` writes it into every agent that stored a grounding block
+// without a scope, and the import into a bundle whose grounding block names no scope.
+export const GROUNDING_LEGACY_STORE_SCOPE =
+  "General guidance about how the service or platform works, the same for every product or offer, is not an in-scope claim: where something is found in the customer's account (the orders area, the order details, the confirmation e-mail), how to sign in, activate the account or recover access, how to buy, use, open, download, transfer or return a purchase, how a product page and the purchase flow work (choosing among the options shown there, no outside link is needed), that purchases are made on the site or app and not in this chat, that prices, rules and conditions are set by the business or provider of the offer and cannot be changed in this conversation. In-scope facts are about a specific product, plan or offer. Saying the customer can buy a given quantity, or buy for a given person, is not general guidance: it is availability and eligibility, in scope, and advice to buy for someone the SOURCES exclude is a contradiction. The checkout page is not a SOURCE: saying it shows or does not show something, when no result describes it, is unsupported. General guidance becomes in scope when the SOURCES of this review address that very point and say something different or narrower.";
 
 export const MAX_SOURCE_TOOLS = 50;
 export const MAX_REFERENCE_KNOWLEDGE_BASES = 20;
@@ -529,6 +544,7 @@ export const GUARDRAILS_DEFAULTS: GuardrailsConfig = {
     model: "",
     credentialRef: null,
     baseURL: null,
+    scopeGuidance: "",
   },
   turnReview: {
     enabled: false,
@@ -748,6 +764,7 @@ function readGrounding(v: unknown): GuardrailGroundingConfig {
     model: str(b.model) ?? "",
     credentialRef: str(b.credentialRef),
     baseURL: str(b.baseURL),
+    scopeGuidance: clipText(str(b.scopeGuidance) ?? "", GROUNDING_SCOPE_MAX),
   };
 }
 

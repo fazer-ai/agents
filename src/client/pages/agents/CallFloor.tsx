@@ -229,6 +229,7 @@ export type FieldSentWith =
   | "followUp"
   | "redirectFollowUp"
   | "guardrail"
+  | "grounding"
   | "vision"
   | "spokenNotice";
 
@@ -276,6 +277,11 @@ export function FieldSize({
     guardrail: t(
       "editor.fieldSize.guardrail",
       "{{n}} tokens · {{chars}} characters, sent on each guardrail check",
+      vars,
+    ),
+    grounding: t(
+      "editor.fieldSize.grounding",
+      "{{n}} tokens · {{chars}} characters, sent on each factual-grounding review",
       vars,
     ),
     vision: t(

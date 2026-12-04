@@ -2,6 +2,8 @@ import path, { join } from "node:path";
 import pino from "pino";
 import type { PrettyOptions } from "pino-pretty";
 import config from "@/config";
+import { errorWithoutText } from "@/lib/provider-failure";
+import { withholdErrorText } from "@/lib/sensitive-scope";
 import { clipText } from "@/lib/text";
 
 function omitKeys(
@@ -66,13 +68,24 @@ export function configForBootLog(cfg: Record<string, unknown>) {
 // `development`, not in "not production": a compiled binary's virtual FS cannot resolve packages like
 // real-require (and Docker/Coolify capture stdout as JSON anyway), and `bun test` sets NODE_ENV=test,
 // where the worker makes `bun test --parallel` processes die with `the worker thread exited`.
+// An `err` written while the work has read a sensitive tool's call or result, or one already written
+// that way, keeps no text: a provider's error can quote the prompt it was sent.
+const serializers = {
+  err: (err: unknown) =>
+    withholdErrorText(err)
+      ? errorWithoutText(err)
+      : pino.stdSerializers.err(err as Error),
+};
+
 let logger = pino(
   config.env !== "development"
     ? {
         level: config.logLevel,
+        serializers,
       }
     : {
         level: "debug",
+        serializers,
         transport: {
           targets: [
             {

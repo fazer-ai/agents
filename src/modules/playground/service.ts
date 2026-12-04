@@ -83,6 +83,7 @@ import {
 } from "@/graph/trace";
 import { sumTurnUsage, type TurnTiming, type TurnUsage } from "@/graph/usage";
 import { AppError, NotFoundError } from "@/lib/errors";
+import { withLateSensitiveScope } from "@/lib/sensitive-scope";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { estimateTokens } from "@/lib/token-estimate";
@@ -966,7 +967,11 @@ export async function runPlaygroundTurn(
     { ...params, threadId, turnId: () => turnId },
     () =>
       sumTurnUsage(threadId, () =>
-        runPlaygroundTurnOnce({ ...params, threadId, turnId }),
+        // The turn, its speech rewrite included, runs inside a sensitive scope that asks the turn's
+        // TurnValueLog once one exists (src/lib/sensitive-scope.ts).
+        withLateSensitiveScope((bindSensitive) =>
+          runPlaygroundTurnOnce({ ...params, threadId, turnId }, bindSensitive),
+        ),
       ),
   );
   return { ...result, usage, timing };
@@ -974,6 +979,7 @@ export async function runPlaygroundTurn(
 
 async function runPlaygroundTurnOnce(
   params: PlaygroundTurnParams,
+  bindSensitive: (sensitive: () => boolean) => void,
 ): Promise<Omit<PlaygroundTurnResult, "usage" | "timing">> {
   const { ctx, agentId, message } = params;
   const tenantId = ctx.tenantId as bigint;
@@ -1178,6 +1184,7 @@ async function runPlaygroundTurnOnce(
     loaded.logToolValues,
     sensitiveToolNames(tools),
   );
+  bindSensitive(turnValues.sensitive);
   const screen = screensThisTurn(params)
     ? buildGuardrailGate({
         cfg: loaded.guardrails,
@@ -1588,7 +1595,13 @@ export async function runPlaygroundFollowup(
     { ...params, threadId, turnId: () => turnId },
     () =>
       sumTurnUsage(threadId, () =>
-        runPlaygroundFollowupOnce({ ...params, threadId }, turnId),
+        withLateSensitiveScope((bindSensitive) =>
+          runPlaygroundFollowupOnce(
+            { ...params, threadId },
+            turnId,
+            bindSensitive,
+          ),
+        ),
       ),
   );
   return { ...result, usage, timing };
@@ -1597,6 +1610,7 @@ export async function runPlaygroundFollowup(
 async function runPlaygroundFollowupOnce(
   params: PlaygroundFollowupParams,
   turnId: string,
+  bindSensitive: (sensitive: () => boolean) => void,
 ): Promise<Omit<PlaygroundFollowupResult, "usage" | "timing">> {
   const { ctx, agentId } = params;
   const tenantId = ctx.tenantId as bigint;
@@ -1746,6 +1760,7 @@ async function runPlaygroundFollowupOnce(
     sensitiveToolNames(tools),
   );
   followupValues.calledBy(() => nudgeToolLogger.calledTools());
+  bindSensitive(followupValues.sensitive);
   try {
     result = await graph.invoke(
       // HUMAN turn, not SystemMessage: the agent node prepends the only system prompt; a second

@@ -1,16 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { ResolvedModelConfig } from "@/graph/models";
 import { runAgentTurn } from "@/graph/runtime";
+import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
+import { markedSensitive } from "@/graph/tools/sensitive";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRow } from "../utils/flowlog";
+import { captureProcessLog } from "../utils/process-log";
 import { UsageReportingModel } from "../utils/scripted-models";
 
 // The speech normalizer is a BILLED model call on the audio path and it is on by default, so it must
@@ -357,6 +361,84 @@ describe.skipIf(!dbUp)("tts speech normalization observability", () => {
     // warn, not error: the turn recovered. A red line here would page an operator for a reply the
     // customer received.
     expect(log?.level).toBe("warn");
+  });
+
+  // The same failure on a conversation whose thread holds a sensitive tool's call and result, which
+  // the reply quotes: the rewrite's provider rejects the text quoting it back, and the process log
+  // writes that error without its text. The voice note still goes out.
+  test("a rewrite rejected after a sensitive turn reaches the process log without its text", async () => {
+    await seedConversation(9205);
+    const QUOTED = "EXAME-PRIVADO-c41d";
+    const MARK = "REESCRITA-RECUSADA-0b9e";
+    const checkpointer = new MemorySaver();
+    const graph = buildThreadStateGraph(checkpointer);
+    for (const m of [
+      new HumanMessage("pode ver meu exame?"),
+      markedSensitive(
+        new AIMessage({
+          content: "",
+          tool_calls: [{ name: "consultar_exame", args: {}, id: "e1" }],
+        }),
+      ),
+      markedSensitive(
+        new ToolMessage({
+          content: QUOTED,
+          tool_call_id: "e1",
+          name: "consultar_exame",
+        }),
+      ),
+      new AIMessage("Achei."),
+    ]) {
+      await graph.updateState(
+        { configurable: { thread_id: `${tenantId}:${instanceId}:9205` } },
+        { messages: [m] },
+        THREAD_STATE_NODE,
+      );
+    }
+    const rec = { text: [] as string[], audio: [] as string[] };
+    const reply = `Seu exame diz ${QUOTED}.`;
+    let call = 0;
+    const model = new UsageReportingModel([reply]);
+    const flaky = {
+      bindTools: () => flaky,
+      invoke: async (...args: unknown[]) => {
+        call += 1;
+        if (call > 1)
+          throw Object.assign(
+            new Error(`${MARK}: ${JSON.stringify(args[0])}`),
+            { status: 400 },
+          );
+        return (model as unknown as BaseChatModel).invoke(
+          ...(args as Parameters<BaseChatModel["invoke"]>),
+        );
+      },
+    };
+    const capture = captureProcessLog();
+    let outcome: Awaited<ReturnType<typeof runAgentTurn>>;
+    try {
+      outcome = await runAgentTurn({
+        tenantId,
+        instanceId,
+        agentBotId: 9,
+        event: audioEvent(9205),
+        base: appDb,
+        deps: {
+          makeModel: () => flaky as unknown as BaseChatModel,
+          makeClient: makeStub(rec),
+          checkpointer,
+          ttsFetch: audioFetch(),
+        },
+      });
+    } finally {
+      capture.stop();
+    }
+    expect(outcome).toBe("posted");
+    expect(call).toBe(2);
+    expect(rec.audio.length).toBe(1);
+    const text = capture.lines.join("");
+    expect(text).toContain('"status":400');
+    expect(text).not.toContain(QUOTED);
+    expect(text).not.toContain(MARK);
   });
 
   test("the rewrite runs on its own key and its own model, resolved from the vault", async () => {

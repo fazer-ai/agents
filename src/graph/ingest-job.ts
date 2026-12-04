@@ -183,16 +183,24 @@ async function withQueuedParts(
     decryptJson<string>(queued.payloadSecret),
   );
   if (theirs === undefined) return params;
-  const missing = LATE_PART_NAMES.filter(
-    (p) => mine.blocks[p] === undefined && theirs.blocks[p] !== undefined,
-  );
+  // A part this copy holds only in part (one of two files read) gives way to the waiting copy's
+  // whole block.
+  const fuller = (p: LatePart) =>
+    theirs.blocks[p] !== undefined &&
+    (mine.blocks[p] === undefined ||
+      (mine.pending.includes(p) && !theirs.pending.includes(p)));
+  const missing = LATE_PART_NAMES.filter(fuller);
   if (missing.length === 0) return params;
   const blocks = { ...mine.blocks };
   let text = params.text;
   for (const p of missing) {
     const block = theirs.blocks[p] as string;
+    const partial = mine.blocks[p];
+    text =
+      partial !== undefined && text.includes(partial)
+        ? text.replace(partial, () => block)
+        : `${text}\n${block}`;
     blocks[p] = block;
-    text = `${text}\n${block}`;
   }
   return {
     ...params,

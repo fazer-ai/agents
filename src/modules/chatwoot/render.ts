@@ -93,7 +93,9 @@ export interface AttendantRenderable {
 // amount. Every attachment is asked, not the first (a voice note after a PDF, an image in an email
 // body), and a typed caption wins over a transcription.
 export function renderAttendantMessage(m: AttendantRenderable): string {
-  const type = m.attachmentTypes[0];
+  // An email's body image is a file sent too, though no attachment names it.
+  const type =
+    m.attachmentTypes[0] ?? ((m.bodyImages ?? 0) > 0 ? "image" : undefined);
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,
   // and "segue o orçamento" with no record of an attachment reads as a promise never kept.
   const marker = type ? `<atendente enviou um arquivo do tipo '${type}'>` : "";

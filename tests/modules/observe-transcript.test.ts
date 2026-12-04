@@ -258,6 +258,24 @@ describe("what the observer reads", () => {
     );
   });
 
+  test("a person's email with only a body image reads as a file sent, with what was read of it", () => {
+    const lines = transcriptFromRows(
+      [
+        row({
+          id: 1,
+          messageType: "outgoing",
+          senderType: "user",
+          bodyImages: 1,
+          imageDescription: "Comprovante PIX",
+        }),
+      ],
+      20,
+    );
+    expect(lines[0]?.text).toBe(
+      "<atendente enviou um arquivo do tipo 'image'>\n<imagem>Comprovante PIX</imagem>",
+    );
+  });
+
   // A colleague's photo or quote is read by the media pass like a voice note, and the tick sees what
   // it read: a PDF that states the amount is the amount, not "a file went".
   test("a person's PDF and photo are read with what the media pass extracted", () => {

@@ -178,6 +178,14 @@ describe("snoozed ladder: what the live read decides", () => {
     expect(a?.text).toContain("<atendente enviou um arquivo do tipo 'audio'>");
   });
 
+  test("an email a person answered with only a body image is named as a file sent", () => {
+    const a = anchorOf([
+      row({ id: 11, bodyImages: 1, imageDescription: "Comprovante PIX" }),
+    ]);
+    expect(a?.text).toContain("<atendente enviou um arquivo do tipo 'image'>");
+    expect(a?.text).toContain("<imagem>Comprovante PIX</imagem>");
+  });
+
   test("a WhatsApp template a person sent is a request and an answer", () => {
     const a = anchorOf([
       row({ id: 11 }),

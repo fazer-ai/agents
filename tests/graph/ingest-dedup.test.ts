@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
+  heldParts,
   INGEST_ID_WINDOW,
   type IngestVerdict,
   ingestVerdict,
   rememberIngested,
 } from "@/graph/ingest-dedup";
+import {
+  conversationDividerMessage,
+  humanAgentMessage,
+  pendingPartsStamp,
+} from "@/graph/markers";
 
 // The table is the point: this decides whether a customer's words enter the memory the agent reads
 // for the next twenty attendances, and the wrong cell is not recoverable: nothing re-delivers a
@@ -114,5 +120,24 @@ describe("rememberIngested", () => {
     expect(recent.length).toBe(INGEST_ID_WINDOW);
     expect(recent.filter((id) => id === 500).length).toBe(INGEST_ID_WINDOW - 1);
     expect(Math.min(...recent)).toBe(500);
+  });
+});
+
+describe("heldParts", () => {
+  test("a person's reply written beside the divider it opens still lacks what it lacked", () => {
+    const reply = humanAgentMessage(
+      30,
+      "<atendente enviou um arquivo do tipo 'audio'>",
+      "ingest:5",
+    );
+    reply.additional_kwargs = {
+      ...reply.additional_kwargs,
+      ...pendingPartsStamp({ 5: ["audio"] }),
+    };
+    const held = heldParts(
+      [conversationDividerMessage(30, undefined, "ingest:5:divider"), reply],
+      5,
+    );
+    expect(held).toEqual({ mentioned: true, pending: ["audio"] });
   });
 });

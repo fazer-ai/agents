@@ -824,6 +824,61 @@ describe.skipIf(!dbUp)(
       });
     });
 
+    test("a copy that read one of two files does not replace a waiting copy that read both", async () => {
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxOf(9808),
+      );
+      const both =
+        "<documento>arquivo-n1</documento>\n<documento>arquivo-n2</documento>";
+      const one = "<documento>arquivo-n1</documento>";
+      const arm = (
+        text: string,
+        pending: ("audio" | "files")[],
+        files: string,
+      ) =>
+        armIngest({
+          tenantId,
+          instanceId,
+          conversationId: 9808,
+          contactInboxId: contactInboxOf(9808),
+          graphThreadId,
+          messageId: 84,
+          text,
+          role: "human_agent",
+          agentId,
+          compactionEnabled: false,
+          lateParts: { pending, blocks: { files } },
+          base: appDb,
+        });
+      await arm(
+        `<atendente enviou um arquivo do tipo 'file'>\n${both}`,
+        [],
+        both,
+      );
+      await arm(
+        `<atendente enviou um arquivo do tipo 'file'>\n${one}`,
+        ["files"],
+        one,
+      );
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(graphThreadId, 84),
+        },
+        select: { payloadSecret: true, payload: true },
+      });
+      const text = decryptJson<string>(row.payloadSecret ?? "");
+      expect(text).toContain("arquivo-n2");
+      expect(text.match(/arquivo-n1/g)).toHaveLength(1);
+      expect((row.payload as Record<string, unknown>).latePending).toEqual([]);
+      await suDb.schedulerJob.deleteMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+      });
+    });
+
     test("a redelivery whose append cannot be queued leaves its row for the sweep, owing memory only", async () => {
       expect(
         await deliver({

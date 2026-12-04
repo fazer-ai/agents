@@ -1,8 +1,13 @@
+import type { BaseMessage } from "@langchain/core/messages";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
-import { resolveGraphThreadId } from "@/graph/checkpointer";
-import { INGEST_ID_WINDOW, ingestVerdict } from "@/graph/ingest-dedup";
+import { getCheckpointer, resolveGraphThreadId } from "@/graph/checkpointer";
+import {
+  heldParts,
+  INGEST_ID_WINDOW,
+  ingestVerdict,
+} from "@/graph/ingest-dedup";
 import { armIngest } from "@/graph/ingest-job";
 import { resetLandedAfter, threadResetBoundary } from "@/graph/reset-episode";
 import { parseDbId } from "@/lib/db-id";
@@ -420,7 +425,22 @@ export async function recoverStrandedHumanReply(
     thread === null
       ? "new"
       : ingestVerdict(thread.recentAgentMessageIds, messageId);
-  if (verdict === "duplicate") return "not-owed";
+  // NOTE: A reply held with a part still missing (another route's copy got there before the read) is
+  // owed its completion: the REST read below carries what the attachments' write-back says was read.
+  if (
+    verdict === "duplicate" &&
+    !(await heldWithPendingParts(
+      resolveGraphThreadId(
+        tenantId,
+        instanceId,
+        conversationId,
+        contactInboxId,
+      ),
+      messageId,
+    ))
+  ) {
+    return "not-owed";
+  }
   if (verdict === "ancient") {
     logger.error(
       "chatwoot human-reply recovery: %s names message %d on conversation %d, which is older than everything that thread's memory still remembers; whether the reply reached the agent cannot be decided from here and a person has to read the conversation",
@@ -769,4 +789,18 @@ export function registerHumanReplyRecoveryHandler(): void {
   if (registered) return;
   registerJobHandler(RECOVERY_KIND, humanReplyRecoveryHandler);
   registered = true;
+}
+
+// Whether the memory holds this reply with a late part still pending.
+async function heldWithPendingParts(
+  graphThreadId: string,
+  messageId: number,
+): Promise<boolean> {
+  const state = await (await getCheckpointer()).get({
+    configurable: { thread_id: graphThreadId },
+  });
+  const messages =
+    (state?.channel_values as { messages?: BaseMessage[] } | undefined)
+      ?.messages ?? [];
+  return heldParts(messages, messageId).pending.length > 0;
 }

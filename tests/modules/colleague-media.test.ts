@@ -3,7 +3,11 @@ import type { BaseMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
-import { contactInboxThreadId, getCheckpointer } from "@/graph/checkpointer";
+import {
+  chatwootThreadId,
+  contactInboxThreadId,
+  getCheckpointer,
+} from "@/graph/checkpointer";
 import { isHumanAgentTurn } from "@/graph/markers";
 import {
   clearMediaAnnotations,
@@ -14,11 +18,13 @@ import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { transcriptFromRows } from "@/modules/chatwoot/transcript";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { observeDedupeKey } from "@/modules/observe/job";
 import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { runClaimed } from "@/modules/scheduler/worker";
 import { staffEndUserId } from "@/modules/vision/end-user";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { flowLogRows } from "../utils/flowlog";
 
 // A COLLEAGUE'S VOICE NOTE, PHOTO OR PDF IS READ BEFORE IT ENTERS THE AGENT'S MEMORY. An attendant
 // who states a price in a voice note, or sends the quote as a PDF, has to reach the agent that takes
@@ -62,6 +68,9 @@ const INBOX_ENDPOINT_GATE = 1495;
 const INBOX_OBSERVED = 1496;
 // The endpoint gate with both switches off: nothing to read, so nothing to ask.
 const INBOX_ENDPOINT_DEAF = 1497;
+// A test responder whose conditions refuse, watched by the observer; and a watcher asking an endpoint.
+const INBOX_TEST_REFUSES = 1498;
+const INBOX_WATCH_ENDPOINT = 1499;
 const BOT = {
   [INBOX_HEARS]: 61,
   [INBOX_DEAF]: 62,
@@ -69,6 +78,8 @@ const BOT = {
   [INBOX_RULE_REFUSES]: 64,
   [INBOX_ENDPOINT_GATE]: 65,
   [INBOX_ENDPOINT_DEAF]: 67,
+  [INBOX_TEST_REFUSES]: 68,
+  [INBOX_WATCH_ENDPOINT]: 69,
 };
 const OBSERVER_BOT = 66;
 const CONTACT_INBOX_BASE = 149_000;
@@ -85,10 +96,13 @@ const gateBodies: string[] = [];
 // A conversation the endpoint refuses by its id in the request, and how many asks to hold for.
 let gateRefusesConversation: number | null = null;
 let gateHoldFor = 0;
+// Run while the endpoint is being asked, before it answers.
+let duringGateAsk: (() => Promise<void>) | null = null;
 const contactAuthFetch = (async (_url: unknown, init?: RequestInit) => {
   gateAsked += 1;
   const body = String(init?.body ?? "");
   gateBodies.push(body);
+  if (duringGateAsk) await duringGateAsk();
   for (let i = 0; i < 50 && gateAsked < gateHoldFor; i++) {
     await new Promise((r) => setTimeout(r, 20));
   }
@@ -220,6 +234,28 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
         },
       ],
       [
+        INBOX_TEST_REFUSES,
+        "test",
+        {
+          ...media,
+          contactAuth: {
+            enabled: true,
+            rule: { kind: "conversation_type", type: "group" },
+          },
+        },
+      ],
+      [
+        INBOX_WATCH_ENDPOINT,
+        "monitoring",
+        {
+          ...media,
+          contactAuth: {
+            enabled: true,
+            url: "https://203.0.113.49:9/auth",
+          },
+        },
+      ],
+      [
         INBOX_ENDPOINT_DEAF,
         "production",
         {
@@ -311,10 +347,15 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
       where: { tenantId, chatwootInboxId: INBOX_HEARS },
       select: { id: true },
     });
+    const testRefuses = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_TEST_REFUSES },
+      select: { id: true },
+    });
     await suDb.inboxObserver.createMany({
       data: [
         { tenantId, inboxId: observedOnly.id, agentId: observer.id },
         { tenantId, inboxId: shared.id, agentId: observer.id },
+        { tenantId, inboxId: testRefuses.id, agentId: observer.id },
       ],
     });
   });
@@ -486,6 +527,7 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     gateBodies.length = 0;
     gateRefusesConversation = null;
     gateHoldFor = 0;
+    duringGateAsk = null;
     visionBodies.length = 0;
     order.length = 0;
     clearMediaAnnotations();
@@ -735,6 +777,113 @@ describe.skipIf(!dbUp)("a colleague's media reaches the memory read", () => {
     const lines = await attendantLines(convId);
     expect(lines).toHaveLength(1);
     expect(lines[0]).not.toContain(WORDS);
+  });
+
+  test("an endpoint's refusal of a colleague's file marks the conversation and leaves its line", async () => {
+    reset();
+    gateRefuses = true;
+    const convId = 7125;
+    const { id } = await deliver(
+      convId,
+      INBOX_ENDPOINT_GATE,
+      fromColleague("", [{ file_type: "audio", name: "nota.ogg" }]),
+    );
+    const conv = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: convId },
+      select: { mediaRefusedThroughMessageId: true },
+    });
+    expect(Number(conv.mediaRefusedThroughMessageId)).toBe(id);
+    const threadId = chatwootThreadId(tenantId, instanceId, convId);
+    let rows: Array<{ detail: unknown }> = [];
+    for (let i = 0; i < 100 && rows.length === 0; i++) {
+      rows = await flowLogRows(suDb, {
+        where: { tenantId, threadId, stage: "contact_auth" },
+        select: { detail: true },
+        orderBy: { id: "asc" },
+      });
+      if (rows.length === 0) await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(rows).toHaveLength(1);
+    expect((rows[0]?.detail as { outcome?: string } | undefined)?.outcome).toBe(
+      "denied",
+    );
+  });
+
+  test("a colleague's file a watcher's endpoint refused is not read on a replay the endpoint now allows", async () => {
+    reset();
+    gateRefuses = true;
+    const convId = 7127;
+    const id = ++messageSeq;
+    const message = fromColleague("", [
+      { file_type: "file", name: "ORCAMENTO-1949.pdf" },
+    ]);
+    await deliver(convId, INBOX_WATCH_ENDPOINT, message, { id });
+    gateRefuses = false;
+    clearMediaAnnotations();
+    await deliver(convId, INBOX_WATCH_ENDPOINT, message, { id });
+    expect(calls.vision).toBe(0);
+  });
+
+  test("a refusal of a newer message that lands while the endpoint is asked keeps the colleague's file unread", async () => {
+    reset();
+    const convId = 7126;
+    const id = messageSeq + 1;
+    duringGateAsk = async () => {
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { mediaRefusedThroughMessageId: BigInt(id + 1) },
+      });
+    };
+    await deliver(
+      convId,
+      INBOX_ENDPOINT_GATE,
+      fromColleague("", [{ file_type: "audio", name: "nota.ogg" }]),
+    );
+    expect(gateAsked).toBe(1);
+    expect(calls.stt).toBe(0);
+  });
+
+  test("an observer beside a test responder whose gate refuses the conversation leaves the colleague's file unread", async () => {
+    reset();
+    const convId = 7123;
+    await deliver(
+      convId,
+      INBOX_TEST_REFUSES,
+      fromColleague("", [{ file_type: "audio", name: "nota.ogg" }]),
+      { route: OBSERVER_BOT },
+    );
+    expect(calls.stt).toBe(0);
+  });
+
+  test("a watcher's endpoint refusing a colleague's file retires the observation queued for that conversation", async () => {
+    reset();
+    gateRefuses = true;
+    const convId = 7124;
+    await deliver(
+      convId,
+      INBOX_WATCH_ENDPOINT,
+      fromColleague("", [{ file_type: "file", name: "ORCAMENTO-1949.pdf" }]),
+    );
+    expect(calls.vision).toBe(0);
+    const watcher = await suDb.agent.findFirstOrThrow({
+      where: { tenantId, name: `colmedia-${INBOX_WATCH_ENDPOINT}` },
+      select: { id: true },
+    });
+    const row = await suDb.schedulerJob.findFirst({
+      where: {
+        tenantId,
+        kind: "OBSERVE",
+        dedupeKey: observeDedupeKey(
+          chatwootThreadId(tenantId, instanceId, convId),
+          watcher.id,
+        ),
+      },
+      select: { payload: true },
+    });
+    expect(
+      typeof (row?.payload as { gateRefusedAt?: unknown } | undefined)
+        ?.gateRefusedAt,
+    ).toBe("number");
   });
 
   test("a reply with no file asks the endpoint nothing", async () => {

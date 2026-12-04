@@ -2078,22 +2078,31 @@ async function mediaAdmitted(
   }
 }
 
-// Whether a colleague's media may go to the route agent's providers: the contact gate decides which
-// customers the agent serves or observes, and a file in their conversation is theirs too. The whole
-// gate, its conditions and its endpoint, and the endpoint WITHOUT the message's text: an attendant's
-// words put to it would read as the customer's. A stored grant answers as it does for any ask.
-// Fail-closed, as the gate is: no verdict leaves the file unread.
+// Whether a colleague's media may go to a provider: the contact gate decides which customers an agent
+// serves or observes, and a file in their conversation is theirs too. Asked of every agent with a say
+// on the conversation, the route's and, on an observer's route, the inbox's own agent, as an incoming
+// file is: one gate's yes does not lift another's no. Each is the whole gate, conditions and
+// endpoint, with the endpoint asked WITHOUT the message's text, since an attendant's words put to it
+// would read as the customer's. A refusal leaves the same marks an incoming file's leaves, and a
+// watcher's refusal retires its queued observation. Fail-closed. See docs/stt.md, "A colleague's media".
 async function colleagueMediaAdmitted(
   params: { tenantId: bigint; instanceId: bigint; deps?: RuntimeDeps },
   n: NormalizedChatwootEvent,
-  rt: { agentId: bigint; settings: unknown; chatwootInboxId: number | null },
+  agents: ReadonlyArray<{ agentId: bigint; settings: unknown; mode: string }>,
+  flow: {
+    conversationRowId: bigint | null;
+    inboxRowId: bigint | null;
+    chatwootInboxId: number | null;
+    sleep?: (ms: number) => Promise<void>;
+  },
   base: PrismaClient,
 ): Promise<boolean> {
-  const cfg = readContactAuthConfig(rt.settings);
-  if (!cfg.enabled) return true;
+  const gated = agents.filter((a) => readContactAuthConfig(a.settings).enabled);
+  if (gated.length === 0) return true;
   const conversationId = n.conversationId;
   if (conversationId === null) return false;
-  const chatwootInboxId = n.inboxId ?? rt.chatwootInboxId;
+  const messageId = n.message?.id;
+  const chatwootInboxId = n.inboxId ?? flow.chatwootInboxId;
   try {
     const ctx = await runScopedOn(
       base,
@@ -2121,24 +2130,98 @@ async function colleagueMediaAdmitted(
         }),
       }),
     );
-    const verdict = await authorizeContact({
-      tenantId: params.tenantId,
-      agentId: rt.agentId,
-      contactDbId: ctx.conv?.contactId ?? null,
-      conversationDbId: ctx.conv?.id ?? null,
-      conversationId,
-      inboxId: chatwootInboxId,
-      channelType: ctx.inbox?.channelType ?? null,
-      messageText: null,
-      // NOTE: Per conversation: the request names the conversation and its inbox, so two of one
-      // contact's conversations are two questions.
-      requestKey: `colleague-media:${conversationId}`,
-      stage: "both",
-      cfg,
-      base,
-      fetchImpl: params.deps?.contactAuthFetch,
-    });
-    return verdict.outcome === "allowed";
+    const convDbId = ctx.conv?.id ?? null;
+    for (const agent of gated) {
+      if (isMonitoring(agent.mode)) {
+        if (
+          refusedCovers(
+            watcherMediaRefusedThrough(
+              params.tenantId,
+              convDbId,
+              agent.agentId,
+            ),
+            messageId,
+          )
+        ) {
+          return false;
+        }
+        // The arm's own ask (no message, so no text), which leaves its line and retires the
+        // observation an earlier allow queued when the endpoint now refuses.
+        const permit = await observerArmPermit({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId,
+          agentId: agent.agentId,
+          settings: agent.settings,
+          base,
+          fetchImpl: params.deps?.contactAuthFetch,
+          sleep: flow.sleep,
+          message: null,
+        });
+        if (!permit) {
+          recordWatcherMediaRefusal(
+            params.tenantId,
+            convDbId,
+            agent.agentId,
+            messageId,
+          );
+          return false;
+        }
+        continue;
+      }
+      const verdict = await authorizeContact({
+        tenantId: params.tenantId,
+        agentId: agent.agentId,
+        contactDbId: ctx.conv?.contactId ?? null,
+        conversationDbId: convDbId,
+        conversationId,
+        inboxId: chatwootInboxId,
+        channelType: ctx.inbox?.channelType ?? null,
+        messageText: null,
+        // NOTE: Per conversation: the request names the conversation and its inbox, so two of one
+        // contact's conversations are two questions.
+        requestKey: `colleague-media:${conversationId}`,
+        stage: "both",
+        cfg: readContactAuthConfig(agent.settings),
+        base,
+        fetchImpl: params.deps?.contactAuthFetch,
+      });
+      emitFlowEvent(
+        {
+          tenantId: params.tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: flow.conversationRowId,
+          agentId: agent.agentId,
+          inboxId: flow.inboxRowId,
+          threadId: chatwootThreadId(
+            params.tenantId,
+            params.instanceId,
+            conversationId,
+          ),
+          base,
+        },
+        contactAuthFlowEvent(verdict),
+      );
+      if (verdict.outcome !== "allowed") {
+        await recordMediaRefusal(
+          params.tenantId,
+          convDbId,
+          messageId,
+          base,
+          flow.sleep,
+        );
+        return false;
+      }
+    }
+    // NOTE: Re-read after the round trips: a newer message may have been refused meanwhile.
+    return !(
+      convDbId !== null &&
+      refusedCovers(
+        await mediaRefusedThrough(params.tenantId, convDbId, base),
+        messageId,
+      )
+    );
   } catch (err) {
     logger.warn(
       "chatwoot: a colleague's media left unread, the contact authorization could not be asked (conv=%s): %s",
@@ -6908,7 +6991,23 @@ async function processDelivery(
       // NOTE: Asked by the pass only once a provider is configured and a file is unread; a refusal mark
       // still wins over its yes.
       admission: "unverified",
-      admit: () => colleagueMediaAdmitted(params, n, rt, base),
+      admit: () =>
+        colleagueMediaAdmitted(
+          params,
+          n,
+          observer !== null &&
+            responderRt !== null &&
+            responderRt.agentId !== rt.agentId
+            ? [rt, responderRt]
+            : [rt],
+          {
+            conversationRowId: mirror.conversationRowId,
+            inboxRowId: rt.inboxId,
+            chatwootInboxId: rt.chatwootInboxId,
+            sleep: params.deps?.sleep,
+          },
+          base,
+        ),
     });
   }
 

@@ -373,6 +373,12 @@ describe("renderAttendantMessage", () => {
     );
   });
 
+  test("an email whose only content is a body image nobody read is still a reply with a file", () => {
+    expect(
+      renderAttendantMessage({ text: "", attachmentTypes: [], bodyImages: 1 }),
+    ).toBe("<atendente enviou um arquivo do tipo 'image'>");
+  });
+
   test("an image kept in an email body is described with no attachment to name", () => {
     expect(
       renderAttendantMessage({
@@ -381,7 +387,9 @@ describe("renderAttendantMessage", () => {
         imageDescription: "Caixa LOTE-77",
         bodyImages: 1,
       }),
-    ).toBe("segue a foto\n<imagem>Caixa LOTE-77</imagem>");
+    ).toBe(
+      "segue a foto\n<atendente enviou um arquivo do tipo 'image'>\n<imagem>Caixa LOTE-77</imagem>",
+    );
   });
 });
 

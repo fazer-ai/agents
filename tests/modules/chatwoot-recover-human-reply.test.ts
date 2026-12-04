@@ -3,6 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
+import { ingestMessageIntoThread } from "@/graph/ingest";
 import { ingestDedupeKey } from "@/graph/ingest-job";
 import { createChatwootClient } from "@/modules/chatwoot/client";
 import {
@@ -1346,6 +1347,50 @@ describe.skipIf(!dbUp)(
       expect(await ingestArmedFor(convId, 725)).toBe(false);
       // Nem esta: a resposta já está na memória e a página não decide nada disso.
       expect(calls.slice(before)).toEqual([]);
+    });
+
+    test("a reply held without the words its voice note's write-back now carries is completed, not skipped", async () => {
+      const convId = 9188;
+      const reply = restComposerReply(7277, "");
+      pages.set(convId, [
+        {
+          ...reply,
+          attachments: [
+            {
+              id: 72_701,
+              file_type: "audio",
+              data_url: "https://x/nota.ogg",
+              meta: { transcribed_text: "palavras-recuperadas" },
+            },
+          ],
+        },
+      ]);
+      const rowId = await seedStranded(convId, { messageId: 7277 });
+      expect(
+        await ingestMessageIntoThread({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          contactInboxId: 91_000 + convId,
+          graphThreadId: threadOf(convId),
+          messageId: 7277,
+          text: "<atendente enviou um arquivo do tipo 'audio'>",
+          role: "human_agent",
+          lateParts: { pending: ["audio"], blocks: {} },
+          base: appDb,
+        }),
+      ).toBe("ingested");
+
+      expect(
+        await recoverStrandedHumanReply({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          makeClient,
+        }),
+      ).toBe("remembered");
+      const jobs = await ingestJobs(convId);
+      expect(jobs[0]?.text).toContain("palavras-recuperadas");
     });
 
     // NOTE: UMA RAJADA, E AS TRÊS VOLTAM. Uma pessoa manda três mensagens seguidas com o scheduler

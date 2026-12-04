@@ -64,8 +64,12 @@ export function rememberIngested(
 // Whether this thread message holds (some of) that customer message: a turn's input stamped with it,
 // in whole or in part, or an ingestion append of it.
 function namesMessage(m: BaseMessage, messageId: number): boolean {
+  // A person's reply that opens an attendance is written beside its own divider, which carries no
+  // part of it and says nothing about what it still lacks.
   const appended =
-    typeof m.id === "string" ? /^ingest:(\d+)(?::|$)/.exec(m.id) : null;
+    typeof m.id === "string" && !m.id.endsWith(":divider")
+      ? /^ingest:(\d+)(?::|$)/.exec(m.id)
+      : null;
   return (
     stampedMessageIds(m).includes(messageId) ||
     stampedPendingParts(m).has(messageId) ||

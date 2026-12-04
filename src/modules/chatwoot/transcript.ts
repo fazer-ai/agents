@@ -203,6 +203,7 @@ export function transcriptFromRows(
             transcribedText: m.transcribedText,
             imageDescription: m.imageDescription,
             extractedText: m.extractedText,
+            bodyImages: m.bodyImages,
           });
     const clean = stripFences(text).trim();
     if (!clean) continue;

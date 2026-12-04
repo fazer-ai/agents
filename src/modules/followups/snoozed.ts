@@ -363,6 +363,7 @@ export function findSnoozedAnchor(
             transcribedText: m.transcribedText,
             imageDescription: m.imageDescription,
             extractedText: m.extractedText,
+            bodyImages: m.bodyImages,
           }),
           ANCHOR_TEXT_MAX,
         ),

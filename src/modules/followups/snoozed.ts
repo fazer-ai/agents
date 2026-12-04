@@ -361,6 +361,8 @@ export function findSnoozedAnchor(
             text: m.content ?? "",
             attachmentTypes: m.attachmentTypes,
             transcribedText: m.transcribedText,
+            imageDescription: m.imageDescription,
+            extractedText: m.extractedText,
           }),
           ANCHOR_TEXT_MAX,
         ),

@@ -897,6 +897,37 @@ export function messageHadTheWords(n: NormalizedChatwootEvent): boolean {
   return turnHadTheWords(incomingRenderable(n));
 }
 
+// The same mapping for a message a PERSON sent, which `renderAttendantMessage` reads: what the
+// media pass put on the event, else what an earlier pass wrote back on the attachments (a redelivery,
+// or the REST rebuild of the human-reply recovery, which runs no pass).
+export function attendantRenderable(n: NormalizedChatwootEvent): {
+  text: string;
+  attachmentTypes: string[];
+  transcribedText: string | null;
+  imageDescription: string | null;
+  extractedText: string | null;
+} {
+  const attachments = n.message?.attachments ?? [];
+  const joined = (key: "imageDescription" | "extractedText") => {
+    const read = attachments
+      .map((a) => a[key]?.trim())
+      .filter((t): t is string => !!t);
+    return read.length > 0 ? read.join("\n\n") : null;
+  };
+  return {
+    text: n.message?.content ?? "",
+    attachmentTypes: attachments
+      .map((a) => a.fileType)
+      .filter((t): t is string => t !== null),
+    transcribedText:
+      n.message?.transcribedText ??
+      attachments.find((a) => a.transcribedText)?.transcribedText ??
+      null,
+    imageDescription: n.message?.imageDescription ?? joined("imageDescription"),
+    extractedText: n.message?.extractedText ?? joined("extractedText"),
+  };
+}
+
 // THE ONE MAPPING FROM A NORMALIZED EVENT TO WHAT THE AGENT WOULD READ, asked by the turn, by the
 // spend-ceiling gate (would this message reach a model at all? `runAgentTurn` skips one that renders
 // to nothing before any billed call) and by `ingestUnhandledMessage` (what to fold into memory for a

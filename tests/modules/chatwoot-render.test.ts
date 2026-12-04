@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { HumanMessage } from "@langchain/core/messages";
 import {
+  attendantRenderable,
+  normalizeChatwootEvent,
+} from "@/modules/chatwoot/normalize";
+import {
   cleanTranscription,
   renderAttendantMessage,
   renderInboundMessage,
@@ -320,6 +324,38 @@ describe("renderAttendantMessage", () => {
   test("an empty message renders nothing", () => {
     expect(renderAttendantMessage({ text: "   ", attachmentTypes: [] })).toBe(
       "",
+    );
+  });
+
+  // NOTE: the human-reply recovery rebuilds the message from REST and runs no media pass, so what the
+  // receiver's pass read reaches it only on the attachments' write-back.
+  test("a rebuilt reply carries what the attachments' write-back says was read", () => {
+    const n = normalizeChatwootEvent({
+      event: "message_created",
+      id: 9,
+      message_type: "outgoing",
+      private: false,
+      content: "segue",
+      sender: { id: 5, type: "user" },
+      attachments: [
+        {
+          id: 1,
+          file_type: "file",
+          data_url: "https://x/a.pdf",
+          meta: { extracted_text: "Total: 348 unidades" },
+        },
+        {
+          id: 2,
+          file_type: "image",
+          data_url: "https://x/b.png",
+          meta: { image_description: "Caixa LOTE-77" },
+        },
+      ],
+      conversation: { id: 1, inbox_id: 1 },
+    });
+    if (!n) throw new Error("payload did not normalize");
+    expect(renderAttendantMessage(attendantRenderable(n))).toBe(
+      "segue\n<atendente enviou um arquivo do tipo 'file'>\n<imagem>Caixa LOTE-77</imagem>\n<documento>Total: 348 unidades</documento>",
     );
   });
 });

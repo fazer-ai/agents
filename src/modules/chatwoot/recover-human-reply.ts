@@ -14,6 +14,7 @@ import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { loadChatwootClient } from "./instance";
 import {
+  attendantRenderable,
   type HumanReplyShape,
   isNewHumanReplyToCustomer,
   normalizeChatwootEvent,
@@ -561,20 +562,11 @@ export async function recoverStrandedHumanReply(
     return "unreachable";
   }
 
-  // The ATTENDANT's renderer, the one the receiver picks for this role: the eager media pass
-  // never runs on an outgoing message, and the customer-facing markers would tell the agent to ask
-  // its own colleague to retype a file. A voice note gets its words folded in: an audio reply carries
-  // its own transcription, and the marker alone reads as an attendant who sent a file in silence.
-  const text = renderAttendantMessage({
-    text: normalized.message?.content ?? "",
-    attachmentTypes: (normalized.message?.attachments ?? [])
-      .map((a) => a.fileType)
-      .filter((t): t is string => t !== null),
-    transcribedText:
-      normalized.message?.transcribedText ??
-      (normalized.message?.attachments ?? []).find((a) => a.transcribedText)
-        ?.transcribedText,
-  });
+  // The ATTENDANT's renderer, the one the receiver picks for this role, through the same mapping:
+  // the customer-facing markers would tell the agent to ask its own colleague to retype a file. What
+  // the receiver's media pass read (a voice note's words, a document's text) comes back on the
+  // attachments' write-back, since this rebuild runs no pass of its own.
+  const text = renderAttendantMessage(attendantRenderable(normalized));
   // An empty reply is nothing to remember, and the receiver's ingestion answers the same way.
   if (!text.trim()) return "not-owed";
 

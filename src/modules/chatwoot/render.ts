@@ -68,18 +68,22 @@ export function defangMarkerText(raw: string | null | undefined): string {
 // The same job as renderInboundMessage for the OTHER direction: one message a human agent sent,
 // turned into the text the agent's memory keeps of it. A separate function rather than a flag,
 // because every marker there is written from the CUSTOMER's side: an attendant's photo would render
-// as an instruction to ask the colleague to resend it. The eager media pass never runs on an outgoing
-// message, so there is nothing to extract; what matters is that an attachment-only reply is not
-// dropped, or a PDF with no caption leaves the memory recording that the team said nothing.
+// as an instruction to ask the colleague to resend it. The file is always named, so an
+// attachment-only reply is not dropped, and what the media pass read of it follows the marker in the
+// same `<imagem>`/`<documento>` blocks the customer's side uses: a quote sent as a PDF is remembered
+// with its amount, not as "a file went".
 export function renderAttendantMessage(m: {
   text: string;
   attachmentTypes: string[];
   // The words an audio reply spoke. An outgoing voice note carries an EMPTY `content` (the WhatsApp
   // connector refuses a caption on an audio), so without this the reply reads as the marker alone,
   // and the observer tick, which writes labels from what it reads, classifies it as unanswered. It
-  // arrives on the attachment's `transcribed_text` (the fork stores it; upstream drops it, and there
-  // the runtime's in-process overlay fills it for the turns that follow).
+  // arrives from the media pass on the event, or on the attachment's `transcribed_text` (the fork
+  // stores it; upstream drops it, and there the runtime's in-process overlay fills it).
   transcribedText?: string | null;
+  // What the vision pass read of the attendant's image or document, from the same three places.
+  imageDescription?: string | null;
+  extractedText?: string | null;
 }): string {
   const type = m.attachmentTypes[0];
   const spoken =
@@ -89,7 +93,16 @@ export function renderAttendantMessage(m: {
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,
   // and "segue o orçamento" with no record of an attachment reads as a promise never kept.
   const marker = `<atendente enviou um arquivo do tipo '${type}'>`;
-  return text ? `${text}\n${marker}` : marker;
+  const description = (m.imageDescription ?? "").trim();
+  const extracted = (m.extractedText ?? "").trim();
+  return [
+    text,
+    marker,
+    description ? `<imagem>${description}</imagem>` : "",
+    extracted ? `<documento>${extracted}</documento>` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 // What of this message a later delivery could still bring (`pending`), and the blocks this delivery

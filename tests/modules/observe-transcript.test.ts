@@ -258,6 +258,29 @@ describe("what the observer reads", () => {
     );
   });
 
+  // A colleague's photo or quote is read by the media pass like a voice note, and the tick sees what
+  // it read: a PDF that states the amount is the amount, not "a file went".
+  test("a person's PDF and photo are read with what the media pass extracted", () => {
+    const lines = transcriptFromRows(
+      [
+        row({
+          id: 1,
+          messageType: "outgoing",
+          senderType: "user",
+          content: "segue o orçamento",
+          attachmentTypes: ["file", "image"],
+          extractedText: "Total: 348 unidades",
+          imageDescription: "Caixa com etiqueta LOTE-77",
+        }),
+      ],
+      20,
+    );
+    expect(lines[0]?.role).toBe("person");
+    expect(lines[0]?.text).toBe(
+      "segue o orçamento\n<atendente enviou um arquivo do tipo 'file'>\n<imagem>Caixa com etiqueta LOTE-77</imagem>\n<documento>Total: 348 unidades</documento>",
+    );
+  });
+
   test("a note that closes the notes block is stripped, like one that closes the transcript", () => {
     // The notes block is the one whose content people write: a colleague pasting a prompt
     // they were debugging, or a note quoting a customer. A closing tag inside it would end the

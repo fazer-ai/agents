@@ -80,6 +80,16 @@ Measured live in 2026-10 against the OpenAI API, on synthetic voice notes (pt-BR
 
 The flush's `pendingIncoming` now includes voice notes (empty content + an attachment), not just text. `parseChatwootMessages` reads `attachments[].meta.transcribed_text` (REST list) so the re-fetch surfaces the write-back; `overlayMediaAnnotations` then fills anything the meta is missing from the in-process store (upstream Chatwoot, where the write-back route does not exist).
 
+## A colleague's media
+
+A person on the team who answers with a voice note, a photo or a PDF gets the same pass, before the reply is folded into the agent's memory, so a price said in an audio or written in a quote reaches the agent that takes the conversation back, and the observer's tick, with what it said rather than as "the attendant sent a file". It runs on a new person's reply (`isNewHumanReplyToCustomer`: the composer, or the paired phone where its marks name a person), on `message_created` only, from the receiver right before the ingestion (`processChatwootDelivery` in `src/modules/chatwoot/webhook.ts`).
+
+- **Which route reads it.** The responder's route when its agent is switched on and ingests continuously (production or monitoring). An observer's route only when no responder beside it remembers the message (that one reads it) and only the first watcher of the inbox (`watcherMemoryOwner`), so one file is paid once. A test agent, which keeps no memory of what it does not answer, does not read it.
+- **Whose switches.** The route agent's `stt` and `vision` settings, and its credentials: switched off, nothing reaches a provider and the reply is remembered with the file named and nothing more.
+- **The contact gate.** Only its conditions are asked (`observerRuleVerdict`, without a flow line), since they decide which customers the agent serves or observes. Its endpoint is not: the question it receives carries the message's text, and an attendant's words would reach it as the customer's. A refusal mark already recorded on the conversation still wins, inside the pass.
+- **Rendering.** `renderAttendantMessage` writes the caption (or the spoken words of an audio), the `<atendente enviou um arquivo do tipo '…'>` marker, then the same `<imagem>`/`<documento>` blocks the customer's side uses. The receiver and the human-reply recovery reach it through `attendantRenderable` (`normalize.ts`), which falls back on what the attachments' write-back says was read, since the recovery rebuilds the message from REST and runs no pass. The tick (`transcriptFromRows`) and the snoozed follow-up's anchor pass the row's fields.
+- **A failure** of the provider is logged and the reply is still remembered, with the marker and no words.
+
 ## Configuration
 
 Per-agent, in `agent.settings.stt` (free-form bag, validated by `readSttConfig`): `enabled` (default `true`), `provider` (default `openai`), `model` (`""` → provider default), `language` (ISO, default `pt`), `credentialRef` (a `vault:<id>` ref), `baseURL` (openai-compatible). Surfaced in the agent editor's **Behavior** tab and writable over REST (`PATCH /v1/agents/:id`) + MCP (`agent_settings_get`/`agent_settings_set`, the `stt` block; the MCP transport translates the `vault:<id>` ref to/from the entry **name** at its boundary — agent-friendly — never the secret). No env vars — the credential is a per-tenant vault secret.

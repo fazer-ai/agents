@@ -737,6 +737,26 @@ describe.skipIf(!dbUp)("service-window templates at save", () => {
       expect(copiedBefore?.translationParams?.where).toBe(
         "followUp.steps.0.template",
       );
+      const otherLadder = await refusal(
+        check(
+          {
+            followUp: { steps: [{ delayValue: 1, template: retired }] },
+            snoozedFollowUp: {
+              cadences: [{ label: null, steps: [{ delayValue: 1 }] }],
+            },
+          },
+          {
+            snoozedFollowUp: {
+              cadences: [
+                { label: null, steps: [{ delayValue: 1, template: retired }] },
+              ],
+            },
+          },
+        ),
+      );
+      expect(otherLadder?.translationParams?.where).toBe(
+        "followUp.steps.0.template",
+      );
     });
 
     test("REST deletes the cadence before a retired template's step, and the row keeps only the moved one", async () => {

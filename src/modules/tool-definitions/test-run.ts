@@ -173,15 +173,32 @@ export async function runToolTest(
   }
 
   // A reference no reader parses is refused without echoing it: a stored column can hold arbitrary
-  // text, and the request would otherwise go out with empty fields. A parsed one is checked as given,
-  // by the save's own rule, so the editor cannot send what the save refuses; a stored tool's older
-  // spelling is made canonical by its caller (`runFetchBack`).
-  const credentialRef = d.credentialRef || null;
-  if (credentialRef && readVaultRefId(credentialRef) === null) {
+  // text, and the request would otherwise go out with empty fields. A parsed one is checked by the
+  // save's own rule, so the editor cannot send what the save refuses, and from then on the run uses
+  // the canonical reference that rule returns, the one the save would store (`vault:007` is
+  // `vault:7`); a stored tool's older spelling is made canonical by its caller (`runFetchBack`).
+  const givenRef = d.credentialRef || null;
+  if (givenRef && readVaultRefId(givenRef) === null) {
     throw new AppError(
       "credentialRef is not a vault reference (expected vault:<id>)",
       400,
     );
+  }
+  let credentialRef: string | null = null;
+  if (givenRef) {
+    // NOTE: a reference that no longer resolves (deleted while the editor was open) is the save's
+    // 400; a store failure is ours, like the metadata read below.
+    try {
+      credentialRef = await runScopedOn(base, ctx, (db) =>
+        requireVaultRef(db, givenRef, "credentialRef"),
+      );
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError(
+        `the credential could not be read: ${err instanceof Error ? err.message : String(err)}`,
+        500,
+      );
+    }
   }
   // The credential's metadata, read where the turn reads it, so a typed credential
   // auto-injects as in production. Wrapped because it runs before the try around `invoke`, and a
@@ -212,14 +229,14 @@ export async function runToolTest(
     method,
   };
   if (credentialRef) {
-    // The save's own checks, on the stored entry: a reference that no longer resolves (deleted while
-    // the editor was open) or a multi-field value that cannot be read would send the request with
-    // empty fields to the real endpoint. A store failure is ours, like the metadata read above.
+    // The save's own check, on the stored entry: a multi-field value that cannot be read would send
+    // the request with empty fields to the real endpoint. A store failure is ours, like the
+    // metadata read above.
+    const ref = credentialRef;
     try {
-      await runScopedOn(base, ctx, async (db) => {
-        await requireVaultRef(db, credentialRef, "credentialRef");
-        await assertSecretPlaceholdersFit(db, testShapes, credentialRef);
-      });
+      await runScopedOn(base, ctx, (db) =>
+        assertSecretPlaceholdersFit(db, testShapes, ref),
+      );
     } catch (err) {
       if (err instanceof AppError) throw err;
       throw new AppError(

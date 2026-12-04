@@ -61,16 +61,25 @@ export function stepTemplateChoices(
 }
 
 // The step templates this write sets or changes: one the write leaves as it was is not re-judged.
+// Steps carry no identity, and deleting a cadence or a step moves every later one, so a choice is
+// matched by its content against the stored ones, each stored choice standing for one step: a new
+// step copying a stored choice is still a new use and is judged.
 function changedStepChoices(
   settings: unknown,
   stored: unknown,
 ): Array<{ where: string; choice: TemplateChoice }> {
-  const before = new Map(
-    stepTemplateChoices(stored).map((c) => [c.where, JSON.stringify(c.choice)]),
-  );
-  return stepTemplateChoices(settings).filter(
-    (c) => before.get(c.where) !== JSON.stringify(c.choice),
-  );
+  const unmatched = new Map<string, number>();
+  for (const { choice } of stepTemplateChoices(stored)) {
+    const key = JSON.stringify(choice);
+    unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
+  }
+  return stepTemplateChoices(settings).filter(({ choice }) => {
+    const key = JSON.stringify(choice);
+    const left = unmatched.get(key) ?? 0;
+    if (left === 0) return true;
+    unmatched.set(key, left - 1);
+    return false;
+  });
 }
 
 // A follow-up step has no appointment, so an appointment placeholder in its template would go out

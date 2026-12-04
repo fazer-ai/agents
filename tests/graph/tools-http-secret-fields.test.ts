@@ -497,6 +497,64 @@ describe("{{secret.<field>}} on a multi_field credential", () => {
     );
   });
 
+  test("a value inside a longer JSON number redacts the whole number as a JSON string", () => {
+    const out = scrubCredentialValues(
+      '{"n": 41235, "m":[9123, 7], "f": -0.1234e5, "s":"x41235"}',
+      ["123"],
+    );
+    expect(JSON.parse(out)).toEqual({
+      n: "‹redacted›",
+      m: ["‹redacted›", 7],
+      f: "‹redacted›",
+      s: "x4‹redacted›5",
+    });
+    expect(JSON.parse(scrubCredentialValues("9123", ["123"]))).toBe(
+      "‹redacted›",
+    );
+    // Two values inside one number are one redaction of the whole number.
+    expect(
+      JSON.parse(scrubCredentialValues('{"n":112233}', ["11", "33"])),
+    ).toEqual({ n: "‹redacted›" });
+  });
+
+  test("a value inside digits that are not a JSON value is redacted where it matched", () => {
+    expect(scrubCredentialValues("order 41235 is ready", ["123"])).toBe(
+      "order 4‹redacted›5 is ready",
+    );
+    expect(scrubCredentialValues('{"a":[45, 67]}', ["5, 6"])).toBe(
+      '{"a":[4‹redacted›7]}',
+    );
+    // A number whose start an earlier match already took, or a match that runs on past the
+    // number, is not a whole number: no JSON string is written over it.
+    expect(scrubCredentialValues("[1, 23]", [", 2", "3"])).toBe(
+      "[1‹redacted›‹redacted›]",
+    );
+    expect(scrubCredentialValues("[123, 45]", ["1", "3, 4"])).toBe(
+      "[‹redacted›2‹redacted›5]",
+    );
+  });
+
+  test("overlapping whole matches of a long repetitive value are found in linear time", () => {
+    const started = performance.now();
+    expect(
+      scrubCredentialValues(`x ${"a".repeat(400000)} y`, ["a".repeat(100000)]),
+    ).toBe("x ‹redacted› y");
+    expect(
+      scrubCredentialValues(`x ${"ab".repeat(200000)}`, [
+        `${"ab".repeat(50000)}a`,
+      ]),
+    ).toBe("x ‹redacted›b");
+    // A long run of digits that is not a JSON value, holding a match at every position.
+    expect(scrubCredentialValues(`${"1".repeat(200000)}x`, ["1"]).length).toBe(
+      200000 * "‹redacted›".length + 1,
+    );
+    // A JSON number holding a match at every position, the last of which runs on past it.
+    expect(scrubCredentialValues(`[${"1".repeat(200000)}]`, ["1", "1]"])).toBe(
+      `[${"‹redacted›".repeat(200000)}`,
+    );
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("overlapping matches of many values over a long repetitive body stay bounded", () => {
     const values = Array.from({ length: 20 }, (_, i) => "a".repeat(8 + i));
     const started = performance.now();

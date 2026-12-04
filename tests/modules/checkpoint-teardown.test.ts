@@ -4,6 +4,7 @@ import { Pool } from "pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import config from "@/config";
+import { SWEEP_PROBES, SWEEP_THREADS, walkSql } from "@/graph/checkpoint-sweep";
 import { getCheckpointer } from "@/graph/checkpointer";
 import type { TenantContext } from "@/lib/tenancy";
 import { deleteAgent } from "@/modules/agents/service";
@@ -101,6 +102,69 @@ async function left(ids: string[]) {
 const none = { checkpoints: 0, blobs: 0, writes: 0 };
 const all = (n: number) => ({ checkpoints: n, blobs: n, writes: n });
 
+// TEMPORARY diagnostics for issue 1957: what the checkpoint tables hold and what the sweep waits on.
+async function diag(label: string) {
+  const q = (sql: string) =>
+    suDb.$queryRawUnsafe(sql).catch((e: unknown) => String(e));
+  const out = {
+    label,
+    tables:
+      await q(`SELECT relname, n_live_tup, n_dead_tup, last_analyze, last_autoanalyze, last_autovacuum
+      FROM pg_stat_user_tables WHERE schemaname = 'langgraph'`),
+    sizes:
+      await q(`SELECT (SELECT count(*) FROM langgraph.checkpoints)::text AS cp_rows,
+      (SELECT count(DISTINCT thread_id) FROM langgraph.checkpoints)::text AS cp_threads,
+      (SELECT count(DISTINCT thread_id) FROM langgraph.checkpoint_blobs)::text AS blob_threads,
+      (SELECT count(DISTINCT thread_id) FROM langgraph.checkpoint_writes)::text AS write_threads`),
+    activity:
+      await q(`SELECT pid, state, wait_event_type, wait_event, now() - xact_start AS xact_age,
+      left(query, 160) AS query FROM pg_stat_activity
+      WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'`),
+    locks:
+      await q(`SELECT l.pid, l.locktype, l.mode, l.granted, l.relation::regclass::text AS rel
+      FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid() AND (NOT l.granted OR l.relation::regclass::text LIKE 'langgraph.%')`),
+    settings: await q(
+      `SELECT name, setting FROM pg_settings WHERE name IN ('statement_timeout','lock_timeout','work_mem','shared_buffers','max_connections')`,
+    ),
+  };
+  console.log(
+    `DIAG1957 ${JSON.stringify(out, (_k, v) => (typeof v === "bigint" ? String(v) : v))}`,
+  );
+}
+
+async function explainWalk(prefix: string) {
+  const plan = await cp
+    .query(
+      `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) ${walkSql("checkpoints")}`,
+      ["", SWEEP_PROBES, prefix, SWEEP_THREADS],
+    )
+    .then((r) => r.rows.map((x) => x["QUERY PLAN"]).join("\n"))
+    .catch((e: unknown) => String(e));
+  console.log(`DIAG1957-PLAN ${prefix}\n${plan}`);
+}
+
+// Polls what the database is doing while `fn` runs.
+async function watched<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  await diag(`${label}:before`);
+  const started = Date.now();
+  let on = true;
+  const poll = (async () => {
+    while (on) {
+      await suDb.$executeRawUnsafe("SELECT pg_sleep(1.5)");
+      if (on) await diag(`${label}:+${Date.now() - started}ms`);
+    }
+  })();
+  try {
+    return await fn();
+  } finally {
+    on = false;
+    await poll;
+    console.log(`DIAG1957 ${label} took ${Date.now() - started}ms`);
+    await diag(`${label}:after`);
+  }
+}
+
 function range(n: number, f: (i: number) => string): string[] {
   return Array.from({ length: n }, (_, i) => f(i));
 }
@@ -123,6 +187,7 @@ describe.skipIf(!dbUp)("teardowns take their checkpoints", () => {
       data: { name: "Checkpoint other", slug: `cp-other-${process.pid}` },
     });
     otherTenantId = o.id;
+    await diag("file-start");
   });
 
   afterAll(async () => {
@@ -198,7 +263,10 @@ describe.skipIf(!dbUp)("teardowns take their checkpoints", () => {
     });
     await listener.query("LISTEN test_1551_count");
     try {
-      await removeChatwootInstance(ctx(tenantId), big.id, appDb);
+      await explainWalk(`${tenantId}:${big.id}:`);
+      await watched("large", () =>
+        removeChatwootInstance(ctx(tenantId), big.id, appDb),
+      );
     } finally {
       await listener.query("UNLISTEN test_1551_count");
       listener.release();
@@ -302,7 +370,9 @@ describe.skipIf(!dbUp)("teardowns take their checkpoints", () => {
     const was = config.dbTx.timeoutMs;
     config.dbTx.timeoutMs = 1_000;
     try {
-      await removeChatwootInstance(ctx(tenantId), acc.id, appDb);
+      await watched("budget-1s", () =>
+        removeChatwootInstance(ctx(tenantId), acc.id, appDb),
+      );
     } finally {
       config.dbTx.timeoutMs = was;
     }

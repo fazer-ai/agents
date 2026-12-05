@@ -505,9 +505,9 @@ export interface ToolCtx {
   transferWithSummary?: boolean;
   // Per-agent handoff targeting (route | pinned | agent_choice). Absent ⇒ route (current behavior).
   handoff?: HandoffConfig;
-  // For agent_choice: the live agents/teams (resolved at turn prep), surfaced in the tool description
-  // so the model picks a real name, and used to resolve that name → id. Absent ⇒ resolved live at
-  // call time (and the description falls back to generic text).
+  // For agent_choice: the conversation's inbox members and the teams (resolved at turn prep), surfaced
+  // in the tool description so the model picks a real name, and used to resolve that name → id.
+  // Absent ⇒ nothing was offered (the description falls back to generic text) and no name resolves.
   handoffTargets?: HandoffTargets;
   // For set_voice_preference (a DB write to Contact.voiceReply, RLS-scoped). Absent on paths
   // without a mirrored contact (the tool then no-ops with a message).
@@ -707,12 +707,23 @@ function withOperatorNote(
   return parts.join("\n\n");
 }
 
-// Renders the agent_choice routing targets as an XML block (agents then teams, each group capped so a
-// large account doesn't bloat the prompt; overflow noted as <more count="N"/>). The <agent>/<team>
-// names are the valid values for the `assignTo` arg. Empty ⇒ "" (description falls back to generic).
+// Each group of agent_choice targets is capped so a large account doesn't bloat the prompt. The
+// capped list is THE OFFER: it is what the description shows and the only list a pick resolves
+// against, so a name past the cap, which the model never saw, does not resolve.
+const HANDOFF_TARGETS_CAP = 25;
+function offeredHandoffTargets(targets: HandoffTargets): HandoffTargets {
+  return {
+    agents: targets.agents.slice(0, HANDOFF_TARGETS_CAP),
+    teams: targets.teams.slice(0, HANDOFF_TARGETS_CAP),
+  };
+}
+
+// Renders the agent_choice routing targets as an XML block (agents then teams, each group capped,
+// overflow noted as <more count="N"/>). The <agent>/<team> names are the valid values for the
+// `assignTo` arg. Empty ⇒ "" (description falls back to generic).
 function handoffTargetsXml(targets: HandoffTargets | undefined): string {
   if (!targets) return "";
-  const CAP = 25;
+  const CAP = HANDOFF_TARGETS_CAP;
   const render = (tag: "agent" | "team", names: string[]): string[] => {
     const out = names
       .slice(0, CAP)
@@ -754,7 +765,7 @@ function handoffTool(ctx: ToolCtx) {
   const coreDescription = agentChoice
     ? targetsXml
       ? "Escalate the conversation to a human agent. Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing. Optionally include a short summary (posted as a private note)."
-      : "Escalate the conversation to a human agent. Optionally include a short summary (posted as a private note) and `assignTo` — the name of the agent or team to route to (use one of the names from your instructions); omit it to fall back to default routing."
+      : "Escalate the conversation to a human agent. No agent or team could be listed for this turn, so omit `assignTo`: the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
     : "Escalate the conversation to a human agent. Optionally include a short summary that is posted as a private note before the handoff. Use when the customer needs human help or asks for it.";
   // Always ask for a customer-facing reply before the handoff so the persona does not go
   // silent, EXCEPT on a muted turn: the line is RECORDED on `handoffState` for the caller to deliver,
@@ -881,6 +892,8 @@ function handoffTool(ctx: ToolCtx) {
           if (!(await wanted(true))) {
             assigned = " Not assigned (the run was called off).";
           } else if (mode === "pinned") {
+            // The operator's choice, assigned as configured: the editor offers only the members of
+            // this agent's inboxes and names a saved agent it no longer offers as unavailable.
             if (ctx.handoff?.targetAgentId) {
               await ctx.client.assignToAgent(
                 ctx.conversationId,
@@ -895,31 +908,32 @@ function handoffTool(ctx: ToolCtx) {
               assigned = " Assigned to the configured team.";
             }
           } else if (agentChoice && assignTo?.trim()) {
-            // Resolve against the list grounded at turn prep; fall back to a live read only if it was
-            // not pre-resolved (e.g. the prep-time fetch failed).
-            const targets = ctx.handoffTargets ?? {
-              agents: await ctx.client.listAgents(),
-              teams: await ctx.client.listTeams(),
-            };
-            const target = matchHandoffTarget(targets, assignTo);
-            // Asked again after the live read of the targets, which is a wait, and right before
-            // the write: the assignment, or the note that says nobody was found.
-            if (!ctx.handoffTargets && !(await wanted(true))) {
-              assigned = " Not assigned (the run was called off).";
-            } else if (target?.kind === "agent") {
+            // Resolved only against the list offered this turn (capped as the description shows
+            // it). No list was offered when the turn prep could not read one: then no name resolves,
+            // rather than a list fetched after the model chose, which it never saw.
+            const target = ctx.handoffTargets
+              ? matchHandoffTarget(
+                  offeredHandoffTargets(ctx.handoffTargets),
+                  assignTo,
+                )
+              : null;
+            if (target?.kind === "agent") {
+              // Only a name from the list offered this turn resolves: the model cannot reach anyone
+              // outside the conversation's inbox.
               await ctx.client.assignToAgent(ctx.conversationId, target.id);
               assigned = ` Assigned to ${target.name}.`;
             } else if (target?.kind === "team") {
               await ctx.client.assignTeam(ctx.conversationId, target.id);
               assigned = ` Assigned to team ${target.name}.`;
             } else {
-              // NOTE: No match: surface it instead of failing silently — a private note tells the human the
-              // intended target, and the conversation falls back to default routing.
+              // Not among the names offered this turn: past the cap, outside the inbox's members, a
+              // list that could not be read, or no such person. The note says only what is known,
+              // and the conversation falls back to default routing.
               await ctx.client.sendPrivateNote(
                 ctx.conversationId,
-                `Tentei encaminhar para "${literalForChatwoot(assignTo)}", mas não encontrei um agente ou time com esse nome no Chatwoot. Deixei no roteamento padrão.`,
+                `Tentei encaminhar para "${literalForChatwoot(assignTo)}", mas esse nome não estava entre os agentes e times oferecidos neste turno. Deixei no roteamento padrão.`,
               );
-              assigned = ` No agent/team named "${assignTo}" was found; left for default routing.`;
+              assigned = ` "${assignTo}" was not among the agents and teams offered this turn; left for default routing.`;
             }
           }
         } catch (e) {

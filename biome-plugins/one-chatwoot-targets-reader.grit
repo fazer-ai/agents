@@ -1,0 +1,12 @@
+// Refuses naming the agents-teams route in the console outside `useChatwootTargets` (scoped in
+// biome.jsonc). Every picker that offers a Chatwoot agent or team reads it through that hook, which
+// tells a listing, a listing with lists Chatwoot did not return and a failed request apart in one
+// place. A second reader answers those three on its own (docs/chatwoot.md, handoff targeting).
+language js;
+
+or {
+    JsStringLiteralExpression() as $site where { $site <: r"[\s\S]*agents-teams[\s\S]*" },
+    JsTemplateExpression() as $site where { $site <: r"[\s\S]*agents-teams[\s\S]*" }
+} where {
+    register_diagnostic(span = $site, message = "Read the Chatwoot agents and teams through useChatwootTargets: a second reader handles a failed or incomplete list on its own.")
+}

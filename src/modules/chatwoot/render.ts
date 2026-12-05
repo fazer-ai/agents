@@ -85,6 +85,8 @@ export interface AttendantRenderable {
   // What vision read of the attendant's images and documents, from the same places.
   imageDescription?: string | null;
   extractedText?: string | null;
+  // Files the reader could not read (over the cap, or failed), named as a fact.
+  attachmentsUnread?: number | null;
 }
 
 export function renderAttendantMessage(m: AttendantRenderable): string {
@@ -111,6 +113,9 @@ export function renderAttendantMessage(m: AttendantRenderable): string {
     ),
     imageDescription ? `<imagem>${imageDescription}</imagem>` : "",
     extractedText ? `<documento>${extractedText}</documento>` : "",
+    (m.attachmentsUnread ?? 0) > 0
+      ? `<anexos-nao-lidos quantidade="${m.attachmentsUnread}">não foi possível ler</anexos-nao-lidos>`
+      : "",
   ]
     .filter(Boolean)
     .join("\n");

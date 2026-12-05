@@ -125,14 +125,33 @@ export async function recoverReadingMedia(args: {
   const stt = readSttConfig(agent.settings);
   const vision = readVisionConfig(agent.settings);
   // Only what this reader can still read takes a place: a voice note with speech-to-text switched
-  // off, or a file with vision off, would spend the cap on no call.
-  const readable = (r: ChatwootMessageRow): boolean =>
-    (stt.enabled && r.audio != null && !r.transcribedText) ||
-    (vision.enabled &&
-      r.visuals.length > 0 &&
-      !r.visuals.every((v) => Boolean(v.imageDescription || v.extractedText)));
+  // off, or a file with vision off or already read, would spend the cap on no call. The same two
+  // checks decide each call in the loop below.
+  const owesWords = (r: ChatwootMessageRow): boolean =>
+    stt.enabled &&
+    r.audio != null &&
+    !r.transcribedText &&
+    !mediaAnnotationFor(t.tenantId, t.chatwootInstanceId, r.id)
+      ?.transcriptionEmpty;
+  const owesFiles = (r: ChatwootMessageRow): boolean => {
+    if (!vision.enabled || r.visuals.length === 0) return false;
+    const stashed = mediaAnnotationFor(t.tenantId, t.chatwootInstanceId, r.id);
+    return (
+      !(
+        stashed?.imageDescription ||
+        stashed?.extractedText ||
+        stashed?.attachmentsUnread ||
+        stashed?.bodyRead
+      ) &&
+      !r.visuals.every((v) => Boolean(v.imageDescription || v.extractedText))
+    );
+  };
   const owed = pending
-    .filter((r) => !(gated && r.messageType === "incoming") && readable(r))
+    .filter(
+      (r) =>
+        !(gated && r.messageType === "incoming") &&
+        (owesWords(r) || owesFiles(r)),
+    )
     .slice(0, RECOVERY_MAX_MESSAGES);
   if (owed.length === 0) return;
   const sttModel =
@@ -181,14 +200,7 @@ export async function recoverReadingMedia(args: {
     overlayMediaAnnotations(t.tenantId, t.chatwootInstanceId, [row]);
     const label = `${t.conversationId}/${row.id}`;
     const audio = row.audio;
-    if (
-      stt.enabled &&
-      audio &&
-      !row.transcribedText &&
-      !mediaAnnotationFor(t.tenantId, t.chatwootInstanceId, row.id)
-        ?.transcriptionEmpty &&
-      (await allowed(row.id))
-    ) {
+    if (audio && owesWords(row) && (await allowed(row.id))) {
       const startedAt = performance.now();
       // Billed when this call reached the provider: a transcription another pass finished, or one
       // it was running and this call waited for, was paid for there.
@@ -238,21 +250,7 @@ export async function recoverReadingMedia(args: {
     overlayMediaAnnotations(t.tenantId, t.chatwootInstanceId, [row]);
     // Unseen unless the arrival pass finished the message here or every file carries its meta: one
     // file's meta written back fills the row's fields but leaves the others unread.
-    const stashed = mediaAnnotationFor(
-      t.tenantId,
-      t.chatwootInstanceId,
-      row.id,
-    );
-    const unseen =
-      row.visuals.length > 0 &&
-      !(
-        stashed?.imageDescription ||
-        stashed?.extractedText ||
-        stashed?.attachmentsUnread ||
-        stashed?.bodyRead
-      ) &&
-      !row.visuals.every((v) => Boolean(v.imageDescription || v.extractedText));
-    if (vision.enabled && unseen && (await allowed(row.id))) {
+    if (owesFiles(row) && (await allowed(row.id))) {
       try {
         const read = await extractMessageVisuals({
           tenantId: t.tenantId,

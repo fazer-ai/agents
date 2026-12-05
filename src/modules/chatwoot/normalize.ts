@@ -964,6 +964,7 @@ export function attendantRenderable(
     extractedText:
       n.message?.extractedText ||
       joined(attachments.map((a) => a.extractedText)),
+    attachmentsUnread: n.message?.attachmentsUnread,
   };
 }
 

@@ -136,6 +136,19 @@ describe("an attendant's message, rendered for memory", () => {
     );
   });
 
+  test("a file the reader could not read is counted beside what it did read", () => {
+    expect(
+      renderAttendantMessage({
+        text: "",
+        attachmentTypes: ["file", "file"],
+        extractedText: "Total: 480 reais.",
+        attachmentsUnread: 1,
+      }),
+    ).toBe(
+      "<atendente enviou um arquivo do tipo 'file'>\n<documento>Total: 480 reais.</documento>\n<anexos-nao-lidos quantidade=\"1\">não foi possível ler</anexos-nao-lidos>",
+    );
+  });
+
   test("a file nobody read is still named", () => {
     expect(
       renderAttendantMessage({ text: "", attachmentTypes: ["file"] }),
@@ -314,6 +327,8 @@ async function deliverAttendantReply(p: {
   bot: number;
   messageId?: number;
   messageType?: "outgoing" | "template";
+  // A payload that names no inbox: only the mirrored conversation knows it.
+  sparse?: boolean;
 }): Promise<number> {
   seq += 1;
   const messageId = p.messageId ?? 70_000 + seq;
@@ -338,7 +353,7 @@ async function deliverAttendantReply(p: {
     ],
     conversation: {
       id: p.convId,
-      inbox_id: p.chatwootInboxId,
+      ...(p.sparse ? {} : { inbox_id: p.chatwootInboxId }),
       status: "open",
       contact_inbox: { id: 194_000 + p.convId },
       meta: {
@@ -661,6 +676,30 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
     });
     expect(providers.stt).toBe(1);
     expect(providers.vision).toBe(1);
+    expect(
+      mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
+    ).toBe(TRANSCRIPT);
+  });
+
+  test("a template whose payload names no inbox is read through the mirrored conversation", async () => {
+    const convId = 7;
+    // A first delivery mirrors the conversation and its inbox.
+    await deliverAttendantReply({
+      convId,
+      chatwootInboxId: INBOX_WATCHED,
+      bot: SECOND_WATCHER_BOT,
+    });
+    providers.stt = 0;
+    providers.vision = 0;
+    clearMediaAnnotations();
+    const messageId = await deliverAttendantReply({
+      convId,
+      chatwootInboxId: INBOX_WATCHED,
+      bot: SECOND_WATCHER_BOT,
+      messageType: "template",
+      sparse: true,
+    });
+    expect(providers.stt).toBe(1);
     expect(
       mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
     ).toBe(TRANSCRIPT);

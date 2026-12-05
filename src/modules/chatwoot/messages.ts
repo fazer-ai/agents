@@ -482,6 +482,7 @@ export function toAttendantRenderable(
     transcribedText: row.transcribedText,
     imageDescription: row.imageDescription,
     extractedText: row.extractedText,
+    attachmentsUnread: row.attachmentsUnread,
   };
 }
 

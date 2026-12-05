@@ -2343,18 +2343,40 @@ export async function readAttendantMedia(args: {
     return;
   let reader: Awaited<ReturnType<typeof mediaReaderFor>>;
   let inboxId = args.inboxId;
-  const chatwootInboxId = args.chatwootInboxId;
-  if (chatwootInboxId === null) return;
+  let chatwootInboxId = args.chatwootInboxId;
   try {
-    if (inboxId === null) {
-      const inbox = await runScopedOn(args.base, sysCtx(args.tenantId), (db) =>
-        db.inbox.findFirst({
-          where: { chatwootInstanceId: args.instanceId, chatwootInboxId },
-          select: { id: true },
-        }),
+    // NOTE: A delivery with no runtime names the inbox by the payload, or for a sparse payload by
+    // the mirrored conversation, as `conversationInboxRuntime` resolves a reply's.
+    if (inboxId === null || chatwootInboxId === null) {
+      const wanted = chatwootInboxId;
+      const inbox = await runScopedOn(
+        args.base,
+        sysCtx(args.tenantId),
+        async (db) => {
+          if (wanted !== null)
+            return db.inbox.findFirst({
+              where: {
+                chatwootInstanceId: args.instanceId,
+                chatwootInboxId: wanted,
+              },
+              select: { id: true, chatwootInboxId: true },
+            });
+          if (args.conversationRowId === null) return null;
+          const conv = await db.conversation.findUnique({
+            where: { id: args.conversationRowId },
+            select: { inboxId: true },
+          });
+          return conv?.inboxId
+            ? db.inbox.findUnique({
+                where: { id: conv.inboxId },
+                select: { id: true, chatwootInboxId: true },
+              })
+            : null;
+        },
       );
       if (!inbox) return;
       inboxId = inbox.id;
+      chatwootInboxId = inbox.chatwootInboxId;
     }
     reader = await mediaReaderFor(args.tenantId, inboxId, args.base);
   } catch (err) {

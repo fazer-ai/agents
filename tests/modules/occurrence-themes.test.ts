@@ -5251,6 +5251,55 @@ describe.skipIf(!dbUp)("the reading step", () => {
     expect(r.providers.vision).toBe(1);
   });
 
+  test("a message whose photo is already read and whose voice note this reader cannot hear takes no place", async () => {
+    const r = await recovering({ stt: false });
+    const c = await customer(r.a, "x");
+    const { chatwootInstanceId } = await suDb.conversation.findUniqueOrThrow({
+      where: { id: c.id },
+    });
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "",
+        attachments: [
+          { id: 1, file_type: "image", data_url: "https://cdn.example/1.png" },
+        ],
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        type: "incoming" as const,
+        content: "",
+        attachments: [
+          {
+            id: 20 + i,
+            file_type: "image" as const,
+            data_url: `https://cdn.example/${20 + i}.png`,
+          },
+          {
+            id: 40 + i,
+            file_type: "audio" as const,
+            data_url: `https://cdn.example/${40 + i}.ogg`,
+          },
+        ],
+      })),
+    ]);
+    // Upstream Chatwoot: the photos' descriptions live only in this process's memory.
+    for (let i = 0; i < 6; i++)
+      stashMediaAnnotation(
+        {
+          tenantId: r.a.tenantId,
+          instanceId: chatwootInstanceId,
+          messageId: c.cw * 100 + 2 + i,
+        },
+        { imageDescription: "foto da peça" },
+      );
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.vision).toBe(1);
+  });
+
   test("a transcription cut short during its write-back still has its ledger row, and its words are read", async () => {
     let target: {
       tenantId: bigint;

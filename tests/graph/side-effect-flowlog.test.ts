@@ -238,6 +238,13 @@ describe.skipIf(!dbUp)(
         sendMessage: async () => ({}),
         sendPrivateNote: async () => ({}),
         toggleStatus: async () => ({}),
+        // The pinned agent is a member of the conversation's inbox, so the assignment is attempted.
+        getConversation: async (id: number) => ({
+          id,
+          status: "open",
+          inbox_id: 7,
+        }),
+        listInboxMembers: async () => [{ id: 7, name: "Ana" }],
         assignToAgent: async () => {
           throw new Error("Chatwoot rejected the assignment (HTTP 500)");
         },

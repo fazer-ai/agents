@@ -77,6 +77,7 @@ import {
 } from "@/modules/cross-inbox-case/settings";
 import type { HandoffConfig } from "@/modules/handoff/settings";
 import {
+  conversationInboxId,
   type HandoffTargets,
   loadHandoffTargets,
   matchHandoffTarget,
@@ -889,32 +890,47 @@ function handoffTool(ctx: ToolCtx) {
           } else if (mode === "pinned") {
             const agentId = ctx.handoff?.targetAgentId;
             const inbox = ctx.handoffInbox;
-            // A pinned agent outside this conversation's inbox does not see it: the transfer stands
-            // (the status already changed) and Chatwoot's routing assigns, as for a pin that is
-            // invalid here. Unreadable membership assigns: the editor only offers members.
+            // A pinned agent is assigned only when Chatwoot confirms they are a member of this
+            // conversation's inbox: someone outside it does not see the conversation. Not a member,
+            // or a membership that cannot be read: the transfer stands (the status already changed)
+            // and Chatwoot's routing assigns, as for a pin that is invalid here.
+            // The mirror may not know the conversation's inbox yet: then it is read from Chatwoot.
+            const inboxId =
+              agentId && inbox
+                ? (inbox.inboxId ??
+                  (await conversationInboxId(ctx.client, ctx.conversationId)))
+                : null;
             const membership =
-              agentId && inbox?.inboxId != null
-                ? await pinnedAgentMembership(
-                    ctx.client,
-                    inbox.instanceId,
-                    inbox.inboxId,
-                    agentId,
-                  )
-                : "unknown";
-            if (agentId && membership === "not_member") {
-              assigned =
-                " Not assigned: the configured agent is not a member of this conversation's inbox, so it was left for default routing.";
+              agentId && inbox
+                ? inboxId == null
+                  ? "unknown"
+                  : await pinnedAgentMembership(
+                      ctx.client,
+                      inbox.instanceId,
+                      inboxId,
+                      agentId,
+                    )
+                : null;
+            if (agentId && membership !== null && membership !== "member") {
+              const notMember = membership === "not_member";
+              assigned = notMember
+                ? " Not assigned: the configured agent is not a member of this conversation's inbox, so it was left for default routing."
+                : " Not assigned: the members of this conversation's inbox could not be read, so it was left for default routing.";
               ctx.onSideEffectError?.({
                 tool: "handoff_to_human",
-                phase: "pinned_not_inbox_member",
-                detail: { mode, agentId, inboxId: inbox?.inboxId ?? null },
+                phase: notMember
+                  ? "pinned_not_inbox_member"
+                  : "pinned_membership_unreadable",
+                detail: { mode, agentId, inboxId },
                 err: new Error(
-                  "the pinned agent is not a member of the conversation's inbox",
+                  notMember
+                    ? "the pinned agent is not a member of the conversation's inbox"
+                    : "the conversation's inbox members could not be read",
                 ),
               });
             } else if (
               agentId &&
-              inbox?.inboxId != null &&
+              membership !== null &&
               !(await wanted(true))
             ) {
               // NOTE: asked again after the membership read, which is a wait, right before the write.

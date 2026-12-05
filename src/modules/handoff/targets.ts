@@ -1,4 +1,5 @@
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 
 // The people and teams a conversation can be handed to, used to GROUND the agent_choice handoff: the
 // names are surfaced in the tool description (so the model picks a real one instead of guessing) and
@@ -67,9 +68,23 @@ export async function loadHandoffTargets(
   return { agents, teams };
 }
 
+// The Chatwoot inbox a conversation is in, read live, or null when it cannot be read.
+export async function conversationInboxId(
+  client: Pick<ChatwootClient, "getConversation">,
+  conversationId: number,
+): Promise<number | null> {
+  try {
+    return (
+      parseLiveConversation(await client.getConversation(conversationId))
+        ?.inboxId ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 // Whether a pinned agent may receive a conversation of `inboxId`: `unknown` when the member list
-// could not be read, which the caller does not treat as a refusal (the editor only offers members, so
-// a pin is a member until Chatwoot says otherwise).
+// could not be read. Only `member` is assigned: an unconfirmed pin is never written.
 export async function pinnedAgentMembership(
   client: Pick<ChatwootClient, "listInboxMembers">,
   instanceId: bigint,

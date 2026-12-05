@@ -26,6 +26,7 @@ import {
 } from "@/modules/documents/approval-outcome";
 import { documentStarter } from "@/modules/documents/starters";
 import { createDocumentTemplate } from "@/modules/documents/templates";
+import { __resetHandoffTargetsCache } from "@/modules/handoff/targets";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRow, flowLogRows } from "../utils/flowlog";
@@ -1762,6 +1763,73 @@ describe.skipIf(!dbUp)("document approval outcomes", () => {
     const notes = outcomeNotes(rec.calls).map((c) => String(c[2]));
     expect(notes).toHaveLength(1);
     expect(notes[0]).not.toContain("passada para um atendente");
+  });
+
+  test("a person who takes the conversation while the pinned agent's membership is read keeps it", async () => {
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          serviceWindow: { templateName: "reengage" },
+          handoff: { mode: "pinned", targetAgentId: 7 },
+        },
+      },
+    });
+    __resetHandoffTargetsCache();
+    try {
+      const { requestId } = await conversationWithRequest({});
+      await rejectDocumentRequest({ ctx: ctx(), requestId, base: appDb });
+      const rec = recordingClient();
+      const client = await rec.makeClient();
+      let opened = false;
+      let taken = false;
+      const takenDuringRead = new Proxy(client as object, {
+        get(t, name: string) {
+          if (name === "toggleStatus") {
+            return async (...args: unknown[]) => {
+              opened = true;
+              return (
+                Reflect.get(t, name) as (...a: unknown[]) => Promise<unknown>
+              )(...args);
+            };
+          }
+          if (name === "listInboxMembers") {
+            return async () => {
+              taken = true;
+              return [{ id: 7, name: "Ana" }];
+            };
+          }
+          if (name === "getConversation") {
+            return async (id: number) =>
+              taken
+                ? {
+                    id,
+                    inbox_id: 4,
+                    status: "open",
+                    meta: { assignee_type: "User", assignee: { id: 5 } },
+                  }
+                : {
+                    id,
+                    inbox_id: 4,
+                    status: opened ? "open" : "pending",
+                    meta: {},
+                  };
+          }
+          return Reflect.get(t, name);
+        },
+      });
+      await runApprovalOutcome(tenantId, requestId, appDb, {
+        makeClient: async () => takenDuringRead as never,
+        nudgeDeps: { makeModel: noModel },
+      });
+      expect(taken).toBe(true);
+      expect(named(rec.calls, "assignToAgent")).toHaveLength(0);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: { serviceWindow: { templateName: "reengage" } } },
+      });
+    }
   });
 
   test("a rejection assigns the pinned team only while the bot still owns the conversation", async () => {

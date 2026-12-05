@@ -160,6 +160,13 @@ function client(opts: { toggleThrows?: boolean; assignThrows?: boolean }) {
         calls.push(`note:${c}:${t.startsWith("Guardrail: não consegui")}`);
         return {};
       },
+      // Conversation 9 sits in inbox 4, where agent 11 is a member.
+      getConversation: async (id: number) => ({
+        id,
+        status: "open",
+        inbox_id: 4,
+      }),
+      listInboxMembers: async () => [{ id: 11, name: "Ana" }],
     } as unknown as ChatwootClient,
   };
 }

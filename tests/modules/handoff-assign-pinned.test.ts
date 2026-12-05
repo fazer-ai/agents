@@ -18,8 +18,9 @@ import { flowLogRows } from "../utils/flowlog";
 
 // The transfers the runtime makes on its own (turn limit, guardrail, skip hand-over, failed turn,
 // rejected document) assign the operator's pinned target through `assignPinnedTarget`. A pinned agent
-// who is not a member of the conversation's inbox does not see it, so it is not assigned there: the
-// conversation still opens, and the flow log says why.
+// is assigned only when Chatwoot confirms they are a member of the conversation's inbox: otherwise
+// (not a member, or a membership that cannot be read) the conversation still opens, is left to
+// Chatwoot's routing, and the flow log says why.
 
 const INSTANCE = 11n;
 const pinnedAgent = (targetAgentId: number): HandoffConfig => ({
@@ -31,9 +32,9 @@ const pinnedAgent = (targetAgentId: number): HandoffConfig => ({
 });
 
 // A Chatwoot whose conversation 5 lives in inbox 4, with the given members; `inbox: null` answers a
-// conversation read with an error.
+// conversation read with an error, `members: null` the member read.
 function fakeChatwoot(opts: {
-  members: Array<{ id: number; name: string }>;
+  members: Array<{ id: number; name: string }> | null;
   inbox?: number | null;
 }) {
   const calls: Array<[string, unknown[]]> = [];
@@ -54,6 +55,7 @@ function fakeChatwoot(opts: {
     },
     listInboxMembers: async (inboxId: number) => {
       calls.push(["listInboxMembers", [inboxId]]);
+      if (opts.members === null) throw new Error("chatwoot down");
       return opts.members;
     },
   } as unknown as ChatwootClient;
@@ -86,7 +88,7 @@ describe("assignPinnedTarget", () => {
       handoff: pinnedAgent(7),
       logLabel: "test",
     });
-    expect(out).toBe("not_inbox_member");
+    expect(out).toBe("routing");
     expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
   });
 
@@ -100,23 +102,51 @@ describe("assignPinnedTarget", () => {
         handoff: pinnedAgent(7),
         logLabel: "test",
       }),
-    ).toBe("not_inbox_member");
+    ).toBe("routing");
     expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
   });
 
-  // The editor offers only members, so a pin is taken as one when Chatwoot cannot say otherwise.
-  test("a conversation whose inbox cannot be read is still assigned", async () => {
-    const { client, calls } = fakeChatwoot({ members: [], inbox: null });
+  // An unconfirmed pin is never written: someone outside the inbox would not see the conversation.
+  test("a conversation whose inbox, or its member list, cannot be read assigns nobody", async () => {
+    for (const opts of [
+      { members: [{ id: 7, name: "A" }], inbox: null },
+      { members: null },
+    ]) {
+      __resetHandoffTargetsCache();
+      const { client, calls } = fakeChatwoot(opts);
+      expect(
+        await assignPinnedTarget({
+          client,
+          conversationId: 5,
+          instanceId: INSTANCE,
+          handoff: pinnedAgent(7),
+          logLabel: "test",
+        }),
+      ).toBe("routing");
+      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+    }
+  });
+
+  test("whoever is asked last, after the membership read, can still call the write off", async () => {
+    const { client, calls } = fakeChatwoot({ members: [{ id: 7, name: "A" }] });
     expect(
       await assignPinnedTarget({
         client,
         conversationId: 5,
         instanceId: INSTANCE,
         handoff: pinnedAgent(7),
+        stillWanted: async () => {
+          calls.push(["stillWanted", []]);
+          return false;
+        },
         logLabel: "test",
       }),
-    ).toBe("agent");
-    expect(calls).toContainEqual(["assignToAgent", [5, 7]]);
+    ).toBe("withdrawn");
+    const order = calls.map((c) => c[0]);
+    expect(order.indexOf("stillWanted")).toBeGreaterThan(
+      order.indexOf("listInboxMembers"),
+    );
+    expect(order).not.toContain("assignToAgent");
   });
 
   test("a pinned team is assigned without asking for members", async () => {
@@ -175,7 +205,7 @@ describe.skipIf(!dbUp)(
     });
     beforeEach(() => __resetHandoffTargetsCache());
 
-    const run = async (members: Array<{ id: number; name: string }>) => {
+    const run = async (members: Array<{ id: number; name: string }> | null) => {
       const { client, calls } = fakeChatwoot({ members });
       const turnId = crypto.randomUUID();
       const opened = await applyTurnLimitHandoff({
@@ -216,7 +246,22 @@ describe.skipIf(!dbUp)(
         )?.detail,
       ).toEqual({
         outcome: "turn_limit_handoff",
-        assigned: "not_inbox_member",
+        assigned: "routing",
+      });
+    });
+
+    test("an unreadable member list opens, assigns nobody, and says so", async () => {
+      const { calls, lines } = await run(null);
+      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+      expect(lines as unknown[]).toContainEqual({
+        stage: "handoff",
+        level: "warn",
+        detail: {
+          outcome: "pinned_membership_unreadable",
+          via: "turn limit handoff",
+          agentId: 7,
+          inboxId: 4,
+        },
       });
     });
 

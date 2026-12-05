@@ -55,6 +55,7 @@ const ACCOUNT_TWO: Account = {
 function stubAgentsTeams(
   accounts: Account[],
   inboxesWithoutMembers: Array<{ id: string; name: string }> = [],
+  agents: Array<{ id: number; name: string }> = [],
 ): void {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
@@ -62,7 +63,7 @@ function stubAgentsTeams(
     // empty object: a picker that gets `{}` reads `undefined.filter` and takes the whole tree down,
     // and a crashed render is indistinguishable here from a component that decided to write nothing.
     const body = url.pathname.includes("/agents-teams/")
-      ? { agents: [], teams: [], accounts, inboxesWithoutMembers }
+      ? { agents, teams: [], accounts, inboxesWithoutMembers }
       : url.pathname.includes("/custom-attributes/")
         ? { attributes: [], accountCount: accounts.length }
         : url.pathname.includes("/labels/")
@@ -356,7 +357,10 @@ const CATALOG = {
   documentTemplates: [],
 };
 
-function renderPinned(targetInstanceId: number | null): {
+function renderPinned(
+  targetInstanceId: number | null,
+  target = "team:1",
+): {
   modes: string[];
   instanceIds: Array<number | null>;
 } {
@@ -368,7 +372,7 @@ function renderPinned(targetInstanceId: number | null): {
   function Harness() {
     const [handoff, setHandoff] = useState({
       mode: "pinned",
-      target: "team:1",
+      target,
       targetInstanceId,
       instructions: "",
     });
@@ -566,5 +570,33 @@ describe("an inbox with no members", () => {
     expect(
       screen.queryAllByText(/no members in Chatwoot|não têm membros/i).length,
     ).toBe(0);
+  });
+});
+
+describe("a saved agent the listing no longer offers", () => {
+  const openHandoffSettings = async () => {
+    await settle();
+    const gears = screen.getAllByLabelText(/^settings$|^configurações$/i);
+    fireEvent.click(gears[0] as HTMLElement);
+    await settle();
+  };
+  const warning =
+    /saved agent is not a member of this agent's inboxes|agente salvo não é membro das caixas/i;
+
+  test("is shown as unavailable, with a warning to pick another", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
+    renderPinned(1, "agent:1");
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(/Unavailable \(#1\)|Indisponível \(#1\)/i).length,
+    ).toBe(1);
+    expect(screen.queryAllByText(warning).length).toBe(1);
+  });
+
+  test("a saved member shows no warning", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
+    renderPinned(1, "agent:9");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(warning).length).toBe(0);
   });
 });

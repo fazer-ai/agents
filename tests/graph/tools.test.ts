@@ -3374,22 +3374,65 @@ describe("handoff targeting", () => {
     ]);
   });
 
-  test("a pinned agent whose inbox membership cannot be read is still assigned", async () => {
-    const { client, calls } = targetingClient();
-    const failing = {
-      ...client,
-      listInboxMembers: async () => {
-        throw new Error("chatwoot down");
-      },
-    } as unknown as ChatwootClient;
-    const tools = buildNativeTools({
-      client: failing,
-      conversationId: 5,
-      handoffInbox: INBOX,
-      handoff: handoffMode("pinned", 7),
-    });
-    await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
-    expect(calls).toContainEqual(["assignToAgent", [5, 7]]);
+  // An unconfirmed pin is never written: someone outside the inbox would not see the conversation.
+  test("a pinned agent whose inbox membership cannot be read is not assigned, and the reason is reported", async () => {
+    for (const inbox of [INBOX, { ...INBOX, inboxId: null }]) {
+      __resetHandoffTargetsCache();
+      const { client, calls } = targetingClient([{ id: 7, name: "Ana" }]);
+      const failing = {
+        ...client,
+        listInboxMembers: async () => {
+          throw new Error("chatwoot down");
+        },
+      } as unknown as ChatwootClient;
+      const reports: Array<{ phase: string; detail?: unknown }> = [];
+      const tools = buildNativeTools({
+        client: failing,
+        conversationId: 5,
+        handoffInbox: inbox,
+        handoff: handoffMode("pinned", 7),
+        onSideEffectError: (e) =>
+          reports.push({ phase: e.phase, detail: e.detail }),
+      });
+      const out = String(
+        await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+      );
+      expect(calls.map((c) => c[0])).toContain("toggleStatus");
+      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+      expect(out).toContain("could not be read");
+      expect(reports).toEqual([
+        {
+          phase: "pinned_membership_unreadable",
+          detail: { mode: "pinned", agentId: 7, inboxId: inbox.inboxId },
+        },
+      ]);
+    }
+  });
+
+  test("a conversation whose inbox the mirror does not know yet is checked against the inbox Chatwoot names", async () => {
+    for (const [members, assigned] of [
+      [[{ id: 7, name: "Ana" }], true],
+      [[maria], false],
+    ] as const) {
+      __resetHandoffTargetsCache();
+      const { client, calls } = targetingClient([...members]);
+      const live = {
+        ...client,
+        getConversation: async (id: number) => ({
+          id,
+          status: "open",
+          inbox_id: INBOX.inboxId,
+        }),
+      } as unknown as ChatwootClient;
+      const tools = buildNativeTools({
+        client: live,
+        conversationId: 5,
+        handoffInbox: { ...INBOX, inboxId: null },
+        handoff: handoffMode("pinned", 7),
+      });
+      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
+      expect(calls.some((c) => c[0] === "assignToAgent")).toBe(assigned);
+    }
   });
 
   // The membership read is a wait: a turn withdrawn during it is transferred already, and not

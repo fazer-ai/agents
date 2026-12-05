@@ -808,6 +808,26 @@ export function ToolGrantsEditor({
   // A pinned target that stands even though this editor cannot offer the list: shown read-only.
   const pinnedKept =
     handoff.mode === "pinned" && pinnedStoredUsable && !!storedPinnedAccount;
+  // A saved agent the listing no longer offers, someone who is not a member of this agent's inboxes:
+  // the runtime leaves those transfers to Chatwoot's routing, so the picker names the saved id as
+  // unavailable and asks for a replacement.
+  const pinnedItems = [
+    ...(handoffData?.agents ?? []).map((a) => ({
+      value: `agent:${a.id}`,
+      label: a.name,
+      description: t("editor.handoffAgents", "Agents"),
+    })),
+    ...(handoffData?.teams ?? []).map((tm) => ({
+      value: `team:${tm.id}`,
+      label: tm.name,
+      description: t("editor.handoffTeams", "Teams"),
+    })),
+  ];
+  const pinnedUnavailable =
+    handoff.mode === "pinned" &&
+    pinnedOfferable &&
+    handoff.target.startsWith("agent:") &&
+    !pinnedItems.some((i) => i.value === handoff.target);
   const pinnedHint = !handoffData
     ? t("common.loading", "Loading…")
     : handoffAccounts.length === 0
@@ -1938,18 +1958,30 @@ export function ToolGrantsEditor({
                     })
                   }
                   items={[
-                    ...(handoffData?.agents ?? []).map((a) => ({
-                      value: `agent:${a.id}`,
-                      label: a.name,
-                      description: t("editor.handoffAgents", "Agents"),
-                    })),
-                    ...(handoffData?.teams ?? []).map((tm) => ({
-                      value: `team:${tm.id}`,
-                      label: tm.name,
-                      description: t("editor.handoffTeams", "Teams"),
-                    })),
+                    ...pinnedItems,
+                    ...(pinnedUnavailable
+                      ? [
+                          {
+                            value: handoff.target,
+                            label: t(
+                              "editor.handoffUnavailableTarget",
+                              "Unavailable (#{{id}})",
+                              { id: handoff.target.split(":")[1] ?? "" },
+                            ),
+                            disabled: true,
+                          },
+                        ]
+                      : []),
                   ]}
                 />
+                {pinnedUnavailable && (
+                  <span className="text-warning text-xs" role="status">
+                    {t(
+                      "editor.handoffUnavailableTargetHint",
+                      "The saved agent is not a member of this agent's inboxes in Chatwoot, so transfers go to Chatwoot's routing. Choose another agent or team.",
+                    )}
+                  </span>
+                )}
                 {handoffData &&
                   handoffData.agents.length === 0 &&
                   handoffData.teams.length === 0 && (

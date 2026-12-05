@@ -288,6 +288,8 @@ const EXPLAINED_ELSEWHERE: Record<string, string> = {
 // when the line also carries a printed key: otherwise a new cause added BESIDE `silenceUnexplained`
 // would ship silent, because "names at least one printed key" is already true.
 const NOT_A_CAUSE: Record<string, string> = {
+  agentId:
+    "handoff: the pinned agent a transfer did not assign; `outcome` is the printed cause",
   attempt: "tts_check: which try this was; `outcome` says what was done",
   categories:
     "guardrail: the factual-grounding check's own key, also in `check`; `action` is the printed cause",
@@ -301,6 +303,8 @@ const NOT_A_CAUSE: Record<string, string> = {
   engine:
     "observe: which brain the watcher runs (llm or decisions); `skipped` is the printed cause",
   fallbackFrom: "the model given up on; `fallbackReason` says why",
+  inboxId:
+    "handoff: the conversation's Chatwoot inbox for that pinned agent; `outcome` is the printed cause",
   requestId:
     "document_approval_expired: which approval request expired; `outcome` says what happened",
   primaryFailure:
@@ -311,6 +315,7 @@ const NOT_A_CAUSE: Record<string, string> = {
   thresholdMs: "capacity: the configured threshold the wait crossed",
   toolCalls: "how many calls ran; `toolLimitHit` is the printed flag",
   verdict: "tts_check: the detector's label; `outcome` is the printed cause",
+  via: "handoff: which transfer path left the pin unassigned; `outcome` is the printed cause",
   waitedMs:
     "a duration, also in `durationMs`; the stage and its other keys say what waited",
   latencyMs:

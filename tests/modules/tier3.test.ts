@@ -11,7 +11,10 @@ import {
   normalizeTimeZone,
 } from "@/modules/analytics/service";
 import { listAudit, recordAudit } from "@/modules/audit/service";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+} from "@/modules/chatwoot/client";
 import {
   bindInbox,
   getChatwootDeployment,
@@ -603,6 +606,7 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     const members: Record<number, Array<{ id: number; name: string }>> = {
       101: [maria],
       102: [maria, bruno],
+      103: [maria],
       201: [],
       202: [bruno],
       301: [maria],
@@ -753,6 +757,40 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(r4.inboxesWithoutMembers).toEqual([
       { id: String(emptyInbox.id), name: "Sem ninguém" },
     ]);
+
+    // A bound inbox Chatwoot no longer has (404) is skipped: the other inbox's members and the teams
+    // still list, and it is not named as an inbox without members.
+    const gone = await suDb.agent.create({
+      data: { tenantId: tenant, name: "Gone", systemPrompt: "x" },
+    });
+    for (const cw of [103, 199]) {
+      await suDb.inbox.create({
+        data: {
+          tenantId: tenant,
+          chatwootInstanceId: instanceId,
+          chatwootInboxId: cw,
+          name: `g${cw}`,
+          agentId: gone.id,
+        },
+      });
+    }
+    const deleted = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (inboxId === 199)
+          throw new ChatwootApiError(404, "inbox_members/199");
+        return members[inboxId] ?? [];
+      },
+    };
+    const r5 = await listAgentsAndTeams(
+      ctx(tenant),
+      gone.id,
+      { makeClient: async () => deleted as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r5.agents.map((a) => a.name)).toEqual(["Maria"]);
+    expect(r5.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(r5.inboxesWithoutMembers).toEqual([]);
 
     // With one account, a member list Chatwoot does not answer fails the listing: the picker never
     // offers a partial list.

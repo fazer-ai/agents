@@ -86,6 +86,14 @@ async function handOver(
       calls.push("note");
       return {};
     },
+    // The conversation sits in inbox 4, where agent 11 is a member: a pinned agent is assigned only
+    // once Chatwoot confirms that.
+    getConversation: async (id: number) => ({
+      id,
+      status: "open",
+      inbox_id: 4,
+    }),
+    listInboxMembers: async () => [{ id: 11, name: "Ana" }],
   } as unknown as ChatwootClient;
   const opened = await applySkipHandover({
     client,

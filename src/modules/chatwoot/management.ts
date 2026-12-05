@@ -2647,9 +2647,11 @@ export async function listAgentsAndTeams(
   }
   const accounts = [...byId.values()];
   const single = accounts.length === 1;
-  // One member read per bound inbox, account by account. With one account a failed read fails the
-  // listing (the picker must not offer a partial list); with several the reads only feed the hint,
-  // and an account that does not answer is left out of it.
+  // One member read per bound inbox, account by account. A bound inbox Chatwoot no longer has (404:
+  // deleted there, its local binding not removed yet) has no members to offer and is skipped, so the
+  // other inboxes and the teams still list. With one account any other failed read fails the listing
+  // (the picker must not offer a partial list); with several the reads only feed the hint, and an
+  // account that does not answer is left out of it.
   const perAccount = await Promise.allSettled(
     accounts.map(async (account) => {
       // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
@@ -2663,7 +2665,13 @@ export async function listAgentsAndTeams(
         Promise.all(
           inboxes.map(async (r) => ({
             inbox: r,
-            members: await client.listInboxMembers(r.chatwootInboxId),
+            members: await client
+              .listInboxMembers(r.chatwootInboxId)
+              .catch((err: unknown) => {
+                if (err instanceof ChatwootApiError && err.status === 404)
+                  return null;
+                throw err;
+              }),
           })),
         ),
         single ? client.listTeams() : Promise.resolve([]),
@@ -2678,7 +2686,7 @@ export async function listAgentsAndTeams(
       continue;
     }
     for (const { inbox, members } of settled.value.members) {
-      if (members.length === 0)
+      if (members?.length === 0)
         inboxesWithoutMembers.push({ id: String(inbox.id), name: inbox.name });
     }
   }
@@ -2688,7 +2696,7 @@ export async function listAgentsAndTeams(
   }
   const agents = new Map<number, AgentTeamDto>();
   for (const { members } of only.value.members)
-    for (const m of members) if (!agents.has(m.id)) agents.set(m.id, m);
+    for (const m of members ?? []) if (!agents.has(m.id)) agents.set(m.id, m);
   return {
     agents: [...agents.values()],
     teams: only.value.teams,

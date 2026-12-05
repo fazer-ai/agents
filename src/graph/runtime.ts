@@ -153,7 +153,6 @@ import {
   markTurnInFlight,
   type TurnReservation,
 } from "./inflight";
-import { rememberKeptOut } from "./ingest";
 import { threadHoldsWords } from "./ingest-dedup";
 import { drainPendingIngest } from "./ingest-drain";
 import { closingLineHeldForJson, emitJsonHeldBack } from "./json-held-back";
@@ -2632,18 +2631,6 @@ async function runScopedTurnBody(
     // consumes the burst.
     if (await writeCalledOff()) return standDown();
     if (guardrailTripped(inGuard)) {
-      // NOTE: The burst stays out of the thread whatever the trip sends, so a later delivery of one of
-      // its messages must find it decided rather than fold the refused text in. A failed write fails
-      // the turn before anything decides the burst, so its retry screens it again.
-      if (loaded.contactInboxId != null) {
-        await rememberKeptOut({
-          tenantId,
-          instanceId,
-          contactInboxId: loaded.contactInboxId,
-          messageIds: params.readMessageIds,
-          base,
-        });
-      }
       const inReply = screenedText(inGuard, text);
       // NOTE: A hand-over passes the same gates a post does; the transfer comes first and the
       // sentence after it, as `handoff_to_human` does.

@@ -6351,9 +6351,7 @@ async function processDelivery(
                 );
               });
             }
-          } else if (n.message?.id != null && !foldRedeliveryIn) {
-            // NOTE: A redelivery that stood down before its model is not settled here: what it carries is
-            // owed to the ingestion below, and its row closes once that is queued, as `stoodDownUnread` does.
+          } else if (n.message?.id != null) {
             // NOTE: The turn RAN over this message, so nothing is owed on it, whatever the outcome (unlike the
             // flush). `superseded`: the NEWER message's delivery carries the reply, and left open the row would
             // read as lost after any tail crash. `stale`: a /reset withdrew the episode, and left open the sweep
@@ -6709,35 +6707,6 @@ async function processDelivery(
   // settles at once, or every such delivery would strand and go DEAD.
   const settleAwaitsIngest =
     settlesHere && (routeRemembers || params.owesMemoryOnly === true);
-  // A memory-only replay runs no turn, so the stand-down that knew a reply claim covers the message is
-  // gone: the claim is read again, and a message another turn's reply claimed is owed only a completion.
-  // A failed read is inconclusive and owes the whole message, as before.
-  const replayOnlyCompletes = async (): Promise<boolean> => {
-    const messageId = n.message?.id;
-    if (
-      params.owesMemoryOnly !== true ||
-      !isNewIncoming ||
-      messageId == null ||
-      mirror.conversationRowId === null
-    ) {
-      return false;
-    }
-    const peek = await peekReplyClaim({
-      tenantId: params.tenantId,
-      conversationDbId: mirror.conversationRowId,
-      toMessageId: messageId,
-      maxHandledAllowed: messageId - 1,
-      messageIds: [messageId],
-      initiatedBy: "automatic",
-      base,
-    }).catch(() => null);
-    return (
-      peek !== null &&
-      peek.loss !== null &&
-      peek.decided === "all" &&
-      peek.dispensedIds.length === 0
-    );
-  };
   // NOTE: What this pass owes, recorded where it is decided and BEFORE the arm that can fail: the
   // column is read only on passes where the arm failed, so a write beside the arm would be null
   // exactly when it matters. Without it the replay rebuilds ownership half an hour later, finds the
@@ -6965,9 +6934,7 @@ async function processDelivery(
         // NOTE: The append is the last chance here too: no turn will cover it.
         stoodDownUnread ||
         foldRedeliveryIn,
-      completesOnly:
-        (foldRedeliveryIn && foldOnlyCompletes) ||
-        (await replayOnlyCompletes()),
+      completesOnly: foldRedeliveryIn && foldOnlyCompletes,
       sleep: params.deps?.sleep,
       base,
     });
@@ -7072,14 +7039,7 @@ async function processDelivery(
     await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateMany({
         where: { id: params.deliveryRowId },
-        // NOTE: Its own row only, as the stand-down would have settled: the winner may still be sending.
-        // Reopened too, since the winner's settlement may have closed it before this enqueue failed.
-        data: {
-          status: "PROCESSING",
-          processedAt: null,
-          owesMemoryOnly: true,
-          settleScopedToThisDelivery: true,
-        },
+        data: { owesMemoryOnly: true },
       }),
     ).catch((err) => {
       logger.warn(

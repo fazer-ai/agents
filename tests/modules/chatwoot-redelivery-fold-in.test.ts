@@ -12,7 +12,6 @@ import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId, getCheckpointer } from "@/graph/checkpointer";
 import { armIngest, ingestDedupeKey } from "@/graph/ingest-job";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import { retireCoveredDeliveries } from "@/modules/chatwoot/delivery-sweep";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { flushDebounceJob } from "@/modules/debounce/handler";
@@ -28,7 +27,6 @@ import {
 } from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
-import { guardrailModel } from "../utils/scripted-models";
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -56,7 +54,6 @@ const suDb = su as PrismaClient;
 const INBOX = 98;
 const OUR_BOT = 19;
 const REPLY = "Certo!";
-const GUARD_MODEL = "guard-sentinel";
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -161,8 +158,7 @@ describe.skipIf(!dbUp)(
       if (!dbUp) return;
       const cp = await getCheckpointer();
       for (const conv of [
-        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812, 9813,
-        9814, 9815, 9816, 9817, 9818,
+        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812,
       ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
@@ -170,7 +166,6 @@ describe.skipIf(!dbUp)(
       }
       for (const table of [
         "execution_logs",
-        "vault_entries",
         "scheduler_jobs",
         "message_reply_claims",
         "reply_dispensals",
@@ -211,13 +206,7 @@ describe.skipIf(!dbUp)(
 
     // The model's first round reacts to the customer's message, the next one replies.
     const counts = { rounds: 0 };
-    // The input screening's verdict, when a case turns the guardrails on.
-    const screening = { verdict: null as string | null };
-    const makeModel = (cfg?: { model?: string }) => {
-      if (cfg?.model === GUARD_MODEL)
-        return guardrailModel(async () => ({
-          content: screening.verdict ?? "{}",
-        }));
+    const makeModel = () => {
       let n = 0;
       return {
         invoke: async () => new AIMessage(REPLY),
@@ -295,8 +284,6 @@ describe.skipIf(!dbUp)(
       noContactInbox?: boolean;
       // The row carries the conversation and message columns the receiver writes.
       realRow?: boolean;
-      // Replays this ledger row instead of writing a new one.
-      replayRow?: bigint;
     }): Promise<string | null> {
       stamp += 1;
       const page = pages.get(args.conv) ?? [];
@@ -333,35 +320,20 @@ describe.skipIf(!dbUp)(
       if (args.extracted && n.message) n.message.extractedText = args.extracted;
       if (args.unread && n.message) n.message.attachmentsUnread = args.unread;
       deliverySeq += 1;
-      // A replay takes the row back from DEAD with what its stranded pass recorded, as the recovery does.
-      const replayed =
-        args.replayRow === undefined
-          ? null
-          : await suDb.chatwootWebhookDelivery.update({
-              where: { id: args.replayRow },
-              data: { status: "DEAD" },
-              select: {
-                id: true,
-                owesMemoryOnly: true,
-                settleScopedToThisDelivery: true,
-              },
-            });
-      const delivery =
-        replayed ??
-        (await suDb.chatwootWebhookDelivery.create({
-          data: {
-            tenantId,
-            chatwootInstanceId: instanceId,
-            deliveryId: `fi-${process.pid}-${deliverySeq}`,
-            event: args.event ?? "message_created",
-            status: "PENDING",
-            // A real row names its conversation and message, which is what a turn's settlement finds.
-            ...(args.realRow
-              ? { conversationId: args.conv, inboundMessageId: args.messageId }
-              : {}),
-          },
-          select: { id: true },
-        }));
+      const delivery = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `fi-${process.pid}-${deliverySeq}`,
+          event: args.event ?? "message_created",
+          status: "PENDING",
+          // A real row names its conversation and message, which is what a turn's settlement finds.
+          ...(args.realRow
+            ? { conversationId: args.conv, inboundMessageId: args.messageId }
+            : {}),
+        },
+        select: { id: true },
+      });
       const seen: { outcome: string | null } = { outcome: null };
       args.onRow?.(delivery.id);
       await processChatwootDelivery({
@@ -371,14 +343,6 @@ describe.skipIf(!dbUp)(
         agentBotId: OUR_BOT,
         normalized: n,
         base: args.base ?? appDb,
-        ...(replayed
-          ? {
-              claimFrom: "DEAD" as const,
-              owesMemoryOnly: replayed.owesMemoryOnly === true,
-              settleScopedToThisDelivery:
-                replayed.settleScopedToThisDelivery ?? undefined,
-            }
-          : {}),
         onDirectTurn: (r) => {
           seen.outcome = r.kind === "outcome" ? r.outcome : "error";
         },
@@ -910,383 +874,6 @@ describe.skipIf(!dbUp)(
       });
       expect(after.status).toBe("PROCESSING");
       expect(after.owesMemoryOnly).toBe(true);
-    });
-
-    async function setScreening(on: boolean, debounce = false): Promise<void> {
-      const key = on
-        ? await suDb.vaultEntry.create({
-            data: {
-              tenantId,
-              name: `guard-${Date.now()}`,
-              secret: encryptJson("sk-guard"),
-            },
-            select: { id: true },
-          })
-        : null;
-      screening.verdict = on
-        ? JSON.stringify({
-            violated: true,
-            categories: ["toxicity"],
-            rationale: "screened",
-          })
-        : null;
-      await suDb.agent.update({
-        where: { id: agentId },
-        data: {
-          settings: {
-            debounce: { enabled: debounce },
-            split: { enabled: false },
-            ...(key
-              ? {
-                  guardrails: {
-                    enabled: true,
-                    provider: "openai",
-                    model: GUARD_MODEL,
-                    credentialRef: `vault:${key.id}`,
-                    input: {
-                      enabled: true,
-                      action: "silent",
-                      checks: {
-                        toxicity: true,
-                        unsafeContent: false,
-                        competitorMentions: false,
-                      },
-                    },
-                    output: { enabled: false },
-                  },
-                }
-              : {}),
-          },
-        },
-      });
-    }
-
-    test("a message the input screening kept out stays out of the thread when it is delivered again", async () => {
-      await setScreening(true);
-      try {
-        expect(
-          await deliver({
-            conv: 9813,
-            messageId: 120,
-            heldByPerson: false,
-            content: "barrada-m",
-          }),
-        ).toBe("blocked");
-        expect(await occurrences(9813, "barrada-m")).toBe(0);
-        const before = snapshot();
-        for (let i = 0; i < 2; i++) {
-          await deliver({
-            conv: 9813,
-            messageId: 120,
-            heldByPerson: false,
-            content: "barrada-m",
-          });
-        }
-        expect(snapshot()).toEqual(before);
-        expect(await occurrences(9813, "barrada-m")).toBe(0);
-      } finally {
-        await setScreening(false);
-      }
-    });
-
-    test("a burst the input screening kept out on the flush stays out of the thread when it is delivered again", async () => {
-      await setScreening(true, true);
-      try {
-        await deliver({
-          conv: 9814,
-          messageId: 121,
-          heldByPerson: false,
-          content: "barrada-n",
-        });
-        await drainJobs(new Date(Date.now() + 10 * 60_000));
-        expect(await occurrences(9814, "barrada-n")).toBe(0);
-        const before = snapshot();
-        await deliver({
-          conv: 9814,
-          messageId: 121,
-          heldByPerson: false,
-          content: "barrada-n",
-        });
-        await drainJobs(new Date(Date.now() + 10 * 60_000));
-        expect(snapshot()).toEqual(before);
-        expect(await occurrences(9814, "barrada-n")).toBe(0);
-      } finally {
-        await setScreening(false);
-      }
-    });
-
-    test("a redelivery whose append cannot be queued stays open on its real row, and its replay keeps the document and settles only its own row", async () => {
-      expect(
-        await deliver({
-          conv: 9815,
-          messageId: 112,
-          heldByPerson: false,
-          content: "segue o pdf",
-          attachments: [pdf(112)],
-          realRow: true,
-        }),
-      ).toBe("posted");
-      const failing = appDb.$extends({
-        query: {
-          schedulerJob: {
-            async $allOperations({ args, query }) {
-              const shape = JSON.stringify(args, (_k, v) =>
-                typeof v === "bigint" ? String(v) : v,
-              );
-              if (shape.includes("INGEST_MESSAGE"))
-                throw new Error("injected: scheduler unavailable");
-              return query(args);
-            },
-          },
-        },
-      }) as unknown as PrismaClient;
-      // Another route's delivery of the same message, still being processed.
-      const other = await suDb.chatwootWebhookDelivery.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          deliveryId: `fi-${process.pid}-other-112`,
-          event: "message_created",
-          status: "PROCESSING",
-          claimedAt: new Date(),
-          routeObserved: false,
-          conversationId: 9815,
-          inboundMessageId: 112,
-        },
-        select: { id: true, claimedAt: true },
-      });
-      const redelivery = {
-        conv: 9815,
-        messageId: 112,
-        heldByPerson: false,
-        content: "segue o pdf",
-        attachments: [pdf(112)],
-        extracted: "conteudo-pdf-o",
-        realRow: true,
-      };
-      let row = 0n;
-      await expect(
-        deliver({
-          ...redelivery,
-          base: failing,
-          onRow: (id) => {
-            row = id;
-          },
-        }),
-      ).rejects.toThrow();
-      const stranded = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-        where: { id: row },
-        select: {
-          status: true,
-          owesMemoryOnly: true,
-          settleScopedToThisDelivery: true,
-        },
-      });
-      expect(stranded).toEqual({
-        status: "PROCESSING",
-        owesMemoryOnly: true,
-        settleScopedToThisDelivery: true,
-      });
-      expect(await occurrences(9815, "conteudo-pdf-o")).toBe(0);
-      const before = snapshot();
-
-      await deliver({ ...redelivery, replayRow: row });
-      expect(snapshot()).toEqual(before);
-      expect(await occurrences(9815, "conteudo-pdf-o")).toBe(1);
-      expect(await occurrences(9815, "segue o pdf")).toBe(1);
-      const after = await suDb.chatwootWebhookDelivery.findMany({
-        where: { id: { in: [row, other.id] } },
-        select: { id: true, status: true, claimedAt: true },
-      });
-      expect(after.find((r) => r.id === row)?.status).toBe("PROCESSED");
-      expect(after.find((r) => r.id === other.id)).toEqual({
-        id: other.id,
-        status: "PROCESSING",
-        claimedAt: other.claimedAt,
-      });
-    });
-
-    // A scheduler client whose INGEST_MESSAGE enqueue always fails, running `before` first.
-    const failingIngest = (before?: () => Promise<void>) =>
-      appDb.$extends({
-        query: {
-          schedulerJob: {
-            async $allOperations({ args, query }) {
-              const shape = JSON.stringify(args, (_k, v) =>
-                typeof v === "bigint" ? String(v) : v,
-              );
-              if (shape.includes("INGEST_MESSAGE")) {
-                await before?.();
-                throw new Error("injected: scheduler unavailable");
-              }
-              return query(args);
-            },
-          },
-        },
-      }) as unknown as PrismaClient;
-
-    test("a redelivery row the winning turn closed before its enqueue failed is reopened, and a later settlement leaves it for the sweep", async () => {
-      expect(
-        await deliver({
-          conv: 9816,
-          messageId: 113,
-          heldByPerson: false,
-          content: "segue o pdf",
-          attachments: [pdf(113)],
-          realRow: true,
-        }),
-      ).toBe("posted");
-      const redelivery = {
-        conv: 9816,
-        messageId: 113,
-        heldByPerson: false,
-        content: "segue o pdf",
-        attachments: [pdf(113)],
-        extracted: "conteudo-pdf-q",
-        realRow: true,
-      };
-      const conv = await suDb.conversation.findFirstOrThrow({
-        where: { tenantId, chatwootConversationId: 9816 },
-        select: { id: true },
-      });
-      const winnerSettles = () =>
-        retireCoveredDeliveries({
-          tenantId,
-          instanceId,
-          conversationId: 9816,
-          conversationRowId: conv.id,
-          messageIds: [113],
-          covered: true,
-          settlement: "answered",
-          base: appDb,
-        });
-      let row = 0n;
-      await expect(
-        deliver({
-          ...redelivery,
-          base: failingIngest(async () => {
-            await winnerSettles();
-          }),
-          onRow: (id) => {
-            row = id;
-          },
-        }),
-      ).rejects.toThrow();
-      await winnerSettles();
-      expect(
-        await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-          where: { id: row },
-          select: {
-            status: true,
-            owesMemoryOnly: true,
-            settleScopedToThisDelivery: true,
-          },
-        }),
-      ).toEqual({
-        status: "PROCESSING",
-        owesMemoryOnly: true,
-        settleScopedToThisDelivery: true,
-      });
-      await deliver({ ...redelivery, replayRow: row });
-      expect(await occurrences(9816, "conteudo-pdf-q")).toBe(1);
-    });
-
-    test("the replay of a redelivery of a message another reply claimed and the thread keeps out adds nothing", async () => {
-      expect(
-        await deliver({
-          conv: 9817,
-          messageId: 114,
-          heldByPerson: false,
-          content: "primeira",
-        }),
-      ).toBe("posted");
-      const conv = await suDb.conversation.findFirstOrThrow({
-        where: { tenantId, chatwootConversationId: 9817 },
-        select: { id: true },
-      });
-      await suDb.messageReplyClaim.create({
-        data: {
-          tenantId,
-          conversationId: conv.id,
-          messageId: 115,
-          reason: "CLAIMED",
-        },
-      });
-      const redelivery = {
-        conv: 9817,
-        messageId: 115,
-        heldByPerson: false,
-        content: "recusada-r",
-        realRow: true,
-      };
-      let row = 0n;
-      await expect(
-        deliver({
-          ...redelivery,
-          base: failingIngest(),
-          onRow: (id) => {
-            row = id;
-          },
-        }),
-      ).rejects.toThrow();
-      const before = snapshot();
-      await deliver({ ...redelivery, replayRow: row });
-      expect(snapshot()).toEqual(before);
-      expect(await occurrences(9817, "recusada-r")).toBe(0);
-    });
-
-    test("a screening record that cannot be written fails the turn before anything decides the burst, and its retry keeps the text out", async () => {
-      await setScreening(true);
-      try {
-        const failing = appDb.$extends({
-          query: {
-            agentThread: {
-              async update({ args, query }) {
-                if (
-                  (args.data as { recentSyncedMessageIds?: unknown })
-                    .recentSyncedMessageIds !== undefined
-                )
-                  throw new Error("injected: thread record unavailable");
-                return query(args);
-              },
-            },
-          },
-        }) as unknown as PrismaClient;
-        const first = await deliver({
-          conv: 9818,
-          messageId: 116,
-          heldByPerson: false,
-          content: "barrada-s",
-          base: failing,
-        }).catch(() => "threw");
-        expect(first).not.toBe("blocked");
-        const conv = await suDb.conversation.findFirstOrThrow({
-          where: { tenantId, chatwootConversationId: 9818 },
-          select: { id: true },
-        });
-        expect(
-          await suDb.messageReplyClaim.count({
-            where: { tenantId, conversationId: conv.id, messageId: 116 },
-          }),
-        ).toBe(0);
-        expect(
-          await deliver({
-            conv: 9818,
-            messageId: 116,
-            heldByPerson: false,
-            content: "barrada-s",
-          }),
-        ).toBe("blocked");
-        await deliver({
-          conv: 9818,
-          messageId: 116,
-          heldByPerson: false,
-          content: "barrada-s",
-        });
-        expect(await occurrences(9818, "barrada-s")).toBe(0);
-      } finally {
-        await setScreening(false);
-      }
     });
   },
 );

@@ -984,9 +984,9 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     }
   });
 
-  // The owner decides what memory holds: an owner whose STT cannot run (no key) remembers the voice
-  // note as unheard even after the other watcher transcribed it in this same process.
-  test("beside other watchers, an owner that cannot transcribe does not take the words the other watcher read", async () => {
+  // The first watcher attached is the inbox's reader (docs/stt.md): one whose STT cannot run (no key)
+  // leaves the voice note unheard on every route, and the memory keeps it unheard.
+  test("beside other watchers, a reader that cannot transcribe leaves the voice note unheard on the other watcher's route too", async () => {
     const { key, sttOn, provider, makeClient, audio } = await sttHarness();
     try {
       await withSecondWatcher(
@@ -1012,7 +1012,7 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          expect(otherStt.calls.n).toBe(1);
+          expect(otherStt.calls.n).toBe(0);
           await deliver(
             OBSERVER_BOT,
             506,
@@ -1149,7 +1149,7 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     });
   });
 
-  test("beside other watchers, an owner whose own gate refuses the conversation: the other watcher still transcribes for its observation, and the append stays the owner's", async () => {
+  test("beside other watchers, a reader whose own gate refuses the conversation: nothing is transcribed on any route, the conversation is marked, and the append stays the owner's", async () => {
     const { key, sttOn, provider, makeClient, writtenBack, audio } =
       await sttHarness();
     try {
@@ -1178,8 +1178,16 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               onIngest: (o) => seen.push(o),
             },
           );
-          expect(otherStt.calls.n).toBe(1);
-          expect(writtenBack.join("\n")).toContain("palavras da outra");
+          expect(otherStt.calls.n).toBe(0);
+          expect(writtenBack.join("\n")).not.toContain("palavras da outra");
+          expect(
+            (
+              await suDb.conversation.findFirstOrThrow({
+                where: { tenantId, chatwootConversationId: 508 },
+                select: { mediaRefusedThroughMessageId: true },
+              })
+            ).mediaRefusedThroughMessageId,
+          ).toBe(BigInt(messageId));
           expect(seen).toEqual(["queued"]);
           expect(await fallbackArmed(messageId)).toBe(true);
           await deliver(

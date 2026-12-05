@@ -12,7 +12,6 @@ import { usableRow } from "@/modules/chatwoot/transcript";
 import {
   mediaRefusedThrough,
   refusedCovers,
-  watcherMediaRefusedThrough,
 } from "@/modules/contact-auth/media-refusal";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import type { FlowContext } from "@/modules/flowlog/service";
@@ -112,7 +111,12 @@ export async function recoverReadingMedia(args: {
   if (pending.length === 0) return;
   // The inbox's reader, the one the arrival pass reads with (docs/stt.md, "Who reads a message's
   // media"), so a message the pass missed is read with the settings it would have had.
-  const agent = await mediaReaderFor(t.tenantId, t.inboxId, base);
+  const agent = await mediaReaderFor(
+    t.tenantId,
+    t.inboxId,
+    base,
+    t.conversationId,
+  );
   if (agent === null) return;
   // A contact authorization gate, on the reader or on the inbox's own agent (switched off or not),
   // lends nothing to the CUSTOMER's media: the reading cannot ask that gate, and no refusal on record
@@ -167,8 +171,7 @@ export async function recoverReadingMedia(args: {
     base,
   };
   // Asked before every paid call: the account's ceiling, the round's time, and the contact
-  // authorization's refusal marks (docs/contact-auth.md, "Media waits for the gate"): the
-  // conversation's, and the one this agent left as a watcher.
+  // authorization's refusal mark on the conversation (docs/contact-auth.md, "Media waits for the gate").
   const allowed = async (messageId: number): Promise<boolean> => {
     if (args.signal.aborted) return false;
     const ceiling = await spendCeilingVerdict({
@@ -182,14 +185,7 @@ export async function recoverReadingMedia(args: {
       t.conversationId,
       base,
     ).catch(() => Number.POSITIVE_INFINITY);
-    const watched = watcherMediaRefusedThrough(
-      t.tenantId,
-      t.conversationId,
-      agent.agentId,
-    );
-    return (
-      !refusedCovers(refused, messageId) && !refusedCovers(watched, messageId)
-    );
+    return !refusedCovers(refused, messageId);
   };
   // Newest first: once a message no longer fits the budget, no older one does.
   for (const row of owed) {

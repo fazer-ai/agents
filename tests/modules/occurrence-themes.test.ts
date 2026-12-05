@@ -20,7 +20,6 @@ import {
 } from "@/modules/chatwoot/client";
 import { mirrorChatwootEvent } from "@/modules/chatwoot/mirror";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { recordWatcherMediaRefusal } from "@/modules/contact-auth/media-refusal";
 import {
   rememberPosted,
   runCanonicalCopy,
@@ -5487,14 +5486,6 @@ describe.skipIf(!dbUp)("the reading step", () => {
         { type: "outgoing", content: "c".repeat(20_000) },
         { type: "incoming", content: "e então?", inReplyTo: c.cw * 100 + 1 },
       );
-    await r.round({ ...r.a.cfg, recoverMedia: true });
-    expect(r.providers.stt).toBe(0);
-  });
-
-  test("a voice note the agent refused as a watcher is not recovered", async () => {
-    const r = await recovering();
-    const c = await r.media("audio");
-    recordWatcherMediaRefusal(r.a.tenantId, c.id, r.a.rnd.id, c.cw * 100 + 1);
     await r.round({ ...r.a.cfg, recoverMedia: true });
     expect(r.providers.stt).toBe(0);
   });

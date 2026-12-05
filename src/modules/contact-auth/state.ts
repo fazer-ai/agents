@@ -196,6 +196,16 @@ export function rememberMediaAdmission(
   mediaAdmitted.set(key, nowMs + MEDIA_ADMISSION_TTL_MS);
 }
 
+// When the media of this message was let through, while that yes still stands; null otherwise.
+export function mediaAdmittedAt(
+  key: string,
+  nowMs: number = Date.now(),
+): number | null {
+  return mediaAlreadyAdmitted(key, nowMs)
+    ? (mediaAdmitted.get(key) as number) - MEDIA_ADMISSION_TTL_MS
+    : null;
+}
+
 export function mediaAlreadyAdmitted(
   key: string,
   nowMs: number = Date.now(),

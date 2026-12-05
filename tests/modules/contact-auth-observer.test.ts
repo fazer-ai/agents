@@ -1033,7 +1033,8 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     const n = audioEvent(43, "individual", false, BOUND_INBOX);
     await runEagerMedia(tenantId, instanceId, n, appDb, {
       conversationId: null,
-      agentId: null,
+      // The inbox's reader, the watcher bound as its agent.
+      agentId: observerId,
       inboxId: null,
       chatwootInboxId: BOUND_INBOX,
       deliveryRowId: null,
@@ -1384,9 +1385,9 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     expect(providers.stt).toBe(0);
   });
 
-  // A sibling stands down only when the bound watcher will analyze: an audio the bound watcher
-  // already refused is not one it will analyze, whatever its conditions say by the late update.
-  test("a sibling still analyzes a late audio the bound watcher refused before its conditions changed", async () => {
+  // The bound watcher is the inbox's reader: its refusal is the conversation's, so the late audio of a
+  // refused message stays unread on every route, whatever its conditions say by the late update.
+  test("a late audio the reader refused stays unread on a sibling's route after its conditions changed", async () => {
     await withSecondWatcher(async (secondBot) => {
       await setGate({ enabled: true, rule: GROUP_ONLY });
       const messageId = await deliverMessage(
@@ -1402,11 +1403,11 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       await deliverMessage(47, "group", false, BOUND_INBOX, { messageId });
       expect(providers.stt).toBe(0);
       await deliverSameOn(secondBot, 47, "group", { messageId });
-      expect(providers.stt).toBe(1);
+      expect(providers.stt).toBe(0);
     });
   });
 
-  test("a sibling still analyzes a late audio the bound watcher refused before its gate was turned off", async () => {
+  test("a late audio the reader refused stays unread on a sibling's route after its gate was turned off", async () => {
     await withSecondWatcher(async (secondBot) => {
       await setGate({ enabled: true, rule: GROUP_ONLY });
       const messageId = await deliverMessage(
@@ -1421,11 +1422,11 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       await deliverMessage(50, "individual", false, BOUND_INBOX, { messageId });
       expect(providers.stt).toBe(0);
       await deliverSameOn(secondBot, 50, "individual", { messageId });
-      expect(providers.stt).toBe(1);
+      expect(providers.stt).toBe(0);
     });
   });
 
-  test("a bound watcher's refusal leaves another watcher of the same inbox free to transcribe", async () => {
+  test("the reader's refusal marks the conversation, and no other watcher of the inbox transcribes", async () => {
     await withSecondWatcher(async (secondBot) => {
       await setGate({
         enabled: true,
@@ -1440,13 +1441,12 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       expect(providers.stt).toBe(0);
       // The same message, fanned by the fork to the second watcher's route.
       expect(await deliverSameOn(secondBot, 44, "individual")).toBe(messageId);
-      expect(providers.stt).toBe(1);
+      expect(providers.stt).toBe(0);
       const conv = await suDb.conversation.findFirstOrThrow({
         where: { tenantId, chatwootConversationId: 44 },
         select: { mediaRefusedThroughMessageId: true },
       });
-      // The watcher's refusal is its own: nothing is written on the conversation for the others.
-      expect(conv.mediaRefusedThroughMessageId).toBeNull();
+      expect(conv.mediaRefusedThroughMessageId).toBe(BigInt(messageId));
     });
   });
 
@@ -1655,7 +1655,8 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     const n = audioEvent(15, "individual", false, BOUND_INBOX);
     await runEagerMedia(tenantId, instanceId, n, appDb, {
       conversationId: null,
-      agentId: null,
+      // The inbox's reader, the watcher bound as its agent.
+      agentId: observerId,
       inboxId: null,
       chatwootInboxId: BOUND_INBOX,
       deliveryRowId: null,

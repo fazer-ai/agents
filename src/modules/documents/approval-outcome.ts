@@ -318,25 +318,14 @@ export async function runApprovalOutcome(
     // A person can take the conversation without changing its status, which the precondition above
     // cannot see: asked again before the assignment, so it never overwrites theirs. Not through
     // `botOwnsLive`, which wants `pending`: this run just opened it, so what is asked is whether it is
-    // still open and nobody holds it. Passed as `stillWanted`, so it is asked after the inbox
-    // membership reads, right before the write.
-    if (owned) {
+    // still open and nobody holds it.
+    const assignable = owned && (await stillUnclaimed(client, target));
+    if (assignable) {
       await assignPinnedTarget({
         client,
         conversationId,
         instanceId: target.conv.chatwootInstanceId,
         handoff: target.handoff,
-        stillWanted: () => stillUnclaimed(client, target),
-        flow: {
-          tenantId,
-          turnId: crypto.randomUUID(),
-          source: "inbox",
-          conversationId: request.conversationId,
-          agentId: target.agentId,
-          threadId: target.conv.threadId,
-          fullDetail: target.fullDetail,
-          base,
-        },
         logLabel: "document approval rejected",
       });
     }

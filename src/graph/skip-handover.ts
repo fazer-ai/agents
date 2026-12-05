@@ -129,7 +129,6 @@ export async function applySkipHandover(params: {
     instanceId: params.instanceId,
     handoff: params.handoff,
     stillWanted: async () => !(await withdrawn()),
-    flow,
     logLabel: "skip handover",
   });
   let noted = false;

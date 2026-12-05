@@ -5,7 +5,6 @@ import {
   __resetHandoffTargetsCache,
   loadHandoffTargets,
   matchHandoffTarget,
-  pinnedAgentMembership,
 } from "@/modules/handoff/targets";
 
 describe("matchHandoffTarget", () => {
@@ -132,20 +131,39 @@ describe("loadHandoffTargets", () => {
     await loadHandoffTargets(client, 2n, 4, 5_000);
     expect(counts()).toEqual({ memberCalls: 3, teamCalls: 2 });
   });
-});
 
-describe("pinnedAgentMembership", () => {
-  test("member, not a member, and an unreadable list", async () => {
+  // Two independent reads: a member list Chatwoot does not return leaves the teams offered, and the
+  // reverse. Only both failing is a failure.
+  test("each list fails on its own", async () => {
     __resetHandoffTargetsCache();
-    const client = {
-      listInboxMembers: async (inboxId: number) => {
-        if (inboxId === 6) throw new Error("down");
-        return [{ id: 7, name: "Ana" }];
-      },
+    const down = async () => {
+      throw new Error("down");
+    };
+    const teamsOnly = {
+      listInboxMembers: down,
+      listTeams: async () => [{ id: 2, name: "Vendas" }],
     } as unknown as ChatwootClient;
-    expect(await pinnedAgentMembership(client, 1n, 4, 7)).toBe("member");
-    expect(await pinnedAgentMembership(client, 1n, 4, 8)).toBe("not_member");
-    expect(await pinnedAgentMembership(client, 1n, 6, 7)).toBe("unknown");
+    expect(await loadHandoffTargets(teamsOnly, 1n, 4, 1_000)).toEqual({
+      agents: [],
+      teams: [{ id: 2, name: "Vendas" }],
+    });
+    __resetHandoffTargetsCache();
+    const membersOnly = {
+      listInboxMembers: async () => [{ id: 9, name: "Maria" }],
+      listTeams: down,
+    } as unknown as ChatwootClient;
+    expect(await loadHandoffTargets(membersOnly, 1n, 4, 1_000)).toEqual({
+      agents: [{ id: 9, name: "Maria" }],
+      teams: [],
+    });
+    __resetHandoffTargetsCache();
+    const neither = {
+      listInboxMembers: down,
+      listTeams: down,
+    } as unknown as ChatwootClient;
+    await expect(loadHandoffTargets(neither, 1n, 4, 1_000)).rejects.toThrow(
+      "down",
+    );
   });
 });
 

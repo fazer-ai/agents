@@ -52,8 +52,13 @@ const MEMBERS: Record<number, Array<{ id: number; name: string }>> = {
   4: [MARIA],
   5: [BRUNO],
 };
+// Chatwoot knows conversation 77 is in inbox 5. Conversation 78 cannot be read.
 const client = {
   listAgents: async () => [OWNER, MARIA, BRUNO],
+  getConversation: async (id: number) => {
+    if (id !== 77) throw new Error("chatwoot down");
+    return { id, status: "open", inbox_id: 5 };
+  },
   listInboxMembers: async (inboxId: number) => MEMBERS[inboxId] ?? [],
   listTeams: async () => [{ id: 3, name: "Suporte" }],
 } as unknown as ChatwootClient;
@@ -155,8 +160,19 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    test("a conversation whose inbox is not known is offered no agent, only the teams", async () => {
-      const seen = await turnSees(null);
+    // The mirror row may not know its inbox yet: the inbox is then read from Chatwoot, so the model
+    // is offered its members instead of nobody, and the tool is told the same inbox.
+    test("a conversation whose inbox the mirror does not know is offered the members of the inbox Chatwoot names", async () => {
+      const seen = await turnSees(null, 77);
+      expect(seen?.handoffTargets).toEqual({
+        agents: [BRUNO],
+        teams: [{ id: 3, name: "Suporte" }],
+      });
+      expect(seen?.handoffInbox).toEqual({ instanceId, inboxId: 5 });
+    });
+
+    test("a conversation whose inbox nobody can read is offered no agent, only the teams", async () => {
+      const seen = await turnSees(null, 78);
       expect(seen?.handoffTargets).toEqual({
         agents: [],
         teams: [{ id: 3, name: "Suporte" }],

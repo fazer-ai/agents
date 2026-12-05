@@ -2594,7 +2594,8 @@ export interface HandoffAccountDto {
 }
 
 // An inbox the agent is bound to (answering or observing) whose Chatwoot member list is empty: no
-// person can receive a handoff from it, so the editor says to add members in Chatwoot.
+// person can be assigned from it, and a team handoff sets the team but nobody in it (Chatwoot picks a
+// team's assignee among the inbox's members), so the editor says to add members in Chatwoot.
 export interface InboxWithoutMembersDto {
   id: string;
   name: string;
@@ -2605,9 +2606,9 @@ export interface InboxWithoutMembersDto {
 // inbox of the agent never sees its conversations, and the runtime does not assign a pinned agent
 // outside the conversation's inbox. A pinned target is account-scoped, so agents/teams are listed ONLY
 // when the agent serves exactly one account; with 0 (no inbox) or ≥2 (multi-account) the lists stay
-// empty and the editor disables pinning. `accounts` always reports the distinct accounts (for the
-// disabled hint), and `inboxesWithoutMembers` the bound inboxes whose member list came back empty
-// (an account that could not be read contributes none).
+// empty and the editor disables pinning. `accounts` reports the distinct accounts (for the disabled
+// hint), leaving out one whose every bound inbox Chatwoot confirmed deleted, and
+// `inboxesWithoutMembers` the bound inboxes whose member list came back empty.
 export async function listAgentsAndTeams(
   ctx: TenantContext,
   agentId: bigint,
@@ -2618,6 +2619,9 @@ export async function listAgentsAndTeams(
   teams: AgentTeamDto[];
   accounts: HandoffAccountDto[];
   inboxesWithoutMembers: InboxWithoutMembersDto[];
+  // A list Chatwoot did not return, so it is empty here without meaning "nobody": the editor then
+  // keeps a saved target instead of calling it unavailable.
+  unreadable: Array<"members" | "teams">;
 }> {
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
@@ -2645,63 +2649,99 @@ export async function listAgentsAndTeams(
       accountName: r.instance.accountName,
     });
   }
-  const accounts = [...byId.values()];
-  const single = accounts.length === 1;
-  // One member read per bound inbox, account by account. A bound inbox Chatwoot no longer has (404:
-  // deleted there, its local binding not removed yet) has no members to offer and is skipped, so the
-  // other inboxes and the teams still list. With one account any other failed read fails the listing
-  // (the picker must not offer a partial list); with several the reads only feed the hint, and an
-  // account that does not answer is left out of it.
-  const perAccount = await Promise.allSettled(
-    accounts.map(async (account) => {
+  // INDEPENDENT READS, EACH FAILING ON ITS OWN: one client per account, one member read per bound
+  // inbox, and the teams. A member read that fails says nothing about the teams, and the reverse.
+  type MemberRead =
+    | { kind: "members"; members: AgentTeamDto[] }
+    // 404: Chatwoot no longer has the inbox (deleted there, its local binding not removed yet).
+    | { kind: "gone" }
+    | { kind: "unreadable" };
+  const perAccount = await Promise.all(
+    [...byId.values()].map(async (account) => {
       // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
       const instanceId = BigInt(account.instanceId);
+      const inboxes = rows.filter((r) => r.instance.id === instanceId);
       const client = await loadChatwootClient(tenantId, instanceId, {
         base,
         makeClient: deps.makeClient,
-      });
-      const inboxes = rows.filter((r) => r.instance.id === instanceId);
-      const [members, teams] = await Promise.all([
-        Promise.all(
-          inboxes.map(async (r) => ({
-            inbox: r,
-            members: await client
-              .listInboxMembers(r.chatwootInboxId)
-              .catch((err: unknown) => {
-                if (err instanceof ChatwootApiError && err.status === 404)
-                  return null;
-                throw err;
-              }),
-          })),
+      }).catch(() => null);
+      const reads = await Promise.all(
+        inboxes.map(
+          async (
+            r,
+          ): Promise<{ inbox: (typeof rows)[number]; read: MemberRead }> => {
+            if (!client) return { inbox: r, read: { kind: "unreadable" } };
+            try {
+              return {
+                inbox: r,
+                read: {
+                  kind: "members",
+                  members: await client.listInboxMembers(r.chatwootInboxId),
+                },
+              };
+            } catch (err) {
+              return {
+                inbox: r,
+                read: {
+                  kind:
+                    err instanceof ChatwootApiError && err.status === 404
+                      ? "gone"
+                      : "unreadable",
+                },
+              };
+            }
+          },
         ),
-        single ? client.listTeams() : Promise.resolve([]),
-      ]);
-      return { members, teams };
+      );
+      return { account, client, reads };
     }),
   );
+  // THE ACCOUNT COUNT COMES AFTER THE 404s: an account whose every bound inbox Chatwoot confirmed
+  // gone is not one this agent serves, so a stale binding there does not make the agent
+  // multi-account. An account that did not answer is kept: its inboxes may well exist.
+  const live = perAccount.filter(
+    (a) => !a.reads.every(({ read }) => read.kind === "gone"),
+  );
+  const accounts = live.map((a) => a.account);
   const inboxesWithoutMembers: InboxWithoutMembersDto[] = [];
-  for (const settled of perAccount) {
-    if (settled.status === "rejected") {
-      if (single) throw settled.reason;
-      continue;
-    }
-    for (const { inbox, members } of settled.value.members) {
-      if (members?.length === 0)
+  for (const { reads } of live)
+    for (const { inbox, read } of reads)
+      if (read.kind === "members" && read.members.length === 0)
         inboxesWithoutMembers.push({ id: String(inbox.id), name: inbox.name });
-    }
-  }
-  const only = perAccount[0];
-  if (!single || only?.status !== "fulfilled") {
-    return { agents: [], teams: [], accounts, inboxesWithoutMembers };
-  }
+  // Agents and teams are account-scoped, so they are listed only for a single account.
+  const only = live.length === 1 ? live[0] : undefined;
+  if (!only)
+    return {
+      agents: [],
+      teams: [],
+      accounts,
+      inboxesWithoutMembers,
+      unreadable: [],
+    };
+  const unreadable: Array<"members" | "teams"> = [];
+  // A partial member list would make a member of an unread inbox look like an outsider, so one
+  // unreadable inbox withholds the agents (never the teams).
   const agents = new Map<number, AgentTeamDto>();
-  for (const { members } of only.value.members)
-    for (const m of members ?? []) if (!agents.has(m.id)) agents.set(m.id, m);
+  if (only.reads.some(({ read }) => read.kind === "unreadable"))
+    unreadable.push("members");
+  else
+    for (const { read } of only.reads)
+      if (read.kind === "members")
+        for (const m of read.members)
+          if (!agents.has(m.id)) agents.set(m.id, m);
+  let teams: AgentTeamDto[] = [];
+  try {
+    if (!only.client) throw new Error("no Chatwoot client");
+    teams = await only.client.listTeams();
+  } catch {
+    unreadable.push("teams");
+  }
   return {
     agents: [...agents.values()],
-    teams: only.value.teams,
+    teams,
     accounts,
     inboxesWithoutMembers,
+    unreadable,
   };
 }
 

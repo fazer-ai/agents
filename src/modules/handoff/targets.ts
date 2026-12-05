@@ -1,3 +1,4 @@
+import logger from "@/api/lib/logger";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 
@@ -37,9 +38,8 @@ async function cached(
   return value;
 }
 
-// The members of one inbox (cached). Does NOT swallow errors: each caller decides what an unreadable
-// list means for it.
-export function loadInboxMembers(
+// The members of one inbox (cached). Does NOT swallow errors.
+function loadInboxMembers(
   client: Pick<ChatwootClient, "listInboxMembers">,
   instanceId: bigint,
   inboxId: number,
@@ -51,21 +51,38 @@ export function loadInboxMembers(
 }
 
 // The targets of a conversation in `inboxId` (null when the conversation's inbox is not known, which
-// offers no agent). `now` is injectable for tests. Does NOT swallow errors — the caller treats a throw
-// as "no targets" (the tool still works, just ungrounded).
+// offers no agent). `now` is injectable for tests. The two lists come from independent reads and each
+// fails on its own: a member read that fails leaves the agents empty and keeps the teams, and the
+// reverse. Throws only when both fail, which the caller treats as "no targets" (the tool still
+// works, just ungrounded). The model's pick is accepted only if it names someone on this list.
 export async function loadHandoffTargets(
   client: Pick<ChatwootClient, "listInboxMembers" | "listTeams">,
   instanceId: bigint,
   inboxId: number | null,
   now: number = Date.now(),
 ): Promise<HandoffTargets> {
-  const [agents, teams] = await Promise.all([
+  const [agents, teams] = await Promise.allSettled([
     inboxId === null
       ? Promise.resolve([])
       : loadInboxMembers(client, instanceId, inboxId, now),
     cached(teamCache, String(instanceId), now, () => client.listTeams()),
   ]);
-  return { agents, teams };
+  if (agents.status === "rejected" && teams.status === "rejected")
+    throw agents.reason;
+  if (agents.status === "rejected")
+    logger.warn(
+      { err: agents.reason, inboxId },
+      "handoff targets: the inbox members could not be read, only the teams are offered",
+    );
+  if (teams.status === "rejected")
+    logger.warn(
+      { err: teams.reason },
+      "handoff targets: the teams could not be read, only the inbox members are offered",
+    );
+  return {
+    agents: agents.status === "fulfilled" ? agents.value : [],
+    teams: teams.status === "fulfilled" ? teams.value : [],
+  };
 }
 
 // The Chatwoot inbox a conversation is in, read live, or null when it cannot be read.
@@ -80,22 +97,6 @@ export async function conversationInboxId(
     );
   } catch {
     return null;
-  }
-}
-
-// Whether a pinned agent may receive a conversation of `inboxId`: `unknown` when the member list
-// could not be read. Only `member` is assigned: an unconfirmed pin is never written.
-export async function pinnedAgentMembership(
-  client: Pick<ChatwootClient, "listInboxMembers">,
-  instanceId: bigint,
-  inboxId: number,
-  agentId: number,
-): Promise<"member" | "not_member" | "unknown"> {
-  try {
-    const members = await loadInboxMembers(client, instanceId, inboxId);
-    return members.some((m) => m.id === agentId) ? "member" : "not_member";
-  } catch {
-    return "unknown";
   }
 }
 

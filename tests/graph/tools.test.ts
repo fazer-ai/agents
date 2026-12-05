@@ -2978,10 +2978,13 @@ describe("handoff targeting", () => {
   const INBOX = { instanceId: 1n, inboxId: 4 };
   // `agents` are the inbox's members; `roster` is the whole account (`GET /agents`), which carries
   // people outside the inbox and must never be offered.
+  // The conversation is in inbox 4 unless `inboxOf` says otherwise, read live (`getConversation`)
+  // by the gate before any agent assignment.
   function targetingClient(
     agents: Array<{ id: number; name: string }> = [],
     teams: Array<{ id: number; name: string }> = [],
     roster: Array<{ id: number; name: string }> = agents,
+    inboxOf: number = INBOX.inboxId,
   ) {
     const calls: Array<[string, unknown[]]> = [];
     const rec =
@@ -2996,9 +2999,14 @@ describe("handoff targeting", () => {
       assignToAgent: rec("assignToAgent"),
       assignTeam: rec("assignTeam"),
       listAgents: async () => roster,
+      getConversation: async (id: number) => ({
+        id,
+        status: "open",
+        inbox_id: inboxOf,
+      }),
       listInboxMembers: async (inboxId: number) => {
         calls.push(["listInboxMembers", [inboxId]]);
-        return agents;
+        return inboxId === inboxOf ? agents : [];
       },
       listTeams: async () => teams,
     } as unknown as ChatwootClient;
@@ -3236,6 +3244,11 @@ describe("handoff targeting", () => {
       assignToAgent: rec("assignToAgent"),
       assignTeam: rec("assignTeam"),
       // Must NOT be hit when targets are pre-resolved — throwing makes a regression fail loudly.
+      getConversation: async () => {
+        throw new Error(
+          "getConversation should not be called when pre-resolved",
+        );
+      },
       listInboxMembers: async () => {
         throw new Error(
           "listInboxMembers should not be called when pre-resolved",
@@ -3349,116 +3362,59 @@ describe("handoff targeting", () => {
     }
   });
 
-  test("a pinned agent outside the conversation's inbox is not assigned, and the reason is reported", async () => {
+  // The pinned agent is the operator's choice and is assigned as configured: the editor is where
+  // the inbox's members are offered, and the runtime reads no member list.
+  test("a pinned agent is assigned as configured, with no membership read", async () => {
     const { client, calls } = targetingClient([maria]);
-    const reports: Array<{ phase: string; detail?: unknown }> = [];
     const tools = buildNativeTools({
       client,
       conversationId: 5,
       handoffInbox: INBOX,
       handoff: handoffMode("pinned", 7),
-      onSideEffectError: (e) =>
-        reports.push({ phase: e.phase, detail: e.detail }),
     });
-    const out = String(
-      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
-    );
-    expect(calls.map((c) => c[0])).toContain("toggleStatus");
-    expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
-    expect(out).toContain("not a member of this conversation's inbox");
-    expect(reports).toEqual([
-      {
-        phase: "pinned_not_inbox_member",
-        detail: { mode: "pinned", agentId: 7, inboxId: INBOX.inboxId },
-      },
-    ]);
+    await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
+    expect(calls).toContainEqual(["assignToAgent", [5, 7]]);
+    expect(calls.map((c) => c[0])).not.toContain("listInboxMembers");
   });
 
-  // An unconfirmed pin is never written: someone outside the inbox would not see the conversation.
-  test("a pinned agent whose inbox membership cannot be read is not assigned, and the reason is reported", async () => {
-    for (const inbox of [INBOX, { ...INBOX, inboxId: null }]) {
-      __resetHandoffTargetsCache();
-      const { client, calls } = targetingClient([{ id: 7, name: "Ana" }]);
-      const failing = {
-        ...client,
-        listInboxMembers: async () => {
-          throw new Error("chatwoot down");
-        },
-      } as unknown as ChatwootClient;
-      const reports: Array<{ phase: string; detail?: unknown }> = [];
-      const tools = buildNativeTools({
-        client: failing,
-        conversationId: 5,
-        handoffInbox: inbox,
-        handoff: handoffMode("pinned", 7),
-        onSideEffectError: (e) =>
-          reports.push({ phase: e.phase, detail: e.detail }),
-      });
-      const out = String(
-        await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
-      );
-      expect(calls.map((c) => c[0])).toContain("toggleStatus");
-      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
-      expect(out).toContain("could not be read");
-      expect(reports).toEqual([
-        {
-          phase: "pinned_membership_unreadable",
-          detail: { mode: "pinned", agentId: 7, inboxId: inbox.inboxId },
-        },
-      ]);
-    }
-  });
-
-  test("a conversation whose inbox the mirror does not know yet is checked against the inbox Chatwoot names", async () => {
-    for (const [members, assigned] of [
-      [[{ id: 7, name: "Ana" }], true],
-      [[maria], false],
-    ] as const) {
-      __resetHandoffTargetsCache();
-      const { client, calls } = targetingClient([...members]);
-      const live = {
-        ...client,
-        getConversation: async (id: number) => ({
-          id,
-          status: "open",
-          inbox_id: INBOX.inboxId,
-        }),
-      } as unknown as ChatwootClient;
-      const tools = buildNativeTools({
-        client: live,
-        conversationId: 5,
-        handoffInbox: { ...INBOX, inboxId: null },
-        handoff: handoffMode("pinned", 7),
-      });
-      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
-      expect(calls.some((c) => c[0] === "assignToAgent")).toBe(assigned);
-    }
-  });
-
-  // The membership read is a wait: a turn withdrawn during it is transferred already, and not
-  // followed by the assignment.
-  test("a /reset landing while the pinned agent's membership is read stops the assignment", async () => {
-    const { client, calls } = targetingClient([{ id: 7, name: "Ana" }]);
-    let wanted = true;
-    const reading = {
-      ...client,
-      listInboxMembers: async (inboxId: number) => {
-        wanted = false;
-        return client.listInboxMembers(inboxId);
-      },
-    } as unknown as ChatwootClient;
+  // The model's pick is input validated against the list it was offered this turn, and nothing else:
+  // a name that is not on it is not assigned, even if Chatwoot would accept the person.
+  test("agent_choice assigns only a name from the list offered this turn", async () => {
+    const ana = { id: 7, name: "Ana" };
+    const { client, calls } = targetingClient([ana, maria], [], [ana, maria]);
     const tools = buildNativeTools({
-      client: reading,
+      client,
       conversationId: 5,
-      stillWanted: async () => wanted,
       handoffInbox: INBOX,
-      handoff: handoffMode("pinned", 7),
+      handoff: handoffMode("agent_choice"),
+      handoffTargets: { agents: [maria], teams: [] },
     });
     const out = String(
-      await byName(tools, "handoff_to_human").invoke({ customerMessage: "" }),
+      await byName(tools, "handoff_to_human").invoke({
+        assignTo: "Ana",
+        customerMessage: "",
+      }),
     );
-    expect(out).toContain("Not assigned (the run was called off)");
     expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+    expect(calls.map((c) => c[0])).not.toContain("listInboxMembers");
+    expect(out).toContain('No agent/team named "Ana"');
+  });
+
+  // With no list from turn prep and a mirror that does not know the inbox, the tool reads the
+  // inbox from Chatwoot and offers its members, instead of an empty list.
+  test("agent_choice with no prepared list reads the conversation's inbox from Chatwoot", async () => {
+    const { client, calls } = targetingClient([maria]);
+    const tools = buildNativeTools({
+      client,
+      conversationId: 5,
+      handoffInbox: { ...INBOX, inboxId: null },
+      handoff: handoffMode("agent_choice"),
+    });
+    await byName(tools, "handoff_to_human").invoke({
+      assignTo: "Maria",
+      customerMessage: "",
+    });
+    expect(calls).toContainEqual(["assignToAgent", [5, maria.id]]);
   });
 
   const guidanceKanban = {

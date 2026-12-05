@@ -134,6 +134,7 @@ import {
   readHandoffConfig,
 } from "@/modules/handoff/settings";
 import {
+  conversationInboxId,
   type HandoffTargets,
   loadHandoffTargets,
 } from "@/modules/handoff/targets";
@@ -1758,12 +1759,19 @@ export async function buildToolset(
     ? { ...hc, mode: "agent_choice" as const }
     : hc;
   let handoffTargets: HandoffTargets | undefined;
+  // The conversation's inbox, for the members the model may choose from: the mirror's, else read
+  // from Chatwoot (a mirror row that does not know its inbox would otherwise offer nobody).
+  let handoffInboxId = cfg.chatwootInboxId;
   if (effectiveHandoff.mode === "agent_choice" && ctx.conversationId > 0) {
     try {
+      handoffInboxId ??= await conversationInboxId(
+        ctx.client,
+        ctx.conversationId,
+      );
       handoffTargets = await loadHandoffTargets(
         ctx.client,
         ctx.instanceId,
-        cfg.chatwootInboxId,
+        handoffInboxId,
       );
     } catch (e) {
       logger.warn(
@@ -1892,7 +1900,7 @@ export async function buildToolset(
         ? {
             handoffInbox: {
               instanceId: ctx.instanceId,
-              inboxId: cfg.chatwootInboxId,
+              inboxId: handoffInboxId,
             },
           }
         : {}),

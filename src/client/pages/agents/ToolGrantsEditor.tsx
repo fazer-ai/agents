@@ -752,6 +752,7 @@ export function ToolGrantsEditor({
       accountName: string | null;
     }>;
     inboxesWithoutMembers: Array<{ id: string; name: string }>;
+    unreadable: Array<"members" | "teams">;
   } | null>(null);
   useEffect(() => {
     if (!handoffEnabled || handoffData) return;
@@ -767,12 +768,14 @@ export function ToolGrantsEditor({
                 teams: data.teams,
                 accounts: data.accounts,
                 inboxesWithoutMembers: data.inboxesWithoutMembers ?? [],
+                unreadable: data.unreadable ?? [],
               }
             : {
                 agents: [],
                 teams: [],
                 accounts: [],
                 inboxesWithoutMembers: [],
+                unreadable: [],
               },
         );
       } catch {
@@ -781,6 +784,7 @@ export function ToolGrantsEditor({
           teams: [],
           accounts: [],
           inboxesWithoutMembers: [],
+          unreadable: [],
         });
       }
     })();
@@ -810,7 +814,8 @@ export function ToolGrantsEditor({
     handoff.mode === "pinned" && pinnedStoredUsable && !!storedPinnedAccount;
   // A saved agent the listing no longer offers, someone who is not a member of this agent's inboxes:
   // the runtime leaves those transfers to Chatwoot's routing, so the picker names the saved id as
-  // unavailable and asks for a replacement.
+  // unavailable and asks for a replacement. Only when Chatwoot returned the list: a saved target from
+  // a list it did not return is kept as saved, unjudged.
   const pinnedItems = [
     ...(handoffData?.agents ?? []).map((a) => ({
       value: `agent:${a.id}`,
@@ -823,11 +828,21 @@ export function ToolGrantsEditor({
       description: t("editor.handoffTeams", "Teams"),
     })),
   ];
-  const pinnedUnavailable =
+  const handoffUnreadable = handoffData?.unreadable ?? [];
+  const pinnedSavedUnlisted =
     handoff.mode === "pinned" &&
     pinnedOfferable &&
-    handoff.target.startsWith("agent:") &&
+    !!handoff.target &&
     !pinnedItems.some((i) => i.value === handoff.target);
+  const pinnedUnverified =
+    pinnedSavedUnlisted &&
+    handoffUnreadable.includes(
+      handoff.target.startsWith("agent:") ? "members" : "teams",
+    );
+  const pinnedUnavailable =
+    pinnedSavedUnlisted &&
+    !pinnedUnverified &&
+    handoff.target.startsWith("agent:");
   const pinnedHint = !handoffData
     ? t("common.loading", "Loading…")
     : handoffAccounts.length === 0
@@ -1912,7 +1927,7 @@ export function ToolGrantsEditor({
               <p className="text-warning text-xs" role="status">
                 {t(
                   "editor.handoffInboxWithoutMembers",
-                  "These inboxes have no members in Chatwoot: {{inboxes}}. Nobody can receive a handoff from their conversations until you add members to the inbox in Chatwoot.",
+                  "These inboxes have no members in Chatwoot: {{inboxes}}. Until you add members to the inbox in Chatwoot, no agent can be assigned from their conversations, and a handoff to a team sets the team without assigning anyone in it.",
                   {
                     inboxes: handoffData.inboxesWithoutMembers
                       .map((i) => i.name)
@@ -1959,15 +1974,23 @@ export function ToolGrantsEditor({
                   }
                   items={[
                     ...pinnedItems,
-                    ...(pinnedUnavailable
+                    ...(pinnedUnavailable || pinnedUnverified
                       ? [
                           {
                             value: handoff.target,
-                            label: t(
-                              "editor.handoffUnavailableTarget",
-                              "Unavailable (#{{id}})",
-                              { id: handoff.target.split(":")[1] ?? "" },
-                            ),
+                            label: pinnedUnverified
+                              ? t(
+                                  "editor.handoffSavedTarget",
+                                  "Saved (#{{id}})",
+                                  {
+                                    id: handoff.target.split(":")[1] ?? "",
+                                  },
+                                )
+                              : t(
+                                  "editor.handoffUnavailableTarget",
+                                  "Unavailable (#{{id}})",
+                                  { id: handoff.target.split(":")[1] ?? "" },
+                                ),
                             disabled: true,
                           },
                         ]
@@ -1982,16 +2005,16 @@ export function ToolGrantsEditor({
                     )}
                   </span>
                 )}
-                {handoffData &&
-                  handoffData.agents.length === 0 &&
-                  handoffData.teams.length === 0 && (
-                    <span className="text-text-muted text-xs">
-                      {t(
-                        "editor.handoffNoTargets",
-                        "No agents or teams found. Connect a Chatwoot instance first.",
-                      )}
-                    </span>
-                  )}
+                {handoffUnreadable.length > 0 && (
+                  <span className="text-warning text-xs" role="status">
+                    {t(
+                      "editor.handoffTargetsUnreadable",
+                      "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again.",
+                    )}
+                  </span>
+                )}
+                {/* No "no targets" line: a connected account with no member in any inbox is named by
+                    the warning above, and a list Chatwoot did not return by the line just above. */}
               </FormField>
             )}
             {handoff.mode === "agent_choice" && !decides && (

@@ -81,7 +81,6 @@ import {
   type HandoffTargets,
   loadHandoffTargets,
   matchHandoffTarget,
-  pinnedAgentMembership,
 } from "@/modules/handoff/targets";
 import {
   fetchImageForDelivery,
@@ -512,9 +511,9 @@ export interface ToolCtx {
   // so the model picks a real name, and used to resolve that name → id. Absent ⇒ resolved live at
   // call time (and the description falls back to generic text).
   handoffTargets?: HandoffTargets;
-  // The conversation's inbox, as its Chatwoot instance knows it: who may receive the handoff is a
-  // member of it (agent_choice's live read, and the pinned agent's check). `inboxId` null when the
-  // conversation's inbox is not mirrored. Absent off a real conversation (playground).
+  // The conversation's inbox, as its Chatwoot instance knows it: the model may hand the conversation
+  // to a member of it (agent_choice's live read when the turn prep had no list). `inboxId` null when
+  // neither the mirror nor Chatwoot named it. Absent off a real conversation (playground).
   handoffInbox?: { instanceId: bigint; inboxId: number | null };
   // For set_voice_preference (a DB write to Contact.voiceReply, RLS-scoped). Absent on paths
   // without a mirrored contact (the tool then no-ops with a message).
@@ -888,55 +887,13 @@ function handoffTool(ctx: ToolCtx) {
           if (!(await wanted(true))) {
             assigned = " Not assigned (the run was called off).";
           } else if (mode === "pinned") {
-            const agentId = ctx.handoff?.targetAgentId;
-            const inbox = ctx.handoffInbox;
-            // A pinned agent is assigned only when Chatwoot confirms they are a member of this
-            // conversation's inbox: someone outside it does not see the conversation. Not a member,
-            // or a membership that cannot be read: the transfer stands (the status already changed)
-            // and Chatwoot's routing assigns, as for a pin that is invalid here.
-            // The mirror may not know the conversation's inbox yet: then it is read from Chatwoot.
-            const inboxId =
-              agentId && inbox
-                ? (inbox.inboxId ??
-                  (await conversationInboxId(ctx.client, ctx.conversationId)))
-                : null;
-            const membership =
-              agentId && inbox
-                ? inboxId == null
-                  ? "unknown"
-                  : await pinnedAgentMembership(
-                      ctx.client,
-                      inbox.instanceId,
-                      inboxId,
-                      agentId,
-                    )
-                : null;
-            if (agentId && membership !== null && membership !== "member") {
-              const notMember = membership === "not_member";
-              assigned = notMember
-                ? " Not assigned: the configured agent is not a member of this conversation's inbox, so it was left for default routing."
-                : " Not assigned: the members of this conversation's inbox could not be read, so it was left for default routing.";
-              ctx.onSideEffectError?.({
-                tool: "handoff_to_human",
-                phase: notMember
-                  ? "pinned_not_inbox_member"
-                  : "pinned_membership_unreadable",
-                detail: { mode, agentId, inboxId },
-                err: new Error(
-                  notMember
-                    ? "the pinned agent is not a member of the conversation's inbox"
-                    : "the conversation's inbox members could not be read",
-                ),
-              });
-            } else if (
-              agentId &&
-              membership !== null &&
-              !(await wanted(true))
-            ) {
-              // NOTE: asked again after the membership read, which is a wait, right before the write.
-              assigned = " Not assigned (the run was called off).";
-            } else if (agentId) {
-              await ctx.client.assignToAgent(ctx.conversationId, agentId);
+            // The operator's choice, assigned as configured: the editor offers only the members of
+            // this agent's inboxes and names a saved agent it no longer offers as unavailable.
+            if (ctx.handoff?.targetAgentId) {
+              await ctx.client.assignToAgent(
+                ctx.conversationId,
+                ctx.handoff.targetAgentId,
+              );
               assigned = " Assigned to the configured agent.";
             } else if (ctx.handoff?.targetTeamId) {
               await ctx.client.assignTeam(
@@ -947,14 +904,20 @@ function handoffTool(ctx: ToolCtx) {
             }
           } else if (agentChoice && assignTo?.trim()) {
             // Resolve against the list grounded at turn prep; fall back to a live read only if it was
-            // not pre-resolved (e.g. the prep-time fetch failed).
+            // not pre-resolved (e.g. the prep-time fetch failed). The mirror may not know the
+            // conversation's inbox: then it is read from Chatwoot.
+            const inbox = ctx.handoffInbox;
             const targets =
               ctx.handoffTargets ??
-              (ctx.handoffInbox
+              (inbox
                 ? await loadHandoffTargets(
                     ctx.client,
-                    ctx.handoffInbox.instanceId,
-                    ctx.handoffInbox.inboxId,
+                    inbox.instanceId,
+                    inbox.inboxId ??
+                      (await conversationInboxId(
+                        ctx.client,
+                        ctx.conversationId,
+                      )),
                   )
                 : { agents: [], teams: await ctx.client.listTeams() });
             const target = matchHandoffTarget(targets, assignTo);
@@ -963,6 +926,8 @@ function handoffTool(ctx: ToolCtx) {
             if (!ctx.handoffTargets && !(await wanted(true))) {
               assigned = " Not assigned (the run was called off).";
             } else if (target?.kind === "agent") {
+              // Only a name from the list offered this turn resolves: the model cannot reach anyone
+              // outside the conversation's inbox.
               await ctx.client.assignToAgent(ctx.conversationId, target.id);
               assigned = ` Assigned to ${target.name}.`;
             } else if (target?.kind === "team") {

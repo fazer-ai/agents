@@ -56,6 +56,7 @@ function stubAgentsTeams(
   accounts: Account[],
   inboxesWithoutMembers: Array<{ id: string; name: string }> = [],
   agents: Array<{ id: number; name: string }> = [],
+  unreadable: Array<"members" | "teams"> = [],
 ): void {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
@@ -63,7 +64,7 @@ function stubAgentsTeams(
     // empty object: a picker that gets `{}` reads `undefined.filter` and takes the whole tree down,
     // and a crashed render is indistinguishable here from a component that decided to write nothing.
     const body = url.pathname.includes("/agents-teams/")
-      ? { agents, teams: [], accounts, inboxesWithoutMembers }
+      ? { agents, teams: [], accounts, inboxesWithoutMembers, unreadable }
       : url.pathname.includes("/custom-attributes/")
         ? { attributes: [], accountCount: accounts.length }
         : url.pathname.includes("/labels/")
@@ -563,6 +564,23 @@ describe("an inbox with no members", () => {
     expect(screen.queryAllByText(hint).length).toBe(1);
   });
 
+  // A team handoff from such an inbox sets the team and assigns nobody (Chatwoot picks a team's
+  // assignee among the inbox's members), so the warning says that, and nothing asks to connect a
+  // Chatwoot that is connected.
+  test("separates direct assignment from a team handoff, and does not ask to connect Chatwoot", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    renderPinned(1);
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(
+        /no agent can be assigned from their conversations, and a handoff to a team sets the team without assigning anyone in it|nenhum agente pode ser atribuído nas conversas delas, e uma transferência para um time define o time sem atribuir ninguém dele/i,
+      ).length,
+    ).toBe(1);
+    expect(
+      screen.queryAllByText(/Connect a Chatwoot|Conecte uma instância/i).length,
+    ).toBe(0);
+  });
+
   test("no hint when every inbox has members", async () => {
     stubAgentsTeams([ACCOUNT_ONE], []);
     renderPinned(1);
@@ -591,6 +609,24 @@ describe("a saved agent the listing no longer offers", () => {
       screen.queryAllByText(/Unavailable \(#1\)|Indisponível \(#1\)/i).length,
     ).toBe(1);
     expect(screen.queryAllByText(warning).length).toBe(1);
+  });
+
+  // Chatwoot did not return the members: the saved agent cannot be judged, so it is kept as saved,
+  // not called unavailable, and the list says it is incomplete.
+  test("is kept as saved when Chatwoot did not return the members", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [], ["members"]);
+    renderPinned(1, "agent:1");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(/Saved \(#1\)|Salvo \(#1\)/i).length).toBe(1);
+    expect(
+      screen.queryAllByText(/Unavailable \(#1\)|Indisponível \(#1\)/i).length,
+    ).toBe(0);
+    expect(screen.queryAllByText(warning).length).toBe(0);
+    expect(
+      screen.queryAllByText(
+        /did not return every list|não devolveu todas as listas/i,
+      ).length,
+    ).toBe(1);
   });
 
   test("a saved member shows no warning", async () => {

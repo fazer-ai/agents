@@ -792,23 +792,92 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(r5.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
     expect(r5.inboxesWithoutMembers).toEqual([]);
 
-    // With one account, a member list Chatwoot does not answer fails the listing: the picker never
-    // offers a partial list.
-    const failing = {
+    // The reads are independent. A member list Chatwoot does not answer withholds the agents (a
+    // partial list would make a member of the unread inbox look like an outsider) and keeps the
+    // teams; teams Chatwoot does not answer keep the agents. Each is named in `unreadable`.
+    const down = async () => {
+      throw new Error("chatwoot down");
+    };
+    const membersDown = {
       ...stub,
       listInboxMembers: async (inboxId: number) => {
         if (inboxId === 102) throw new Error("chatwoot down");
         return members[inboxId] ?? [];
       },
     };
-    await expect(
-      listAgentsAndTeams(
-        ctx(tenant),
-        single.id,
-        { makeClient: async () => failing as unknown as ChatwootClient },
-        appDb,
-      ),
-    ).rejects.toThrow("chatwoot down");
+    const r6 = await listAgentsAndTeams(
+      ctx(tenant),
+      single.id,
+      { makeClient: async () => membersDown as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r6.accounts).toHaveLength(1);
+    expect(r6.agents).toEqual([]);
+    expect(r6.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(r6.unreadable).toEqual(["members"]);
+    const teamsDown = { ...stub, listTeams: down };
+    const r7 = await listAgentsAndTeams(
+      ctx(tenant),
+      single.id,
+      { makeClient: async () => teamsDown as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r7.agents.map((a) => a.name)).toEqual(["Maria", "Bruno"]);
+    expect(r7.teams).toEqual([]);
+    expect(r7.unreadable).toEqual(["teams"]);
+    expect(r1.unreadable).toEqual([]);
+
+    // A stale binding to an inbox Chatwoot deleted in ANOTHER account does not make the agent
+    // multi-account: the account count comes after the 404s, so the live account still lists.
+    const stale = await suDb.agent.create({
+      data: { tenantId: tenant, name: "Stale", systemPrompt: "x" },
+    });
+    await suDb.inbox.create({
+      data: {
+        tenantId: tenant,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 104,
+        name: "viva",
+        agentId: stale.id,
+      },
+    });
+    await suDb.inbox.create({
+      data: {
+        tenantId: tenant,
+        chatwootInstanceId: inst2.id,
+        chatwootInboxId: 299,
+        name: "apagada",
+        agentId: stale.id,
+      },
+    });
+    const staleClient = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (inboxId === 299)
+          throw new ChatwootApiError(404, "inbox_members/299");
+        return inboxId === 104 ? [maria] : [];
+      },
+    };
+    const r8 = await listAgentsAndTeams(
+      ctx(tenant),
+      stale.id,
+      { makeClient: async () => staleClient as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r8.accounts.map((a) => a.instanceId)).toEqual([String(instanceId)]);
+    expect(r8.agents.map((a) => a.name)).toEqual(["Maria"]);
+    expect(r8.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    // An account that does not answer at all is kept: its inboxes may well exist.
+    const r9 = await listAgentsAndTeams(
+      ctx(tenant),
+      stale.id,
+      {
+        makeClient: async () =>
+          ({ ...stub, listInboxMembers: down }) as unknown as ChatwootClient,
+      },
+      appDb,
+    );
+    expect(r9.accounts).toHaveLength(2);
   });
 });
 

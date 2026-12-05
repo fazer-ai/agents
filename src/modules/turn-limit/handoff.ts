@@ -16,14 +16,7 @@ export class TurnLimitHandoffFailedError extends Error {
 // agent's own pinned target, best-effort. No new paused state: once the conversation is open, the
 // ownership gate keeps the agent out until a person gives it back. Never throws.
 export async function applyTurnLimitHandoff(params: {
-  client: Pick<
-    ChatwootClient,
-    | "toggleStatus"
-    | "assignToAgent"
-    | "assignTeam"
-    | "getConversation"
-    | "listInboxMembers"
-  >;
+  client: Pick<ChatwootClient, "toggleStatus" | "assignToAgent" | "assignTeam">;
   conversationId: number;
   instanceId: bigint;
   handoff: HandoffConfig;
@@ -56,7 +49,6 @@ export async function applyTurnLimitHandoff(params: {
     instanceId: params.instanceId,
     handoff: params.handoff,
     stillWanted: params.stillWanted,
-    flow,
     logLabel: "turn limit handoff",
   });
   emitFlowEvent(flow, {

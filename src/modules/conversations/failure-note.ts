@@ -629,15 +629,6 @@ export async function announceFailedTurn(params: {
                   now.assigneeId === persona.chatwootAgentBotId)))
           );
         },
-        // A line of its own: the failed turn's lines are already written, and this only says where
-        // the hand-over did not go.
-        flow: {
-          tenantId,
-          turnId: crypto.randomUUID(),
-          source: "inbox",
-          conversationId: rowOf?.id ?? null,
-          base,
-        },
         logLabel: "failed-turn handoff",
       });
     }

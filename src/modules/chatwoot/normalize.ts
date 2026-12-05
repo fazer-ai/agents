@@ -11,6 +11,7 @@ import {
 } from "./constants";
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
 import {
+  type AttendantRenderable,
   cleanTranscription,
   type RenderableLocation,
   type RenderableMessage,
@@ -920,6 +921,35 @@ export function incomingRenderable(
     inReplyTo: n.message?.inReplyTo,
     isReaction: n.message?.isReaction,
     emailSubject: n.message?.emailSubject,
+  };
+}
+
+// The attendant's counterpart of `incomingRenderable`, the one mapping every reader of an outgoing
+// message shares: the reading the pass put on the event, else what an earlier pass left on the
+// attachments (a redelivery, or a message read back over REST).
+export function attendantRenderable(
+  n: NormalizedChatwootEvent,
+): AttendantRenderable {
+  const attachments = n.message?.attachments ?? [];
+  const joined = (values: (string | null | undefined)[]) =>
+    values
+      .map((v) => (v ?? "").trim())
+      .filter(Boolean)
+      .join("\n\n") || null;
+  return {
+    text: n.message?.content ?? "",
+    attachmentTypes: attachments
+      .map((a) => a.fileType)
+      .filter((t): t is string => t !== null),
+    transcribedText:
+      n.message?.transcribedText ??
+      attachments.find((a) => a.transcribedText)?.transcribedText,
+    imageDescription:
+      n.message?.imageDescription ||
+      joined(attachments.map((a) => a.imageDescription)),
+    extractedText:
+      n.message?.extractedText ||
+      joined(attachments.map((a) => a.extractedText)),
   };
 }
 

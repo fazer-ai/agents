@@ -10,6 +10,7 @@ import {
   type ChatwootMessageRow,
   chatwootMessageListLength,
   parseChatwootMessages,
+  toAttendantRenderable,
   toRenderable,
 } from "@/modules/chatwoot/messages";
 import { phoneReplyMarked } from "@/modules/chatwoot/normalize";
@@ -195,13 +196,9 @@ export function transcriptFromRows(
             // The observer audience drops the requests aimed at the responder from every marker.
             { resolveQuoted, audience: "observer" },
           )
-        : renderAttendantMessage({
-            text: m.content,
-            attachmentTypes: m.attachmentTypes,
-            // Filled by `overlayMediaAnnotations` above for a reply this process just spoke, and by
-            // the attachment's own meta on the fork.
-            transcribedText: m.transcribedText,
-          });
+        : // NOTE: Filled by `overlayMediaAnnotations` above for a reply this process just read, and by
+          // the attachment's own meta on the fork.
+          renderAttendantMessage(toAttendantRenderable(m));
     const clean = stripFences(text).trim();
     if (!clean) continue;
     out.push({

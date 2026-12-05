@@ -1,12 +1,12 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import { recordUnmeteredCall } from "@/graph/usage";
-import { runScopedOn } from "@/lib/tenancy";
 import {
   mediaAnnotationFor,
   overlayMediaAnnotations,
 } from "@/modules/chatwoot/annotations";
 import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
+import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
 import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { usableRow } from "@/modules/chatwoot/transcript";
 import {
@@ -22,14 +22,13 @@ import { transcribeInboundAudio } from "@/modules/stt/service";
 import { readSttConfig } from "@/modules/stt/settings";
 import { extractMessageVisuals } from "@/modules/vision/extract-message";
 import { readVisionConfig } from "@/modules/vision/settings";
-import { sysCtx } from "./config";
 import type { MediaState } from "./media";
 
 // RECOVERING WHAT UPSTREAM CHATWOOT FORGOT (docs/occurrences.md, "Voice notes and images on upstream
 // Chatwoot"). There a voice note's words and an image's description live only in this process's
 // memory, for 15 minutes, and a round can come later. With `recoverMedia` on, the reading transcribes
 // and describes again what the conversation's new messages are missing, with the speech-to-text and
-// vision of the agent that receives the inbox, billed to the monitor on its own lines and never to the
+// vision of the inbox's reader (docs/stt.md, "Who reads a message's media"), billed to the monitor on its own lines and never to the
 // agent. Only messages the conversation's last reading did not cover are recovered, so each one is
 // paid for once: an older one was read before, with or without its content, and stays as it was.
 
@@ -57,36 +56,7 @@ export interface RecoveryTarget {
   readInboundMessageId: number | null;
 }
 
-// The agent whose speech-to-text and vision the inbox's media is read with: the one bound to it, else
-// the first that observes it. Null when none does, or it is switched off.
-async function inboxAgent(
-  base: PrismaClient,
-  tenantId: bigint,
-  inboxId: bigint,
-): Promise<{ id: bigint; settings: unknown } | null> {
-  return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: { id: inboxId },
-      select: {
-        agentId: true,
-        observers: {
-          select: { agentId: true },
-          orderBy: { id: "asc" },
-          take: 1,
-        },
-      },
-    });
-    const agentId = inbox?.agentId ?? inbox?.observers[0]?.agentId ?? null;
-    if (agentId === null) return null;
-    const agent = await db.agent.findUnique({
-      where: { id: agentId },
-      select: { enabled: true, settings: true },
-    });
-    return agent?.enabled ? { id: agentId, settings: agent.settings } : null;
-  });
-}
-
-// Whether this reading recovers the message: the customer's, incomplete, and newer than what the
+// Whether this reading recovers the message: incomplete, and newer than what the
 // conversation's last reading covered (by id where the mirror knows it, else by time).
 function newSinceLastReading(
   row: ChatwootMessageRow,
@@ -131,11 +101,16 @@ export async function recoverReadingMedia(args: {
     .sort((a, b) => b.id - a.id)
     .slice(0, RECOVERY_MAX_MESSAGES);
   if (due.length === 0) return;
-  const agent = await inboxAgent(base, t.tenantId, t.inboxId);
+  // The inbox's reader, the one the arrival pass reads with (docs/stt.md, "Who reads a message's
+  // media"), so a message the pass missed is read with the settings it would have had.
+  const agent = await mediaReaderFor(t.tenantId, t.inboxId, base);
   if (agent === null) return;
-  // An agent with a contact authorization gate lends nothing: the reading cannot ask that gate, and
-  // no refusal on record is not consent (a message from before the binding was never asked about).
-  if (readContactAuthConfig(agent.settings).enabled) return;
+  // A reader with a contact authorization gate lends nothing to the CUSTOMER's media: the reading
+  // cannot ask that gate, and no refusal on record is not consent (a message from before the binding
+  // was never asked about). A person's message on the team is never put to that gate.
+  const gated = readContactAuthConfig(agent.settings).enabled;
+  const owed = gated ? due.filter((r) => r.messageType !== "incoming") : due;
+  if (owed.length === 0) return;
   const stt = readSttConfig(agent.settings);
   const vision = readVisionConfig(agent.settings);
   const sttModel =
@@ -169,14 +144,14 @@ export async function recoverReadingMedia(args: {
     const watched = watcherMediaRefusedThrough(
       t.tenantId,
       t.conversationId,
-      agent.id,
+      agent.agentId,
     );
     return (
       !refusedCovers(refused, messageId) && !refusedCovers(watched, messageId)
     );
   };
   // Newest first: once a message no longer fits the budget, no older one does.
-  for (const row of due) {
+  for (const row of owed) {
     if (args.signal.aborted || !args.fits(row.id)) return;
     // What another pass finished since the reading overlaid the rows (while this one asked its
     // fences, or transcribed) is taken from memory, here and before the files, not paid for again

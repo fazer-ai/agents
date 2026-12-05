@@ -5002,6 +5002,73 @@ describe.skipIf(!dbUp)("the reading step", () => {
     expect(r.providers.stt).toBe(0);
   });
 
+  // The reading belongs to the message, whoever sent it (docs/stt.md, "Who reads a message's
+  // media"). A person's voice note on the team is recovered like the customer's, with the same reader.
+  test("an attendant's voice note is recovered too, and read with its words", async () => {
+    const r = await recovering({ sttText: "o orçamento fica 480 reais" });
+    const c = await customer(r.a, "x");
+    r.a.messages.set(c.cw, [
+      { type: "incoming", content: "quanto fica o orçamento?" },
+      {
+        type: "outgoing",
+        content: "",
+        attachments: [
+          { id: 9, file_type: "audio", data_url: "https://cdn.example/a.ogg" },
+        ],
+      },
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(1);
+    expect(r.a.calls.find((x) => x.step === "reading")?.user).toContain(
+      "o orçamento fica 480 reais",
+    );
+  });
+
+  // The gate is the contact's to answer, and only about the contact's media: a reader with one still
+  // lends to a person's message on the team, and still lends nothing to the customer's.
+  test("a reader with a contact authorization gate recovers the attendant's voice note and not the customer's", async () => {
+    const r = await recovering();
+    const agent = await suDb.agent.findUniqueOrThrow({
+      where: { id: r.a.rnd.id },
+    });
+    await suDb.agent.update({
+      where: { id: r.a.rnd.id },
+      data: {
+        settings: {
+          ...(agent.settings as Record<string, unknown>),
+          contactAuth: { enabled: true, url: "https://auth.example/check" },
+        },
+      },
+    });
+    const c = await customer(r.a, "x");
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "",
+        attachments: [
+          { id: 8, file_type: "audio", data_url: "https://cdn.example/c.ogg" },
+        ],
+      },
+      {
+        type: "outgoing",
+        content: "",
+        attachments: [
+          { id: 9, file_type: "audio", data_url: "https://cdn.example/a.ogg" },
+        ],
+      },
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(1);
+  });
+
   test("a transcription cut short during its write-back still has its ledger row, and its words are read", async () => {
     let target: {
       tenantId: bigint;

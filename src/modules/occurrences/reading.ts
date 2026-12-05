@@ -540,11 +540,18 @@ export async function runReadingStep(
         mark = found.mark;
       }
       wroteAt = newestCustomerAt(rows) ?? mark.at;
-      const media = settleMedia(tenantId, c.chatwootInstanceId, rows, now());
+      const whatsappProvider = await providerOf(c.inboxId);
+      const media = settleMedia(
+        tenantId,
+        c.chatwootInstanceId,
+        rows,
+        now(),
+        whatsappProvider,
+      );
       if (media.verdict === "defer") return "deferred";
       const lineOpts = {
         ownBotIds: await botIdsOf(c.chatwootInstanceId),
-        whatsappProvider: await providerOf(c.inboxId),
+        whatsappProvider,
       };
       // Not when the reading's model cannot be called: the conversation stays pending, and the
       // media would be paid for again once the memory forgets it.

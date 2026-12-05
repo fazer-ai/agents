@@ -68,10 +68,12 @@ export function defangMarkerText(raw: string | null | undefined): string {
 // The same job as renderInboundMessage for the OTHER direction: one message a human agent sent,
 // turned into the text the agent's memory keeps of it. A separate function rather than a flag,
 // because every marker there is written from the CUSTOMER's side: an attendant's photo would render
-// as an instruction to ask the colleague to resend it. The eager media pass never runs on an outgoing
-// message, so there is nothing to extract; what matters is that an attachment-only reply is not
-// dropped, or a PDF with no caption leaves the memory recording that the team said nothing.
-export function renderAttendantMessage(m: {
+// as an instruction to ask the colleague to resend it. The attachment is always named, so an
+// attachment-only reply is not dropped (a PDF with no caption would leave the memory recording that the
+// team said nothing), and what the inbox's reader read of it rides beside the marker
+// (docs/stt.md, "Who reads a message's media"): a quote the attendant sent as a PDF is a value the
+// agent may be asked about later.
+export interface AttendantRenderable {
   text: string;
   attachmentTypes: string[];
   // The words an audio reply spoke. An outgoing voice note carries an EMPTY `content` (the WhatsApp
@@ -80,16 +82,29 @@ export function renderAttendantMessage(m: {
   // arrives on the attachment's `transcribed_text` (the fork stores it; upstream drops it, and there
   // the runtime's in-process overlay fills it for the turns that follow).
   transcribedText?: string | null;
-}): string {
+  // What vision read of the attendant's images and documents, from the same places.
+  imageDescription?: string | null;
+  extractedText?: string | null;
+}
+
+export function renderAttendantMessage(m: AttendantRenderable): string {
   const type = m.attachmentTypes[0];
   const spoken =
     type === "audio" ? cleanTranscription(m.transcribedText ?? "") : "";
   const text = (m.text ?? "").trim() || spoken;
   if (!type) return text;
+  const imageDescription = (m.imageDescription ?? "").trim();
+  const extractedText = (m.extractedText ?? "").trim();
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,
   // and "segue o orçamento" with no record of an attachment reads as a promise never kept.
-  const marker = `<atendente enviou um arquivo do tipo '${type}'>`;
-  return text ? `${text}\n${marker}` : marker;
+  return [
+    text,
+    `<atendente enviou um arquivo do tipo '${type}'>`,
+    imageDescription ? `<imagem>${imageDescription}</imagem>` : "",
+    extractedText ? `<documento>${extractedText}</documento>` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 // What of this message a later delivery could still bring (`pending`), and the blocks this delivery

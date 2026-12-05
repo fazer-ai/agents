@@ -27,11 +27,12 @@ import {
   type ChatwootMessageRow,
   chatwootMessageListLength,
   parseChatwootMessages,
+  personWrote,
+  toAttendantRenderable,
 } from "@/modules/chatwoot/messages";
 import {
   isSnoozedForAPerson,
   parseLiveConversation,
-  phoneReplyMarked,
 } from "@/modules/chatwoot/normalize";
 import { renderAttendantMessage } from "@/modules/chatwoot/render";
 import {
@@ -274,22 +275,6 @@ export interface SnoozedAnchor {
   text: string;
 }
 
-// A message a PERSON on the team wrote to the customer, by either route `foreignReplyBoundary` trusts:
-// the Chatwoot composer (a `user` row the platform did not post under an admin token), or the phone
-// paired to the inbox's number (a sender-less row marked as the session's, trusted only where the
-// provider reserves echo ids). A WhatsApp template a person sent is theirs too (`template`, as there).
-// A reaction is a nod, not a request, and an imported row is old history sorted under a new id.
-function personWrote(
-  r: ChatwootMessageRow,
-  opts: { whatsappProvider: string | null },
-): boolean {
-  if (r.messageType !== "outgoing" && r.messageType !== "template")
-    return false;
-  if (r.private || r.isReaction || r.imported) return false;
-  if (r.senderType === "user") return !r.platformSent;
-  return r.senderType === null && phoneReplyMarked(r, opts.whatsappProvider);
-}
-
 function customerWrote(r: ChatwootMessageRow): boolean {
   return (
     r.messageType === "incoming" && !r.private && !r.isReaction && !r.imported
@@ -357,11 +342,7 @@ export function findSnoozedAnchor(
         // Rendered as the agent's memory renders a person's reply: a voice note carries an empty
         // `content` and its words on the transcription, and a file with no caption is still named.
         text: clipText(
-          renderAttendantMessage({
-            text: m.content ?? "",
-            attachmentTypes: m.attachmentTypes,
-            transcribedText: m.transcribedText,
-          }),
+          renderAttendantMessage(toAttendantRenderable(m)),
           ANCHOR_TEXT_MAX,
         ),
       };

@@ -85,11 +85,15 @@ const unusableReads = new Set<number>();
 const resetDuringRead = new Map<number, () => Promise<void>>();
 const calls: { url: string; method: string }[] = [];
 const realFetch = globalThis.fetch;
+const RECOVERED_WORDS = "o orçamento fica 480 reais";
 
 const stubFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input.toString();
   const method = init?.method ?? "GET";
   calls.push({ url, method });
+  // An attendant's voice note, transcribed when the recovery reads it.
+  if (url.includes("/audio/transcriptions"))
+    return Response.json({ text: RECOVERED_WORDS });
   const list = url.match(/\/conversations\/(\d+)\/messages/);
   if (list && method === "GET") {
     const id = Number(list[1]);
@@ -572,6 +576,77 @@ describe.skipIf(!dbUp)(
       // the handover: a conversation an operator handed back to the bot in the meantime must not be
       // taken away again to close a memory gap. The takeover has a recovery of its own.
       expect(calls.filter((c) => c.url.includes("toggle_status"))).toEqual([]);
+    });
+
+    // A lost reply that was a voice note is read as the live path reads it, by the inbox's
+    // reader (docs/stt.md, "Who reads a message's media"), so the memory keeps what it said.
+    test("a lost voice-note reply is transcribed by the inbox's reader and remembered with its words", async () => {
+      const convId = 9149;
+      const key = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `stt-key-${convId}`,
+          secret: encryptJson("sk-test"),
+        },
+        select: { id: true },
+      });
+      const before = await suDb.agent.findUniqueOrThrow({
+        where: { id: agentDbId },
+        select: { settings: true },
+      });
+      await suDb.agent.update({
+        where: { id: agentDbId },
+        data: {
+          settings: {
+            ...(before.settings as Record<string, unknown>),
+            stt: {
+              enabled: true,
+              provider: "openai",
+              credentialRef: `vault:${key.id}`,
+            },
+          },
+        },
+      });
+      try {
+        pages.set(convId, [
+          {
+            ...restComposerReply(700, ""),
+            attachments: [
+              {
+                id: 7001,
+                file_type: "audio",
+                data_url: "https://chat.hrr.example/rails/active_storage/v.ogg",
+              },
+            ],
+          },
+        ]);
+        const rowId = await seedStranded(convId);
+        expect(
+          await recoverStrandedHumanReply({
+            tenantId,
+            deliveryRowId: rowId,
+            base: appDb,
+            // The account serves the file itself.
+            makeClient: async (config) =>
+              Object.assign(Object.create(await makeClient(config)), {
+                downloadAttachment: async () => ({
+                  bytes: new ArrayBuffer(64),
+                  contentType: "audio/ogg",
+                }),
+              }),
+          }),
+        ).toBe("remembered");
+        const jobs = await ingestJobs(convId);
+        expect(jobs[0]?.text).toContain(RECOVERED_WORDS);
+        expect(jobs[0]?.text).toContain(
+          "<atendente enviou um arquivo do tipo 'audio'>",
+        );
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentDbId },
+          data: { settings: before.settings ?? {} },
+        });
+      }
     });
 
     // NOTE: A ARMADILHA MAIS CARA. Num provedor que não reserva os ids do eco, a nossa própria

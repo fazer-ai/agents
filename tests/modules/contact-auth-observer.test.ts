@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   setSystemTime,
+  spyOn,
   test,
 } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -16,6 +17,7 @@ import {
   processChatwootDelivery,
   runEagerMedia,
 } from "@/modules/chatwoot/webhook";
+import * as mediaRefusal from "@/modules/contact-auth/media-refusal";
 import {
   observerArmPermit,
   observerRuleVerdict,
@@ -965,6 +967,24 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     await deliverMessage(53, "individual", false, BOUND_INBOX, { messageId });
     expect(providers.auth).toBe(1);
     expect(providers.stt).toBe(1);
+  });
+
+  // The refusal mark is read before the media pass; a read that fails keeps the media unread for this
+  // delivery and leaves the rest of the message (its observation) to go on.
+  test("a refusal mark that cannot be read keeps the media unread and the observation armed", async () => {
+    await setGate({ enabled: true, url: AUTH_URL });
+    const spy = spyOn(mediaRefusal, "mediaRefusedThrough").mockImplementation(
+      async () => {
+        throw new Error("pool timeout");
+      },
+    );
+    try {
+      await deliverMessage(56, "individual", false, BOUND_INBOX);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(providers.stt).toBe(0);
+    expect(await runnableObserveRows(56)).toHaveLength(1);
   });
 
   // While the retirement is still being retried, a tick due in that window already hears the refusal.

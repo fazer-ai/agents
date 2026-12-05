@@ -14,20 +14,30 @@ import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 export interface MediaReaderCandidates {
   // `Inbox.agentId`'s agent, when the inbox has one.
   // `testActive`: for a test-mode agent, whether /teste activated the conversation being read.
+  // `hasRoute`: false when the agent has no bot on the account (deleted on Chatwoot, the console's
+  // "missing"), so no delivery reaches it and it cannot read on arrival.
   bound: {
     agentId: bigint;
     enabled: boolean;
     settings: unknown;
     mode?: string;
     testActive?: boolean;
+    hasRoute?: boolean;
   } | null;
   // The inbox's observers, in the order they were attached (`InboxObserver.id`).
-  observers: { agentId: bigint; enabled: boolean; settings: unknown }[];
+  observers: {
+    agentId: bigint;
+    enabled: boolean;
+    settings: unknown;
+    mode?: string;
+    hasRoute?: boolean;
+  }[];
 }
 
 export interface MediaReader {
   agentId: bigint;
   settings: unknown;
+  mode?: string;
   // The inbox's own agent's settings, switched on or not: a gate it keeps on the customer still
   // holds when the reader is an observer (recovery reads it, docs/stt.md).
   boundSettings?: unknown;
@@ -37,10 +47,20 @@ export function pickMediaReader(c: MediaReaderCandidates): MediaReader | null {
   // A bound agent reads when it answers (production, or test where /teste activated the
   // conversation), or as the inbox's own watcher, which comes before the attached ones. Outside an
   // activated conversation a test agent does not answer, so it does not read.
-  if (c.bound?.enabled && (c.bound.mode !== "test" || c.bound.testActive))
-    return { agentId: c.bound.agentId, settings: c.bound.settings };
-  const first = c.observers.find((o) => o.enabled);
-  return first ? { agentId: first.agentId, settings: first.settings } : null;
+  if (
+    c.bound?.enabled &&
+    c.bound.hasRoute !== false &&
+    (c.bound.mode !== "test" || c.bound.testActive)
+  )
+    return {
+      agentId: c.bound.agentId,
+      settings: c.bound.settings,
+      mode: c.bound.mode,
+    };
+  const first = c.observers.find((o) => o.enabled && o.hasRoute !== false);
+  return first
+    ? { agentId: first.agentId, settings: first.settings, mode: first.mode }
+    : null;
 }
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -55,6 +75,9 @@ export async function mediaReaderFor(
   inboxId: bigint,
   base: PrismaClient,
   conversationRowId: bigint | null = null,
+  // `boundHasRoute`: false when the caller knows the inbox's own agent has no bot on the account (the
+  // receiver on an observer's route asks it), so it reads nothing on arrival and the observers do.
+  opts: { boundHasRoute?: boolean } = {},
 ): Promise<MediaReader | null> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const inbox = await db.inbox.findUnique({
@@ -66,7 +89,9 @@ export async function mediaReaderFor(
           where: { attachedAt: { not: null } },
           orderBy: { id: "asc" },
           select: {
-            agent: { select: { id: true, enabled: true, settings: true } },
+            agent: {
+              select: { id: true, enabled: true, settings: true, mode: true },
+            },
           },
         },
       },
@@ -112,12 +137,14 @@ export async function mediaReaderFor(
             settings: bound.settings,
             mode: bound.mode,
             testActive,
+            hasRoute: opts.boundHasRoute,
           }
         : null,
       observers: inbox.observers.map((o) => ({
         agentId: o.agent.id,
         enabled: o.agent.enabled,
         settings: o.agent.settings,
+        mode: o.agent.mode,
       })),
     });
     return reader

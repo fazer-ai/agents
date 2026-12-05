@@ -57,6 +57,18 @@ describe("a test-mode responder reads only where /teste activated the conversati
     ).toBe(1n);
   });
 
+  test("an agent without a route does not read, so the next one that has one does", () => {
+    expect(
+      pickMediaReader({
+        bound: { ...on(1n), hasRoute: false },
+        observers: [
+          { ...on(2n, "monitoring"), hasRoute: false },
+          on(3n, "monitoring"),
+        ],
+      })?.agentId,
+    ).toBe(3n);
+  });
+
   test("production and monitoring read whatever the activation", () => {
     expect(
       pickMediaReader({ bound: on(1n), observers: [on(2n, "monitoring")] })
@@ -108,6 +120,8 @@ const INBOX_TEST = 1953;
 const INBOX_GATED = 1954;
 // Answered by a test-mode agent whose gate takes groups only, watched by an observer with none.
 const INBOX_TEST_GATED = 1955;
+// Answered by a production agent whose bot is gone (no route), watched by an observer that reads.
+const INBOX_NO_ROUTE = 1956;
 const DEAF_BOT = 81;
 const HEARING_BOT = 82;
 const LATER_BOT = 83;
@@ -118,6 +132,8 @@ const READER_BOT = 87;
 const PICKY_BOT = 88;
 const STRICT_TESTER_BOT = 89;
 const STRICT_TEST_WATCHER_BOT = 90;
+const GONE_BOT = 91;
+const NO_ROUTE_WATCHER_BOT = 92;
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -167,6 +183,8 @@ async function deliver(p: {
   messageId?: number;
   human?: boolean;
   attendant?: boolean;
+  // Held by this agent bot (the payload's assignee), as when an observer's bot still holds it.
+  heldByBot?: number;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -200,8 +218,18 @@ async function deliver(p: {
       labels: [],
       contact_inbox: { id: 195_000 + p.convId },
       meta: {
-        assignee: p.human || p.attendant ? { id: 5, name: "Ana" } : null,
-        assignee_type: p.human || p.attendant ? "User" : undefined,
+        assignee:
+          p.heldByBot !== undefined
+            ? { id: p.heldByBot, name: "bot" }
+            : p.human || p.attendant
+              ? { id: 5, name: "Ana" }
+              : null,
+        assignee_type:
+          p.heldByBot !== undefined
+            ? "AgentBot"
+            : p.human || p.attendant
+              ? "User"
+              : undefined,
         sender: {
           id: 700 + p.convId,
           name: "Cliente",
@@ -386,6 +414,14 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       "monitoring",
       media(true),
     );
+    const gone = await mk(GONE_BOT, "production", media(true));
+    // Its persona bot is gone: the binding stays, the route does not.
+    await suDb.chatwootAgentBot.deleteMany({ where: { agentId: gone } });
+    const noRouteWatcher = await mk(
+      NO_ROUTE_WATCHER_BOT,
+      "monitoring",
+      media(true),
+    );
     const inbox = (chatwootInboxId: number, agentId?: bigint) =>
       suDb.inbox.create({
         data: {
@@ -401,6 +437,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     const tested = await inbox(INBOX_TEST, tester);
     const gated = await inbox(INBOX_GATED);
     const strict = await inbox(INBOX_TEST_GATED, strictTester);
+    const noRoute = await inbox(INBOX_NO_ROUTE, gone);
     // In the order attached (`InboxObserver.id`), one row at a time.
     for (const [inboxId, agentId] of [
       [deafFirst.id, deaf],
@@ -411,6 +448,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       [gated.id, reader],
       [gated.id, picky],
       [strict.id, strictWatcher],
+      [noRoute.id, noRouteWatcher],
     ] as const) {
       await suDb.inboxObserver.create({
         data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
@@ -575,5 +613,28 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     for (const l of await readingLines(7))
       expect(l.agentId).toBe(agentOf.get(STRICT_TEST_WATCHER_BOT) as bigint);
     expect((await mirrorOf(7)).mediaRefusedThroughMessageId).toBeNull();
+  });
+
+  test("a responder whose bot is gone does not keep the observer from reading", async () => {
+    await deliver({
+      convId: 8,
+      chatwootInboxId: INBOX_NO_ROUTE,
+      bot: NO_ROUTE_WATCHER_BOT,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+    for (const l of await readingLines(8))
+      expect(l.agentId).toBe(agentOf.get(NO_ROUTE_WATCHER_BOT) as bigint);
+  });
+
+  test("the observer reads on its own bot's route while that bot holds the conversation beside an inactive test responder", async () => {
+    await deliver({
+      convId: 9,
+      chatwootInboxId: INBOX_TEST,
+      bot: TEST_WATCHER_BOT,
+      heldByBot: TEST_WATCHER_BOT,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+    for (const l of await readingLines(9))
+      expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
   });
 });

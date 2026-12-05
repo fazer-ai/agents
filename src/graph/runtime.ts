@@ -507,11 +507,12 @@ export interface RunLoadedTurnParams {
     // burst: nothing was read, so this delivery is a duplicate. `replied` says a reply claim covers
     // every member, so another turn read them; a dispensal or a mark alone says nothing of the kind.
     onAnsweredElsewhere?: (how: { replied: boolean }) => void;
-    // Whether the caller hands the burst to continuous ingestion when the turn stands down before its
-    // model. Then every loss stands it down there, a loss from the handled mark or a dispensal range
-    // and a dispensal whose words the thread lacks included, since the ingestion keeps what the thread
-    // does not hold and the claim at the send would refuse the reply anyway.
-    foldsInOnStandDown?: boolean;
+    // Whether every loss stands the turn down before its model, a loss from the handled mark or a
+    // dispensal range and a dispensal whose words the thread lacks included: the claim at the send would
+    // refuse the reply anyway, and the model's tools would act on a message nobody is to answer. The
+    // caller keeps the burst in memory by ingestion where the thread has it; a conversation-keyed
+    // thread has none, so the burst stays out of it.
+    standsDownOnEveryLoss?: boolean;
   } | null;
   // Whether the run that queued this turn is still wanted, asked inside the `ingest:` section and
   // before each post. `strict` (inside the section, before any write) stops the run on an unreadable
@@ -986,8 +987,7 @@ export async function runLoadedTurn(
   // conversation) stands down here, so its model and tools never run. A dispensal does not say the
   // message was read, so its members must already be in the thread (`wordsHeld`). Not a loss from the
   // mark or a dispensal range alone: that turn still reads its messages in before losing at the send,
-  // unless the caller folds the burst in on the stand-down (`foldsInOnStandDown`), which then stands
-  // down on every loss. Reported as the claim at the send reports it. The claim itself stays at the send.
+  // unless the caller stands down on every loss (`standsDownOnEveryLoss`). Reported as the claim at the send reports it. The claim itself stays at the send.
   const claimLostBeforeInvoke = async (
     wordsHeld: (ids: readonly number[]) => Promise<boolean>,
     opts: { report?: boolean } = {},
@@ -999,9 +999,8 @@ export async function runLoadedTurn(
     if (decided === "some" && (loss !== "partial" || !target.onLost)) {
       return false;
     }
-    // NOTE: A caller that folds the burst in on a stand-down needs no proof the thread holds it: what
-    // the thread lacks reaches it by ingestion either way.
-    if (!target.foldsInOnStandDown) {
+    // NOTE: A caller that stands down on every loss needs no proof the thread holds the burst.
+    if (!target.standsDownOnEveryLoss) {
       if (decided === "none") return false;
       if (dispensedIds.length > 0 && !(await wordsHeld(dispensedIds))) {
         return false;
@@ -4063,9 +4062,9 @@ export async function runAgentTurn(
             maxHandledAllowed: triggerId - 1,
             // NOTE: A message this one superseded has no claim of its own, and this reply answers it.
             coversHistoryInputs: true,
-            // NOTE: The receiver folds the message in when the turn stands down before its model, which
-            // it can do only into a contact-inbox thread.
-            foldsInOnStandDown: loaded.contactInboxId != null,
+            // NOTE: The receiver folds the message in when the turn stands down before its model, on
+            // either kind of thread: a conversation-keyed one has no ingestion and keeps it out.
+            standsDownOnEveryLoss: true,
             ...(params.onAlsoClaimed
               ? { onAlsoClaimed: params.onAlsoClaimed }
               : {}),

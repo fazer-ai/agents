@@ -10,7 +10,7 @@ import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { encryptJson } from "@/api/lib/crypto";
+import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { pickMediaReader } from "@/modules/chatwoot/media-reader";
@@ -134,6 +134,11 @@ const STRICT_TESTER_BOT = 89;
 const STRICT_TEST_WATCHER_BOT = 90;
 const GONE_BOT = 91;
 const NO_ROUTE_WATCHER_BOT = 92;
+// Inbox 1957: a test responder, then two watchers attached in the reverse of their agent order.
+const INBOX_TEST_TWO = 1957;
+const LATER_BESIDE_TEST_BOT = 93;
+const FIRST_BESIDE_TEST_BOT = 94;
+const QUIET_TESTER_BOT = 95;
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -318,6 +323,22 @@ function observeRowsOf(convId: number, bot: number) {
     );
 }
 
+// The memory appends armed for one message, each with the agent it is filed under and its words.
+async function appendsOf(messageId: number) {
+  const rows = await suDb.schedulerJob.findMany({
+    where: {
+      tenantId,
+      kind: "INGEST_MESSAGE",
+      dedupeKey: { endsWith: `:${messageId}` },
+    },
+    select: { payload: true, payloadSecret: true },
+  });
+  return rows.map((r) => ({
+    agentId: BigInt(String((r.payload as { agentId?: unknown }).agentId)),
+    text: r.payloadSecret === null ? "" : decryptJson<string>(r.payloadSecret),
+  }));
+}
+
 describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
   beforeAll(async () => {
     const t = await suDb.tenant.create({
@@ -422,6 +443,18 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       "monitoring",
       media(true),
     );
+    // Created before `firstBesideTest`, so its agent id is lower.
+    const laterBesideTest = await mk(
+      LATER_BESIDE_TEST_BOT,
+      "monitoring",
+      media(true),
+    );
+    const firstBesideTest = await mk(
+      FIRST_BESIDE_TEST_BOT,
+      "monitoring",
+      media(true),
+    );
+    const quietTester = await mk(QUIET_TESTER_BOT, "test", media(true));
     const inbox = (chatwootInboxId: number, agentId?: bigint) =>
       suDb.inbox.create({
         data: {
@@ -438,6 +471,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     const gated = await inbox(INBOX_GATED);
     const strict = await inbox(INBOX_TEST_GATED, strictTester);
     const noRoute = await inbox(INBOX_NO_ROUTE, gone);
+    const testTwo = await inbox(INBOX_TEST_TWO, quietTester);
     // In the order attached (`InboxObserver.id`), one row at a time.
     for (const [inboxId, agentId] of [
       [deafFirst.id, deaf],
@@ -449,6 +483,8 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       [gated.id, picky],
       [strict.id, strictWatcher],
       [noRoute.id, noRouteWatcher],
+      [testTwo.id, firstBesideTest],
+      [testTwo.id, laterBesideTest],
     ] as const) {
       await suDb.inboxObserver.create({
         data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
@@ -637,4 +673,85 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     for (const l of await readingLines(9))
       expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
   });
+  test("the reader is the one that remembers: beside other watchers the append is the first attached one's, with what it read", async () => {
+    const messageId = await deliver({
+      convId: 10,
+      chatwootInboxId: INBOX_TEST_TWO,
+      bot: LATER_BESIDE_TEST_BOT,
+    });
+    await deliver({
+      convId: 10,
+      chatwootInboxId: INBOX_TEST_TWO,
+      bot: FIRST_BESIDE_TEST_BOT,
+      messageId,
+    });
+    const appends = await appendsOf(messageId);
+    expect(appends).toHaveLength(1);
+    expect(appends[0]?.agentId).toBe(
+      agentOf.get(FIRST_BESIDE_TEST_BOT) as bigint,
+    );
+    expect(appends[0]?.text).toContain(TRANSCRIPT);
+    expect(appends[0]?.text).toContain(DESCRIPTION);
+  });
+
+  test("an attendant's reply beside other watchers is filed under the first attached one", async () => {
+    const messageId = await deliver({
+      convId: 11,
+      chatwootInboxId: INBOX_TEST_TWO,
+      bot: LATER_BESIDE_TEST_BOT,
+      attendant: true,
+    });
+    await deliver({
+      convId: 11,
+      chatwootInboxId: INBOX_TEST_TWO,
+      bot: FIRST_BESIDE_TEST_BOT,
+      attendant: true,
+      messageId,
+    });
+    const appends = await appendsOf(messageId);
+    expect(appends.length).toBeGreaterThan(0);
+    for (const a of appends)
+      expect(a.agentId).toBe(agentOf.get(FIRST_BESIDE_TEST_BOT) as bigint);
+  });
+
+  for (const order of ["observer first", "test responder first"] as const) {
+    test(`in a conversation /teste activated, the test responder remembers what it read and the observer appends nothing (${order})`, async () => {
+      const convId = order === "observer first" ? 12 : 13;
+      // A first message, without the activation, mirrors the conversation the stamp lives on.
+      const first = await deliver({
+        convId,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        human: true,
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { testActivatedAt: new Date() },
+      });
+      // Held by a person, so no turn answers it: only an append can remember it.
+      const messageId = first + 1000;
+      const routes =
+        order === "observer first"
+          ? [TEST_WATCHER_BOT, TESTER_BOT]
+          : [TESTER_BOT, TEST_WATCHER_BOT];
+      for (const bot of routes) {
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot,
+          human: true,
+          messageId,
+        });
+        // Arriving first, the observer's route arms nothing at all: the later arm would hide an
+        // append of its own by replacing the payload.
+        if (bot === TEST_WATCHER_BOT && order === "observer first")
+          expect(await appendsOf(messageId)).toEqual([]);
+      }
+      const appends = await appendsOf(messageId);
+      expect(appends).toHaveLength(1);
+      expect(appends[0]?.agentId).toBe(agentOf.get(TESTER_BOT) as bigint);
+      expect(appends[0]?.text).toContain(TRANSCRIPT);
+      expect(appends[0]?.text).toContain(DESCRIPTION);
+    });
+  }
 });

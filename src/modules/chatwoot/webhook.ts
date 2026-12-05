@@ -286,7 +286,11 @@ import {
   verifyChatwootSignature,
 } from "./signing";
 import type { NormalizedChatwootEvent } from "./types";
-import { inboxWatchers, watcherMemoryOwner } from "./watchers";
+import {
+  inboxWatchers,
+  remembersUnanswered,
+  watcherMemoryOwner,
+} from "./watchers";
 
 // Dedicated Chatwoot Agent Bot webhook receiver: resolve tenant and instance by the opaque routeToken
 // (constant-time hash probe), verify the HMAC with the bot's stored secret (auth AFTER resolution),
@@ -4974,17 +4978,32 @@ async function processDelivery(
     return "skipped";
   }
   // What this route does with a message it does not answer, resolved here so the claim states
-  // it. A responder's route folds it in while switched on and ingesting continuously; an observer's
+  // it. A responder's route folds it in while switched on and remembering here; an observer's
   // only beside a responder of ours (the thread's only reader is a responder's turn; the observer
   // reads Chatwoot). A row-backed observer decides this whatever its mode; only its switch is asked.
   // Reused by `routeIngests` below, so what the delivery RECORDS and what it DOES cannot drift.
+  // Whether the inbox's responder folds in what no turn of it answers, here: continuously, or as a
+  // test agent inside a conversation /teste activated (`remembersUnanswered`). Read once, shared by
+  // its own route's claim and by a watcher's route deciding whether to leave the append to it.
+  let responderRemembersHere: Promise<boolean> | null = null;
+  const responderRemembersUnanswered = (): Promise<boolean> => {
+    if (responderRt === null) return Promise.resolve(false);
+    responderRemembersHere ??= remembersUnanswered(
+      params.tenantId,
+      params.instanceId,
+      n.conversationId,
+      responderRt,
+      base,
+    );
+    return responderRemembersHere;
+  };
   const routeRemembers =
     rt === null
       ? false
       : rt.enabled &&
         (observer !== null
           ? responderRt !== null
-          : ingestsContinuously(rt.mode));
+          : await responderRemembersUnanswered());
   // What the claim STATES, which other routes read as this one's append (a watcher beside it, the
   // strand recoveries). An observer's route may still leave the append to the responder or to the
   // memory owner, decided only after the claim, so it states null ("not decided"), then `false` the
@@ -5117,13 +5136,13 @@ async function processDelivery(
   const responderHasRoute = responderBotId !== null;
   const watchingBesideResponder =
     observer !== null && responderRt !== null && responderHasRoute;
-  // The responder's route remembers only while switched on and ingesting continuously; beside a
-  // test or switched-off responder this route remembers. The watermark follows the answering half: a
-  // switched-off responder's mark moves, a test responder keeps its own (an activated conversation
-  // may then hold an answered message twice, the test mode's price). Above all, the responder must
-  // ACTUALLY HAVE this message (`responderCoversMessage`, asked of the moment of emission), asked once
-  // because every stand-down (memory, media pass, command) rests on it. `coveredMessage` names the
-  // message both sibling questions ask about.
+  // The responder's route remembers only while switched on and remembering here (continuously, or a
+  // test agent in a conversation /teste activated, which reads the media and so keeps the memory);
+  // beside a switched-off responder, or a test one outside an activation, this route remembers. The
+  // watermark follows the answering half: a switched-off responder's mark moves, a test responder
+  // keeps its own. Above all, the responder must ACTUALLY HAVE this message (`responderCoversMessage`,
+  // asked of the moment of emission), asked once because every stand-down (memory, media pass,
+  // command) rests on it. `coveredMessage` names the message both sibling questions ask about.
   const coveredMessage =
     n.message?.id == null
       ? null
@@ -5379,7 +5398,8 @@ async function processDelivery(
   const responderRemembers =
     responderCovers &&
     (siblingRemembers ??
-      (responderRt?.enabled === true && ingestsContinuously(responderRt.mode)));
+      (responderRt?.enabled === true &&
+        (await responderRemembersUnanswered())));
   // Beside other watchers and a responder that does not remember, one writer: only the memory owner's
   // route (`watcherMemoryOwner`) appends the customer's message; another watcher's route still runs
   // its media pass, for its own observation. Only where the owner ACTUALLY HAS this message, by the
@@ -6961,14 +6981,14 @@ async function processDelivery(
     // Whose memory the append is filed under, which decides whose compaction settings summarise
     // the attendance. Both routes can arm the same job (the observer appends a colleague's reply until
     // the responder's delivery finishes) and the later arm wins, so it is the responder whenever it
-    // received the message and remembers continuously; beside other watchers, the first of them
+    // received the message and remembers here; beside other watchers, the first attached of them
     // (`inboxWatchers`), the same answer on every watcher's route; otherwise the route's own agent.
     const memoryOwner: { agentId: bigint; settings: unknown } =
       observer !== null &&
       responderRt !== null &&
       responderCovers &&
       responderRt.enabled &&
-      ingestsContinuously(responderRt.mode)
+      (await responderRemembersUnanswered())
         ? responderRt
         : observer !== null
           ? watcherMemoryOwner(await watchers(), rt)

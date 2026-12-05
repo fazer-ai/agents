@@ -7,7 +7,6 @@ import { armIngest } from "@/graph/ingest-job";
 import { resetLandedAfter, threadResetBoundary } from "@/graph/reset-episode";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { ingestsContinuously } from "@/modules/agents/mode";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
@@ -24,7 +23,11 @@ import { buildRecoveryPayload } from "./recover-payload";
 import { renderAttendantMessage } from "./render";
 import { responderCoversMessage } from "./responder-coverage";
 import { isHumanReplyShape } from "./stranded-delivery";
-import { inboxWatchers, watcherMemoryOwner } from "./watchers";
+import {
+  inboxWatchers,
+  remembersUnanswered,
+  watcherMemoryOwner,
+} from "./watchers";
 import { readAttendantMedia } from "./webhook";
 
 // Folding back into the contact's memory the colleague's reply an ingestion lost. The ledger names
@@ -364,13 +367,22 @@ export async function recoverStrandedHumanReply(
   // Whether this route remembers at all, asked of the agent and not of the row (see the
   // header), and per route like the receiver's `routeRemembers`. On a WATCHER's route the mode is not
   // asked, only the switch, plus whether a responder of ours answers the inbox (its thread is the
-  // memory the watcher folds into); on the responder's own route it is the mode. Read as the
+  // memory the watcher folds into); on the responder's own route it is `remembersUnanswered` (the
+  // mode, or a test agent's /teste activation of the conversation). Read as the
   // responder's on both, a watcher's append would be discarded for good whenever the responder is in
-  // `test` or switched off. A `test` responder leaves a row like a failed enqueue's, and only this
-  // tells "owed and failed" from "never owed".
+  // `test` or switched off. A `test` responder outside an activation leaves a row like a failed
+  // enqueue's, and only this tells "owed and failed" from "never owed".
   const routeRemembers =
     bound.enabled &&
-    (bound.observed ? bound.responderExists : ingestsContinuously(bound.mode));
+    (bound.observed
+      ? bound.responderExists
+      : await remembersUnanswered(
+          tenantId,
+          instanceId,
+          conversationId,
+          bound,
+          base,
+        ));
   if (!routeRemembers) return "not-owed";
   // NO THREAD TO HOLD IT, which is the ingestion's own `"no-thread"` answer arriving by the other
   // road. The receiver already reported that case as the permanent loss it is and settled the row;
@@ -609,17 +621,23 @@ export async function recoverStrandedHumanReply(
   // Whose memory it is filed under, the rule the live path applies (`memoryOwner` in
   // ./webhook.ts). Both stranded rows of one reply arm the same job, the later arm replacing the
   // payload, and the payload's agent decides whose compaction settings summarise the attendance.
-  // Under the responder whenever it received the message and remembers continuously, so both rows
-  // arm the same payload; on a watcher's route beside other watchers, the first of them
-  // (./watchers.ts), as on the live path; otherwise the route's own agent (a responder in `test`,
-  // switched off, or bound after the message holds no part of it).
+  // Under the responder whenever it received the message and remembers here, so both rows arm the
+  // same payload; on a watcher's route beside other watchers, the first attached of them
+  // (./watchers.ts), as on the live path; otherwise the route's own agent (a responder in `test`
+  // outside an activation, switched off, or bound after the message holds no part of it).
   const responder = bound.responder;
   const ownedByResponder =
     bound.observed &&
     responder !== null &&
     responder.botId !== null &&
     responder.enabled &&
-    ingestsContinuously(responder.mode) &&
+    (await remembersUnanswered(
+      tenantId,
+      instanceId,
+      conversationId,
+      responder,
+      base,
+    )) &&
     (await responderCoversMessage(
       tenantId,
       instanceId,

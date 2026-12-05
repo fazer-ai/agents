@@ -725,6 +725,63 @@ describe.skipIf(!dbUp)(
       expect(await ingestArmedFor(convId, 703)).toBe(false);
     });
 
+    // NOTE: DENTRO DE UMA CONVERSA QUE O /teste ATIVOU, o agente em teste responde e lê a mídia, então
+    // é ele quem guarda a memória: a linha da rota dele deve o append, como o receptor
+    // ao vivo o arma, e uma recuperação que lesse só o modo o perderia.
+    test("inside a conversation /teste activated, the test responder's own route owes the append", async () => {
+      const convId = 9178;
+      pages.set(convId, [restComposerReply(778, "Testando já ativada.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: TEST_MODE_INBOX_ID,
+        messageId: 778,
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { testActivatedAt: new Date() },
+      });
+
+      expect(
+        await recoverStrandedHumanReply({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          makeClient,
+        }),
+      ).toBe("remembered");
+      expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
+        String(testAgentDbId),
+      );
+    });
+
+    // NOTE: E A LINHA DO OBSERVADOR NA MESMA CONVERSA É ARQUIVADA SOB O AGENTE EM TESTE, a regra do
+    // caminho ao vivo: o dono da memória é quem lê, e ali quem lê é o agente em teste.
+    test("inside a conversation /teste activated, a watcher's lost append is filed under the test responder", async () => {
+      const convId = 9179;
+      pages.set(convId, [restComposerReply(779, "Observada já ativada.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: TEST_MODE_INBOX_ID,
+        messageId: 779,
+        routeAgentBotId: WATCHER_BOT,
+        routeObserved: true,
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { testActivatedAt: new Date() },
+      });
+
+      expect(
+        await recoverStrandedHumanReply({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          makeClient,
+        }),
+      ).toBe("remembered");
+      expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
+        String(testAgentDbId),
+      );
+    });
+
     // A PERDA PERMANENTE NÃO VIRA REARME. Uma conversa que nem o payload nem o espelho sabem nomear um
     // contact-inbox não tem onde guardar a resposta: o receptor já relatou isso como a perda definitiva
     // que é, e uma recuperação armada mesmo assim não tem por onde chavear o thread.

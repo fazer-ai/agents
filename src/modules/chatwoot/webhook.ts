@@ -6351,7 +6351,9 @@ async function processDelivery(
                 );
               });
             }
-          } else if (n.message?.id != null) {
+          } else if (n.message?.id != null && !foldRedeliveryIn) {
+            // NOTE: A redelivery that stood down before its model is not settled here: what it carries is
+            // owed to the ingestion below, and its row closes once that is queued, as `stoodDownUnread` does.
             // NOTE: The turn RAN over this message, so nothing is owed on it, whatever the outcome (unlike the
             // flush). `superseded`: the NEWER message's delivery carries the reply, and left open the row would
             // read as lost after any tail crash. `stale`: a /reset withdrew the episode, and left open the sweep
@@ -7039,7 +7041,8 @@ async function processDelivery(
     await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateMany({
         where: { id: params.deliveryRowId },
-        data: { owesMemoryOnly: true },
+        // NOTE: Its own row only, as the stand-down would have settled: the winner may still be sending.
+        data: { owesMemoryOnly: true, settleScopedToThisDelivery: true },
       }),
     ).catch((err) => {
       logger.warn(

@@ -3324,12 +3324,14 @@ describe("handoff targeting", () => {
     );
     expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
     expect(calls.map((c) => c[0])).not.toContain("listInboxMembers");
-    expect(out).toContain('No agent/team named "Ana"');
+    expect(out).toContain(
+      '"Ana" was not among the agents and teams offered this turn',
+    );
   });
 
   // The turn prep could not read a list, so the model was offered none: the description says to omit
   // `assignTo`, no name resolves, no list is fetched after the model chose (it would be one the model
-  // never saw), and the note says the list was unavailable, not that Chatwoot has nobody by that name.
+  // never saw), and the note says the name was not offered, not that Chatwoot has nobody by that name.
   test("agent_choice with no list offered resolves no name and reads nothing", async () => {
     const { client, calls } = targetingClient(
       [maria],
@@ -3349,15 +3351,19 @@ describe("handoff targeting", () => {
     expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
     expect(calls.map((c) => c[0])).not.toContain("listInboxMembers");
     expect(out).toContain(
-      'No agent/team list was available this turn, so "Maria"',
+      '"Maria" was not among the agents and teams offered this turn',
     );
     const notes = calls
       .filter((c) => c[0] === "sendPrivateNote")
       .map((c) => String(c[1][1]));
-    expect(notes.some((n) => n.includes("não pôde ser lida neste turno"))).toBe(
-      true,
-    );
-    expect(notes.some((n) => n.includes("não encontrei"))).toBe(false);
+    expect(
+      notes.some((n) =>
+        n.includes(
+          "não estava entre os agentes e times oferecidos neste turno",
+        ),
+      ),
+    ).toBe(true);
+    expect(notes.some((n) => n.includes("no Chatwoot"))).toBe(false);
     const desc = byName(tools, "handoff_to_human").description ?? "";
     expect(desc).toContain("omit `assignTo`");
     expect(desc).not.toContain("names from your instructions");
@@ -3387,6 +3393,15 @@ describe("handoff targeting", () => {
       });
       const assigns = calls.filter((c) => c[0] === "assignToAgent");
       expect(assigns).toEqual(id === null ? [] : [["assignToAgent", [5, id]]]);
+      // Past the cap the person may well exist in Chatwoot: the note says only that the name was
+      // not offered, never that nobody by that name was found.
+      const notes = calls
+        .filter((c) => c[0] === "sendPrivateNote")
+        .map((c) => String(c[1][1]));
+      expect(
+        notes.some((n) => n.includes("não estava entre os agentes e times")),
+      ).toBe(id === null);
+      expect(notes.some((n) => n.includes("no Chatwoot"))).toBe(false);
     }
   });
 

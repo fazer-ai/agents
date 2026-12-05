@@ -53,9 +53,11 @@ const MEMBERS: Record<number, Array<{ id: number; name: string }>> = {
 };
 // Chatwoot knows conversation 76 is in inbox 4 and 77 in inbox 5. Conversation 78 cannot be read.
 const LIVE_INBOX: Record<number, number> = { 76: 4, 77: 5 };
+const conversationReads: number[] = [];
 const client = {
   listAgents: async () => [OWNER, MARIA, BRUNO],
   getConversation: async (id: number) => {
+    conversationReads.push(id);
     const inbox = LIVE_INBOX[id];
     if (inbox === undefined) throw new Error("chatwoot down");
     return { id, status: "open", inbox_id: inbox };
@@ -120,7 +122,10 @@ describe.skipIf(!dbUp)(
       await su?.$disconnect();
       await app?.$disconnect();
     });
-    beforeEach(() => __resetHandoffTargetsCache());
+    beforeEach(() => {
+      __resetHandoffTargetsCache();
+      conversationReads.length = 0;
+    });
 
     async function turnSees(
       chatwootInboxId: number | null,
@@ -160,14 +165,15 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    // A move between inboxes reaches the mirror only by webhook, which can be late or lost: the
-    // mirror says inbox 4, Chatwoot says the conversation is in 5 now, and the list is inbox 5's.
-    test("the inbox Chatwoot names now wins over a stale mirror", async () => {
+    // A conversation never changes inbox (docs/chatwoot.md), so the mirror's inbox is the answer
+    // and Chatwoot is not asked: one read fewer on every turn.
+    test("the mirror's inbox is used without asking Chatwoot", async () => {
       const seen = await turnSees(4, 77);
       expect(seen?.handoffTargets).toEqual({
-        agents: [BRUNO],
+        agents: [MARIA],
         teams: [{ id: 3, name: "Suporte" }],
       });
+      expect(conversationReads).toEqual([]);
     });
 
     // The mirror row may not know its inbox yet: the inbox read from Chatwoot gives the model its
@@ -180,14 +186,8 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    // Chatwoot cannot say where the conversation is: the mirror's inbox is the best word left, and
-    // with no mirror inbox either, no agent is offered.
-    test("when Chatwoot cannot be read, the mirror's inbox is used, and with none no agent is offered", async () => {
-      const mirrored = await turnSees(4, 78);
-      expect(mirrored?.handoffTargets).toEqual({
-        agents: [MARIA],
-        teams: [{ id: 3, name: "Suporte" }],
-      });
+    // Neither the mirror nor Chatwoot can say where the conversation is: no agent is offered.
+    test("with no inbox in the mirror and Chatwoot unreadable, no agent is offered", async () => {
       const unknown = await turnSees(null, 78);
       expect(unknown?.handoffTargets).toEqual({
         agents: [],

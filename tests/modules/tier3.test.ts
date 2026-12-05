@@ -886,6 +886,25 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
       appDb,
     );
     expect(r9.accounts).toHaveLength(2);
+    // With several accounts nothing is listed, but a member read that failed is still reported, so
+    // the editor does not take the inboxes without members it names for all of them.
+    expect(r9.unreadable).toEqual(["members"]);
+    const multiOneDown = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (inboxId === 202) throw new Error("chatwoot down");
+        return members[inboxId] ?? [];
+      },
+    };
+    const r10 = await listAgentsAndTeams(
+      ctx(tenant),
+      multi.id,
+      { makeClient: async () => multiOneDown as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r10.accounts).toHaveLength(2);
+    expect(r10.unreadable).toEqual(["members"]);
+    expect(r2.unreadable).toEqual([]);
   });
 });
 

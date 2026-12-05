@@ -925,22 +925,15 @@ function handoffTool(ctx: ToolCtx) {
             } else if (target?.kind === "team") {
               await ctx.client.assignTeam(ctx.conversationId, target.id);
               assigned = ` Assigned to team ${target.name}.`;
-            } else if (!ctx.handoffTargets) {
-              // Nothing was offered this turn (the list could not be read): the name is not judged
-              // against Chatwoot, so the note says the list was unavailable, not that nobody has it.
-              await ctx.client.sendPrivateNote(
-                ctx.conversationId,
-                `Tentei encaminhar para "${literalForChatwoot(assignTo)}", mas a lista de agentes e times não pôde ser lida neste turno. Deixei no roteamento padrão.`,
-              );
-              assigned = ` No agent/team list was available this turn, so "${assignTo}" was not assigned; left for default routing.`;
             } else {
-              // NOTE: No match: surface it instead of failing silently — a private note tells the human the
-              // intended target, and the conversation falls back to default routing.
+              // Not among the names offered this turn: past the cap, outside the inbox's members, a
+              // list that could not be read, or no such person. The note says only what is known,
+              // and the conversation falls back to default routing.
               await ctx.client.sendPrivateNote(
                 ctx.conversationId,
-                `Tentei encaminhar para "${literalForChatwoot(assignTo)}", mas não encontrei um agente ou time com esse nome no Chatwoot. Deixei no roteamento padrão.`,
+                `Tentei encaminhar para "${literalForChatwoot(assignTo)}", mas esse nome não estava entre os agentes e times oferecidos neste turno. Deixei no roteamento padrão.`,
               );
-              assigned = ` No agent/team named "${assignTo}" was found; left for default routing.`;
+              assigned = ` "${assignTo}" was not among the agents and teams offered this turn; left for default routing.`;
             }
           }
         } catch (e) {

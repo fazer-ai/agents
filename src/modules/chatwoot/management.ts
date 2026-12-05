@@ -2720,6 +2720,13 @@ export async function listAgentsAndTeams(
     for (const { inbox, read } of reads)
       if (read.kind === "members" && read.members.length === 0)
         inboxesWithoutMembers.push({ id: String(inbox.id), name: inbox.name });
+  // A member read that failed is reported whatever the account count: with several accounts the
+  // editor still says, under "Let the AI choose", that the inboxes without members may be more.
+  const unreadable: Array<"members" | "teams"> = live.some((a) =>
+    a.reads.some(({ read }) => read.kind === "unreadable"),
+  )
+    ? ["members"]
+    : [];
   // Agents and teams are account-scoped, so they are listed only for a single account.
   const only = live.length === 1 ? live[0] : undefined;
   if (!only)
@@ -2728,17 +2735,14 @@ export async function listAgentsAndTeams(
       teams: [],
       accounts,
       inboxesWithoutMembers,
-      unreadable: [],
+      unreadable,
       responderAccountCount,
       pinGaps: {},
     };
-  const unreadable: Array<"members" | "teams"> = [];
   // A partial member list would make a member of an unread inbox look like an outsider, so one
   // unreadable inbox withholds the agents (never the teams).
   const agents = new Map<number, AgentTeamDto>();
-  if (only.reads.some(({ read }) => read.kind === "unreadable"))
-    unreadable.push("members");
-  else
+  if (!unreadable.includes("members"))
     for (const { read } of only.reads)
       if (read.kind === "members")
         for (const m of read.members)

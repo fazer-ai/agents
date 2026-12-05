@@ -123,6 +123,17 @@ function integrationIcon(catalogType: string): LucideIcon {
 // guidance) and kanban (funnel guidance). Both also accept operator-authored instructions appended to
 // the tool's model-facing description.
 const HANDOFF_TOOL = "handoff_to_human";
+// The handoff picker's state when its request failed: empty lists that say nothing, marked so the
+// editor reports the failure instead of reading it as an agent with no inbox.
+const HANDOFF_DATA_FAILED = {
+  agents: [],
+  teams: [],
+  accounts: [],
+  inboxesWithoutMembers: [],
+  unreadable: [],
+  pinGaps: {},
+  failed: true,
+};
 const KANBAN_TOOL = "kanban_move_card";
 // set_custom_attribute + set_labels both act on conversation/contact/task (scope) and accept
 // operator-authored "when to use" guidance, so they render as configurable cards too. Their guidance
@@ -754,6 +765,8 @@ export function ToolGrantsEditor({
     inboxesWithoutMembers: Array<{ id: string; name: string }>;
     unreadable: Array<"members" | "teams">;
     pinGaps: Record<string, string[]>;
+    // The request itself failed: nothing is known, which is not an empty listing.
+    failed: boolean;
   } | null>(null);
   useEffect(() => {
     if (!handoffEnabled || handoffData) return;
@@ -771,25 +784,12 @@ export function ToolGrantsEditor({
                 inboxesWithoutMembers: data.inboxesWithoutMembers ?? [],
                 unreadable: data.unreadable ?? [],
                 pinGaps: data.pinGaps ?? {},
+                failed: false,
               }
-            : {
-                agents: [],
-                teams: [],
-                accounts: [],
-                inboxesWithoutMembers: [],
-                unreadable: [],
-                pinGaps: {},
-              },
+            : HANDOFF_DATA_FAILED,
         );
       } catch {
-        setHandoffData({
-          agents: [],
-          teams: [],
-          accounts: [],
-          inboxesWithoutMembers: [],
-          unreadable: [],
-          pinGaps: {},
-        });
+        setHandoffData(HANDOFF_DATA_FAILED);
       }
     })();
   }, [handoffEnabled, handoffData, agentId]);
@@ -833,6 +833,11 @@ export function ToolGrantsEditor({
     })),
   ];
   const handoffUnreadable = handoffData?.unreadable ?? [];
+  const handoffFailed = !!handoffData?.failed;
+  // CHOOSING a new pin needs something to choose: a connected account whose inboxes have no member
+  // and which has no team offers nothing, and a pin saved from an empty list has no target at all.
+  // A pin already saved is kept regardless (see the mode's `disabled` below).
+  const pinnedSelectable = pinnedOfferable && pinnedItems.length > 0;
   const pinnedSavedUnlisted =
     handoff.mode === "pinned" &&
     pinnedOfferable &&
@@ -857,22 +862,37 @@ export function ToolGrantsEditor({
       : [];
   const pinnedHint = !handoffData
     ? t("common.loading", "Loading…")
-    : handoffAccounts.length === 0
+    : handoffFailed
       ? t(
-          "editor.handoffPinnedNoInbox",
-          "Attach this agent to at least one inbox in the Channels tab first, to answer or to observe it.",
+          "editor.handoffTargetsLoadFailed",
+          "Could not load the agents and teams from Chatwoot. Reload the page to try again.",
         )
-      : handoffAccounts.length > 1
-        ? decides
-          ? t(
-              "editor.handoffPinnedMultiAccountDecisions",
-              "This agent serves inboxes in different Chatwoot accounts; use Chatwoot routing.",
-            )
-          : t(
-              "editor.handoffPinnedMultiAccount",
-              "This agent serves inboxes in different Chatwoot accounts; use “Let the AI choose”.",
-            )
-        : undefined;
+      : handoffAccounts.length === 0
+        ? t(
+            "editor.handoffPinnedNoInbox",
+            "Attach this agent to at least one inbox in the Channels tab first, to answer or to observe it.",
+          )
+        : handoffAccounts.length > 1
+          ? decides
+            ? t(
+                "editor.handoffPinnedMultiAccountDecisions",
+                "This agent serves inboxes in different Chatwoot accounts; use Chatwoot routing.",
+              )
+            : t(
+                "editor.handoffPinnedMultiAccount",
+                "This agent serves inboxes in different Chatwoot accounts; use “Let the AI choose”.",
+              )
+          : !pinnedSelectable
+            ? handoffUnreadable.length > 0
+              ? t(
+                  "editor.handoffTargetsUnreadable",
+                  "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again.",
+                )
+              : t(
+                  "editor.handoffPinnedNoTargets",
+                  "No member of this agent's inboxes and no team to choose from in Chatwoot. Add members to the inbox or create a team in Chatwoot first.",
+                )
+            : undefined;
   // NOTE: auto-switch a "pinned" target to "agent_choice" once the fetched data shows it can no
   // longer be used ANYWHERE (its account is not among the agent's, or it has no account recorded and
   // the agent serves several), and mark the Tools section unsaved. No loop: after it, mode !== "pinned".
@@ -1915,7 +1935,7 @@ export function ToolGrantsEditor({
                     // Never disable the mode the config is ALREADY in and the runtime still honors:
                     // a disabled current value reads as "this is broken, fix it" about a setting
                     // that works.
-                    disabled: !pinnedOfferable && !pinnedKept,
+                    disabled: handoff.mode !== "pinned" && !pinnedSelectable,
                     disabledHint: pinnedHint,
                   },
                   // Not offered where no model chooses. A stored one stays visible, disabled, so the
@@ -1948,9 +1968,18 @@ export function ToolGrantsEditor({
                 )}
               </p>
             )}
-            {handoffData && !pinnedOfferable && !pinnedKept && (
-              <p className="text-text-muted text-xs">{pinnedHint}</p>
+            {handoffFailed && (
+              <p className="text-warning text-xs" role="status">
+                {pinnedHint}
+              </p>
             )}
+            {handoffData &&
+              !handoffFailed &&
+              !pinnedSelectable &&
+              !pinnedKept &&
+              pinnedHint && (
+                <p className="text-text-muted text-xs">{pinnedHint}</p>
+              )}
             {pinnedKept && !pinnedOfferable && (
               <p className="text-text-muted text-xs">
                 {t(
@@ -2013,7 +2042,7 @@ export function ToolGrantsEditor({
                   <span className="text-warning text-xs" role="status">
                     {t(
                       "editor.handoffUnavailableTargetHint",
-                      "The saved agent is not a member of this agent's inboxes in Chatwoot, so they do not see these conversations, but transfers still go to them. Choose another agent or team.",
+                      "The saved agent is not a member of this agent's inboxes in Chatwoot, or left the account, so they do not see these conversations. Transfers still try to assign them. Choose another agent or team.",
                     )}
                   </span>
                 )}

@@ -89,6 +89,22 @@ function stubAgentsTeams(
   }) as typeof fetch;
 }
 
+// The same reads, with the agents-teams request itself failing (500): nothing is known about the
+// accounts, which must not read as an agent with no inbox bound.
+function stubAgentsTeamsFailing(): void {
+  stubAgentsTeams([ACCOUNT_ONE]);
+  const answered = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname.includes("/agents-teams/"))
+      return new Response(JSON.stringify({ error: "boom" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    return answered(input, init);
+  }) as typeof fetch;
+}
+
 afterEach(() => {
   cleanup();
   globalThis.fetch = realFetch;
@@ -619,9 +635,10 @@ describe("a saved agent the listing no longer offers", () => {
     fireEvent.click(gears[0] as HTMLElement);
     await settle();
   };
-  // The pin is still assigned at runtime, so the warning says transfers still go to that agent.
+  // The pin is still assigned at runtime, but the agent may be gone from the account too, so the
+  // warning says transfers still TRY to assign them, never that they reach them.
   const warning =
-    /saved agent is not a member of this agent's inboxes in Chatwoot, so they do not see these conversations, but transfers still go to them|agente salvo não é membro das caixas deste agente no Chatwoot, então não vê estas conversas, mas as transferências continuam indo para ele/i;
+    /saved agent is not a member of this agent's inboxes in Chatwoot, or left the account, so they do not see these conversations\. Transfers still try to assign them\.|agente salvo não é membro das caixas deste agente no Chatwoot, ou saiu da conta, então não vê estas conversas\. As transferências continuam tentando atribuir a ele\./i;
 
   test("is shown as unavailable, with a warning to pick another", async () => {
     stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
@@ -688,10 +705,103 @@ describe("a saved agent the listing no longer offers", () => {
     ).toBe(1);
   });
 
+  // With several accounts no list is offered, but a member read that failed is still said: the
+  // inboxes without members named above may be more than those.
+  test("a failed read is said under Let the AI choose with several accounts too", async () => {
+    stubAgentsTeams([ACCOUNT_ONE, ACCOUNT_TWO], [], [], ["members"]);
+    renderPinned(null, "", "agent_choice");
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(
+        /cannot confirm who the AI can choose|não consegue confirmar quem a IA pode escolher/i,
+      ).length,
+    ).toBe(1);
+  });
+
+  // The request itself failed: the editor says the list could not be loaded, and does not tell an
+  // operator whose agent has inboxes to attach one.
+  test("a failed request says the list could not be loaded, not to attach an inbox", async () => {
+    for (const mode of ["agent_choice", "route"]) {
+      stubAgentsTeamsFailing();
+      renderPinned(null, "", mode);
+      await openHandoffSettings();
+      expect(
+        screen.queryAllByText(
+          /Could not load the agents and teams from Chatwoot|Não foi possível carregar os agentes e times do Chatwoot/i,
+        ).length,
+      ).toBe(1);
+      expect(
+        screen.queryAllByText(
+          /Attach this agent to at least one inbox|Vincule este agente a ao menos uma caixa/i,
+        ).length,
+      ).toBe(0);
+      cleanup();
+    }
+  });
+
   test("a saved member shows no warning", async () => {
     stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
     renderPinned(1, "agent:9");
     await openHandoffSettings();
     expect(screen.queryAllByText(warning).length).toBe(0);
+  });
+});
+
+// A connected account whose inboxes have no member and which has no team offers nothing to pin:
+// "A specific agent or team" is not offered as a new choice (it would save `pinned` with no target),
+// and the editor says why. A pin already saved stays selectable.
+describe("pinning with nothing to choose", () => {
+  // `before` reads the screen with the settings open and the menu still closed, where the only
+  // place the reason can be is the line under the mode, not the disabled item's own hint.
+  async function pinnedMenuItem(
+    before: () => void = () => undefined,
+  ): Promise<HTMLElement | undefined> {
+    await settle();
+    const gears = screen.getAllByLabelText(/^settings$|^configurações$/i);
+    fireEvent.click(gears[0] as HTMLElement);
+    await settle();
+    before();
+    const labelled = await screen.findAllByLabelText(
+      /who receives the handoff|quem recebe a transferência/i,
+    );
+    const trigger = labelled.find((el) => el.tagName === "BUTTON");
+    fireEvent.keyDown(trigger as HTMLElement, { key: "Enter" });
+    const labels = await screen.findAllByText(
+      /^a specific agent or team$|^um agente ou time específico$/i,
+    );
+    return labels
+      .map((el) => el.closest('[role="menuitem"], [aria-disabled="true"]'))
+      .find((el): el is HTMLElement => el !== null);
+  }
+  const noTargets =
+    /No member of this agent's inboxes and no team to choose from|Não há membro nas caixas deste agente nem time para escolher/i;
+
+  test("is not offered as a new choice, and says why", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    const { modes } = renderPinned(null, "", "route");
+    const item = await pinnedMenuItem(() =>
+      expect(screen.queryAllByText(noTargets).length).toBe(1),
+    );
+    expect(item).toBeDefined();
+    expect(item?.getAttribute("aria-disabled")).not.toBeNull();
+    if (item) fireEvent.click(item);
+    await settle();
+    expect(modes.includes("pinned")).toBe(false);
+  });
+
+  test("is offered once there is someone to choose", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
+    renderPinned(null, "", "route");
+    const item = await pinnedMenuItem();
+    expect(item?.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryAllByText(noTargets).length).toBe(0);
+  });
+
+  test("a pin already saved stays selectable", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    const { modes } = renderPinned(1, "agent:1");
+    const item = await pinnedMenuItem();
+    expect(item?.getAttribute("aria-disabled")).toBeNull();
+    expect(modes.length).toBe(0);
   });
 });

@@ -1,4 +1,5 @@
 import type { ContactAuthVerdict } from "./check";
+import { contactAuthHasEndpointStage, readContactAuthConfig } from "./settings";
 
 // In-process coordination for the contact authorization gate; verdict reuse under `mode: "once"` is
 // grants.ts, not here. Single-flight coalesces concurrent deliveries for one contact into ONE request
@@ -172,12 +173,23 @@ export async function singleFlight(
 const MEDIA_ADMISSION_TTL_MS = 15 * 60_000;
 const mediaAdmitted = new Map<string, number>();
 
+// Keyed by the reader that gave the yes and the part of its gate that answered: another reader, or an
+// endpoint switched on or pointed elsewhere since, is a different question, and a rule-only allow is
+// never an endpoint's.
 export function mediaAdmissionKey(
   tenantId: bigint,
   instanceId: bigint,
   messageId: number,
+  reader: { agentId: bigint; settings: unknown },
 ): string {
-  return `${tenantId}:${instanceId}:${messageId}`;
+  const cfg = readContactAuthConfig(reader.settings);
+  const policy = JSON.stringify([
+    cfg.enabled,
+    contactAuthHasEndpointStage(cfg),
+    cfg.url,
+    cfg.includeMessageText,
+  ]);
+  return `${tenantId}:${instanceId}:${messageId}:${reader.agentId}:${policy}`;
 }
 
 export function rememberMediaAdmission(

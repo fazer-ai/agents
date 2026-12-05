@@ -1963,7 +1963,12 @@ async function mediaAdmitted(
     // conditions still let the conversation through: a watcher is asked per arm, not per message.
     const admittedAt =
       messageId != null
-        ? mediaAdmittedAt(mediaAdmissionKey(tenantId, instanceId, messageId))
+        ? mediaAdmittedAt(
+            mediaAdmissionKey(tenantId, instanceId, messageId, {
+              agentId,
+              settings: ctx.reader.settings,
+            }),
+          )
         : null;
     if (admittedAt !== null) {
       if (!watcherReader) return true;
@@ -2020,7 +2025,10 @@ async function mediaAdmitted(
       }
       if (messageId != null) {
         rememberMediaAdmission(
-          mediaAdmissionKey(tenantId, instanceId, messageId),
+          mediaAdmissionKey(tenantId, instanceId, messageId, {
+            agentId,
+            settings: ctx.reader.settings,
+          }),
           permit.askedAt,
         );
       }
@@ -2079,7 +2087,10 @@ async function mediaAdmitted(
     }
     if (messageId != null) {
       rememberMediaAdmission(
-        mediaAdmissionKey(tenantId, instanceId, messageId),
+        mediaAdmissionKey(tenantId, instanceId, messageId, {
+          agentId,
+          settings: ctx.reader.settings,
+        }),
       );
     }
     return true;
@@ -4164,11 +4175,17 @@ async function maybeConsumeCommandOrGate(params: {
       params.onAuthVerdict?.(verdict.outcome === "allowed");
       if (verdict.outcome === "allowed" && n.message?.id != null) {
         rememberMediaAdmission(
-          mediaAdmissionKey(tenantId, instanceId, n.message.id),
+          mediaAdmissionKey(tenantId, instanceId, n.message.id, {
+            agentId,
+            settings: ctx.agentSettings,
+          }),
         );
       }
       if (verdict.outcome !== "allowed") {
-        await recordMediaRefusal(tenantId, ctx.conv.id, n.message?.id, base);
+        // NOTE: A test agent the conversation never activated does not answer, so it is not the media's
+        // reader (docs/stt.md): its refusal is no media refusal, and the reader's gate decides.
+        if (!silencedByTestMode)
+          await recordMediaRefusal(tenantId, ctx.conv.id, n.message?.id, base);
         if (silencedByTestMode) {
           logger.info(
             "chatwoot: contact-auth refusal silenced by test mode (conv=%s outcome=%s)",
@@ -5842,21 +5859,35 @@ async function processDelivery(
     if (gateAsksNext) mediaAwaitsGate = true;
     else {
       // NOTE: On the reader's own route a new message its observation gate refuses is refused for the
-      // media too, its late audio included: the same ask the arm makes, asked once for both.
+      // media too, its late audio included, and one it allows is admitted: the same ask the arm makes,
+      // asked once for both.
       if (
         observing &&
         isNewIncoming &&
         n.message?.id != null &&
-        (await customerReader())?.agentId === rt.agentId &&
-        !(await observerMayObserve(rt, rt.settings))
+        (await customerReader())?.agentId === rt.agentId
       ) {
-        await recordMediaRefusal(
-          params.tenantId,
-          mirror.conversationRowId,
-          n.message.id,
-          base,
-          params.deps?.sleep,
-        );
+        // An allow is kept for the message too, so its late audio does not ask the endpoint again.
+        const permit = await observerMayObserve(rt, rt.settings);
+        if (!permit) {
+          await recordMediaRefusal(
+            params.tenantId,
+            mirror.conversationRowId,
+            n.message.id,
+            base,
+            params.deps?.sleep,
+          );
+        } else {
+          rememberMediaAdmission(
+            mediaAdmissionKey(
+              params.tenantId,
+              params.instanceId,
+              n.message.id,
+              rt,
+            ),
+            permit.askedAt,
+          );
+        }
       }
       await readCustomerMedia("unverified");
     }

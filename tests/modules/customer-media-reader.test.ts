@@ -106,6 +106,8 @@ const INBOX_TWO = 1952;
 const INBOX_TEST = 1953;
 // Watched only: the reader (attached first) keeps no gate, the second watcher's gate takes groups only.
 const INBOX_GATED = 1954;
+// Answered by a test-mode agent whose gate takes groups only, watched by an observer with none.
+const INBOX_TEST_GATED = 1955;
 const DEAF_BOT = 81;
 const HEARING_BOT = 82;
 const LATER_BOT = 83;
@@ -114,6 +116,8 @@ const TESTER_BOT = 85;
 const TEST_WATCHER_BOT = 86;
 const READER_BOT = 87;
 const PICKY_BOT = 88;
+const STRICT_TESTER_BOT = 89;
+const STRICT_TEST_WATCHER_BOT = 90;
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -370,6 +374,18 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
         rule: { kind: "conversation_type", type: "group" },
       },
     });
+    const strictTester = await mk(STRICT_TESTER_BOT, "test", {
+      ...media(true),
+      contactAuth: {
+        enabled: true,
+        rule: { kind: "conversation_type", type: "group" },
+      },
+    });
+    const strictWatcher = await mk(
+      STRICT_TEST_WATCHER_BOT,
+      "monitoring",
+      media(true),
+    );
     const inbox = (chatwootInboxId: number, agentId?: bigint) =>
       suDb.inbox.create({
         data: {
@@ -384,6 +400,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     const two = await inbox(INBOX_TWO);
     const tested = await inbox(INBOX_TEST, tester);
     const gated = await inbox(INBOX_GATED);
+    const strict = await inbox(INBOX_TEST_GATED, strictTester);
     // In the order attached (`InboxObserver.id`), one row at a time.
     for (const [inboxId, agentId] of [
       [deafFirst.id, deaf],
@@ -393,6 +410,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       [tested.id, testWatcher],
       [gated.id, reader],
       [gated.id, picky],
+      [strict.id, strictWatcher],
     ] as const) {
       await suDb.inboxObserver.create({
         data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
@@ -519,5 +537,23 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       expect(l.agentId).toBe(agentOf.get(READER_BOT) as bigint);
     expect((await mirrorOf(6)).mediaRefusedThroughMessageId).toBeNull();
     expect(await observeRowsOf(6, PICKY_BOT)).toHaveLength(0);
+  });
+
+  test("a test responder's refusal outside an activated conversation does not keep the observer from reading", async () => {
+    const messageId = await deliver({
+      convId: 7,
+      chatwootInboxId: INBOX_TEST_GATED,
+      bot: STRICT_TESTER_BOT,
+    });
+    await deliver({
+      convId: 7,
+      chatwootInboxId: INBOX_TEST_GATED,
+      bot: STRICT_TEST_WATCHER_BOT,
+      messageId,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+    for (const l of await readingLines(7))
+      expect(l.agentId).toBe(agentOf.get(STRICT_TEST_WATCHER_BOT) as bigint);
+    expect((await mirrorOf(7)).mediaRefusedThroughMessageId).toBeNull();
   });
 });

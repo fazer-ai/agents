@@ -950,6 +950,23 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     expect(await runnableObserveRows(36)).toHaveLength(1);
   });
 
+  // The creation can arrive before its audio: the reader's allow for the message is kept anyway, so
+  // the update that brings the file is read without asking the endpoint again.
+  test("a reader's allow of a creation without its audio covers the update that brings it", async () => {
+    await setGate({ enabled: true, url: AUTH_URL });
+    const messageId = await deliverMessage(
+      53,
+      "individual",
+      false,
+      BOUND_INBOX,
+      { noMedia: true },
+    );
+    expect(providers.auth).toBe(1);
+    await deliverMessage(53, "individual", false, BOUND_INBOX, { messageId });
+    expect(providers.auth).toBe(1);
+    expect(providers.stt).toBe(1);
+  });
+
   // While the retirement is still being retried, a tick due in that window already hears the refusal.
   test("a tick due while a refusal's retirement is retried is refused", async () => {
     const settings = { contactAuth: { enabled: true, url: AUTH_URL } };

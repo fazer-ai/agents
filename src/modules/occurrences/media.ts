@@ -28,11 +28,8 @@ export function mediaStateOf(
   // The inbox's WhatsApp provider, which says whether a phone reply was a person's.
   whatsappProvider: string | null,
 ): MediaState {
-  // A person's message on the team is read on arrival only when it went out as a reply (not a
-  // template, which the arrival pass never reads), so only that one is owed here.
-  const person =
-    row.messageType === "outgoing" && personWrote(row, { whatsappProvider });
-  if (row.messageType !== "incoming" && !person) return "none";
+  if (row.messageType !== "incoming" && !personWrote(row, { whatsappProvider }))
+    return "none";
   const audio = row.attachmentTypes.includes("audio");
   const visual = row.visuals.length > 0;
   if (!audio && !visual) return "none";

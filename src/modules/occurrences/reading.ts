@@ -243,8 +243,10 @@ async function markRead(
   { tenantId, monitorId }: MonitorKey,
   c: DueConversation,
   mark: InboundMark,
-  now: Date,
   fetchedAt: Date,
+  // Whether the model read the transcript: only then does `readAt` move, to when it was fetched,
+  // since the team's messages a reading covered are those already in that page (./recovery.ts).
+  modelRead: boolean,
 ): Promise<void> {
   const closes = c.swept
     ? fetchedAt.getTime() >= c.swept.getTime() + 1000
@@ -254,7 +256,7 @@ async function markRead(
   const covered = {
     readInboundAt: mark.at,
     readInboundMessageId: mark.id,
-    readAt: now,
+    ...(modelRead ? { readAt: fetchedAt } : {}),
     ...(closes ? { readSweptActivityAt: closes } : {}),
   };
   await runScopedOn(base, sysCtx(tenantId), (db) =>
@@ -538,7 +540,7 @@ export async function runReadingStep(
           cfg.windowMinutes,
         );
         if (found.covered) {
-          await markRead(base, m, c, found.mark, now(), fetchedAt);
+          await markRead(base, m, c, found.mark, fetchedAt, false);
           return "covered";
         }
         mark = found.mark;
@@ -718,7 +720,7 @@ export async function runReadingStep(
       if (err instanceof ReadingsExpiredError) return "withdrawn";
       throw err;
     }
-    await markRead(base, m, c, mark, now(), fetchedAt);
+    await markRead(base, m, c, mark, fetchedAt, true);
     return "read";
   }
 

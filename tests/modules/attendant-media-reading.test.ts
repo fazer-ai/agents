@@ -124,6 +124,18 @@ describe("an attendant's message, rendered for memory", () => {
     ).toBe("olha\n<imagem>Foto da peça.</imagem>");
   });
 
+  test("a voice note's words ride beside a written body, not instead of it", () => {
+    expect(
+      renderAttendantMessage({
+        text: "Segue o áudio com os detalhes.",
+        attachmentTypes: ["audio"],
+        transcribedText: "o prazo é de dez dias",
+      }),
+    ).toBe(
+      "Segue o áudio com os detalhes.\no prazo é de dez dias\n<atendente enviou um arquivo do tipo 'audio'>",
+    );
+  });
+
   test("a file nobody read is still named", () => {
     expect(
       renderAttendantMessage({ text: "", attachmentTypes: ["file"] }),
@@ -199,9 +211,9 @@ describe("occurrence analysis waits for a person's media too, not for ours", () 
     );
   });
 
-  test("a template a person sent is not read on arrival, so nothing waits on it", () => {
+  test("a template a person sent waits on its media like a reply", () => {
     expect(mediaStateOf(row({ messageType: "template" }), null, null)).toBe(
-      "none",
+      "incomplete",
     );
   });
 
@@ -301,6 +313,7 @@ async function deliverAttendantReply(p: {
   chatwootInboxId: number;
   bot: number;
   messageId?: number;
+  messageType?: "outgoing" | "template";
 }): Promise<number> {
   seq += 1;
   const messageId = p.messageId ?? 70_000 + seq;
@@ -308,7 +321,7 @@ async function deliverAttendantReply(p: {
     event: "message_created",
     id: messageId,
     content: "",
-    message_type: "outgoing",
+    message_type: p.messageType ?? "outgoing",
     private: false,
     sender: { id: 5, name: "Ana", type: "user" },
     attachments: [
@@ -636,6 +649,21 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
     expect(
       mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
     ).toBeUndefined();
+  });
+
+  test("a template a person sent is read on arrival like a reply", async () => {
+    const convId = 6;
+    const messageId = await deliverAttendantReply({
+      convId,
+      chatwootInboxId: INBOX_WATCHED,
+      bot: SECOND_WATCHER_BOT,
+      messageType: "template",
+    });
+    expect(providers.stt).toBe(1);
+    expect(providers.vision).toBe(1);
+    expect(
+      mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
+    ).toBe(TRANSCRIPT);
   });
 
   test("the conversation's media refusal mark keeps an attendant's media unread too", async () => {

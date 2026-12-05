@@ -67,7 +67,10 @@ function newSinceLastReading(
 ): boolean {
   if (row.messageType !== "incoming") {
     if (t.readAt === null) return true;
-    return row.createdAt != null && row.createdAt > t.readAt;
+    // Chatwoot states a message's time in seconds: one from the fetch's own second may have been
+    // written after it, so it counts as new.
+    const fetchedSecond = Math.floor(t.readAt.getTime() / 1000) * 1000;
+    return row.createdAt != null && row.createdAt.getTime() >= fetchedSecond;
   }
   if (t.readInboundMessageId !== null) return row.id > t.readInboundMessageId;
   if (t.readInboundAt === null) return true;
@@ -119,12 +122,19 @@ export async function recoverReadingMedia(args: {
     readContactAuthConfig(agent.settings).enabled ||
     (agent.boundSettings != null &&
       readContactAuthConfig(agent.boundSettings).enabled);
-  const owed = (
-    gated ? pending.filter((r) => r.messageType !== "incoming") : pending
-  ).slice(0, RECOVERY_MAX_MESSAGES);
-  if (owed.length === 0) return;
   const stt = readSttConfig(agent.settings);
   const vision = readVisionConfig(agent.settings);
+  // Only what this reader can still read takes a place: a voice note with speech-to-text switched
+  // off, or a file with vision off, would spend the cap on no call.
+  const readable = (r: ChatwootMessageRow): boolean =>
+    (stt.enabled && r.audio != null && !r.transcribedText) ||
+    (vision.enabled &&
+      r.visuals.length > 0 &&
+      !r.visuals.every((v) => Boolean(v.imageDescription || v.extractedText)));
+  const owed = pending
+    .filter((r) => !(gated && r.messageType === "incoming") && readable(r))
+    .slice(0, RECOVERY_MAX_MESSAGES);
+  if (owed.length === 0) return;
   const sttModel =
     stt.model || getSttProvider(stt.provider)?.defaultModel || stt.provider;
   const flow: FlowContext = {

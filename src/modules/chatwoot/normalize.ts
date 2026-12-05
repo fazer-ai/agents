@@ -611,6 +611,20 @@ export function isHumanAgentMessage(e: NormalizedChatwootEvent): boolean {
   );
 }
 
+// A template a person on the team sent from the composer, which the occurrence reading and the
+// monitoring transcript count as that person's message (`personWrote`), so its media is read on arrival
+// like a reply's. Not a reply for the takeover or the memory: those keep `newHumanReplyRoute`.
+export function isNewPersonTemplate(e: NormalizedChatwootEvent): boolean {
+  return (
+    e.event === "message_created" &&
+    e.message?.messageType === "template" &&
+    e.message.private !== true &&
+    e.message.isReaction !== true &&
+    e.message.platformSent !== true &&
+    e.message.sender?.type === "user"
+  );
+}
+
 // message_created only, for the same reason isNewIncomingMessage is: our own attachment write-backs
 // make the fork re-dispatch a message_updated for a message already handled, and acting on those
 // would loop. An edit to an agent's reply is not a new thing said.

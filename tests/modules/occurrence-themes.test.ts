@@ -4158,6 +4158,30 @@ describe.skipIf(!dbUp)("the reading step", () => {
     expect(a.calls.filter((x) => x.step === "reading")).toHaveLength(2);
   });
 
+  // The team's messages a reading covered are those in the page its model read: a sweep that finds
+  // only the team's activity reads nothing, so it leaves that mark where it was (./recovery.ts).
+  test("a sweep that finds only the team's activity does not move the reading's read time", async () => {
+    const a = await account();
+    const h = await humanInbox(a);
+    const cfg = await monitoring(a, [h]);
+    const t0 = Date.now();
+    const cw = humanConversation(a, h, "queixa", new Date(t0 - MIN));
+    await a.round(something, new Date(t0), cfg);
+    moves(
+      a,
+      h,
+      cw,
+      { type: "outgoing", content: "Estamos vendo." },
+      new Date(t0 + 70 * MIN),
+    );
+    await a.round(something, new Date(t0 + 75 * MIN), cfg);
+    expect(a.calls.filter((x) => x.step === "reading")).toHaveLength(1);
+    const r = await suDb.occurrenceConversationRead.findFirstOrThrow({
+      where: { conversationId: (await mirrorRow(a, cw))?.id },
+    });
+    expect(r.readAt?.getTime()).toBe(t0);
+  });
+
   test("two customer messages in the same second are both read, though the listing shows one activity", async () => {
     const a = await account();
     const h = await humanInbox(a);
@@ -5193,6 +5217,38 @@ describe.skipIf(!dbUp)("the reading step", () => {
     await r.round(cfg, new Date(t0 + 30 * MIN));
     expect(r.a.calls.filter((x) => x.step === "reading")).toHaveLength(2);
     expect(r.providers.stt).toBe(1);
+  });
+
+  test("with speech-to-text off, newer voice notes do not take the places of an older file", async () => {
+    const r = await recovering({ stt: false });
+    const c = await customer(r.a, "x");
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "",
+        attachments: [
+          { id: 1, file_type: "image", data_url: "https://cdn.example/1.png" },
+        ],
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        type: "incoming" as const,
+        content: "",
+        attachments: [
+          {
+            id: 10 + i,
+            file_type: "audio" as const,
+            data_url: `https://cdn.example/${10 + i}.ogg`,
+          },
+        ],
+      })),
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(0);
+    expect(r.providers.vision).toBe(1);
   });
 
   test("a transcription cut short during its write-back still has its ledger row, and its words are read", async () => {

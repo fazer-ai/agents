@@ -281,16 +281,18 @@ describe("renderAttendantMessage", () => {
     );
   });
 
-  // NOTE: the transcription is a fallback for an empty content, never a replacement for what was
-  // written.
-  test("a typed caption wins over a transcription", () => {
+  // NOTE: the transcription never replaces what was written: the caption comes first and the words
+  // the reader paid to transcribe follow it.
+  test("a typed caption comes first, and the transcription follows it", () => {
     expect(
       renderAttendantMessage({
         text: "segue o áudio",
         attachmentTypes: ["audio"],
         transcribedText: "Confirmei sua consulta.",
       }),
-    ).toBe("segue o áudio\n<atendente enviou um arquivo do tipo 'audio'>");
+    ).toBe(
+      "segue o áudio\nConfirmei sua consulta.\n<atendente enviou um arquivo do tipo 'audio'>",
+    );
   });
 
   // NOTE: the customer side's Whisper cleanup applies here too, or the agent reads "Amara.org" as

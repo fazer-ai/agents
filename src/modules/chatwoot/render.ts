@@ -93,7 +93,12 @@ export function renderAttendantMessage(m: AttendantRenderable): string {
   const spoken = types.includes("audio")
     ? cleanTranscription(m.transcribedText ?? "")
     : "";
-  const text = (m.text ?? "").trim() || spoken;
+  const written = (m.text ?? "").trim();
+  // The words of a voice note beside a written body (an email), not instead of it.
+  const text =
+    written && spoken && written !== spoken
+      ? `${written}\n${spoken}`
+      : written || spoken;
   const imageDescription = (m.imageDescription ?? "").trim();
   const extractedText = (m.extractedText ?? "").trim();
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,

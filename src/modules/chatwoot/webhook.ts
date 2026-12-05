@@ -252,6 +252,7 @@ import {
   isIncomingMessage,
   isNewHumanReplyToCustomer,
   isNewIncomingMessage,
+  isNewPersonTemplate,
   mayBeNewHumanReply,
   messageHadTheWords,
   newHumanReplyRoute,
@@ -2327,9 +2328,10 @@ export async function readAttendantMedia(args: {
   tenantId: bigint;
   instanceId: bigint;
   n: NormalizedChatwootEvent;
-  // Inbox DB row id and Chatwoot inbox id of the conversation.
-  inboxId: bigint;
-  chatwootInboxId: number;
+  // Inbox DB row id and Chatwoot inbox id of the conversation. A delivery that resolved no runtime
+  // (a template, which no turn or ingestion wants) names only the Chatwoot inbox.
+  inboxId: bigint | null;
+  chatwootInboxId: number | null;
   conversationRowId: bigint | null;
   deliveryRowId: bigint | null;
   base: PrismaClient;
@@ -2340,8 +2342,21 @@ export async function readAttendantMedia(args: {
   if (firstAudioAttachment(n) === null && visualAttachments(n).length === 0)
     return;
   let reader: Awaited<ReturnType<typeof mediaReaderFor>>;
+  let inboxId = args.inboxId;
+  const chatwootInboxId = args.chatwootInboxId;
+  if (chatwootInboxId === null) return;
   try {
-    reader = await mediaReaderFor(args.tenantId, args.inboxId, args.base);
+    if (inboxId === null) {
+      const inbox = await runScopedOn(args.base, sysCtx(args.tenantId), (db) =>
+        db.inbox.findFirst({
+          where: { chatwootInstanceId: args.instanceId, chatwootInboxId },
+          select: { id: true },
+        }),
+      );
+      if (!inbox) return;
+      inboxId = inbox.id;
+    }
+    reader = await mediaReaderFor(args.tenantId, inboxId, args.base);
   } catch (err) {
     logger.warn(
       "chatwoot: could not resolve who reads the attendant's media (conv=%s): %s",
@@ -2354,8 +2369,8 @@ export async function readAttendantMedia(args: {
   await runEagerMedia(args.tenantId, args.instanceId, n, args.base, {
     conversationId: args.conversationRowId,
     agentId: reader.agentId,
-    inboxId: args.inboxId,
-    chatwootInboxId: args.chatwootInboxId,
+    inboxId,
+    chatwootInboxId,
     deliveryRowId: args.deliveryRowId,
     sleep: args.sleep,
     deps: args.deps,
@@ -6862,15 +6877,15 @@ async function processDelivery(
     });
   }
 
-  // A colleague's reply is read before anything renders it: the memory append below, the monitoring
-  // transcript and occurrence analysis all read the same reading, from the attendant's side.
-  if (humanReplyBy !== null && rt !== null) {
+  // A colleague's reply, or a template a person sent, is read before anything renders it: the memory
+  // append below, the monitoring transcript and occurrence analysis all read the same reading.
+  if ((humanReplyBy !== null && rt !== null) || isNewPersonTemplate(n)) {
     await readAttendantMedia({
       tenantId: params.tenantId,
       instanceId: params.instanceId,
       n,
-      inboxId: rt.inboxId,
-      chatwootInboxId: rt.chatwootInboxId,
+      inboxId: rt?.inboxId ?? null,
+      chatwootInboxId: rt?.chatwootInboxId ?? n.inboxId ?? null,
       conversationRowId: mirror.conversationRowId,
       deliveryRowId: params.deliveryRowId,
       base,

@@ -40,45 +40,130 @@ describe("matchHandoffTarget", () => {
 });
 
 describe("loadHandoffTargets", () => {
-  function makeClient(agents: unknown[], teams: unknown[]) {
-    let agentCalls = 0;
+  // `members` per inbox id; `roster` is the account's whole user list (`GET /agents`), which the
+  // targets must never come from.
+  function makeClient(
+    members: Record<number, unknown[]>,
+    teams: unknown[],
+    roster: unknown[] = [],
+  ) {
+    let memberCalls = 0;
     let teamCalls = 0;
     const client = {
-      listAgents: async () => {
-        agentCalls++;
-        return agents;
+      listAgents: async () => roster,
+      listInboxMembers: async (inboxId: number) => {
+        memberCalls++;
+        return members[inboxId] ?? [];
       },
       listTeams: async () => {
         teamCalls++;
         return teams;
       },
     } as unknown as ChatwootClient;
-    return { client, counts: () => ({ agentCalls, teamCalls }) };
+    return { client, counts: () => ({ memberCalls, teamCalls }) };
   }
 
-  test("caches per key within the TTL and refetches after it expires", async () => {
+  test("the agents are the inbox's members, never the account roster", async () => {
     __resetHandoffTargetsCache();
-    const { client, counts } = makeClient(
-      [{ id: 1, name: "A" }],
-      [{ id: 2, name: "T" }],
+    const { client } = makeClient(
+      { 4: [{ id: 9, name: "Maria" }] },
+      [{ id: 2, name: "Vendas" }],
+      [
+        { id: 1, name: "Dono do token" },
+        { id: 9, name: "Maria" },
+      ],
     );
-    const r1 = await loadHandoffTargets(client, "t:1", 1_000);
-    expect(r1.agents).toHaveLength(1);
-    expect(counts()).toEqual({ agentCalls: 1, teamCalls: 1 });
-    // Within TTL → cache hit, no extra fetch.
-    await loadHandoffTargets(client, "t:1", 1_000 + 30_000);
-    expect(counts()).toEqual({ agentCalls: 1, teamCalls: 1 });
-    // After TTL → refetch.
-    await loadHandoffTargets(client, "t:1", 1_000 + 61_000);
-    expect(counts()).toEqual({ agentCalls: 2, teamCalls: 2 });
+    expect(await loadHandoffTargets(client, 1n, 4, 1_000)).toEqual({
+      agents: [{ id: 9, name: "Maria" }],
+      teams: [{ id: 2, name: "Vendas" }],
+    });
   });
 
-  test("keys the cache separately per instance", async () => {
+  test("an inbox with no members offers no agent and keeps the teams", async () => {
     __resetHandoffTargetsCache();
-    const { client, counts } = makeClient([], []);
-    await loadHandoffTargets(client, "t:1", 5_000);
-    await loadHandoffTargets(client, "t:2", 5_000);
-    expect(counts()).toEqual({ agentCalls: 2, teamCalls: 2 });
+    const { client, counts } = makeClient(
+      { 4: [] },
+      [{ id: 2, name: "Vendas" }],
+      [{ id: 9, name: "Maria" }],
+    );
+    expect(await loadHandoffTargets(client, 1n, 4, 1_000)).toEqual({
+      agents: [],
+      teams: [{ id: 2, name: "Vendas" }],
+    });
+    // An unknown inbox reads no member list at all.
+    expect(await loadHandoffTargets(client, 1n, null, 1_000)).toEqual({
+      agents: [],
+      teams: [{ id: 2, name: "Vendas" }],
+    });
+    expect(counts().memberCalls).toBe(1);
+  });
+
+  test("caches per inbox within the TTL and refetches after it expires", async () => {
+    __resetHandoffTargetsCache();
+    const { client, counts } = makeClient({ 4: [{ id: 1, name: "A" }] }, [
+      { id: 2, name: "T" },
+    ]);
+    const r1 = await loadHandoffTargets(client, 1n, 4, 1_000);
+    expect(r1.agents).toHaveLength(1);
+    expect(counts()).toEqual({ memberCalls: 1, teamCalls: 1 });
+    // Within TTL → cache hit, no extra fetch.
+    await loadHandoffTargets(client, 1n, 4, 1_000 + 30_000);
+    expect(counts()).toEqual({ memberCalls: 1, teamCalls: 1 });
+    // After TTL → refetch.
+    await loadHandoffTargets(client, 1n, 4, 1_000 + 61_000);
+    expect(counts()).toEqual({ memberCalls: 2, teamCalls: 2 });
+  });
+
+  // Two inboxes of one instance have different members: a member list read for one, inside the TTL,
+  // is not the other's.
+  test("keys the member cache per inbox and per instance", async () => {
+    __resetHandoffTargetsCache();
+    const { client, counts } = makeClient(
+      { 4: [{ id: 1, name: "A" }], 5: [{ id: 2, name: "B" }] },
+      [],
+    );
+    expect((await loadHandoffTargets(client, 1n, 4, 5_000)).agents).toEqual([
+      { id: 1, name: "A" },
+    ]);
+    expect((await loadHandoffTargets(client, 1n, 5, 5_000)).agents).toEqual([
+      { id: 2, name: "B" },
+    ]);
+    await loadHandoffTargets(client, 2n, 4, 5_000);
+    expect(counts()).toEqual({ memberCalls: 3, teamCalls: 2 });
+  });
+
+  // Two independent reads: a member list Chatwoot does not return leaves the teams offered, and the
+  // reverse. Only both failing is a failure.
+  test("each list fails on its own", async () => {
+    __resetHandoffTargetsCache();
+    const down = async () => {
+      throw new Error("down");
+    };
+    const teamsOnly = {
+      listInboxMembers: down,
+      listTeams: async () => [{ id: 2, name: "Vendas" }],
+    } as unknown as ChatwootClient;
+    expect(await loadHandoffTargets(teamsOnly, 1n, 4, 1_000)).toEqual({
+      agents: [],
+      teams: [{ id: 2, name: "Vendas" }],
+    });
+    __resetHandoffTargetsCache();
+    const membersOnly = {
+      listInboxMembers: async () => [{ id: 9, name: "Maria" }],
+      listTeams: down,
+    } as unknown as ChatwootClient;
+    expect(await loadHandoffTargets(membersOnly, 1n, 4, 1_000)).toEqual({
+      agents: [{ id: 9, name: "Maria" }],
+      teams: [],
+    });
+    __resetHandoffTargetsCache();
+    const neither = {
+      listInboxMembers: down,
+      listTeams: down,
+    } as unknown as ChatwootClient;
+    await expect(loadHandoffTargets(neither, 1n, 4, 1_000)).rejects.toThrow(
+      "down",
+    );
   });
 });
 

@@ -1,35 +1,103 @@
+import logger from "@/api/lib/logger";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 
-// Live agents + teams of a Chatwoot instance, used to GROUND the agent_choice handoff: the names are
-// surfaced in the tool description (so the model picks a real one instead of guessing) and resolve
-// the model's pick back to a Chatwoot id.
+// The people and teams a conversation can be handed to, used to GROUND the agent_choice handoff: the
+// names are surfaced in the tool description (so the model picks a real one instead of guessing) and
+// resolve the model's pick back to a Chatwoot id. The agents are the members of the conversation's
+// inbox and nobody else: someone outside the inbox does not see it, so a conversation assigned to them
+// lands in a queue nobody watches. An inbox with no members offers no agent, never the account roster.
 export interface HandoffTargets {
   agents: Array<{ id: number; name: string }>;
   teams: Array<{ id: number; name: string }>;
 }
 
-// Per-instance TTL cache so a bursty inbox in agent_choice mode does not re-list agents/teams on
-// every turn. The TTL is short, so an operator who adds a team sees it reflected within the window.
-const TTL_MS = 60_000;
-const cache = new Map<string, { value: HandoffTargets; expires: number }>();
+type Member = { id: number; name: string };
 
-// Fetches (and caches) an instance's agents + teams. `cacheKey` must identify the Chatwoot instance
-// (e.g. `${tenantId}:${instanceId}`); `now` is injectable for tests. Does NOT swallow errors — the
-// caller treats a throw as "no targets" (the tool still works, just ungrounded).
+// Per-inbox TTL cache so a bursty inbox does not re-list on every turn. The TTL is short, so an
+// operator who adds a member or a team in Chatwoot sees it reflected within the window.
+const TTL_MS = 60_000;
+const memberCache = new Map<string, { value: Member[]; expires: number }>();
+const teamCache = new Map<string, { value: Member[]; expires: number }>();
+
+// An inbox id means something only inside its Chatwoot instance, so the key carries both.
+function inboxKey(instanceId: bigint, inboxId: number): string {
+  return `${String(instanceId)}:${inboxId}`;
+}
+
+async function cached(
+  cache: Map<string, { value: Member[]; expires: number }>,
+  key: string,
+  now: number,
+  read: () => Promise<Member[]>,
+): Promise<Member[]> {
+  const hit = cache.get(key);
+  if (hit && hit.expires > now) return hit.value;
+  const value = await read();
+  cache.set(key, { value, expires: now + TTL_MS });
+  return value;
+}
+
+// The members of one inbox (cached). Does NOT swallow errors.
+function loadInboxMembers(
+  client: Pick<ChatwootClient, "listInboxMembers">,
+  instanceId: bigint,
+  inboxId: number,
+  now: number = Date.now(),
+): Promise<Member[]> {
+  return cached(memberCache, inboxKey(instanceId, inboxId), now, () =>
+    client.listInboxMembers(inboxId),
+  );
+}
+
+// The targets of a conversation in `inboxId` (null when the conversation's inbox is not known, which
+// offers no agent). `now` is injectable for tests. The two lists come from independent reads and each
+// fails on its own: a member read that fails leaves the agents empty and keeps the teams, and the
+// reverse. Throws only when both fail, which the caller treats as "no targets" (the tool still
+// works, just ungrounded). The model's pick is accepted only if it names someone on this list.
 export async function loadHandoffTargets(
-  client: ChatwootClient,
-  cacheKey: string,
+  client: Pick<ChatwootClient, "listInboxMembers" | "listTeams">,
+  instanceId: bigint,
+  inboxId: number | null,
   now: number = Date.now(),
 ): Promise<HandoffTargets> {
-  const hit = cache.get(cacheKey);
-  if (hit && hit.expires > now) return hit.value;
-  const [agents, teams] = await Promise.all([
-    client.listAgents(),
-    client.listTeams(),
+  const [agents, teams] = await Promise.allSettled([
+    inboxId === null
+      ? Promise.resolve([])
+      : loadInboxMembers(client, instanceId, inboxId, now),
+    cached(teamCache, String(instanceId), now, () => client.listTeams()),
   ]);
-  const value: HandoffTargets = { agents, teams };
-  cache.set(cacheKey, { value, expires: now + TTL_MS });
-  return value;
+  if (agents.status === "rejected" && teams.status === "rejected")
+    throw agents.reason;
+  if (agents.status === "rejected")
+    logger.warn(
+      { err: agents.reason, inboxId },
+      "handoff targets: the inbox members could not be read, only the teams are offered",
+    );
+  if (teams.status === "rejected")
+    logger.warn(
+      { err: teams.reason },
+      "handoff targets: the teams could not be read, only the inbox members are offered",
+    );
+  return {
+    agents: agents.status === "fulfilled" ? agents.value : [],
+    teams: teams.status === "fulfilled" ? teams.value : [],
+  };
+}
+
+// The Chatwoot inbox a conversation is in, read live, or null when it cannot be read.
+export async function conversationInboxId(
+  client: Pick<ChatwootClient, "getConversation">,
+  conversationId: number,
+): Promise<number | null> {
+  try {
+    return (
+      parseLiveConversation(await client.getConversation(conversationId))
+        ?.inboxId ?? null
+    );
+  } catch {
+    return null;
+  }
 }
 
 // Case-insensitive name → target match (agents first, then teams). Pure; null when nothing matches.
@@ -48,5 +116,6 @@ export function matchHandoffTarget(
 
 // Test-only: drop all cached entries so cases don't leak TTL state into one another.
 export function __resetHandoffTargetsCache(): void {
-  cache.clear();
+  memberCache.clear();
+  teamCache.clear();
 }

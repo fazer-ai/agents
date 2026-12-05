@@ -52,14 +52,29 @@ const ACCOUNT_TWO: Account = {
 // `agents-teams` answers with the accounts the agent's bound inboxes live in, and deliberately with
 // an EMPTY listing whenever that is more than one: agent and team ids are account-scoped, so there
 // is no single account whose names could be offered.
-function stubAgentsTeams(accounts: Account[]): void {
+function stubAgentsTeams(
+  accounts: Account[],
+  inboxesWithoutMembers: Array<{ id: string; name: string }> = [],
+  agents: Array<{ id: number; name: string }> = [],
+  unreadable: Array<"members" | "teams"> = [],
+  responderAccountCount: number = accounts.length,
+  pinGaps: Record<string, string[]> = {},
+): void {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
     // The other live reads the tab fires on mount, answered in their real SHAPE rather than with an
     // empty object: a picker that gets `{}` reads `undefined.filter` and takes the whole tree down,
     // and a crashed render is indistinguishable here from a component that decided to write nothing.
     const body = url.pathname.includes("/agents-teams/")
-      ? { agents: [], teams: [], accounts }
+      ? {
+          agents,
+          teams: [],
+          accounts,
+          inboxesWithoutMembers,
+          unreadable,
+          responderAccountCount,
+          pinGaps,
+        }
       : url.pathname.includes("/custom-attributes/")
         ? { attributes: [], accountCount: accounts.length }
         : url.pathname.includes("/labels/")
@@ -71,6 +86,22 @@ function stubAgentsTeams(accounts: Account[]): void {
       status: 200,
       headers: { "content-type": "application/json" },
     });
+  }) as typeof fetch;
+}
+
+// The same reads, with the agents-teams request itself failing (500): nothing is known about the
+// accounts, which must not read as an agent with no inbox bound.
+function stubAgentsTeamsFailing(): void {
+  stubAgentsTeams([ACCOUNT_ONE]);
+  const answered = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname.includes("/agents-teams/"))
+      return new Response(JSON.stringify({ error: "boom" }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      });
+    return answered(input, init);
   }) as typeof fetch;
 }
 
@@ -319,6 +350,16 @@ describe("contact-auth handoff team, on an agent serving several accounts", () =
     expect(teamIds).toEqual([""]);
   });
 
+  // One live account, plus a binding in another account to an inbox Chatwoot deleted: the listing
+  // offers one account, but the runtime counts both bindings and skips a team saved without its
+  // account. The picker judges it the way the runtime will, and clears it.
+  test("a legacy team is judged by the accounts the runtime counts, a deleted inbox's included", async () => {
+    stubAgentsTeams([ACCOUNT_TWO], [], [], [], 2);
+    const { teamIds } = renderContactAuth("1", "");
+    await settle();
+    expect(teamIds).toEqual([""]);
+  });
+
   test("a legacy team is kept while the agent serves exactly one account", async () => {
     stubAgentsTeams([ACCOUNT_TWO]);
     const { teamIds } = renderContactAuth("1", "");
@@ -353,7 +394,11 @@ const CATALOG = {
   documentTemplates: [],
 };
 
-function renderPinned(targetInstanceId: number | null): {
+function renderPinned(
+  targetInstanceId: number | null,
+  target = "team:1",
+  mode = "pinned",
+): {
   modes: string[];
   instanceIds: Array<number | null>;
 } {
@@ -364,8 +409,8 @@ function renderPinned(targetInstanceId: number | null): {
   // deciding again on the same stale props.
   function Harness() {
     const [handoff, setHandoff] = useState({
-      mode: "pinned",
-      target: "team:1",
+      mode,
+      target,
       targetInstanceId,
       instructions: "",
     });
@@ -534,5 +579,229 @@ describe("pinned handoff target, on an agent serving several accounts", () => {
     expect(menuOpened).toBe(true);
     expect(modes.includes("agent_choice")).toBe(false);
     expect(instanceIds.includes(null)).toBe(false);
+  });
+});
+
+// An inbox nobody is a member of gives the handoff nobody to land on: the settings say so, naming
+// the inbox, and point at Chatwoot, where members are added.
+describe("an inbox with no members", () => {
+  const openHandoffSettings = async () => {
+    await settle();
+    const gears = screen.getAllByLabelText(/^settings$|^configurações$/i);
+    fireEvent.click(gears[0] as HTMLElement);
+    await settle();
+  };
+  const hint =
+    /have no members in Chatwoot: Caixa vazia\.|não têm membros no Chatwoot: Caixa vazia\./i;
+
+  test("is named in the handoff settings", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    renderPinned(1);
+    await openHandoffSettings();
+    expect(screen.queryAllByText(hint).length).toBe(1);
+  });
+
+  // A team handoff from such an inbox sets the team and assigns nobody (Chatwoot picks a team's
+  // assignee among the inbox's members), so the warning says that, and nothing asks to connect a
+  // Chatwoot that is connected.
+  test("separates direct assignment from a team handoff, and does not ask to connect Chatwoot", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    renderPinned(1);
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(
+        /no agent is offered for their conversations, and a handoff to a team sets the team without assigning anyone in it|nenhum agente é oferecido para as conversas delas, e uma transferência para um time define o time sem atribuir ninguém dele/i,
+      ).length,
+    ).toBe(1);
+    expect(
+      screen.queryAllByText(/Connect a Chatwoot|Conecte uma instância/i).length,
+    ).toBe(0);
+  });
+
+  test("no hint when every inbox has members", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], []);
+    renderPinned(1);
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(/no members in Chatwoot|não têm membros/i).length,
+    ).toBe(0);
+  });
+});
+
+describe("a saved agent the listing no longer offers", () => {
+  const openHandoffSettings = async () => {
+    await settle();
+    const gears = screen.getAllByLabelText(/^settings$|^configurações$/i);
+    fireEvent.click(gears[0] as HTMLElement);
+    await settle();
+  };
+  // The pin is still assigned at runtime, but the agent may be gone from the account too, so the
+  // warning says transfers still TRY to assign them, never that they reach them.
+  const warning =
+    /saved agent is not a member of this agent's inboxes in Chatwoot, or left the account, so they do not see these conversations\. Transfers still try to assign them\.|agente salvo não é membro das caixas deste agente no Chatwoot, ou saiu da conta, então não vê estas conversas\. As transferências continuam tentando atribuir a ele\./i;
+
+  test("is shown as unavailable, with a warning to pick another", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
+    renderPinned(1, "agent:1");
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(/Unavailable \(#1\)|Indisponível \(#1\)/i).length,
+    ).toBe(1);
+    expect(screen.queryAllByText(warning).length).toBe(1);
+  });
+
+  // Chatwoot did not return the members: the saved agent cannot be judged, so it is kept as saved,
+  // not called unavailable, and the list says it is incomplete.
+  test("is kept as saved when Chatwoot did not return the members", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [], ["members"]);
+    renderPinned(1, "agent:1");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(/Saved \(#1\)|Salvo \(#1\)/i).length).toBe(1);
+    expect(
+      screen.queryAllByText(/Unavailable \(#1\)|Indisponível \(#1\)/i).length,
+    ).toBe(0);
+    expect(screen.queryAllByText(warning).length).toBe(0);
+    expect(
+      screen.queryAllByText(
+        /did not return every list|não devolveu todas as listas/i,
+      ).length,
+    ).toBe(1);
+  });
+
+  // Bruno is a member of one of this agent's inboxes, not the other: pinned, he still gets the other
+  // inbox's transfers without seeing them, so that inbox is named next to the pin.
+  test("a pin outside some of the inboxes names them", async () => {
+    const gaps =
+      /not a member of these inboxes in Chatwoot: Instagram\.|não é membro destas caixas no Chatwoot: Instagram\./i;
+    stubAgentsTeams(
+      [ACCOUNT_ONE],
+      [],
+      [
+        { id: 9, name: "Maria" },
+        { id: 10, name: "Bruno" },
+      ],
+      [],
+      1,
+      { "10": ["Instagram"] },
+    );
+    renderPinned(1, "agent:10");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(gaps).length).toBe(1);
+    cleanup();
+    renderPinned(1, "agent:9");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(gaps).length).toBe(0);
+  });
+
+  // Under "Let the AI choose", a list Chatwoot did not return is said too.
+  test("a failed read is said under Let the AI choose as well", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [], ["members"]);
+    renderPinned(1, "", "agent_choice");
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(
+        /cannot confirm who the AI can choose|não consegue confirmar quem a IA pode escolher/i,
+      ).length,
+    ).toBe(1);
+  });
+
+  // With several accounts no list is offered, but a member read that failed is still said: the
+  // inboxes without members named above may be more than those.
+  test("a failed read is said under Let the AI choose with several accounts too", async () => {
+    stubAgentsTeams([ACCOUNT_ONE, ACCOUNT_TWO], [], [], ["members"]);
+    renderPinned(null, "", "agent_choice");
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(
+        /cannot confirm who the AI can choose|não consegue confirmar quem a IA pode escolher/i,
+      ).length,
+    ).toBe(1);
+  });
+
+  // The request itself failed: the editor says the list could not be loaded, and does not tell an
+  // operator whose agent has inboxes to attach one.
+  test("a failed request says the list could not be loaded, not to attach an inbox", async () => {
+    for (const mode of ["agent_choice", "route"]) {
+      stubAgentsTeamsFailing();
+      renderPinned(null, "", mode);
+      await openHandoffSettings();
+      expect(
+        screen.queryAllByText(
+          /Could not load the agents and teams from Chatwoot|Não foi possível carregar os agentes e times do Chatwoot/i,
+        ).length,
+      ).toBe(1);
+      expect(
+        screen.queryAllByText(
+          /Attach this agent to at least one inbox|Vincule este agente a ao menos uma caixa/i,
+        ).length,
+      ).toBe(0);
+      cleanup();
+    }
+  });
+
+  test("a saved member shows no warning", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
+    renderPinned(1, "agent:9");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(warning).length).toBe(0);
+  });
+});
+
+// A connected account whose inboxes have no member and which has no team offers nothing to pin:
+// "A specific agent or team" is not offered as a new choice (it would save `pinned` with no target),
+// and the editor says why. A pin already saved stays selectable.
+describe("pinning with nothing to choose", () => {
+  // `before` reads the screen with the settings open and the menu still closed, where the only
+  // place the reason can be is the line under the mode, not the disabled item's own hint.
+  async function pinnedMenuItem(
+    before: () => void = () => undefined,
+  ): Promise<HTMLElement | undefined> {
+    await settle();
+    const gears = screen.getAllByLabelText(/^settings$|^configurações$/i);
+    fireEvent.click(gears[0] as HTMLElement);
+    await settle();
+    before();
+    const labelled = await screen.findAllByLabelText(
+      /who receives the handoff|quem recebe a transferência/i,
+    );
+    const trigger = labelled.find((el) => el.tagName === "BUTTON");
+    fireEvent.keyDown(trigger as HTMLElement, { key: "Enter" });
+    const labels = await screen.findAllByText(
+      /^a specific agent or team$|^um agente ou time específico$/i,
+    );
+    return labels
+      .map((el) => el.closest('[role="menuitem"], [aria-disabled="true"]'))
+      .find((el): el is HTMLElement => el !== null);
+  }
+  const noTargets =
+    /No member of this agent's inboxes and no team to choose from|Não há membro nas caixas deste agente nem time para escolher/i;
+
+  test("is not offered as a new choice, and says why", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    const { modes } = renderPinned(null, "", "route");
+    const item = await pinnedMenuItem(() =>
+      expect(screen.queryAllByText(noTargets).length).toBe(1),
+    );
+    expect(item).toBeDefined();
+    expect(item?.getAttribute("aria-disabled")).not.toBeNull();
+    if (item) fireEvent.click(item);
+    await settle();
+    expect(modes.includes("pinned")).toBe(false);
+  });
+
+  test("is offered once there is someone to choose", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
+    renderPinned(null, "", "route");
+    const item = await pinnedMenuItem();
+    expect(item?.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryAllByText(noTargets).length).toBe(0);
+  });
+
+  test("a pin already saved stays selectable", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [{ id: "4", name: "Caixa vazia" }]);
+    const { modes } = renderPinned(1, "agent:1");
+    const item = await pinnedMenuItem();
+    expect(item?.getAttribute("aria-disabled")).toBeNull();
+    expect(modes.length).toBe(0);
   });
 });

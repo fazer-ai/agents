@@ -134,6 +134,7 @@ import {
   readHandoffConfig,
 } from "@/modules/handoff/settings";
 import {
+  conversationInboxId,
   type HandoffTargets,
   loadHandoffTargets,
 } from "@/modules/handoff/targets";
@@ -1740,9 +1741,9 @@ export async function buildToolset(
         }
       : {}),
   });
-  // Ground agent_choice handoff: resolve the instance's live agents/teams (network, outside the tx;
-  // cached per instance) so the tool description lists real names and the model's pick resolves to an
-  // id. Only on a real conversation — the playground builds with conversationId 0 + a stub client.
+  // Ground agent_choice handoff: resolve the conversation's inbox members and the instance's teams
+  // (network, outside the tx; cached per inbox) so the tool description lists real names and the
+  // model's pick resolves to an id. Only on a real conversation — the playground builds with conversationId 0 + a stub client.
   // Best-effort: a failure leaves it ungrounded (the tool still works, with a private note on a miss).
   // A pinned target is account-scoped: if the conversation's account differs from where the target
   // was picked (targetInstanceId), the stored id is invalid here — fall back to agent_choice so the
@@ -1757,11 +1758,18 @@ export async function buildToolset(
     ? { ...hc, mode: "agent_choice" as const }
     : hc;
   let handoffTargets: HandoffTargets | undefined;
+  // The conversation's inbox, for the members the model may choose from: the mirror's, since a
+  // conversation never changes inbox (docs/chatwoot.md), and read from Chatwoot only when the mirror
+  // does not have it.
   if (effectiveHandoff.mode === "agent_choice" && ctx.conversationId > 0) {
     try {
+      const handoffInboxId =
+        cfg.chatwootInboxId ??
+        (await conversationInboxId(ctx.client, ctx.conversationId));
       handoffTargets = await loadHandoffTargets(
         ctx.client,
-        `${ctx.tenantId}:${ctx.instanceId}`,
+        ctx.instanceId,
+        handoffInboxId,
       );
     } catch (e) {
       logger.warn(

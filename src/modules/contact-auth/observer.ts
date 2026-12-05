@@ -47,9 +47,11 @@ export function observerAsk(
   return { messageText: null, requestKey: `observe:${conversationId}` };
 }
 
-// An allow, with when its question was asked.
+// An allow, with when its question was asked; `endpointAsked` when an endpoint answered it rather
+// than a gate that had nothing to ask.
 export interface ObserverPermit {
   askedAt: number;
+  endpointAsked?: true;
 }
 
 export interface ObserverRuleParams {
@@ -183,11 +185,13 @@ export async function observerArmPermit(
   // When the endpoint question was asked, the same for every caller of one flight; this call's own
   // time only for a verdict no endpoint question stands behind.
   let askedAt = Date.now();
+  let endpointAsked = false;
   const verdict = await observerGateVerdict(p, {
     emit: true,
     stage: "both",
     onAskedAt: (t) => {
       askedAt = t;
+      endpointAsked = true;
     },
   });
   if (verdict === "allowed") {
@@ -197,7 +201,7 @@ export async function observerArmPermit(
     if (refusedAt !== undefined && refusedAt < askedAt) {
       unretiredRefusals.delete(key);
     }
-    return { askedAt };
+    return { askedAt, ...(endpointAsked ? { endpointAsked: true } : {}) };
   }
   // A gate that could not be read on one that asks an endpoint is taken as the endpoint's no: the
   // tick will not ask it, so an earlier allow's observation would otherwise run on a verdict nobody
@@ -271,8 +275,8 @@ const recentAllows = new Map<string, number>();
 const RECENT_ALLOWS_CAP = 10_000;
 
 // The newest endpoint refusal per watcher and conversation, kept whether or not its retirement
-// landed: a media admission given before it stops covering a late update of the same message
-// (`observerRefusedSince`). Bounded like the allows.
+// landed: a watcher's media admission given before it stops covering a late update
+// (`watcherAdmissionStands`). Bounded like the allows.
 const recentRefusals = new Map<string, number>();
 
 function noteRefusal(key: string, askedAt: number): void {
@@ -281,20 +285,83 @@ function noteRefusal(key: string, askedAt: number): void {
   recentRefusals.set(key, Math.max(before, askedAt));
   if (recentRefusals.size > RECENT_ALLOWS_CAP) {
     const oldest = recentRefusals.keys().next().value;
-    if (oldest !== undefined) recentRefusals.delete(oldest);
+    if (oldest !== undefined) {
+      recentRefusals.delete(oldest);
+      // An admission must not outlive the refusal that revokes it.
+      for (const [k, a] of watcherAdmissions) {
+        if (a.refusalKey === oldest) watcherAdmissions.delete(k);
+      }
+    }
   }
 }
 
-export function observerRefusedSince(
+// A watcher's allow for one message's media, with when it was asked, so Chatwoot's late update of
+// the same audio is not put to the endpoint again. It stands only while no refusal asked at or after
+// it is known for the conversation. In memory, like the media admissions it stands beside.
+const WATCHER_ADMISSION_TTL_MS = 15 * 60_000;
+const watcherAdmissions = new Map<
+  string,
+  { askedAt: number; at: number; refusalKey: string; policy: string }
+>();
+
+// The part of the gate an admission was given under: an endpoint switched on, or pointed elsewhere,
+// since then is a different question, and the late update asks it.
+function endpointPolicy(settings: unknown): string {
+  const cfg = readContactAuthConfig(settings);
+  return JSON.stringify([
+    cfg.enabled,
+    contactAuthHasEndpointStage(cfg),
+    cfg.url,
+    cfg.includeMessageText,
+  ]);
+}
+
+// Only an endpoint's allow is remembered: one given with nothing to ask (the gate off, or the
+// conditions alone) is no answer for a late update once an endpoint guards the agent.
+export function rememberWatcherAdmission(
+  key: string,
+  permit: ObserverPermit,
+  settings: unknown,
   p: {
     tenantId: bigint;
     instanceId: bigint;
     conversationId: number;
     agentId: bigint;
   },
-  since: number,
+): void {
+  if (!permit.endpointAsked) return;
+  watcherAdmissions.delete(key);
+  watcherAdmissions.set(key, {
+    askedAt: permit.askedAt,
+    at: Date.now(),
+    refusalKey: refusalKey(p),
+    policy: endpointPolicy(settings),
+  });
+  if (watcherAdmissions.size > RECENT_ALLOWS_CAP) {
+    const oldest = watcherAdmissions.keys().next().value;
+    if (oldest !== undefined) watcherAdmissions.delete(oldest);
+  }
+}
+
+export function watcherAdmissionStands(
+  key: string,
+  settings: unknown,
+  p: {
+    tenantId: bigint;
+    instanceId: bigint;
+    conversationId: number;
+    agentId: bigint;
+  },
 ): boolean {
-  return (recentRefusals.get(refusalKey(p)) ?? 0) >= since;
+  const admission = watcherAdmissions.get(key);
+  if (
+    !admission ||
+    Date.now() - admission.at > WATCHER_ADMISSION_TTL_MS ||
+    admission.policy !== endpointPolicy(settings)
+  ) {
+    return false;
+  }
+  return (recentRefusals.get(refusalKey(p)) ?? 0) < admission.askedAt;
 }
 
 function rememberAllow(key: string, askedAt: number): void {

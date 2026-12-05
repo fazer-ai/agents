@@ -258,14 +258,13 @@ that does not run unless a later allow re-arms it (see "Asked once per arm").
   same resolution. A refusal by the conditions needs none of this, since the tick asks them again. A tick
   already running is not stopped.
 - **The media pass is the reader's** (docs/stt.md, "Who reads a message's media"). A customer's media
-  is read by the inbox's one reader under the reader's gate, on whichever route it arrives. When the
-  reader is a watcher, the pass asks its whole gate the way the arm does, and on the reader's own
-  route the pass and the arm share one ask, so the endpoint is not asked twice. The reader's refusal
-  is written on the conversation (Media waits for the gate), so no route reads that media
-  afterwards, and on its own route a new message its gate refuses is marked too, so the late update
-  of the same audio is not transcribed by a later allow. An allowed message covers that late update
-  without asking the endpoint again, unless the endpoint refused the conversation since or the
-  conditions no longer let it through.
+  is read only on the route of the inbox's one reader, under the reader's gate. Every other route
+  stands down and finds the reading on the attachment and in the annotation store. When the reader is
+  a watcher, its route asks the whole gate once for the pass and the arm, so the endpoint is not asked
+  twice. The reader's refusal is written on the conversation (Media waits for the gate), so no one
+  reads that media afterwards, and the late update of the same audio is not transcribed by a later
+  allow. An allowed message covers that late update without asking the endpoint again, unless the
+  endpoint refused the conversation since or the conditions no longer let it through.
 - **Several watchers on one inbox.** Each route asks its own watcher's gate, arms its own
   observation and keeps its own fence. Another watcher's refusal keeps only that watcher out of
   observing: it decides no reading, since that watcher does not read.

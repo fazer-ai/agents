@@ -502,7 +502,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
   });
 
-  test("in a conversation /teste activated, the test responder reads, on the observer's route too", async () => {
+  test("in a conversation /teste activated, the test responder reads, and the observer's route stands down", async () => {
     // A first message, without media, mirrors the conversation the activation lives on.
     const first = await deliver({
       convId: 5,
@@ -518,12 +518,20 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     providers.stt = 0;
     providers.vision = 0;
     clearMediaAnnotations();
-    await deliver({
+    const messageId = await deliver({
       convId: 5,
       chatwootInboxId: INBOX_TEST,
       bot: TEST_WATCHER_BOT,
       human: true,
       messageId: first + 1000,
+    });
+    expect(providers).toEqual({ stt: 0, vision: 0 });
+    await deliver({
+      convId: 5,
+      chatwootInboxId: INBOX_TEST,
+      bot: TESTER_BOT,
+      human: true,
+      messageId,
     });
     expect(providers).toEqual({ stt: 1, vision: 1 });
     for (const l of await readingLines(5))
@@ -531,7 +539,19 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
   });
 
   test("another watcher's refusal keeps only that watcher out: the reader still reads, and nothing marks the conversation", async () => {
-    await deliver({ convId: 6, chatwootInboxId: INBOX_GATED, bot: PICKY_BOT });
+    const messageId = await deliver({
+      convId: 6,
+      chatwootInboxId: INBOX_GATED,
+      bot: PICKY_BOT,
+    });
+    // Not the reader's route: it reads nothing and asks no gate about the media.
+    expect(providers).toEqual({ stt: 0, vision: 0 });
+    await deliver({
+      convId: 6,
+      chatwootInboxId: INBOX_GATED,
+      bot: READER_BOT,
+      messageId,
+    });
     expect(providers).toEqual({ stt: 1, vision: 1 });
     for (const l of await readingLines(6))
       expect(l.agentId).toBe(agentOf.get(READER_BOT) as bigint);

@@ -1,5 +1,4 @@
 import type { ContactAuthVerdict } from "./check";
-import { contactAuthHasEndpointStage, readContactAuthConfig } from "./settings";
 
 // In-process coordination for the contact authorization gate; verdict reuse under `mode: "once"` is
 // grants.ts, not here. Single-flight coalesces concurrent deliveries for one contact into ONE request
@@ -173,18 +172,12 @@ export async function singleFlight(
 const MEDIA_ADMISSION_TTL_MS = 15 * 60_000;
 const mediaAdmitted = new Map<string, number>();
 
-// Keyed by the reader that gave the yes and the gate it gave it under, whole: another reader, or any
-// change to its gate since (an endpoint switched on, pointed elsewhere or given another credential, a
-// rule tightened), is a different question, and a rule-only allow is never an endpoint's.
 export function mediaAdmissionKey(
   tenantId: bigint,
   instanceId: bigint,
   messageId: number,
-  reader: { agentId: bigint; settings: unknown },
 ): string {
-  const cfg = readContactAuthConfig(reader.settings);
-  const policy = JSON.stringify([contactAuthHasEndpointStage(cfg), cfg]);
-  return `${tenantId}:${instanceId}:${messageId}:${reader.agentId}:${policy}`;
+  return `${tenantId}:${instanceId}:${messageId}`;
 }
 
 export function rememberMediaAdmission(
@@ -201,16 +194,6 @@ export function rememberMediaAdmission(
     }
   }
   mediaAdmitted.set(key, nowMs + MEDIA_ADMISSION_TTL_MS);
-}
-
-// When the media of this message was let through, while that yes still stands; null otherwise.
-export function mediaAdmittedAt(
-  key: string,
-  nowMs: number = Date.now(),
-): number | null {
-  return mediaAlreadyAdmitted(key, nowMs)
-    ? (mediaAdmitted.get(key) as number) - MEDIA_ADMISSION_TTL_MS
-    : null;
 }
 
 export function mediaAlreadyAdmitted(

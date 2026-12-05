@@ -1274,9 +1274,12 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       BOUND_INBOX,
     );
     expect(providers.stt).toBe(0);
+    expect(providers.auth).toBe(1);
     authAnswer = "allow";
     await deliverMessage(26, "individual", false, BOUND_INBOX, { messageId });
     expect(providers.stt).toBe(0);
+    // The conversation's mark already holds the message: its gate is not asked again.
+    expect(providers.auth).toBe(1);
   });
 
   // An inbox carries several watchers, and each one's gate decides only what IT
@@ -1349,7 +1352,7 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       data: {
         tenantId,
         chatwootInstanceId: instanceId,
-        deliveryId: `cao-${process.pid}-second-${seq}`,
+        deliveryId: `cao-${process.pid}-second-${bot}-${seq}`,
         event: again.event,
         status: "PENDING",
       },
@@ -1421,6 +1424,21 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       expect(providers.stt).toBe(0);
       await deliverSameOn(secondBot, 47, "group", { messageId });
       expect(providers.stt).toBe(0);
+    });
+  });
+
+  // Only the reader's route reads, so a per-message endpoint is asked once about one message, even
+  // when another watcher's delivery of it arrives first.
+  test("a message delivered first on another watcher's route is put to the reader's endpoint once, by the reader's route", async () => {
+    await withSecondWatcher(async (secondBot) => {
+      await setGate({ enabled: true, url: AUTH_URL, includeMessageText: true });
+      seq += 1;
+      await deliverSameOn(secondBot, 55, "individual");
+      expect(providers.auth).toBe(0);
+      expect(providers.stt).toBe(0);
+      await deliverSameOn(OBSERVER_BOT, 55, "individual");
+      expect(providers.auth).toBe(1);
+      expect(providers.stt).toBe(1);
     });
   });
 

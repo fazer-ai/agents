@@ -106,7 +106,7 @@ export function ChatwootTargetsWarning({
       ? (incomplete ??
         t(
           "editor.handoffTargetsUnreadable",
-          "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again.",
+          "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again, and if an inbox was deleted in Chatwoot, remove it in the Channels tab.",
         ))
       : null;
   if (!text) return null;

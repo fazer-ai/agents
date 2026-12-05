@@ -718,9 +718,10 @@ describe("a saved agent the listing no longer offers", () => {
       screen.queryAllByText(/Unavailable \(#1\)|Indisponível \(#1\)/i).length,
     ).toBe(0);
     expect(screen.queryAllByText(warning).length).toBe(0);
+    // A 404 is one of the reasons (an inbox deleted in Chatwoot), so the warning names the action.
     expect(
       screen.queryAllByText(
-        /did not return every list|não devolveu todas as listas/i,
+        /did not return every list.*remove it in the Channels tab|não devolveu todas as listas.*remova-a na aba Canais/i,
       ).length,
     ).toBe(1);
   });

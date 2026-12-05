@@ -1,6 +1,5 @@
 import logger from "@/api/lib/logger";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 
 // The people and teams a conversation can be handed to, used to GROUND the agent_choice handoff: the
 // names are surfaced in the tool description (so the model picks a real one instead of guessing) and
@@ -83,21 +82,6 @@ export async function loadHandoffTargets(
     agents: agents.status === "fulfilled" ? agents.value : [],
     teams: teams.status === "fulfilled" ? teams.value : [],
   };
-}
-
-// The Chatwoot inbox a conversation is in, read live, or null when it cannot be read.
-export async function conversationInboxId(
-  client: Pick<ChatwootClient, "getConversation">,
-  conversationId: number,
-): Promise<number | null> {
-  try {
-    return (
-      parseLiveConversation(await client.getConversation(conversationId))
-        ?.inboxId ?? null
-    );
-  } catch {
-    return null;
-  }
 }
 
 // Case-insensitive name → target match (agents first, then teams). Pure; null when nothing matches.

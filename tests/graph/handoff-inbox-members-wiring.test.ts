@@ -51,7 +51,7 @@ const MEMBERS: Record<number, Array<{ id: number; name: string }>> = {
   4: [MARIA],
   5: [BRUNO],
 };
-// Chatwoot knows conversation 76 is in inbox 4 and 77 in inbox 5. Conversation 78 cannot be read.
+// Chatwoot knows conversation 76 is in inbox 4 and 77 in inbox 5. The turn prep must not ask it.
 const LIVE_INBOX: Record<number, number> = { 76: 4, 77: 5 };
 const conversationReads: number[] = [];
 const client = {
@@ -176,23 +176,15 @@ describe.skipIf(!dbUp)(
       expect(conversationReads).toEqual([]);
     });
 
-    // The mirror row may not know its inbox yet: the inbox read from Chatwoot gives the model its
-    // members instead of nobody.
-    test("a conversation whose inbox the mirror does not know is offered the members of the inbox Chatwoot names", async () => {
+    // The mirror row may not know its inbox yet: the teams are offered and no agent, and Chatwoot
+    // is not asked where the conversation is.
+    test("a conversation whose inbox the mirror does not know is offered the teams only", async () => {
       const seen = await turnSees(null, 77);
       expect(seen?.handoffTargets).toEqual({
-        agents: [BRUNO],
-        teams: [{ id: 3, name: "Suporte" }],
-      });
-    });
-
-    // Neither the mirror nor Chatwoot can say where the conversation is: no agent is offered.
-    test("with no inbox in the mirror and Chatwoot unreadable, no agent is offered", async () => {
-      const unknown = await turnSees(null, 78);
-      expect(unknown?.handoffTargets).toEqual({
         agents: [],
         teams: [{ id: 3, name: "Suporte" }],
       });
+      expect(conversationReads).toEqual([]);
     });
   },
 );

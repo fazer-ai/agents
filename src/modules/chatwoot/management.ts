@@ -2601,34 +2601,40 @@ export interface InboxWithoutMembersDto {
   name: string;
 }
 
+// The whole listing answers within this budget, under the request's own idle limit: every remote
+// read starts at once, and one that has not answered by then is reported as unreadable.
+const AGENTS_TEAMS_DEADLINE_MS = 10_000;
+
 // Agents/teams for the handoff "pinned" picker, scoped to the accounts the agent serves (via its
 // bound inboxes). The agents are the members of those inboxes and nobody else: someone outside every
-// inbox of the agent never sees its conversations, and the runtime does not assign a pinned agent
-// outside the conversation's inbox. A pinned target is account-scoped, so agents/teams are listed ONLY
-// when the agent serves exactly one account; with 0 (no inbox) or ≥2 (multi-account) the lists stay
-// empty and the editor disables pinning. `accounts` reports the distinct accounts (for the disabled
-// hint), leaving out one whose every bound inbox Chatwoot confirmed deleted, and
-// `inboxesWithoutMembers` the bound inboxes whose member list came back empty.
+// inbox of the agent never sees its conversations. A pinned target is account-scoped, so agents/teams
+// are listed ONLY when the agent serves exactly one account; with 0 (no inbox) or ≥2 (multi-account)
+// the lists stay empty and the editor disables pinning. `accounts` reports the distinct accounts of
+// the local bindings, and `inboxesWithoutMembers` the bound inboxes whose member list came back empty.
 export async function listAgentsAndTeams(
   ctx: TenantContext,
   agentId: bigint,
-  deps: LoadChatwootClientDeps = {},
+  deps: LoadChatwootClientDeps & {
+    // Injectable for tests: resolves when the listing stops waiting.
+    deadline?: Promise<void>;
+  } = {},
   base: PrismaClient = basePrisma,
 ): Promise<{
   agents: AgentTeamDto[];
   teams: AgentTeamDto[];
   accounts: HandoffAccountDto[];
   inboxesWithoutMembers: InboxWithoutMembersDto[];
-  // A list Chatwoot did not return, so it is empty here without meaning "nobody": the editor then
-  // keeps a saved target instead of calling it unavailable.
+  // A list Chatwoot did not return in time (failed, refused, 404 or past the deadline), so it is
+  // empty here without meaning "nobody": the editor then keeps a saved target instead of calling it
+  // unavailable.
   unreadable: Array<"members" | "teams">;
-  // The accounts this agent ANSWERS inboxes in, counted from its local bindings, 404s included: the
-  // rule the contact-auth runtime (`teamTargetUsable` in webhook.ts) applies to a team saved without
-  // its account, so the contact-auth picker judges such a team the same way.
+  // The accounts this agent ANSWERS inboxes in, counted from its local bindings: the rule the
+  // contact-auth runtime (`teamTargetUsable` in webhook.ts) applies to a team saved without its
+  // account, so the contact-auth picker judges such a team the same way.
   responderAccountCount: number;
   // Per listed agent, the bound inboxes (of the listed account) they are NOT a member of, by name.
-  // An agent pinned there is still assigned every transfer from those inboxes, without seeing the
-  // conversations, so the editor names them next to the pin. Absent for an agent in every inbox.
+  // An agent pinned there is still assigned every transfer from those inboxes, so the editor names
+  // them next to the pin. Absent for an agent in every inbox.
   pinGaps: Record<string, string[]>;
 }> {
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
@@ -2661,83 +2667,57 @@ export async function listAgentsAndTeams(
       accountName: r.instance.accountName,
     });
   }
-  // INDEPENDENT READS, EACH FAILING ON ITS OWN: one client per account, one member read per bound
-  // inbox, and the teams. A member read that fails says nothing about the teams, and the reverse.
-  type MemberRead =
-    | { kind: "members"; members: AgentTeamDto[] }
-    // 404: Chatwoot no longer has the inbox (deleted there, its local binding not removed yet).
-    | { kind: "gone" }
-    | { kind: "unreadable" };
+  const accounts = [...byId.values()];
+  // ONE READ, ONE DEADLINE: every member list and the teams start together, and each answers its
+  // value or null (failed, 404, or not back by the deadline).
+  let stopClock = () => {};
+  const deadline =
+    deps.deadline ??
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, AGENTS_TEAMS_DEADLINE_MS);
+      stopClock = () => clearTimeout(timer);
+    });
+  const inTime = <T>(read: Promise<T>): Promise<T | null> =>
+    Promise.race([read.catch(() => null), deadline.then(() => null)]);
   const perAccount = await Promise.all(
-    [...byId.values()].map(async (account) => {
+    accounts.map(async (account) => {
       // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
       const instanceId = BigInt(account.instanceId);
-      const inboxes = rows.filter((r) => r.instance.id === instanceId);
-      const client = await loadChatwootClient(tenantId, instanceId, {
+      const client = loadChatwootClient(tenantId, instanceId, {
         base,
         makeClient: deps.makeClient,
-      }).catch(() => null);
-      // With one candidate account the teams are read ALONGSIDE the members, not after them: each
-      // read has its own timeout, and two in a row could outlast the request's own budget. The
-      // result is dropped if the account turns out to have only deleted inboxes.
-      const teamsRead: Promise<AgentTeamDto[] | null> | null =
-        byId.size === 1
-          ? client
-            ? client.listTeams().catch(() => null)
-            : Promise.resolve(null)
-          : null;
-      const reads = await Promise.all(
-        inboxes.map(
-          async (
-            r,
-          ): Promise<{ inbox: (typeof rows)[number]; read: MemberRead }> => {
-            if (!client) return { inbox: r, read: { kind: "unreadable" } };
-            try {
-              return {
-                inbox: r,
-                read: {
-                  kind: "members",
-                  members: await client.listInboxMembers(r.chatwootInboxId),
-                },
-              };
-            } catch (err) {
-              return {
-                inbox: r,
-                read: {
-                  kind:
-                    err instanceof ChatwootApiError && err.status === 404
-                      ? "gone"
-                      : "unreadable",
-                },
-              };
-            }
-          },
+      });
+      const [reads, teams] = await Promise.all([
+        Promise.all(
+          rows
+            .filter((r) => r.instance.id === instanceId)
+            .map(async (inbox) => ({
+              inbox,
+              members: await inTime(
+                client.then((c) => c.listInboxMembers(inbox.chatwootInboxId)),
+              ),
+            })),
         ),
-      );
-      return { account, client, reads, teamsRead };
+        // Teams are listed only for a single account.
+        accounts.length === 1
+          ? inTime(client.then((c) => c.listTeams()))
+          : Promise.resolve(null),
+      ]);
+      return { reads, teams };
     }),
   );
-  // THE ACCOUNT COUNT COMES AFTER THE 404s: an account whose every bound inbox Chatwoot confirmed
-  // gone is not one this agent serves, so a stale binding there does not make the agent
-  // multi-account. An account that did not answer is kept: its inboxes may well exist.
-  const live = perAccount.filter(
-    (a) => !a.reads.every(({ read }) => read.kind === "gone"),
-  );
-  const accounts = live.map((a) => a.account);
+  stopClock();
   const inboxesWithoutMembers: InboxWithoutMembersDto[] = [];
-  for (const { reads } of live)
-    for (const { inbox, read } of reads)
-      if (read.kind === "members" && read.members.length === 0)
+  for (const { reads } of perAccount)
+    for (const { inbox, members } of reads)
+      if (members?.length === 0)
         inboxesWithoutMembers.push({ id: String(inbox.id), name: inbox.name });
-  // A member read that failed is reported whatever the account count: with several accounts the
-  // editor still says, under "Let the AI choose", that the inboxes without members may be more.
-  const unreadable: Array<"members" | "teams"> = live.some((a) =>
-    a.reads.some(({ read }) => read.kind === "unreadable"),
+  const unreadable: Array<"members" | "teams"> = perAccount.some((a) =>
+    a.reads.some(({ members }) => members === null),
   )
     ? ["members"]
     : [];
-  // Agents and teams are account-scoped, so they are listed only for a single account.
-  const only = live.length === 1 ? live[0] : undefined;
+  const only = perAccount.length === 1 ? perAccount[0] : undefined;
   if (!only)
     return {
       agents: [],
@@ -2752,31 +2732,19 @@ export async function listAgentsAndTeams(
   // unreadable inbox withholds the agents (never the teams).
   const agents = new Map<number, AgentTeamDto>();
   if (!unreadable.includes("members"))
-    for (const { read } of only.reads)
-      if (read.kind === "members")
-        for (const m of read.members)
-          if (!agents.has(m.id)) agents.set(m.id, m);
+    for (const { members } of only.reads)
+      for (const m of members ?? []) if (!agents.has(m.id)) agents.set(m.id, m);
   const pinGaps: Record<string, string[]> = {};
   for (const a of agents.values()) {
     const gaps = only.reads
-      .filter(
-        ({ read }) =>
-          read.kind === "members" && !read.members.some((m) => m.id === a.id),
-      )
+      .filter(({ members }) => !members?.some((m) => m.id === a.id))
       .map(({ inbox }) => inbox.name);
     if (gaps.length > 0) pinGaps[String(a.id)] = gaps;
   }
-  // Read already when the account was the only candidate. One left after the others proved
-  // deleted is read now, after its member reads.
-  const teamsListed = await (only.teamsRead ??
-    (only.client
-      ? only.client.listTeams().catch(() => null)
-      : Promise.resolve(null)));
-  const teams = teamsListed ?? [];
-  if (!teamsListed) unreadable.push("teams");
+  if (only.teams === null) unreadable.push("teams");
   return {
     agents: [...agents.values()],
-    teams,
+    teams: only.teams ?? [],
     accounts,
     inboxesWithoutMembers,
     unreadable,

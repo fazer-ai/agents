@@ -841,7 +841,7 @@ export function ToolGrantsEditor({
             ? handoffUnreadable.length > 0
               ? t(
                   "editor.handoffTargetsUnreadable",
-                  "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again.",
+                  "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again, and if an inbox was deleted in Chatwoot, remove it in the Channels tab.",
                 )
               : t(
                   "editor.handoffPinnedNoTargets",
@@ -2029,7 +2029,7 @@ export function ToolGrantsEditor({
                 failure={false}
                 incomplete={t(
                   "editor.handoffTargetsUnreadableChoice",
-                  "Chatwoot did not return every list of inbox members and teams for this agent just now, so this screen cannot confirm who the AI can choose. Reload the page to try again.",
+                  "Chatwoot did not return every list of inbox members and teams for this agent just now, so this screen cannot confirm who the AI can choose. Reload the page to try again, and if an inbox was deleted in Chatwoot, remove it in the Channels tab.",
                 )}
               />
             )}

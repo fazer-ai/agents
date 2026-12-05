@@ -40,6 +40,7 @@ import {
 import { dbProbeFailed } from "@/tests/db-gate";
 import { syntheticAction } from "../utils/audit-action";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { until } from "../utils/poll";
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -659,29 +660,33 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(r1.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
     expect(r1.inboxesWithoutMembers).toEqual([]);
 
-    // With one account the teams are read ALONGSIDE the members: the teams read has already started
-    // when the first member read is asked for, and these member reads refuse otherwise.
+    // ONE DEADLINE for the whole listing: a member read that never answers is unreadable once it
+    // passes, while the teams, read at the same time, still list. Read one after the other, the teams
+    // would wait behind the hung read and never start.
     let teamsAsked = false;
-    const overlapping = {
+    const hung = {
       ...stub,
-      listInboxMembers: async (inboxId: number) => {
-        if (!teamsAsked) throw new Error("teams read not started");
-        return members[inboxId] ?? [];
-      },
+      listInboxMembers: (inboxId: number) =>
+        inboxId === 102
+          ? new Promise<never>(() => {})
+          : Promise.resolve(members[inboxId] ?? []),
       listTeams: async () => {
         teamsAsked = true;
         return [{ id: 3, name: "Suporte" }];
       },
     };
-    const parallel = await listAgentsAndTeams(
+    const late = await listAgentsAndTeams(
       ctx(tenant),
       single.id,
-      { makeClient: async () => overlapping as unknown as ChatwootClient },
+      {
+        makeClient: async () => hung as unknown as ChatwootClient,
+        deadline: until("the teams read", () => teamsAsked).then(() => {}),
+      },
       appDb,
     );
-    expect(parallel.unreadable).toEqual([]);
-    expect(parallel.agents.map((a) => a.name)).toEqual(["Maria", "Bruno"]);
-    expect(parallel.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(late.unreadable).toEqual(["members"]);
+    expect(late.agents).toEqual([]);
+    expect(late.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
     // Bruno is a member of i102 only: pinned, he would still get every transfer from i101, which he
     // does not see, so the editor names that inbox next to him. Maria is in both.
     expect(r1.pinGaps).toEqual({ "10": ["i101"] });
@@ -785,8 +790,9 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
       { id: String(emptyInbox.id), name: "Sem ninguém" },
     ]);
 
-    // A bound inbox Chatwoot no longer has (404) is skipped: the other inbox's members and the teams
-    // still list, and it is not named as an inbox without members.
+    // A 404 on a bound inbox's members says nothing certain about the inbox, so it is unreadable like
+    // any other failure: the agents are withheld, the teams still list, and it is not named as an
+    // inbox without members. Removing the inbox in Channels is the action for a deleted one.
     const gone = await suDb.agent.create({
       data: { tenantId: tenant, name: "Gone", systemPrompt: "x" },
     });
@@ -815,7 +821,8 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
       { makeClient: async () => deleted as unknown as ChatwootClient },
       appDb,
     );
-    expect(r5.agents.map((a) => a.name)).toEqual(["Maria"]);
+    expect(r5.agents).toEqual([]);
+    expect(r5.unreadable).toEqual(["members"]);
     expect(r5.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
     expect(r5.inboxesWithoutMembers).toEqual([]);
 
@@ -854,8 +861,9 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(r7.unreadable).toEqual(["teams"]);
     expect(r1.unreadable).toEqual([]);
 
-    // A stale binding to an inbox Chatwoot deleted in ANOTHER account does not make the agent
-    // multi-account: the account count comes after the 404s, so the live account still lists.
+    // A binding to an inbox Chatwoot deleted in ANOTHER account still counts: the accounts come from
+    // the local bindings, the 404 is unreadable, and the editor's incomplete-list warning is what
+    // sends the operator to remove that inbox.
     const stale = await suDb.agent.create({
       data: { tenantId: tenant, name: "Stale", systemPrompt: "x" },
     });
@@ -891,14 +899,18 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
       { makeClient: async () => staleClient as unknown as ChatwootClient },
       appDb,
     );
-    expect(r8.accounts.map((a) => a.instanceId)).toEqual([String(instanceId)]);
+    expect(r8.accounts.map((a) => a.instanceId)).toEqual([
+      String(instanceId),
+      String(inst2.id),
+    ]);
+    expect(r8.unreadable).toEqual(["members"]);
     // The runtime's own count for a contact-auth team saved without its account still sees both.
     expect(r8.responderAccountCount).toBe(2);
     expect(r1.responderAccountCount).toBe(1);
     // A watcher answers no inbox.
     expect(r3.responderAccountCount).toBe(0);
-    expect(r8.agents.map((a) => a.name)).toEqual(["Maria"]);
-    expect(r8.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(r8.agents).toEqual([]);
+    expect(r8.teams).toEqual([]);
     // An account that does not answer at all is kept: its inboxes may well exist.
     const r9 = await listAgentsAndTeams(
       ctx(tenant),

@@ -54,6 +54,9 @@ export interface RecoveryTarget {
   // The customer message the last reading covered: newer ones are this reading's to recover.
   readInboundAt: Date | null;
   readInboundMessageId: number | null;
+  // When the conversation's last reading ran: a person's message from the team older than that was
+  // in it (its window covers both sides, not only the customer's).
+  readAt: Date | null;
 }
 
 // Whether this reading recovers the message: incomplete, and newer than what the
@@ -62,6 +65,10 @@ function newSinceLastReading(
   row: ChatwootMessageRow,
   t: RecoveryTarget,
 ): boolean {
+  if (row.messageType !== "incoming") {
+    if (t.readAt === null) return true;
+    return row.createdAt != null && row.createdAt > t.readAt;
+  }
   if (t.readInboundMessageId !== null) return row.id > t.readInboundMessageId;
   if (t.readInboundAt === null) return true;
   return row.createdAt != null && row.createdAt > t.readInboundAt;
@@ -91,25 +98,30 @@ export async function recoverReadingMedia(args: {
     .sort((a, b) => a.id - b.id)
     .slice(-args.windowSize);
   const read = new Set(rendered.map((r) => r.id));
-  const due = rows
+  const pending = rows
     .filter(
       (r, k) =>
         states[k] === "incomplete" &&
         read.has(r.id) &&
         newSinceLastReading(r, t),
     )
-    .sort((a, b) => b.id - a.id)
-    .slice(0, RECOVERY_MAX_MESSAGES);
-  if (due.length === 0) return;
+    .sort((a, b) => b.id - a.id);
+  if (pending.length === 0) return;
   // The inbox's reader, the one the arrival pass reads with (docs/stt.md, "Who reads a message's
   // media"), so a message the pass missed is read with the settings it would have had.
   const agent = await mediaReaderFor(t.tenantId, t.inboxId, base);
   if (agent === null) return;
-  // A reader with a contact authorization gate lends nothing to the CUSTOMER's media: the reading
-  // cannot ask that gate, and no refusal on record is not consent (a message from before the binding
-  // was never asked about). A person's message on the team is never put to that gate.
-  const gated = readContactAuthConfig(agent.settings).enabled;
-  const owed = gated ? due.filter((r) => r.messageType !== "incoming") : due;
+  // A contact authorization gate, on the reader or on the inbox's own agent (switched off or not),
+  // lends nothing to the CUSTOMER's media: the reading cannot ask that gate, and no refusal on record
+  // is not consent (a message from before the binding was never asked about). A person's message on
+  // the team is never put to that gate. The cap counts only what this reading may read.
+  const gated =
+    readContactAuthConfig(agent.settings).enabled ||
+    (agent.boundSettings != null &&
+      readContactAuthConfig(agent.boundSettings).enabled);
+  const owed = (
+    gated ? pending.filter((r) => r.messageType !== "incoming") : pending
+  ).slice(0, RECOVERY_MAX_MESSAGES);
   if (owed.length === 0) return;
   const stt = readSttConfig(agent.settings);
   const vision = readVisionConfig(agent.settings);

@@ -88,18 +88,22 @@ export interface AttendantRenderable {
 }
 
 export function renderAttendantMessage(m: AttendantRenderable): string {
-  const type = m.attachmentTypes[0];
-  const spoken =
-    type === "audio" ? cleanTranscription(m.transcribedText ?? "") : "";
+  const types = m.attachmentTypes;
+  // The spoken words of a voice note, wherever it sits among the files.
+  const spoken = types.includes("audio")
+    ? cleanTranscription(m.transcribedText ?? "")
+    : "";
   const text = (m.text ?? "").trim() || spoken;
-  if (!type) return text;
   const imageDescription = (m.imageDescription ?? "").trim();
   const extractedText = (m.extractedText ?? "").trim();
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,
-  // and "segue o orçamento" with no record of an attachment reads as a promise never kept.
+  // and "segue o orçamento" with no record of an attachment reads as a promise never kept. One mark
+  // per distinct type, and what was read of the files whether or not the row named their types.
   return [
     text,
-    `<atendente enviou um arquivo do tipo '${type}'>`,
+    ...[...new Set(types)].map(
+      (type) => `<atendente enviou um arquivo do tipo '${type}'>`,
+    ),
     imageDescription ? `<imagem>${imageDescription}</imagem>` : "",
     extractedText ? `<documento>${extractedText}</documento>` : "",
   ]

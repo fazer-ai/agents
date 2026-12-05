@@ -104,6 +104,26 @@ describe("an attendant's message, rendered for memory", () => {
     ).toBe("fica 480 reais\n<atendente enviou um arquivo do tipo 'audio'>");
   });
 
+  test("a voice note's words and a file's content, whatever order the files came in", () => {
+    expect(
+      renderAttendantMessage({
+        text: "",
+        attachmentTypes: ["file", "audio"],
+        transcribedText: "segue o valor",
+        extractedText: "Total: 480 reais.",
+      }),
+    ).toBe(
+      "segue o valor\n<atendente enviou um arquivo do tipo 'file'>\n<atendente enviou um arquivo do tipo 'audio'>\n<documento>Total: 480 reais.</documento>",
+    );
+    expect(
+      renderAttendantMessage({
+        text: "olha",
+        attachmentTypes: [],
+        imageDescription: "Foto da peça.",
+      }),
+    ).toBe("olha\n<imagem>Foto da peça.</imagem>");
+  });
+
   test("a file nobody read is still named", () => {
     expect(
       renderAttendantMessage({ text: "", attachmentTypes: ["file"] }),
@@ -176,6 +196,12 @@ describe("occurrence analysis waits for a person's media too, not for ours", () 
     expect(mediaStateOf(row({}), null, null)).toBe("incomplete");
     expect(mediaStateOf(row({ transcribedText: "oi" }), null, null)).toBe(
       "complete",
+    );
+  });
+
+  test("a template a person sent is not read on arrival, so nothing waits on it", () => {
+    expect(mediaStateOf(row({ messageType: "template" }), null, null)).toBe(
+      "none",
     );
   });
 

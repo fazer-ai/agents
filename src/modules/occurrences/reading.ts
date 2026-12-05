@@ -79,6 +79,8 @@ interface DueConversation {
   // The customer message the conversation's last reading covered, for the media recovery.
   readInboundAt: Date | null;
   readInboundMessageId: number | null;
+  // When the last reading ran: a team member's message written before it was read then.
+  readAt: Date | null;
   // Due because the sweep listed activity its last reading did not cover, at that activity: the
   // reading then finds the customer's newest message in the transcript, as no mirror holds it.
   swept: Date | null;
@@ -142,6 +144,7 @@ async function dueConversations(
         reset_at_message_id: number | null;
         read_inbound_at: Date | null;
         read_inbound_message_id: number | null;
+        read_at: Date | null;
         swept: Date | null;
         swept_since: Date | null;
         swept_open: Date | null;
@@ -150,7 +153,7 @@ async function dueConversations(
     >`
       SELECT c.id, c.inbox_id, c.chatwoot_instance_id, c.chatwoot_conversation_id,
              c.last_inbound_at, c.last_inbound_message_id, c.reset_at_message_id,
-             r.read_inbound_at, r.read_inbound_message_id,
+             r.read_inbound_at, r.read_inbound_message_id, r.read_at,
              CASE WHEN d.swept_pending THEN r.swept_activity_at END AS swept,
              CASE WHEN d.swept_pending THEN r.swept_due_since END AS swept_since,
              CASE WHEN o.swept_open THEN r.swept_activity_at END AS swept_open,
@@ -207,6 +210,7 @@ async function dueConversations(
         resetAtMessageId: r.reset_at_message_id,
         readInboundAt: r.read_inbound_at,
         readInboundMessageId: r.read_inbound_message_id,
+        readAt: r.read_at,
         swept: r.swept,
         sweptSince: r.swept_since,
         sweptOpen: r.swept_open,
@@ -566,6 +570,7 @@ export async function runReadingStep(
             chatwootConversationId: c.chatwootConversationId,
             readInboundAt: c.readInboundAt,
             readInboundMessageId: c.readInboundMessageId,
+            readAt: c.readAt,
           },
           rows,
           states: media.states,

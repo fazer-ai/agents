@@ -2158,9 +2158,25 @@ export async function runEagerMedia(
       return admittedMemo;
     }
     if (!admittedMemo || owner.conversationId === null) return admittedMemo;
-    return !refusedCovers(
-      await mediaRefusedThrough(tenantId, owner.conversationId, base),
-      n.message?.id,
+    if (
+      refusedCovers(
+        await mediaRefusedThrough(tenantId, owner.conversationId, base),
+        n.message?.id,
+      )
+    )
+      return false;
+    // The reader's own refusal, the other mark an attendant's message answers to.
+    return !(
+      owner.admission === "mark" &&
+      owner.agentId !== null &&
+      refusedCovers(
+        watcherMediaRefusedThrough(
+          tenantId,
+          owner.conversationId,
+          owner.agentId,
+        ),
+        n.message?.id,
+      )
     );
   };
   if (audio && !n.message.transcribedText) {

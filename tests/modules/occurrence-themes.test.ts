@@ -5069,6 +5069,132 @@ describe.skipIf(!dbUp)("the reading step", () => {
     expect(r.providers.stt).toBe(1);
   });
 
+  // The inbox's own agent keeps its gate on the customer's media when it is switched off and an
+  // observer without one reads the inbox.
+  test("the inbox's own agent's gate, switched off, still holds when an ungated observer reads", async () => {
+    const r = await recovering();
+    const bound = await suDb.agent.create({
+      data: {
+        tenantId: r.a.tenantId,
+        name: "Gated",
+        systemPrompt: "p",
+        enabled: false,
+        settings: {
+          contactAuth: { enabled: true, url: "https://auth.example/check" },
+        },
+        modelConfig: { provider: "openai", model: "agent-own" },
+      },
+    });
+    await suDb.inbox.update({
+      where: { id: r.a.inbox.id },
+      data: { agentId: bound.id },
+    });
+    await suDb.inboxObserver.create({
+      data: {
+        tenantId: r.a.tenantId,
+        inboxId: r.a.inbox.id,
+        agentId: r.a.rnd.id,
+        attachedAt: new Date(),
+      },
+    });
+    await r.media("audio");
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(0);
+  });
+
+  // The cap counts what the reading may read: a gate that leaves the customer's notes out does not
+  // let them use up the five places the attendant's would have had.
+  test("under a gate, the customer's newer notes do not crowd the attendant's out of the cap", async () => {
+    const r = await recovering();
+    const agent = await suDb.agent.findUniqueOrThrow({
+      where: { id: r.a.rnd.id },
+    });
+    await suDb.agent.update({
+      where: { id: r.a.rnd.id },
+      data: {
+        settings: {
+          ...(agent.settings as Record<string, unknown>),
+          contactAuth: { enabled: true, url: "https://auth.example/check" },
+        },
+      },
+    });
+    const c = await customer(r.a, "x");
+    const note = (type: "incoming" | "outgoing", n: number) => ({
+      type,
+      content: "",
+      attachments: [
+        {
+          id: n,
+          file_type: "audio" as const,
+          data_url: `https://cdn.example/${n}.ogg`,
+        },
+      ],
+    });
+    r.a.messages.set(c.cw, [
+      note("outgoing", 1),
+      ...Array.from({ length: 6 }, (_, i) => note("incoming", 10 + i)),
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(1);
+  });
+
+  test("an attendant's voice note an earlier reading covered is not transcribed again when the customer writes later", async () => {
+    const r = await recovering({ sttText: "" });
+    const c = await customer(r.a, "x");
+    const t0 = Date.now();
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "quanto fica?",
+        at: new Date(t0 - 15 * MIN),
+      },
+      {
+        type: "outgoing",
+        content: "",
+        at: new Date(t0 - 15 * MIN),
+        attachments: [
+          { id: 9, file_type: "audio", data_url: "https://cdn.example/a.ogg" },
+        ],
+      },
+    ]);
+    // The mirror knows the customer's message by id, so the reading's mark is that id.
+    await suDb.conversation.update({
+      where: { id: c.id },
+      data: {
+        lastInboundAt: new Date(t0 - 15 * MIN),
+        lastInboundMessageId: c.cw * 100 + 1,
+      },
+    });
+    const cfg = { ...r.a.cfg, recoverMedia: true };
+    await r.round(cfg, new Date(t0));
+    expect(r.providers.stt).toBe(1);
+    // Past the memory's 15 minutes, the customer writes again.
+    clearMediaAnnotations();
+    r.a.messages.get(c.cw)?.push({
+      type: "incoming",
+      content: "alguém?",
+      at: new Date(t0 + 20 * MIN),
+    });
+    await suDb.conversation.update({
+      where: { id: c.id },
+      data: {
+        lastInboundAt: new Date(t0 + 20 * MIN),
+        lastInboundMessageId: c.cw * 100 + 3,
+      },
+    });
+    await r.round(cfg, new Date(t0 + 30 * MIN));
+    expect(r.a.calls.filter((x) => x.step === "reading")).toHaveLength(2);
+    expect(r.providers.stt).toBe(1);
+  });
+
   test("a transcription cut short during its write-back still has its ledger row, and its words are read", async () => {
     let target: {
       tenantId: bigint;

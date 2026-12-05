@@ -19,6 +19,9 @@ export interface MediaReaderCandidates {
 export interface MediaReader {
   agentId: bigint;
   settings: unknown;
+  // The inbox's own agent's settings, switched on or not: a gate it keeps on the customer still
+  // holds when the reader is an observer (recovery reads it, docs/stt.md).
+  boundSettings?: unknown;
 }
 
 export function pickMediaReader(c: MediaReaderCandidates): MediaReader | null {
@@ -61,7 +64,7 @@ export async function mediaReaderFor(
           select: { id: true, enabled: true, settings: true },
         })
       : null;
-    return pickMediaReader({
+    const reader = pickMediaReader({
       bound: bound
         ? {
             agentId: bound.id,
@@ -75,5 +78,8 @@ export async function mediaReaderFor(
         settings: o.agent.settings,
       })),
     });
+    return reader
+      ? { ...reader, boundSettings: bound?.settings ?? null }
+      : null;
   });
 }

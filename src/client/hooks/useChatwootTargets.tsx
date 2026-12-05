@@ -82,21 +82,18 @@ export function useChatwootTargets(
 
 // The warning every picker shows for a list it could not trust: the request failed, or Chatwoot did
 // not return one of the lists the picker reads (`needs`). Renders nothing otherwise. `incomplete`
-// replaces the generic incomplete-list text where a picker has a more specific one, and
-// `failure={false}` leaves the failed request to another instance already on screen.
+// replaces the generic incomplete-list text where a picker has a more specific one.
 export function ChatwootTargetsWarning({
   data,
   needs,
   incomplete,
-  failure = true,
 }: {
   data: ChatwootTargets | null;
   needs: Array<"members" | "teams">;
   incomplete?: string;
-  failure?: boolean;
 }) {
   const { t } = useTranslation();
-  if (!data || (data.failed && !failure)) return null;
+  if (!data) return null;
   const text = data.failed
     ? t(
         "editor.handoffTargetsLoadFailed",
@@ -106,7 +103,7 @@ export function ChatwootTargetsWarning({
       ? (incomplete ??
         t(
           "editor.handoffTargetsUnreadable",
-          "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again, and if an inbox was deleted in Chatwoot, remove it in the Channels tab.",
+          "Chatwoot did not return every list of inbox members and teams for this agent just now, so the agents and teams on this screen may be incomplete and a saved target is kept as it is. Reload the page to try again, and if an inbox was deleted in Chatwoot, remove it in the Channels tab.",
         ))
       : null;
   if (!text) return null;

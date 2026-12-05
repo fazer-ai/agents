@@ -721,7 +721,7 @@ describe("a saved agent the listing no longer offers", () => {
     // A 404 is one of the reasons (an inbox deleted in Chatwoot), so the warning names the action.
     expect(
       screen.queryAllByText(
-        /did not return every list.*remove it in the Channels tab|não devolveu todas as listas.*remova-a na aba Canais/i,
+        /did not return every list of inbox members and teams for this agent.*remove it in the Channels tab|não devolveu agora todas as listas de membros das caixas e de times deste agente.*remova-a na aba Canais/i,
       ).length,
     ).toBe(1);
   });
@@ -758,7 +758,7 @@ describe("a saved agent the listing no longer offers", () => {
     await openHandoffSettings();
     expect(
       screen.queryAllByText(
-        /cannot confirm who the AI can choose|não consegue confirmar quem a IA pode escolher/i,
+        /did not return every list of inbox members and teams for this agent.*remove it in the Channels tab|não devolveu agora todas as listas de membros das caixas e de times deste agente.*remova-a na aba Canais/i,
       ).length,
     ).toBe(1);
   });
@@ -771,9 +771,32 @@ describe("a saved agent the listing no longer offers", () => {
     await openHandoffSettings();
     expect(
       screen.queryAllByText(
-        /cannot confirm who the AI can choose|não consegue confirmar quem a IA pode escolher/i,
+        /did not return every list of inbox members and teams for this agent.*remove it in the Channels tab|não devolveu agora todas as listas de membros das caixas e de times deste agente.*remova-a na aba Canais/i,
       ).length,
     ).toBe(1);
+  });
+
+  // The warning is one for every mode, not one per picker: under Chatwoot routing, with several
+  // accounts and an empty inbox named, a member read that failed still says the named inboxes may
+  // not be all, and it says so once.
+  test("a failed read is said once in every mode", async () => {
+    const empty = [{ id: "7", name: "Instagram" }];
+    for (const [accounts, mode] of [
+      [[ACCOUNT_ONE, ACCOUNT_TWO], "route"],
+      [[ACCOUNT_ONE], "route"],
+      [[ACCOUNT_ONE], "agent_choice"],
+      [[ACCOUNT_ONE], "pinned"],
+    ] as const) {
+      stubAgentsTeams([...accounts], empty, [], ["members"]);
+      renderPinned(accounts.length === 1 ? 1 : null, "", mode);
+      await openHandoffSettings();
+      expect(
+        screen.queryAllByText(
+          /did not return every list of inbox members and teams for this agent.*remove it in the Channels tab|não devolveu agora todas as listas de membros das caixas e de times deste agente.*remova-a na aba Canais/i,
+        ).length,
+      ).toBe(1);
+      cleanup();
+    }
   });
 
   // The request itself failed: the editor says the list could not be loaded, and does not tell an

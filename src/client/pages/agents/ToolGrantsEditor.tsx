@@ -839,10 +839,8 @@ export function ToolGrantsEditor({
               )
           : !pinnedSelectable
             ? handoffUnreadable.length > 0
-              ? t(
-                  "editor.handoffTargetsUnreadable",
-                  "Chatwoot did not return every list, so this one is incomplete and a saved choice is kept as it is. Reload the page to try again, and if an inbox was deleted in Chatwoot, remove it in the Channels tab.",
-                )
+              ? // NOTE: the incomplete-list warning, shown in every mode, already says why.
+                undefined
               : t(
                   "editor.handoffPinnedNoTargets",
                   "No member of this agent's inboxes and no team to choose from in Chatwoot. Add members to the inbox or create a team in Chatwoot first.",
@@ -1923,7 +1921,12 @@ export function ToolGrantsEditor({
                 )}
               </p>
             )}
-            <ChatwootTargetsWarning data={handoffData} needs={[]} />
+            {/* One incomplete-list warning for every mode: a member list Chatwoot did not return
+                means the inboxes named above may not be all, whatever the mode. */}
+            <ChatwootTargetsWarning
+              data={handoffData}
+              needs={["members", "teams"]}
+            />
             {handoffData &&
               !handoffFailed &&
               !pinnedSelectable &&
@@ -2006,12 +2009,8 @@ export function ToolGrantsEditor({
                     )}
                   </span>
                 )}
-                <ChatwootTargetsWarning
-                  data={handoffData}
-                  needs={["members", "teams"]}
-                />
                 {/* No "no targets" line: a connected account with no member in any inbox is named by
-                    the warning above, and a list Chatwoot did not return by the line just above. */}
+                    the warning above, and a list Chatwoot did not return by the incomplete-list one. */}
               </FormField>
             )}
             {handoff.mode === "agent_choice" && !decides && (
@@ -2021,17 +2020,6 @@ export function ToolGrantsEditor({
                   "The AI sees the members of the conversation's inbox and your Chatwoot teams, and picks one when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
                 )}
               </p>
-            )}
-            {handoff.mode === "agent_choice" && !decides && (
-              <ChatwootTargetsWarning
-                data={handoffData}
-                needs={["members", "teams"]}
-                failure={false}
-                incomplete={t(
-                  "editor.handoffTargetsUnreadableChoice",
-                  "Chatwoot did not return every list of inbox members and teams for this agent just now, so this screen cannot confirm who the AI can choose. Reload the page to try again, and if an inbox was deleted in Chatwoot, remove it in the Channels tab.",
-                )}
-              />
             )}
             {!decides && (
               <FormField

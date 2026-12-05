@@ -2669,16 +2669,21 @@ export async function listAgentsAndTeams(
   }
   const accounts = [...byId.values()];
   // ONE READ, ONE DEADLINE: every member list and the teams start together, and each answers its
-  // value or null (failed, 404, or not back by the deadline).
-  let stopClock = () => {};
-  const deadline =
-    deps.deadline ??
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, AGENTS_TEAMS_DEADLINE_MS);
-      stopClock = () => clearTimeout(timer);
-    });
+  // value or null (failed, 404, or not back by the deadline). The deadline is the clients'
+  // `expiresOn`, so when it passes the reads in flight are aborted and a client still loading
+  // dispatches nothing, instead of running on for an answer nobody waits for anymore.
+  const expiry = new AbortController();
+  const timer = deps.deadline
+    ? undefined
+    : setTimeout(() => expiry.abort(), AGENTS_TEAMS_DEADLINE_MS);
+  void deps.deadline?.then(() => expiry.abort());
+  const expired = new Promise<null>((resolve) =>
+    expiry.signal.addEventListener("abort", () => resolve(null), {
+      once: true,
+    }),
+  );
   const inTime = <T>(read: Promise<T>): Promise<T | null> =>
-    Promise.race([read.catch(() => null), deadline.then(() => null)]);
+    Promise.race([read.catch(() => null), expired]);
   const perAccount = await Promise.all(
     accounts.map(async (account) => {
       // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
@@ -2686,6 +2691,7 @@ export async function listAgentsAndTeams(
       const client = loadChatwootClient(tenantId, instanceId, {
         base,
         makeClient: deps.makeClient,
+        expiresOn: expiry.signal,
       });
       const [reads, teams] = await Promise.all([
         Promise.all(
@@ -2706,7 +2712,7 @@ export async function listAgentsAndTeams(
       return { reads, teams };
     }),
   );
-  stopClock();
+  clearTimeout(timer);
   const inboxesWithoutMembers: InboxWithoutMembersDto[] = [];
   for (const { reads } of perAccount)
     for (const { inbox, members } of reads)
@@ -2734,11 +2740,15 @@ export async function listAgentsAndTeams(
   if (!unreadable.includes("members"))
     for (const { members } of only.reads)
       for (const m of members ?? []) if (!agents.has(m.id)) agents.set(m.id, m);
+  const memberIds = only.reads.map(({ inbox, members }) => ({
+    name: inbox.name,
+    ids: new Set((members ?? []).map((m) => m.id)),
+  }));
   const pinGaps: Record<string, string[]> = {};
   for (const a of agents.values()) {
-    const gaps = only.reads
-      .filter(({ members }) => !members?.some((m) => m.id === a.id))
-      .map(({ inbox }) => inbox.name);
+    const gaps = memberIds
+      .filter(({ ids }) => !ids.has(a.id))
+      .map(({ name }) => name);
     if (gaps.length > 0) pinGaps[String(a.id)] = gaps;
   }
   if (only.teams === null) unreadable.push("teams");

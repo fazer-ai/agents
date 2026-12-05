@@ -33,6 +33,9 @@ async function cached(
   const hit = cache.get(key);
   if (hit && hit.expires > now) return hit.value;
   const value = await read();
+  // Swept on every write, so the cache holds the inboxes served in the last minute, not every inbox
+  // a long-running worker has ever served (a deleted one is never looked up again).
+  for (const [k, entry] of cache) if (entry.expires <= now) cache.delete(k);
   cache.set(key, { value, expires: now + TTL_MS });
   return value;
 }
@@ -102,4 +105,9 @@ export function matchHandoffTarget(
 export function __resetHandoffTargetsCache(): void {
   memberCache.clear();
   teamCache.clear();
+}
+
+// Test-only: how many member lists are held, to prove an expired one is released.
+export function __handoffMemberCacheSize(): number {
+  return memberCache.size;
 }

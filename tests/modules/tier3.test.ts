@@ -675,15 +675,22 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
         return [{ id: 3, name: "Suporte" }];
       },
     };
+    // The deadline is the client's own `expiresOn`: once the listing stops waiting, the hung read
+    // is aborted instead of running on for an answer nobody uses.
+    let expiresOn: AbortSignal | undefined;
     const late = await listAgentsAndTeams(
       ctx(tenant),
       single.id,
       {
-        makeClient: async () => hung as unknown as ChatwootClient,
+        makeClient: async (cfg) => {
+          expiresOn = cfg.expiresOn;
+          return hung as unknown as ChatwootClient;
+        },
         deadline: until("the teams read", () => teamsAsked).then(() => {}),
       },
       appDb,
     );
+    expect(expiresOn?.aborted).toBe(true);
     expect(late.unreadable).toEqual(["members"]);
     expect(late.agents).toEqual([]);
     expect(late.teams.map((tm) => tm.name)).toEqual(["Suporte"]);

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { readTakeoverConfig } from "@/modules/handoff/settings";
 import {
+  __handoffMemberCacheSize,
   __resetHandoffTargetsCache,
   loadHandoffTargets,
   matchHandoffTarget,
@@ -112,6 +113,18 @@ describe("loadHandoffTargets", () => {
     // After TTL → refetch.
     await loadHandoffTargets(client, 1n, 4, 1_000 + 61_000);
     expect(counts()).toEqual({ memberCalls: 2, teamCalls: 2 });
+  });
+
+  // A worker serves inboxes that come and go (one deleted in Chatwoot is never asked again): an
+  // expired member list is released, so the cache follows the inboxes served in the last minute.
+  test("an expired member list is released when another inbox is read", async () => {
+    __resetHandoffTargetsCache();
+    const { client } = makeClient({ 4: [], 5: [], 6: [] }, []);
+    await loadHandoffTargets(client, 1n, 4, 1_000);
+    await loadHandoffTargets(client, 1n, 5, 30_000);
+    expect(__handoffMemberCacheSize()).toBe(2);
+    await loadHandoffTargets(client, 1n, 6, 1_000 + 61_000);
+    expect(__handoffMemberCacheSize()).toBe(2);
   });
 
   // Two inboxes of one instance have different members: a member list read for one, inside the TTL,

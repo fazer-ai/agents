@@ -221,8 +221,9 @@ follows: the conditions first, then the endpoint when `askEndpointAfterRule` ask
 endpoint alone when there are no conditions; same request contract, same timeout, same grants under
 `mode: "once"`. The gate is asked before every place an observation is armed: a new incoming message
 on the observer's route, the resolve that pulls the verdict forward, and the debounce flush handing
-an armed burst over to an agent flipped to monitoring. It is also asked before the observer's media
-pass, because that transcription or description exists for the observation. A refusal arms nothing:
+an armed burst over to an agent flipped to monitoring. On the route of the watcher that is the inbox's
+reader it is also asked before the media pass, one ask for both, since no other route reads the media
+(docs/stt.md, "Who reads a message's media"). A refusal arms nothing:
 the refused delivery queues no observation and costs no media or model call. A refusal at the
 endpoint may also retire an observation an earlier allow queued, leaving a retired `OBSERVE` row
 that does not run unless a later allow re-arms it (see "Asked once per arm").
@@ -757,11 +758,11 @@ stands:
   reads for memory only if the verdict was a yes. On an allowed message this costs nothing, since the
   gate and the pass already ran one after the other.
 - **`unverified`**: no verdict was asked, which is every pass the gate does not stand in front of: a
-  conversation a person holds, a late attachment on `message_updated`, an observer's route beside a
-  separate responder (after the observer's own rule let the message through; see The observer path),
-  a consumed message handed to memory, a memory-only replay. A watcher that is itself the inbox's
-  agent is the exception: its rule just answered for this message, so its pass runs as `allowed`.
-  The pass asks the gate itself (`mediaAdmitted`), with the same agent (the one bound to the conversation's inbox) and the same request key, so a
+  conversation a person holds, a late attachment on `message_updated`, a consumed message handed to
+  memory, a memory-only replay. A watcher that reads is the exception: its route asked its whole gate
+  for this message just before (see The observer path), so its pass runs as `allowed`. Only the
+  inbox's reader runs a pass (docs/stt.md, "Who reads a message's media").
+  The pass asks the gate itself (`mediaAdmitted`), with the reader's gate and the same request key, so a
   stored grant answers under `mode: "once"`. It asks only when a provider call is about to happen: a
   text message, or media already read, costs the endpoint nothing. Fail-closed like the gate.
 

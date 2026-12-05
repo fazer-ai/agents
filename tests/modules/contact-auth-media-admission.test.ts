@@ -74,6 +74,39 @@ describe("media admission memory", () => {
     ).toBe(false);
   });
 
+  test("a credential or a rule changed since is a different question", () => {
+    const gate = {
+      enabled: true,
+      url: "https://203.0.113.9/check",
+      credentialRef: "vault:1",
+    };
+    const before = { agentId: 5n, settings: { contactAuth: gate } };
+    rememberMediaAdmission(mediaAdmissionKey(1n, 2n, 3, before), 0);
+    expect(
+      mediaAlreadyAdmitted(
+        mediaAdmissionKey(1n, 2n, 3, {
+          agentId: 5n,
+          settings: { contactAuth: { ...gate, credentialRef: "vault:2" } },
+        }),
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      mediaAlreadyAdmitted(
+        mediaAdmissionKey(1n, 2n, 3, {
+          agentId: 5n,
+          settings: {
+            contactAuth: {
+              ...gate,
+              rule: { kind: "conversation_type", type: "group" },
+            },
+          },
+        }),
+        0,
+      ),
+    ).toBe(false);
+  });
+
   test("a refusal kept in process only moves up", () => {
     rememberMediaRefusal("1:2", 50);
     rememberMediaRefusal("1:2", 40);

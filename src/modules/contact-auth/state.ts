@@ -173,9 +173,9 @@ export async function singleFlight(
 const MEDIA_ADMISSION_TTL_MS = 15 * 60_000;
 const mediaAdmitted = new Map<string, number>();
 
-// Keyed by the reader that gave the yes and the part of its gate that answered: another reader, or an
-// endpoint switched on or pointed elsewhere since, is a different question, and a rule-only allow is
-// never an endpoint's.
+// Keyed by the reader that gave the yes and the gate it gave it under, whole: another reader, or any
+// change to its gate since (an endpoint switched on, pointed elsewhere or given another credential, a
+// rule tightened), is a different question, and a rule-only allow is never an endpoint's.
 export function mediaAdmissionKey(
   tenantId: bigint,
   instanceId: bigint,
@@ -183,12 +183,7 @@ export function mediaAdmissionKey(
   reader: { agentId: bigint; settings: unknown },
 ): string {
   const cfg = readContactAuthConfig(reader.settings);
-  const policy = JSON.stringify([
-    cfg.enabled,
-    contactAuthHasEndpointStage(cfg),
-    cfg.url,
-    cfg.includeMessageText,
-  ]);
+  const policy = JSON.stringify([contactAuthHasEndpointStage(cfg), cfg]);
   return `${tenantId}:${instanceId}:${messageId}:${reader.agentId}:${policy}`;
 }
 

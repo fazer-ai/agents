@@ -93,8 +93,8 @@ const EXPECTED_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   DELIVERY_RECOVERY: "shared",
   TAKEOVER_RECOVERY: "shared",
   // Shared, for the same pair of answers as the takeover recovery: the reply has already been
-  // missing from the thread for the sweep's staleness window, and it spends no model — one Chatwoot
-  // read and one enqueue.
+  // missing from the thread for the sweep's staleness window, and it spends no turn's model, only the
+  // reply's media read once.
   HUMAN_REPLY_RECOVERY: "shared",
   SPEND_CEILING_POLL: "shared",
   OCCURRENCE_ROUND: "shared",
@@ -145,9 +145,9 @@ const EXPECTED_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   // takeover and never reaches a model. Flipped to `true` it would hold a permit in the semaphore a
   // customer's turn queues on, to make two HTTP calls.
   TAKEOVER_RECOVERY: false,
-  // It reads one page of messages and arms an ingest job. The model is spent later, by
-  // whatever turn reads the thread next, which is the whole point of the ingestion being a job.
-  HUMAN_REPLY_RECOVERY: false,
+  // It reads one page of messages, reads the reply's voice note or file with the inbox's reader
+  // (speech-to-text, vision), and arms an ingest job.
+  HUMAN_REPLY_RECOVERY: true,
   SPEND_CEILING_POLL: false,
   OCCURRENCE_ROUND: true,
   OCCURRENCE_SWEEP: false,

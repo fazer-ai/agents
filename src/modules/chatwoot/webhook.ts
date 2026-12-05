@@ -236,8 +236,10 @@ import {
 } from "./instance";
 import { withConversationLabels } from "./labels";
 import { LEDGER_READ_HORIZON_MS } from "./ledger-retention";
+import { mediaReaderFor } from "./media-reader";
 import { mirrorOncePerEvent } from "./mirror-once";
 import {
+  attendantRenderable,
   type ControlCommand,
   controlCommand,
   effectiveAssignee,
@@ -250,6 +252,7 @@ import {
   isIncomingMessage,
   isNewHumanReplyToCustomer,
   isNewIncomingMessage,
+  isNewPersonTemplate,
   mayBeNewHumanReply,
   messageHadTheWords,
   newHumanReplyRoute,
@@ -1873,8 +1876,8 @@ export interface EagerMediaOwner {
   deps?: RuntimeDeps;
   // Where this pass stands relative to the contact authorization gate. `allowed`/`refused` is a verdict
   // the caller just got; `unverified` means none was asked, and the pass asks for itself before paying
-  // a provider.
-  admission: "allowed" | "refused" | "unverified";
+  // a provider. `mark`: a message no gate is asked about (an attendant's), held only by the refusal marks.
+  admission: "allowed" | "refused" | "unverified" | "mark";
   // The delivery's own ask of a watcher's whole gate (`observerMayObserve`), for a pass that finds
   // the inbox's agent observing: the pass and the observation's arm then share one verdict instead
   // of asking the endpoint one after the other.
@@ -1945,6 +1948,17 @@ async function mediaAdmitted(
       )
     ) {
       return false;
+    }
+    // NOTE: A message of ours (an attendant's reply) is not the contact's to authorize: only the
+    // conversation's mark and a refusal the reader itself recorded keep it unread.
+    if (owner.admission === "mark") {
+      return (
+        owner.agentId === null ||
+        !refusedCovers(
+          watcherMediaRefusedThrough(tenantId, convDbId, owner.agentId),
+          messageId,
+        )
+      );
     }
     const agentId = ctx.inbox?.agentId;
     if (!ctx.inbox || !agentId) return true;
@@ -2145,9 +2159,25 @@ export async function runEagerMedia(
       return admittedMemo;
     }
     if (!admittedMemo || owner.conversationId === null) return admittedMemo;
-    return !refusedCovers(
-      await mediaRefusedThrough(tenantId, owner.conversationId, base),
-      n.message?.id,
+    if (
+      refusedCovers(
+        await mediaRefusedThrough(tenantId, owner.conversationId, base),
+        n.message?.id,
+      )
+    )
+      return false;
+    // The reader's own refusal, the other mark an attendant's message answers to.
+    return !(
+      owner.admission === "mark" &&
+      owner.agentId !== null &&
+      refusedCovers(
+        watcherMediaRefusedThrough(
+          tenantId,
+          owner.conversationId,
+          owner.agentId,
+        ),
+        n.message?.id,
+      )
     );
   };
   if (audio && !n.message.transcribedText) {
@@ -2287,6 +2317,87 @@ export async function runEagerMedia(
       logger.warn("vision failed (conv=%s): %s", convLabel, errMsg(err));
     }
   }
+}
+
+// An attendant's message is read like any other (docs/stt.md, "Who reads a message's media"): once,
+// by the inbox's reader and with its speech-to-text and vision settings, on whichever route delivers
+// it (the routes share one reading through the in-flight share and the annotation store). Held only by
+// the refusal marks, never by the contact gate. Best-effort: an unread file still renders as its
+// marker.
+export async function readAttendantMedia(args: {
+  tenantId: bigint;
+  instanceId: bigint;
+  n: NormalizedChatwootEvent;
+  // Inbox DB row id and Chatwoot inbox id of the conversation. A delivery that resolved no runtime
+  // (a template, which no turn or ingestion wants) names only the Chatwoot inbox.
+  inboxId: bigint | null;
+  chatwootInboxId: number | null;
+  conversationRowId: bigint | null;
+  deliveryRowId: bigint | null;
+  base: PrismaClient;
+  sleep?: (ms: number) => Promise<void>;
+  deps?: RuntimeDeps;
+}): Promise<void> {
+  const { n } = args;
+  if (firstAudioAttachment(n) === null && visualAttachments(n).length === 0)
+    return;
+  let reader: Awaited<ReturnType<typeof mediaReaderFor>>;
+  let inboxId = args.inboxId;
+  let chatwootInboxId = args.chatwootInboxId;
+  try {
+    // NOTE: A delivery with no runtime names the inbox by the payload, or for a sparse payload by
+    // the mirrored conversation, as `conversationInboxRuntime` resolves a reply's.
+    if (inboxId === null || chatwootInboxId === null) {
+      const wanted = chatwootInboxId;
+      const inbox = await runScopedOn(
+        args.base,
+        sysCtx(args.tenantId),
+        async (db) => {
+          if (wanted !== null)
+            return db.inbox.findFirst({
+              where: {
+                chatwootInstanceId: args.instanceId,
+                chatwootInboxId: wanted,
+              },
+              select: { id: true, chatwootInboxId: true },
+            });
+          if (args.conversationRowId === null) return null;
+          const conv = await db.conversation.findUnique({
+            where: { id: args.conversationRowId },
+            select: { inboxId: true },
+          });
+          return conv?.inboxId
+            ? db.inbox.findUnique({
+                where: { id: conv.inboxId },
+                select: { id: true, chatwootInboxId: true },
+              })
+            : null;
+        },
+      );
+      if (!inbox) return;
+      inboxId = inbox.id;
+      chatwootInboxId = inbox.chatwootInboxId;
+    }
+    reader = await mediaReaderFor(args.tenantId, inboxId, args.base);
+  } catch (err) {
+    logger.warn(
+      "chatwoot: could not resolve who reads the attendant's media (conv=%s): %s",
+      String(n.conversationId),
+      errMsg(err),
+    );
+    return;
+  }
+  if (reader === null) return;
+  await runEagerMedia(args.tenantId, args.instanceId, n, args.base, {
+    conversationId: args.conversationRowId,
+    agentId: reader.agentId,
+    inboxId,
+    chatwootInboxId,
+    deliveryRowId: args.deliveryRowId,
+    sleep: args.sleep,
+    deps: args.deps,
+    admission: "mark",
+  });
 }
 
 // The contact-inbox the mirrored conversation is known by, for a payload that names none. Fails OPEN
@@ -2436,20 +2547,11 @@ async function ingestUnhandledMessage(args: {
   if (role === "customer" && lateTranscriptionHasNothing(n, lateTranscription))
     return "nothing";
   // One renderer per direction (../chatwoot/render.ts). The attendant's names the attachment and
-  // the words of an audio reply (eager media never runs on outgoing messages); the customer's markers
+  // carries what the inbox's reader read of it (`readAttendantMedia`); the customer's markers
   // speak from the customer's side, so reused they would have the agent ask its colleague to resend.
   const text =
     role === "human_agent"
-      ? renderAttendantMessage({
-          text: n.message.content ?? "",
-          attachmentTypes: (n.message.attachments ?? [])
-            .map((a) => a.fileType)
-            .filter((t): t is string => t !== null),
-          transcribedText:
-            n.message.transcribedText ??
-            (n.message.attachments ?? []).find((a) => a.transcribedText)
-              ?.transcribedText,
-        })
+      ? renderAttendantMessage(attendantRenderable(n))
       : // NOTE: Asked of `incomingRenderable`, the one mapping every reader
         // shares: a second copy drifts (it dropped subject-only emails).
         renderInboundMessage(incomingRenderable(n));
@@ -6794,6 +6896,23 @@ async function processDelivery(
       lastEventAt: mirror.lastEventAt,
       base,
       makeClient: params.deps?.makeClient,
+    });
+  }
+
+  // A colleague's reply, or a template a person sent, is read before anything renders it: the memory
+  // append below, the monitoring transcript and occurrence analysis all read the same reading.
+  if ((humanReplyBy !== null && rt !== null) || isNewPersonTemplate(n)) {
+    await readAttendantMedia({
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      n,
+      inboxId: rt?.inboxId ?? null,
+      chatwootInboxId: rt?.chatwootInboxId ?? n.inboxId ?? null,
+      conversationRowId: mirror.conversationRowId,
+      deliveryRowId: params.deliveryRowId,
+      base,
+      sleep: params.deps?.sleep,
+      deps: params.deps,
     });
   }
 

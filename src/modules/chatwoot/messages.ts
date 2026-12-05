@@ -21,8 +21,10 @@ import {
   isVisualFileType,
   messageTypeOf,
   metaString,
+  phoneReplyMarked,
 } from "./normalize";
 import {
+  type AttendantRenderable,
   cleanTranscription,
   type RenderableLocation,
   type RenderableMessage,
@@ -448,6 +450,39 @@ export function toRenderable(row: ChatwootMessageRow): RenderableMessage {
     inReplyTo: row.inReplyTo,
     isReaction: row.isReaction,
     emailSubject: row.emailSubject,
+  };
+}
+
+// A message a PERSON on the team wrote to the customer, by either route `foreignReplyBoundary` trusts:
+// the Chatwoot composer (a `user` row the platform did not post under an admin token), or the phone
+// paired to the inbox's number (a sender-less row marked as the session's, trusted only where the
+// provider reserves echo ids). A WhatsApp template a person sent is theirs too (`template`, as there).
+// A reaction is a nod, not a request, and an imported row is old history sorted under a new id.
+// Shared with occurrence analysis, which asks it of a row with media (./occurrences/media.ts).
+export function personWrote(
+  r: ChatwootMessageRow,
+  opts: { whatsappProvider: string | null },
+): boolean {
+  if (r.messageType !== "outgoing" && r.messageType !== "template")
+    return false;
+  if (r.private || r.isReaction || r.imported) return false;
+  if (r.senderType === "user") return !r.platformSent;
+  return r.senderType === null && phoneReplyMarked(r, opts.whatsappProvider);
+}
+
+// The attendant's counterpart of `toRenderable`, shared by every reader of a page that renders an
+// outgoing row (the monitoring transcript, the snoozed follow-up's anchor): what the inbox's reader
+// read of the file, from the attachment's meta or the in-process overlay.
+export function toAttendantRenderable(
+  row: ChatwootMessageRow,
+): AttendantRenderable {
+  return {
+    text: row.content ?? "",
+    attachmentTypes: row.attachmentTypes,
+    transcribedText: row.transcribedText,
+    imageDescription: row.imageDescription,
+    extractedText: row.extractedText,
+    attachmentsUnread: row.attachmentsUnread,
   };
 }
 

@@ -66,7 +66,8 @@ export const JOB_LANE: Record<SchedulerJobKind, SchedulerLane> = {
   // lane's provider concurrency is not the resource that bounds those.
   TAKEOVER_RECOVERY: "shared",
   // Shared, for the takeover recovery's reasons: the reply has already been missing for the sweep's
-  // staleness window, and it spends no model (one Chatwoot read and one enqueue). Retrying against
+  // staleness window. It spends no model of the agent's turn: one Chatwoot read, the reply's media
+  // read once (`JOB_SPENDS_PROVIDER`), and one enqueue. Retrying against
   // a Chatwoot that is down is `JOB_RETRY_BASE_MS`'s question, not the lane's.
   HUMAN_REPLY_RECOVERY: "shared",
   // Cadence AND a cap of its own. Cadence: an observer's verdict is read while the conversation is
@@ -207,9 +208,9 @@ export const JOB_SPENDS_PROVIDER: Record<SchedulerJobKind, boolean> = {
   // a reconcile) and never reaches a model, so it must not take a permit from the semaphore a
   // customer's turn queues on.
   TAKEOVER_RECOVERY: false,
-  // It reads one page of messages and arms an ingest job. The model is spent later, by whatever turn
-  // reads the thread next, where the append is just another message in the channel.
-  HUMAN_REPLY_RECOVERY: false,
+  // It reads one page of messages, reads the reply's media with the inbox's reader (speech-to-text,
+  // vision) and arms an ingest job: those reads queue for the same providers as a customer's turn.
+  HUMAN_REPLY_RECOVERY: true,
   // One model call per tick, on the agent's own model.
   OBSERVE: true,
   // One Chatwoot send, no model.

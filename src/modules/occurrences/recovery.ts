@@ -1,12 +1,12 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import { recordUnmeteredCall } from "@/graph/usage";
-import { runScopedOn } from "@/lib/tenancy";
 import {
   mediaAnnotationFor,
   overlayMediaAnnotations,
 } from "@/modules/chatwoot/annotations";
 import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
+import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
 import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { usableRow } from "@/modules/chatwoot/transcript";
 import {
@@ -22,14 +22,13 @@ import { transcribeInboundAudio } from "@/modules/stt/service";
 import { readSttConfig } from "@/modules/stt/settings";
 import { extractMessageVisuals } from "@/modules/vision/extract-message";
 import { readVisionConfig } from "@/modules/vision/settings";
-import { sysCtx } from "./config";
 import type { MediaState } from "./media";
 
 // RECOVERING WHAT UPSTREAM CHATWOOT FORGOT (docs/occurrences.md, "Voice notes and images on upstream
 // Chatwoot"). There a voice note's words and an image's description live only in this process's
 // memory, for 15 minutes, and a round can come later. With `recoverMedia` on, the reading transcribes
 // and describes again what the conversation's new messages are missing, with the speech-to-text and
-// vision of the agent that receives the inbox, billed to the monitor on its own lines and never to the
+// vision of the inbox's reader (docs/stt.md, "Who reads a message's media"), billed to the monitor on its own lines and never to the
 // agent. Only messages the conversation's last reading did not cover are recovered, so each one is
 // paid for once: an older one was read before, with or without its content, and stays as it was.
 
@@ -55,43 +54,24 @@ export interface RecoveryTarget {
   // The customer message the last reading covered: newer ones are this reading's to recover.
   readInboundAt: Date | null;
   readInboundMessageId: number | null;
+  // When the conversation's last reading ran: a person's message from the team older than that was
+  // in it (its window covers both sides, not only the customer's).
+  readAt: Date | null;
 }
 
-// The agent whose speech-to-text and vision the inbox's media is read with: the one bound to it, else
-// the first that observes it. Null when none does, or it is switched off.
-async function inboxAgent(
-  base: PrismaClient,
-  tenantId: bigint,
-  inboxId: bigint,
-): Promise<{ id: bigint; settings: unknown } | null> {
-  return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const inbox = await db.inbox.findUnique({
-      where: { id: inboxId },
-      select: {
-        agentId: true,
-        observers: {
-          select: { agentId: true },
-          orderBy: { id: "asc" },
-          take: 1,
-        },
-      },
-    });
-    const agentId = inbox?.agentId ?? inbox?.observers[0]?.agentId ?? null;
-    if (agentId === null) return null;
-    const agent = await db.agent.findUnique({
-      where: { id: agentId },
-      select: { enabled: true, settings: true },
-    });
-    return agent?.enabled ? { id: agentId, settings: agent.settings } : null;
-  });
-}
-
-// Whether this reading recovers the message: the customer's, incomplete, and newer than what the
+// Whether this reading recovers the message: incomplete, and newer than what the
 // conversation's last reading covered (by id where the mirror knows it, else by time).
 function newSinceLastReading(
   row: ChatwootMessageRow,
   t: RecoveryTarget,
 ): boolean {
+  if (row.messageType !== "incoming") {
+    if (t.readAt === null) return true;
+    // Chatwoot states a message's time in seconds: one from the fetch's own second may have been
+    // written after it, so it counts as new.
+    const fetchedSecond = Math.floor(t.readAt.getTime() / 1000) * 1000;
+    return row.createdAt != null && row.createdAt.getTime() >= fetchedSecond;
+  }
   if (t.readInboundMessageId !== null) return row.id > t.readInboundMessageId;
   if (t.readInboundAt === null) return true;
   return row.createdAt != null && row.createdAt > t.readInboundAt;
@@ -121,23 +101,59 @@ export async function recoverReadingMedia(args: {
     .sort((a, b) => a.id - b.id)
     .slice(-args.windowSize);
   const read = new Set(rendered.map((r) => r.id));
-  const due = rows
+  const pending = rows
     .filter(
       (r, k) =>
         states[k] === "incomplete" &&
         read.has(r.id) &&
         newSinceLastReading(r, t),
     )
-    .sort((a, b) => b.id - a.id)
-    .slice(0, RECOVERY_MAX_MESSAGES);
-  if (due.length === 0) return;
-  const agent = await inboxAgent(base, t.tenantId, t.inboxId);
+    .sort((a, b) => b.id - a.id);
+  if (pending.length === 0) return;
+  // The inbox's reader, the one the arrival pass reads with (docs/stt.md, "Who reads a message's
+  // media"), so a message the pass missed is read with the settings it would have had.
+  const agent = await mediaReaderFor(t.tenantId, t.inboxId, base);
   if (agent === null) return;
-  // An agent with a contact authorization gate lends nothing: the reading cannot ask that gate, and
-  // no refusal on record is not consent (a message from before the binding was never asked about).
-  if (readContactAuthConfig(agent.settings).enabled) return;
+  // A contact authorization gate, on the reader or on the inbox's own agent (switched off or not),
+  // lends nothing to the CUSTOMER's media: the reading cannot ask that gate, and no refusal on record
+  // is not consent (a message from before the binding was never asked about). A person's message on
+  // the team is never put to that gate. The cap counts only what this reading may read.
+  const gated =
+    readContactAuthConfig(agent.settings).enabled ||
+    (agent.boundSettings != null &&
+      readContactAuthConfig(agent.boundSettings).enabled);
   const stt = readSttConfig(agent.settings);
   const vision = readVisionConfig(agent.settings);
+  // Only what this reader can still read takes a place: a voice note with speech-to-text switched
+  // off, or a file with vision off or already read, would spend the cap on no call. The same two
+  // checks decide each call in the loop below.
+  const owesWords = (r: ChatwootMessageRow): boolean =>
+    stt.enabled &&
+    r.audio != null &&
+    !r.transcribedText &&
+    !mediaAnnotationFor(t.tenantId, t.chatwootInstanceId, r.id)
+      ?.transcriptionEmpty;
+  const owesFiles = (r: ChatwootMessageRow): boolean => {
+    if (!vision.enabled || r.visuals.length === 0) return false;
+    const stashed = mediaAnnotationFor(t.tenantId, t.chatwootInstanceId, r.id);
+    return (
+      !(
+        stashed?.imageDescription ||
+        stashed?.extractedText ||
+        stashed?.attachmentsUnread ||
+        stashed?.bodyRead
+      ) &&
+      !r.visuals.every((v) => Boolean(v.imageDescription || v.extractedText))
+    );
+  };
+  const owed = pending
+    .filter(
+      (r) =>
+        !(gated && r.messageType === "incoming") &&
+        (owesWords(r) || owesFiles(r)),
+    )
+    .slice(0, RECOVERY_MAX_MESSAGES);
+  if (owed.length === 0) return;
   const sttModel =
     stt.model || getSttProvider(stt.provider)?.defaultModel || stt.provider;
   const flow: FlowContext = {
@@ -169,14 +185,14 @@ export async function recoverReadingMedia(args: {
     const watched = watcherMediaRefusedThrough(
       t.tenantId,
       t.conversationId,
-      agent.id,
+      agent.agentId,
     );
     return (
       !refusedCovers(refused, messageId) && !refusedCovers(watched, messageId)
     );
   };
   // Newest first: once a message no longer fits the budget, no older one does.
-  for (const row of due) {
+  for (const row of owed) {
     if (args.signal.aborted || !args.fits(row.id)) return;
     // What another pass finished since the reading overlaid the rows (while this one asked its
     // fences, or transcribed) is taken from memory, here and before the files, not paid for again
@@ -184,14 +200,7 @@ export async function recoverReadingMedia(args: {
     overlayMediaAnnotations(t.tenantId, t.chatwootInstanceId, [row]);
     const label = `${t.conversationId}/${row.id}`;
     const audio = row.audio;
-    if (
-      stt.enabled &&
-      audio &&
-      !row.transcribedText &&
-      !mediaAnnotationFor(t.tenantId, t.chatwootInstanceId, row.id)
-        ?.transcriptionEmpty &&
-      (await allowed(row.id))
-    ) {
+    if (audio && owesWords(row) && (await allowed(row.id))) {
       const startedAt = performance.now();
       // Billed when this call reached the provider: a transcription another pass finished, or one
       // it was running and this call waited for, was paid for there.
@@ -241,21 +250,7 @@ export async function recoverReadingMedia(args: {
     overlayMediaAnnotations(t.tenantId, t.chatwootInstanceId, [row]);
     // Unseen unless the arrival pass finished the message here or every file carries its meta: one
     // file's meta written back fills the row's fields but leaves the others unread.
-    const stashed = mediaAnnotationFor(
-      t.tenantId,
-      t.chatwootInstanceId,
-      row.id,
-    );
-    const unseen =
-      row.visuals.length > 0 &&
-      !(
-        stashed?.imageDescription ||
-        stashed?.extractedText ||
-        stashed?.attachmentsUnread ||
-        stashed?.bodyRead
-      ) &&
-      !row.visuals.every((v) => Boolean(v.imageDescription || v.extractedText));
-    if (vision.enabled && unseen && (await allowed(row.id))) {
+    if (owesFiles(row) && (await allowed(row.id))) {
       try {
         const read = await extractMessageVisuals({
           tenantId: t.tenantId,

@@ -11,6 +11,7 @@ import {
 } from "./constants";
 import { bodyImagesBesides, emailBodyImageUrlsFrom } from "./email-body-images";
 import {
+  type AttendantRenderable,
   cleanTranscription,
   type RenderableLocation,
   type RenderableMessage,
@@ -610,6 +611,20 @@ export function isHumanAgentMessage(e: NormalizedChatwootEvent): boolean {
   );
 }
 
+// A template a person on the team sent from the composer, which the occurrence reading and the
+// monitoring transcript count as that person's message (`personWrote`), so its media is read on arrival
+// like a reply's. Not a reply for the takeover or the memory: those keep `newHumanReplyRoute`.
+export function isNewPersonTemplate(e: NormalizedChatwootEvent): boolean {
+  return (
+    e.event === "message_created" &&
+    e.message?.messageType === "template" &&
+    e.message.private !== true &&
+    e.message.isReaction !== true &&
+    e.message.platformSent !== true &&
+    e.message.sender?.type === "user"
+  );
+}
+
 // message_created only, for the same reason isNewIncomingMessage is: our own attachment write-backs
 // make the fork re-dispatch a message_updated for a message already handled, and acting on those
 // would loop. An edit to an agent's reply is not a new thing said.
@@ -920,6 +935,36 @@ export function incomingRenderable(
     inReplyTo: n.message?.inReplyTo,
     isReaction: n.message?.isReaction,
     emailSubject: n.message?.emailSubject,
+  };
+}
+
+// The attendant's counterpart of `incomingRenderable`, the one mapping every reader of an outgoing
+// message shares: the reading the pass put on the event, else what an earlier pass left on the
+// attachments (a redelivery, or a message read back over REST).
+export function attendantRenderable(
+  n: NormalizedChatwootEvent,
+): AttendantRenderable {
+  const attachments = n.message?.attachments ?? [];
+  const joined = (values: (string | null | undefined)[]) =>
+    values
+      .map((v) => (v ?? "").trim())
+      .filter(Boolean)
+      .join("\n\n") || null;
+  return {
+    text: n.message?.content ?? "",
+    attachmentTypes: attachments
+      .map((a) => a.fileType)
+      .filter((t): t is string => t !== null),
+    transcribedText:
+      n.message?.transcribedText ??
+      attachments.find((a) => a.transcribedText)?.transcribedText,
+    imageDescription:
+      n.message?.imageDescription ||
+      joined(attachments.map((a) => a.imageDescription)),
+    extractedText:
+      n.message?.extractedText ||
+      joined(attachments.map((a) => a.extractedText)),
+    attachmentsUnread: n.message?.attachmentsUnread,
   };
 }
 

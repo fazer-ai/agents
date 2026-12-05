@@ -252,7 +252,7 @@ describe("the reading's decision on a message's media", () => {
   for (const c of CASES)
     test(c.name, () => {
       if (c.stash) stashMediaAnnotation(at(1), c.stash);
-      const out = settleMedia(T, I, c.rows, NOW);
+      const out = settleMedia(T, I, c.rows, NOW, null);
       expect(out).toEqual({ verdict: c.verdict, states: c.states });
       c.expectRow?.(c.rows);
     });
@@ -262,10 +262,10 @@ describe("the reading's decision on a message's media", () => {
       row(1, { ...audio, createdAt: new Date(NOW.getTime() - ms) }),
     ];
     expect(
-      settleMedia(T, I, edge(READING_MEDIA_GRACE_MS - 1), NOW).verdict,
+      settleMedia(T, I, edge(READING_MEDIA_GRACE_MS - 1), NOW, null).verdict,
     ).toBe("defer");
-    expect(settleMedia(T, I, edge(READING_MEDIA_GRACE_MS), NOW).verdict).toBe(
-      "read",
-    );
+    expect(
+      settleMedia(T, I, edge(READING_MEDIA_GRACE_MS), NOW, null).verdict,
+    ).toBe("read");
   });
 });

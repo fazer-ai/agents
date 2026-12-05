@@ -4158,6 +4158,30 @@ describe.skipIf(!dbUp)("the reading step", () => {
     expect(a.calls.filter((x) => x.step === "reading")).toHaveLength(2);
   });
 
+  // The team's messages a reading covered are those in the page its model read: a sweep that finds
+  // only the team's activity reads nothing, so it leaves that mark where it was (./recovery.ts).
+  test("a sweep that finds only the team's activity does not move the reading's read time", async () => {
+    const a = await account();
+    const h = await humanInbox(a);
+    const cfg = await monitoring(a, [h]);
+    const t0 = Date.now();
+    const cw = humanConversation(a, h, "queixa", new Date(t0 - MIN));
+    await a.round(something, new Date(t0), cfg);
+    moves(
+      a,
+      h,
+      cw,
+      { type: "outgoing", content: "Estamos vendo." },
+      new Date(t0 + 70 * MIN),
+    );
+    await a.round(something, new Date(t0 + 75 * MIN), cfg);
+    expect(a.calls.filter((x) => x.step === "reading")).toHaveLength(1);
+    const r = await suDb.occurrenceConversationRead.findFirstOrThrow({
+      where: { conversationId: (await mirrorRow(a, cw))?.id },
+    });
+    expect(r.readAt?.getTime()).toBe(t0);
+  });
+
   test("two customer messages in the same second are both read, though the listing shows one activity", async () => {
     const a = await account();
     const h = await humanInbox(a);
@@ -5000,6 +5024,280 @@ describe.skipIf(!dbUp)("the reading step", () => {
     await r.media("audio");
     await r.round({ ...r.a.cfg, recoverMedia: true });
     expect(r.providers.stt).toBe(0);
+  });
+
+  // The reading belongs to the message, whoever sent it (docs/stt.md, "Who reads a message's
+  // media"). A person's voice note on the team is recovered like the customer's, with the same reader.
+  test("an attendant's voice note is recovered too, and read with its words", async () => {
+    const r = await recovering({ sttText: "o orçamento fica 480 reais" });
+    const c = await customer(r.a, "x");
+    r.a.messages.set(c.cw, [
+      { type: "incoming", content: "quanto fica o orçamento?" },
+      {
+        type: "outgoing",
+        content: "",
+        attachments: [
+          { id: 9, file_type: "audio", data_url: "https://cdn.example/a.ogg" },
+        ],
+      },
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(1);
+    expect(r.a.calls.find((x) => x.step === "reading")?.user).toContain(
+      "o orçamento fica 480 reais",
+    );
+  });
+
+  // The gate is the contact's to answer, and only about the contact's media: a reader with one still
+  // lends to a person's message on the team, and still lends nothing to the customer's.
+  test("a reader with a contact authorization gate recovers the attendant's voice note and not the customer's", async () => {
+    const r = await recovering();
+    const agent = await suDb.agent.findUniqueOrThrow({
+      where: { id: r.a.rnd.id },
+    });
+    await suDb.agent.update({
+      where: { id: r.a.rnd.id },
+      data: {
+        settings: {
+          ...(agent.settings as Record<string, unknown>),
+          contactAuth: { enabled: true, url: "https://auth.example/check" },
+        },
+      },
+    });
+    const c = await customer(r.a, "x");
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "",
+        attachments: [
+          { id: 8, file_type: "audio", data_url: "https://cdn.example/c.ogg" },
+        ],
+      },
+      {
+        type: "outgoing",
+        content: "",
+        attachments: [
+          { id: 9, file_type: "audio", data_url: "https://cdn.example/a.ogg" },
+        ],
+      },
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(1);
+  });
+
+  // The inbox's own agent keeps its gate on the customer's media when it is switched off and an
+  // observer without one reads the inbox.
+  test("the inbox's own agent's gate, switched off, still holds when an ungated observer reads", async () => {
+    const r = await recovering();
+    const bound = await suDb.agent.create({
+      data: {
+        tenantId: r.a.tenantId,
+        name: "Gated",
+        systemPrompt: "p",
+        enabled: false,
+        settings: {
+          contactAuth: { enabled: true, url: "https://auth.example/check" },
+        },
+        modelConfig: { provider: "openai", model: "agent-own" },
+      },
+    });
+    await suDb.inbox.update({
+      where: { id: r.a.inbox.id },
+      data: { agentId: bound.id },
+    });
+    await suDb.inboxObserver.create({
+      data: {
+        tenantId: r.a.tenantId,
+        inboxId: r.a.inbox.id,
+        agentId: r.a.rnd.id,
+        attachedAt: new Date(),
+      },
+    });
+    await r.media("audio");
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(0);
+  });
+
+  // The cap counts what the reading may read: a gate that leaves the customer's notes out does not
+  // let them use up the five places the attendant's would have had.
+  test("under a gate, the customer's newer notes do not crowd the attendant's out of the cap", async () => {
+    const r = await recovering();
+    const agent = await suDb.agent.findUniqueOrThrow({
+      where: { id: r.a.rnd.id },
+    });
+    await suDb.agent.update({
+      where: { id: r.a.rnd.id },
+      data: {
+        settings: {
+          ...(agent.settings as Record<string, unknown>),
+          contactAuth: { enabled: true, url: "https://auth.example/check" },
+        },
+      },
+    });
+    const c = await customer(r.a, "x");
+    const note = (type: "incoming" | "outgoing", n: number) => ({
+      type,
+      content: "",
+      attachments: [
+        {
+          id: n,
+          file_type: "audio" as const,
+          data_url: `https://cdn.example/${n}.ogg`,
+        },
+      ],
+    });
+    r.a.messages.set(c.cw, [
+      note("outgoing", 1),
+      ...Array.from({ length: 6 }, (_, i) => note("incoming", 10 + i)),
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(1);
+  });
+
+  test("an attendant's voice note an earlier reading covered is not transcribed again when the customer writes later", async () => {
+    const r = await recovering({ sttText: "" });
+    const c = await customer(r.a, "x");
+    const t0 = Date.now();
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "quanto fica?",
+        at: new Date(t0 - 15 * MIN),
+      },
+      {
+        type: "outgoing",
+        content: "",
+        at: new Date(t0 - 15 * MIN),
+        attachments: [
+          { id: 9, file_type: "audio", data_url: "https://cdn.example/a.ogg" },
+        ],
+      },
+    ]);
+    // The mirror knows the customer's message by id, so the reading's mark is that id.
+    await suDb.conversation.update({
+      where: { id: c.id },
+      data: {
+        lastInboundAt: new Date(t0 - 15 * MIN),
+        lastInboundMessageId: c.cw * 100 + 1,
+      },
+    });
+    const cfg = { ...r.a.cfg, recoverMedia: true };
+    await r.round(cfg, new Date(t0));
+    expect(r.providers.stt).toBe(1);
+    // Past the memory's 15 minutes, the customer writes again.
+    clearMediaAnnotations();
+    r.a.messages.get(c.cw)?.push({
+      type: "incoming",
+      content: "alguém?",
+      at: new Date(t0 + 20 * MIN),
+    });
+    await suDb.conversation.update({
+      where: { id: c.id },
+      data: {
+        lastInboundAt: new Date(t0 + 20 * MIN),
+        lastInboundMessageId: c.cw * 100 + 3,
+      },
+    });
+    await r.round(cfg, new Date(t0 + 30 * MIN));
+    expect(r.a.calls.filter((x) => x.step === "reading")).toHaveLength(2);
+    expect(r.providers.stt).toBe(1);
+  });
+
+  test("with speech-to-text off, newer voice notes do not take the places of an older file", async () => {
+    const r = await recovering({ stt: false });
+    const c = await customer(r.a, "x");
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "",
+        attachments: [
+          { id: 1, file_type: "image", data_url: "https://cdn.example/1.png" },
+        ],
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        type: "incoming" as const,
+        content: "",
+        attachments: [
+          {
+            id: 10 + i,
+            file_type: "audio" as const,
+            data_url: `https://cdn.example/${10 + i}.ogg`,
+          },
+        ],
+      })),
+    ]);
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.stt).toBe(0);
+    expect(r.providers.vision).toBe(1);
+  });
+
+  test("a message whose photo is already read and whose voice note this reader cannot hear takes no place", async () => {
+    const r = await recovering({ stt: false });
+    const c = await customer(r.a, "x");
+    const { chatwootInstanceId } = await suDb.conversation.findUniqueOrThrow({
+      where: { id: c.id },
+    });
+    r.a.messages.set(c.cw, [
+      {
+        type: "incoming",
+        content: "",
+        attachments: [
+          { id: 1, file_type: "image", data_url: "https://cdn.example/1.png" },
+        ],
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        type: "incoming" as const,
+        content: "",
+        attachments: [
+          {
+            id: 20 + i,
+            file_type: "image" as const,
+            data_url: `https://cdn.example/${20 + i}.png`,
+          },
+          {
+            id: 40 + i,
+            file_type: "audio" as const,
+            data_url: `https://cdn.example/${40 + i}.ogg`,
+          },
+        ],
+      })),
+    ]);
+    // Upstream Chatwoot: the photos' descriptions live only in this process's memory.
+    for (let i = 0; i < 6; i++)
+      stashMediaAnnotation(
+        {
+          tenantId: r.a.tenantId,
+          instanceId: chatwootInstanceId,
+          messageId: c.cw * 100 + 2 + i,
+        },
+        { imageDescription: "foto da peça" },
+      );
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers.vision).toBe(1);
   });
 
   test("a transcription cut short during its write-back still has its ledger row, and its words are read", async () => {

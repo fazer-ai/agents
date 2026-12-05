@@ -14,6 +14,7 @@ import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { loadChatwootClient } from "./instance";
 import {
+  attendantRenderable,
   type HumanReplyShape,
   isNewHumanReplyToCustomer,
   normalizeChatwootEvent,
@@ -24,6 +25,7 @@ import { renderAttendantMessage } from "./render";
 import { responderCoversMessage } from "./responder-coverage";
 import { isHumanReplyShape } from "./stranded-delivery";
 import { inboxWatchers, watcherMemoryOwner } from "./watchers";
+import { readAttendantMedia } from "./webhook";
 
 // Folding back into the contact's memory the colleague's reply an ingestion lost. The ledger names
 // every colleague's reply at INSERT (`humanReplyMessageId`), so the words are read back over REST by
@@ -194,6 +196,7 @@ export async function recoverStrandedHumanReply(
       where: { id: conv.inboxId },
       select: {
         id: true,
+        chatwootInboxId: true,
         agentId: true,
         provider: true,
         // NOTE: when the responder was bound, which `responderCoversMessage` dates the message against
@@ -291,6 +294,7 @@ export async function recoverStrandedHumanReply(
       // are keyed by it, not by Chatwoot's display id.
       conversationRowId: conv.id,
       inboxRowId: inbox.id,
+      chatwootInboxId: inbox.chatwootInboxId,
       agentId: routeAgentId,
       whatsappProvider: inbox.provider,
       mode: agent.mode,
@@ -561,20 +565,22 @@ export async function recoverStrandedHumanReply(
     return "unreachable";
   }
 
-  // The ATTENDANT's renderer, the one the receiver picks for this role: the eager media pass
-  // never runs on an outgoing message, and the customer-facing markers would tell the agent to ask
-  // its own colleague to retype a file. A voice note gets its words folded in: an audio reply carries
-  // its own transcription, and the marker alone reads as an attendant who sent a file in silence.
-  const text = renderAttendantMessage({
-    text: normalized.message?.content ?? "",
-    attachmentTypes: (normalized.message?.attachments ?? [])
-      .map((a) => a.fileType)
-      .filter((t): t is string => t !== null),
-    transcribedText:
-      normalized.message?.transcribedText ??
-      (normalized.message?.attachments ?? []).find((a) => a.transcribedText)
-        ?.transcribedText,
+  // Read as the live path reads it (`readAttendantMedia`), by the inbox's reader: a reading an earlier
+  // delivery left on the attachments is reused, and one it never got is made now. Then the
+  // ATTENDANT's renderer, the one the receiver picks for this role: the customer-facing markers would
+  // tell the agent to ask its own colleague to retype a file.
+  await readAttendantMedia({
+    tenantId,
+    instanceId,
+    n: normalized,
+    inboxId: bound.inboxRowId,
+    chatwootInboxId: bound.chatwootInboxId,
+    conversationRowId: bound.conversationRowId,
+    deliveryRowId: null,
+    base,
+    deps: params.makeClient ? { makeClient: params.makeClient } : undefined,
   });
+  const text = renderAttendantMessage(attendantRenderable(normalized));
   // An empty reply is nothing to remember, and the receiver's ingestion answers the same way.
   if (!text.trim()) return "not-owed";
 

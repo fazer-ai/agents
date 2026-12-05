@@ -138,6 +138,7 @@ export function isScoped(reader: Reader, scoping: Scoping): boolean {
 const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/alert-cause.test.ts": 2,
   "tests/modules/alert-rate.test.ts": 1,
+  "tests/modules/attendant-media-reading.test.ts": 1,
   // NOTE: The capacity lines one conversation produced, read by its conversation.
   "tests/modules/capacity-wait-db.test.ts": 1,
   // NOTE: The lines a message on the bot token wrote, read by its conversation.

@@ -1758,13 +1758,14 @@ export async function buildToolset(
     ? { ...hc, mode: "agent_choice" as const }
     : hc;
   let handoffTargets: HandoffTargets | undefined;
-  // The conversation's inbox, for the members the model may choose from: the mirror's, else read
-  // from Chatwoot (a mirror row that does not know its inbox would otherwise offer nobody).
+  // The conversation's inbox, for the members the model may choose from: read from Chatwoot, which
+  // knows where the conversation is NOW (a move between inboxes reaches the mirror only by webhook,
+  // which can be late or lost), and the mirror's only when that read fails.
   if (effectiveHandoff.mode === "agent_choice" && ctx.conversationId > 0) {
     try {
       const handoffInboxId =
-        cfg.chatwootInboxId ??
-        (await conversationInboxId(ctx.client, ctx.conversationId));
+        (await conversationInboxId(ctx.client, ctx.conversationId)) ??
+        cfg.chatwootInboxId;
       handoffTargets = await loadHandoffTargets(
         ctx.client,
         ctx.instanceId,

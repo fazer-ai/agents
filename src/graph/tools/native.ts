@@ -765,7 +765,7 @@ function handoffTool(ctx: ToolCtx) {
   const coreDescription = agentChoice
     ? targetsXml
       ? "Escalate the conversation to a human agent. Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing. Optionally include a short summary (posted as a private note)."
-      : "Escalate the conversation to a human agent. Optionally include a short summary (posted as a private note) and `assignTo` — the name of the agent or team to route to (use one of the names from your instructions); omit it to fall back to default routing."
+      : "Escalate the conversation to a human agent. No agent or team could be listed for this turn, so omit `assignTo`: the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
     : "Escalate the conversation to a human agent. Optionally include a short summary that is posted as a private note before the handoff. Use when the customer needs human help or asks for it.";
   // Always ask for a customer-facing reply before the handoff so the persona does not go
   // silent, EXCEPT on a muted turn: the line is RECORDED on `handoffState` for the caller to deliver,
@@ -925,6 +925,14 @@ function handoffTool(ctx: ToolCtx) {
             } else if (target?.kind === "team") {
               await ctx.client.assignTeam(ctx.conversationId, target.id);
               assigned = ` Assigned to team ${target.name}.`;
+            } else if (!ctx.handoffTargets) {
+              // Nothing was offered this turn (the list could not be read): the name is not judged
+              // against Chatwoot, so the note says the list was unavailable, not that nobody has it.
+              await ctx.client.sendPrivateNote(
+                ctx.conversationId,
+                `Tentei encaminhar para "${literalForChatwoot(assignTo)}", mas a lista de agentes e times não pôde ser lida neste turno. Deixei no roteamento padrão.`,
+              );
+              assigned = ` No agent/team list was available this turn, so "${assignTo}" was not assigned; left for default routing.`;
             } else {
               // NOTE: No match: surface it instead of failing silently — a private note tells the human the
               // intended target, and the conversation falls back to default routing.

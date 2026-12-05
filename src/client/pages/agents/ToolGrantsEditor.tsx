@@ -753,6 +753,7 @@ export function ToolGrantsEditor({
     }>;
     inboxesWithoutMembers: Array<{ id: string; name: string }>;
     unreadable: Array<"members" | "teams">;
+    pinGaps: Record<string, string[]>;
   } | null>(null);
   useEffect(() => {
     if (!handoffEnabled || handoffData) return;
@@ -769,6 +770,7 @@ export function ToolGrantsEditor({
                 accounts: data.accounts,
                 inboxesWithoutMembers: data.inboxesWithoutMembers ?? [],
                 unreadable: data.unreadable ?? [],
+                pinGaps: data.pinGaps ?? {},
               }
             : {
                 agents: [],
@@ -776,6 +778,7 @@ export function ToolGrantsEditor({
                 accounts: [],
                 inboxesWithoutMembers: [],
                 unreadable: [],
+                pinGaps: {},
               },
         );
       } catch {
@@ -785,6 +788,7 @@ export function ToolGrantsEditor({
           accounts: [],
           inboxesWithoutMembers: [],
           unreadable: [],
+          pinGaps: {},
         });
       }
     })();
@@ -843,6 +847,14 @@ export function ToolGrantsEditor({
     pinnedSavedUnlisted &&
     !pinnedUnverified &&
     handoff.target.startsWith("agent:");
+  // A pinned agent who is a member of some of this agent's inboxes but not all: transfers from the
+  // others still go to them, without them seeing those conversations, so the inboxes are named.
+  const pinnedGaps =
+    handoff.mode === "pinned" &&
+    pinnedOfferable &&
+    handoff.target.startsWith("agent:")
+      ? (handoffData?.pinGaps[handoff.target.slice("agent:".length)] ?? [])
+      : [];
   const pinnedHint = !handoffData
     ? t("common.loading", "Loading…")
     : handoffAccounts.length === 0
@@ -2005,6 +2017,15 @@ export function ToolGrantsEditor({
                     )}
                   </span>
                 )}
+                {pinnedGaps.length > 0 && (
+                  <span className="text-warning text-xs" role="status">
+                    {t(
+                      "editor.handoffPinnedNotInInboxes",
+                      "This agent is not a member of these inboxes in Chatwoot: {{inboxes}}. Transfers from their conversations still go to them, but they do not see those conversations.",
+                      { inboxes: pinnedGaps.join(", ") },
+                    )}
+                  </span>
+                )}
                 {handoffUnreadable.length > 0 && (
                   <span className="text-warning text-xs" role="status">
                     {t(
@@ -2025,6 +2046,16 @@ export function ToolGrantsEditor({
                 )}
               </p>
             )}
+            {handoff.mode === "agent_choice" &&
+              !decides &&
+              handoffUnreadable.length > 0 && (
+                <p className="text-warning text-xs" role="status">
+                  {t(
+                    "editor.handoffTargetsUnreadableChoice",
+                    "Chatwoot did not return every list of inbox members and teams for this agent just now, so this screen cannot confirm who the AI can choose. Reload the page to try again.",
+                  )}
+                </p>
+              )}
             {!decides && (
               <FormField
                 label={t("editor.handoffInstructions", "Transfer instructions")}

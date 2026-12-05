@@ -58,6 +58,7 @@ function stubAgentsTeams(
   agents: Array<{ id: number; name: string }> = [],
   unreadable: Array<"members" | "teams"> = [],
   responderAccountCount: number = accounts.length,
+  pinGaps: Record<string, string[]> = {},
 ): void {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
@@ -72,6 +73,7 @@ function stubAgentsTeams(
           inboxesWithoutMembers,
           unreadable,
           responderAccountCount,
+          pinGaps,
         }
       : url.pathname.includes("/custom-attributes/")
         ? { attributes: [], accountCount: accounts.length }
@@ -379,6 +381,7 @@ const CATALOG = {
 function renderPinned(
   targetInstanceId: number | null,
   target = "team:1",
+  mode = "pinned",
 ): {
   modes: string[];
   instanceIds: Array<number | null>;
@@ -390,7 +393,7 @@ function renderPinned(
   // deciding again on the same stale props.
   function Harness() {
     const [handoff, setHandoff] = useState({
-      mode: "pinned",
+      mode,
       target,
       targetInstanceId,
       instructions: "",
@@ -644,6 +647,43 @@ describe("a saved agent the listing no longer offers", () => {
     expect(
       screen.queryAllByText(
         /did not return every list|não devolveu todas as listas/i,
+      ).length,
+    ).toBe(1);
+  });
+
+  // Bruno is a member of one of this agent's inboxes, not the other: pinned, he still gets the other
+  // inbox's transfers without seeing them, so that inbox is named next to the pin.
+  test("a pin outside some of the inboxes names them", async () => {
+    const gaps =
+      /not a member of these inboxes in Chatwoot: Instagram\.|não é membro destas caixas no Chatwoot: Instagram\./i;
+    stubAgentsTeams(
+      [ACCOUNT_ONE],
+      [],
+      [
+        { id: 9, name: "Maria" },
+        { id: 10, name: "Bruno" },
+      ],
+      [],
+      1,
+      { "10": ["Instagram"] },
+    );
+    renderPinned(1, "agent:10");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(gaps).length).toBe(1);
+    cleanup();
+    renderPinned(1, "agent:9");
+    await openHandoffSettings();
+    expect(screen.queryAllByText(gaps).length).toBe(0);
+  });
+
+  // Under "Let the AI choose", a list Chatwoot did not return is said too.
+  test("a failed read is said under Let the AI choose as well", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [], ["members"]);
+    renderPinned(1, "", "agent_choice");
+    await openHandoffSettings();
+    expect(
+      screen.queryAllByText(
+        /cannot confirm who the AI can choose|não consegue confirmar quem a IA pode escolher/i,
       ).length,
     ).toBe(1);
   });

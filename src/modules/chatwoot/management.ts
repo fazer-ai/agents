@@ -2626,6 +2626,10 @@ export async function listAgentsAndTeams(
   // rule the contact-auth runtime (`teamTargetUsable` in webhook.ts) applies to a team saved without
   // its account, so the contact-auth picker judges such a team the same way.
   responderAccountCount: number;
+  // Per listed agent, the bound inboxes (of the listed account) they are NOT a member of, by name.
+  // An agent pinned there is still assigned every transfer from those inboxes, without seeing the
+  // conversations, so the editor names them next to the pin. Absent for an agent in every inbox.
+  pinGaps: Record<string, string[]>;
 }> {
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
@@ -2726,6 +2730,7 @@ export async function listAgentsAndTeams(
       inboxesWithoutMembers,
       unreadable: [],
       responderAccountCount,
+      pinGaps: {},
     };
   const unreadable: Array<"members" | "teams"> = [];
   // A partial member list would make a member of an unread inbox look like an outsider, so one
@@ -2738,6 +2743,16 @@ export async function listAgentsAndTeams(
       if (read.kind === "members")
         for (const m of read.members)
           if (!agents.has(m.id)) agents.set(m.id, m);
+  const pinGaps: Record<string, string[]> = {};
+  for (const a of agents.values()) {
+    const gaps = only.reads
+      .filter(
+        ({ read }) =>
+          read.kind === "members" && !read.members.some((m) => m.id === a.id),
+      )
+      .map(({ inbox }) => inbox.name);
+    if (gaps.length > 0) pinGaps[String(a.id)] = gaps;
+  }
   let teams: AgentTeamDto[] = [];
   try {
     if (!only.client) throw new Error("no Chatwoot client");
@@ -2752,6 +2767,7 @@ export async function listAgentsAndTeams(
     inboxesWithoutMembers,
     unreadable,
     responderAccountCount,
+    pinGaps,
   };
 }
 

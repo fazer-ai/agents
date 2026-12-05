@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   setSystemTime,
+  spyOn,
   test,
 } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -16,6 +17,7 @@ import {
   processChatwootDelivery,
   runEagerMedia,
 } from "@/modules/chatwoot/webhook";
+import * as mediaRefusal from "@/modules/contact-auth/media-refusal";
 import {
   observerArmPermit,
   observerRuleVerdict,
@@ -950,6 +952,41 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     expect(await runnableObserveRows(36)).toHaveLength(1);
   });
 
+  // The creation can arrive before its audio: the reader's allow for the message is kept anyway, so
+  // the update that brings the file is read without asking the endpoint again.
+  test("a reader's allow of a creation without its audio covers the update that brings it", async () => {
+    await setGate({ enabled: true, url: AUTH_URL });
+    const messageId = await deliverMessage(
+      53,
+      "individual",
+      false,
+      BOUND_INBOX,
+      { noMedia: true },
+    );
+    expect(providers.auth).toBe(1);
+    await deliverMessage(53, "individual", false, BOUND_INBOX, { messageId });
+    expect(providers.auth).toBe(1);
+    expect(providers.stt).toBe(1);
+  });
+
+  // The refusal mark is read before the media pass; a read that fails keeps the media unread for this
+  // delivery and leaves the rest of the message (its observation) to go on.
+  test("a refusal mark that cannot be read keeps the media unread and the observation armed", async () => {
+    await setGate({ enabled: true, url: AUTH_URL });
+    const spy = spyOn(mediaRefusal, "mediaRefusedThrough").mockImplementation(
+      async () => {
+        throw new Error("pool timeout");
+      },
+    );
+    try {
+      await deliverMessage(56, "individual", false, BOUND_INBOX);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(providers.stt).toBe(0);
+    expect(await runnableObserveRows(56)).toHaveLength(1);
+  });
+
   // While the retirement is still being retried, a tick due in that window already hears the refusal.
   test("a tick due while a refusal's retirement is retried is refused", async () => {
     const settings = { contactAuth: { enabled: true, url: AUTH_URL } };
@@ -1033,7 +1070,8 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     const n = audioEvent(43, "individual", false, BOUND_INBOX);
     await runEagerMedia(tenantId, instanceId, n, appDb, {
       conversationId: null,
-      agentId: null,
+      // The inbox's reader, the watcher bound as its agent.
+      agentId: observerId,
       inboxId: null,
       chatwootInboxId: BOUND_INBOX,
       deliveryRowId: null,
@@ -1256,9 +1294,12 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       BOUND_INBOX,
     );
     expect(providers.stt).toBe(0);
+    expect(providers.auth).toBe(1);
     authAnswer = "allow";
     await deliverMessage(26, "individual", false, BOUND_INBOX, { messageId });
     expect(providers.stt).toBe(0);
+    // The conversation's mark already holds the message: its gate is not asked again.
+    expect(providers.auth).toBe(1);
   });
 
   // An inbox carries several watchers, and each one's gate decides only what IT
@@ -1331,7 +1372,7 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       data: {
         tenantId,
         chatwootInstanceId: instanceId,
-        deliveryId: `cao-${process.pid}-second-${seq}`,
+        deliveryId: `cao-${process.pid}-second-${bot}-${seq}`,
         event: again.event,
         status: "PENDING",
       },
@@ -1384,9 +1425,9 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     expect(providers.stt).toBe(0);
   });
 
-  // A sibling stands down only when the bound watcher will analyze: an audio the bound watcher
-  // already refused is not one it will analyze, whatever its conditions say by the late update.
-  test("a sibling still analyzes a late audio the bound watcher refused before its conditions changed", async () => {
+  // The bound watcher is the inbox's reader: its refusal is the conversation's, so the late audio of a
+  // refused message stays unread on every route, whatever its conditions say by the late update.
+  test("a late audio the reader refused stays unread on a sibling's route after its conditions changed", async () => {
     await withSecondWatcher(async (secondBot) => {
       await setGate({ enabled: true, rule: GROUP_ONLY });
       const messageId = await deliverMessage(
@@ -1402,11 +1443,26 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       await deliverMessage(47, "group", false, BOUND_INBOX, { messageId });
       expect(providers.stt).toBe(0);
       await deliverSameOn(secondBot, 47, "group", { messageId });
+      expect(providers.stt).toBe(0);
+    });
+  });
+
+  // Only the reader's route reads, so a per-message endpoint is asked once about one message, even
+  // when another watcher's delivery of it arrives first.
+  test("a message delivered first on another watcher's route is put to the reader's endpoint once, by the reader's route", async () => {
+    await withSecondWatcher(async (secondBot) => {
+      await setGate({ enabled: true, url: AUTH_URL, includeMessageText: true });
+      seq += 1;
+      await deliverSameOn(secondBot, 55, "individual");
+      expect(providers.auth).toBe(0);
+      expect(providers.stt).toBe(0);
+      await deliverSameOn(OBSERVER_BOT, 55, "individual");
+      expect(providers.auth).toBe(1);
       expect(providers.stt).toBe(1);
     });
   });
 
-  test("a sibling still analyzes a late audio the bound watcher refused before its gate was turned off", async () => {
+  test("a late audio the reader refused stays unread on a sibling's route after its gate was turned off", async () => {
     await withSecondWatcher(async (secondBot) => {
       await setGate({ enabled: true, rule: GROUP_ONLY });
       const messageId = await deliverMessage(
@@ -1421,11 +1477,11 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       await deliverMessage(50, "individual", false, BOUND_INBOX, { messageId });
       expect(providers.stt).toBe(0);
       await deliverSameOn(secondBot, 50, "individual", { messageId });
-      expect(providers.stt).toBe(1);
+      expect(providers.stt).toBe(0);
     });
   });
 
-  test("a bound watcher's refusal leaves another watcher of the same inbox free to transcribe", async () => {
+  test("the reader's refusal marks the conversation, and no other watcher of the inbox transcribes", async () => {
     await withSecondWatcher(async (secondBot) => {
       await setGate({
         enabled: true,
@@ -1440,13 +1496,12 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
       expect(providers.stt).toBe(0);
       // The same message, fanned by the fork to the second watcher's route.
       expect(await deliverSameOn(secondBot, 44, "individual")).toBe(messageId);
-      expect(providers.stt).toBe(1);
+      expect(providers.stt).toBe(0);
       const conv = await suDb.conversation.findFirstOrThrow({
         where: { tenantId, chatwootConversationId: 44 },
         select: { mediaRefusedThroughMessageId: true },
       });
-      // The watcher's refusal is its own: nothing is written on the conversation for the others.
-      expect(conv.mediaRefusedThroughMessageId).toBeNull();
+      expect(conv.mediaRefusedThroughMessageId).toBe(BigInt(messageId));
     });
   });
 
@@ -1655,7 +1710,8 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     const n = audioEvent(15, "individual", false, BOUND_INBOX);
     await runEagerMedia(tenantId, instanceId, n, appDb, {
       conversationId: null,
-      agentId: null,
+      // The inbox's reader, the watcher bound as its agent.
+      agentId: observerId,
       inboxId: null,
       chatwootInboxId: BOUND_INBOX,
       deliveryRowId: null,

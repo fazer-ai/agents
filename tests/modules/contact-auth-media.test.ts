@@ -122,7 +122,11 @@ function stubClient() {
   return async () => client;
 }
 
-async function seedConversation(convId: number, chatwootInboxId: number) {
+async function seedConversation(
+  convId: number,
+  chatwootInboxId: number,
+  testActivatedAt: Date | null = null,
+) {
   await suDb.conversation.create({
     data: {
       tenantId,
@@ -133,6 +137,7 @@ async function seedConversation(convId: number, chatwootInboxId: number) {
       threadId: `${tenantId}:${instanceId}:${convId}`,
       lastEventAt: new Date(Date.now() - 2 * 60_000),
       lastInboundAt: new Date(Date.now() - 3 * 60_000),
+      testActivatedAt,
     },
   });
 }
@@ -570,8 +575,9 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
     expect(providers.auth).toBe(0);
   });
 
+  // Activated with /teste: only there is the test agent the inbox's reader (docs/stt.md).
   test("a memory-only replay asks the gate before reading, since no turn asked it", async () => {
-    await seedConversation(8813, INBOX_TEST);
+    await seedConversation(8813, INBOX_TEST, new Date());
     authAnswers.push(false);
     await deliver({
       convId: 8813,

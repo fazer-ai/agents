@@ -911,25 +911,14 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     return { key, sttOn, provider, makeClient, writtenBack, audio };
   }
 
-  test("beside other watchers, a voice note the other watcher reads first is read once, and only the owner's route appends it", async () => {
+  test("beside other watchers, a voice note delivered first on the other watcher's route is read once, by the reader's route, and only the owner's route appends it", async () => {
     const { key, sttOn, provider, makeClient, audio } = await sttHarness();
     try {
       await withSecondWatcher(
         HOUR_AGO(),
         async ({ secondBot }) => {
           const ownerStt = provider("palavras do dono");
-          // While its own pass runs, the other watcher's row already says it remembers nothing, so no
-          // route electing it as owner meanwhile reads its claim's intent as the append.
-          let rememberedDuringPass: boolean | null | undefined;
-          const otherStt = provider("palavras da outra", async () => {
-            rememberedDuringPass = (
-              await suDb.chatwootWebhookDelivery.findFirst({
-                where: { tenantId, status: "PROCESSING" },
-                orderBy: { id: "desc" },
-                select: { routeRemembers: true },
-              })
-            )?.routeRemembers;
-          });
+          const otherStt = provider("palavras da outra");
           const { messageId } = await deliver(
             secondBot,
             504,
@@ -948,10 +937,9 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          // Its own pass runs, for its own observation; the append is left to the owner.
-          expect(otherStt.calls.n).toBe(1);
+          // Not the reader's route: it reads nothing, and the append is left to the owner.
+          expect(otherStt.calls.n).toBe(0);
           expect(await fallbackArmed(messageId)).toBe(true);
-          expect(rememberedDuringPass).toBe(false);
           await deliver(
             OBSERVER_BOT,
             504,
@@ -971,8 +959,9 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          // The owner's pass reuses the words this process already read: one provider call in all.
-          expect(ownerStt.calls.n + otherStt.calls.n).toBe(1);
+          // The first watcher attached is the reader, here also the owner: one provider call in all.
+          expect(ownerStt.calls.n).toBe(1);
+          expect(otherStt.calls.n).toBe(0);
           expect(agentOf(await ingestRowFor(messageId))).toBe(
             String(observerId),
           );
@@ -984,9 +973,9 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     }
   });
 
-  // The owner decides what memory holds: an owner whose STT cannot run (no key) remembers the voice
-  // note as unheard even after the other watcher transcribed it in this same process.
-  test("beside other watchers, an owner that cannot transcribe does not take the words the other watcher read", async () => {
+  // The first watcher attached is the inbox's reader (docs/stt.md): one whose STT cannot run (no key)
+  // leaves the voice note unheard on every route, and the memory keeps it unheard.
+  test("beside other watchers, a reader that cannot transcribe leaves the voice note unheard on the other watcher's route too", async () => {
     const { key, sttOn, provider, makeClient, audio } = await sttHarness();
     try {
       await withSecondWatcher(
@@ -1012,7 +1001,7 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          expect(otherStt.calls.n).toBe(1);
+          expect(otherStt.calls.n).toBe(0);
           await deliver(
             OBSERVER_BOT,
             506,
@@ -1149,7 +1138,7 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     });
   });
 
-  test("beside other watchers, an owner whose own gate refuses the conversation: the other watcher still transcribes for its observation, and the append stays the owner's", async () => {
+  test("beside other watchers, a reader whose own gate refuses the conversation: nothing is transcribed on any route, the conversation is marked, and the append stays the owner's", async () => {
     const { key, sttOn, provider, makeClient, writtenBack, audio } =
       await sttHarness();
     try {
@@ -1178,8 +1167,8 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               onIngest: (o) => seen.push(o),
             },
           );
-          expect(otherStt.calls.n).toBe(1);
-          expect(writtenBack.join("\n")).toContain("palavras da outra");
+          expect(otherStt.calls.n).toBe(0);
+          expect(writtenBack.join("\n")).not.toContain("palavras da outra");
           expect(seen).toEqual(["queued"]);
           expect(await fallbackArmed(messageId)).toBe(true);
           await deliver(
@@ -1202,6 +1191,15 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
             },
           );
           expect(ownerStt.calls.n).toBe(0);
+          // The reader's route asked its gate, and the refusal is the conversation's.
+          expect(
+            (
+              await suDb.conversation.findFirstOrThrow({
+                where: { tenantId, chatwootConversationId: 508 },
+                select: { mediaRefusedThroughMessageId: true },
+              })
+            ).mediaRefusedThroughMessageId,
+          ).toBe(BigInt(messageId));
           expect(agentOf(await ingestRowFor(messageId))).toBe(
             String(observerId),
           );

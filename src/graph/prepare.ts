@@ -1473,7 +1473,6 @@ export interface ToolBuildDeps {
       transferWithSummary?: boolean;
       handoff?: HandoffConfig;
       handoffTargets?: HandoffTargets;
-      handoffInbox?: { instanceId: bigint; inboxId: number | null };
       tenantId?: bigint;
       base?: PrismaClient;
       contactDbId?: bigint | null;
@@ -1761,13 +1760,11 @@ export async function buildToolset(
   let handoffTargets: HandoffTargets | undefined;
   // The conversation's inbox, for the members the model may choose from: the mirror's, else read
   // from Chatwoot (a mirror row that does not know its inbox would otherwise offer nobody).
-  let handoffInboxId = cfg.chatwootInboxId;
   if (effectiveHandoff.mode === "agent_choice" && ctx.conversationId > 0) {
     try {
-      handoffInboxId ??= await conversationInboxId(
-        ctx.client,
-        ctx.conversationId,
-      );
+      const handoffInboxId =
+        cfg.chatwootInboxId ??
+        (await conversationInboxId(ctx.client, ctx.conversationId));
       handoffTargets = await loadHandoffTargets(
         ctx.client,
         ctx.instanceId,
@@ -1896,14 +1893,6 @@ export async function buildToolset(
       transferWithSummary: cfg.transferWithSummary,
       handoff: effectiveHandoff,
       handoffTargets,
-      ...(ctx.conversationId > 0
-        ? {
-            handoffInbox: {
-              instanceId: ctx.instanceId,
-              inboxId: handoffInboxId,
-            },
-          }
-        : {}),
       tenantId: ctx.tenantId,
       base: ctx.base,
       contactDbId: cfg.contactDbId,

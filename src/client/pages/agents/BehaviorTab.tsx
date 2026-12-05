@@ -954,6 +954,7 @@ function ContactAuthTeamSelect({
       accountId: number;
       accountName: string | null;
     }>;
+    responderAccountCount: number;
   } | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -965,12 +966,18 @@ function ContactAuthTeamSelect({
         if (!cancelled) {
           setData(
             d
-              ? { teams: d.teams, accounts: d.accounts }
-              : { teams: [], accounts: [] },
+              ? {
+                  teams: d.teams,
+                  accounts: d.accounts,
+                  responderAccountCount:
+                    d.responderAccountCount ?? d.accounts.length,
+                }
+              : { teams: [], accounts: [], responderAccountCount: 0 },
           );
         }
       } catch {
-        if (!cancelled) setData({ teams: [], accounts: [] });
+        if (!cancelled)
+          setData({ teams: [], accounts: [], responderAccountCount: 0 });
       }
     })();
     return () => {
@@ -988,10 +995,12 @@ function ContactAuthTeamSelect({
   // decides whether a stored target is usable, the same rule as `teamTargetUsable` in
   // modules/chatwoot/webhook.ts. Counting accounts is only the fallback for a value stored without
   // one; judged by the count alone, an agent with one inbox per account would lose its team here.
+  // That fallback counts what the runtime counts: the accounts the agent answers in, a binding to an
+  // inbox Chatwoot deleted included, not the live accounts the picker offers from.
   const storedAccount = accounts.find((a) => a.instanceId === storedInstanceId);
   const storedUsable = storedInstanceId
     ? !!storedAccount
-    : accounts.length === 1;
+    : (data?.responderAccountCount ?? 0) <= 1;
   // Only judge once the listing came back with accounts. Zero means no inbox is bound yet (or the
   // read failed), which says nothing about the target and must not cost the operator their choice.
   const judged = accounts.length > 0;

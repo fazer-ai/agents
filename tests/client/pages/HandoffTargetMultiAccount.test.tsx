@@ -57,6 +57,7 @@ function stubAgentsTeams(
   inboxesWithoutMembers: Array<{ id: string; name: string }> = [],
   agents: Array<{ id: number; name: string }> = [],
   unreadable: Array<"members" | "teams"> = [],
+  responderAccountCount: number = accounts.length,
 ): void {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
@@ -64,7 +65,14 @@ function stubAgentsTeams(
     // empty object: a picker that gets `{}` reads `undefined.filter` and takes the whole tree down,
     // and a crashed render is indistinguishable here from a component that decided to write nothing.
     const body = url.pathname.includes("/agents-teams/")
-      ? { agents, teams: [], accounts, inboxesWithoutMembers, unreadable }
+      ? {
+          agents,
+          teams: [],
+          accounts,
+          inboxesWithoutMembers,
+          unreadable,
+          responderAccountCount,
+        }
       : url.pathname.includes("/custom-attributes/")
         ? { attributes: [], accountCount: accounts.length }
         : url.pathname.includes("/labels/")
@@ -324,6 +332,16 @@ describe("contact-auth handoff team, on an agent serving several accounts", () =
     expect(teamIds).toEqual([""]);
   });
 
+  // One live account, plus a binding in another account to an inbox Chatwoot deleted: the listing
+  // offers one account, but the runtime counts both bindings and skips a team saved without its
+  // account. The picker judges it the way the runtime will, and clears it.
+  test("a legacy team is judged by the accounts the runtime counts, a deleted inbox's included", async () => {
+    stubAgentsTeams([ACCOUNT_TWO], [], [], [], 2);
+    const { teamIds } = renderContactAuth("1", "");
+    await settle();
+    expect(teamIds).toEqual([""]);
+  });
+
   test("a legacy team is kept while the agent serves exactly one account", async () => {
     stubAgentsTeams([ACCOUNT_TWO]);
     const { teamIds } = renderContactAuth("1", "");
@@ -573,7 +591,7 @@ describe("an inbox with no members", () => {
     await openHandoffSettings();
     expect(
       screen.queryAllByText(
-        /no agent can be assigned from their conversations, and a handoff to a team sets the team without assigning anyone in it|nenhum agente pode ser atribuído nas conversas delas, e uma transferência para um time define o time sem atribuir ninguém dele/i,
+        /no agent is offered for their conversations, and a handoff to a team sets the team without assigning anyone in it|nenhum agente é oferecido para as conversas delas, e uma transferência para um time define o time sem atribuir ninguém dele/i,
       ).length,
     ).toBe(1);
     expect(
@@ -598,8 +616,9 @@ describe("a saved agent the listing no longer offers", () => {
     fireEvent.click(gears[0] as HTMLElement);
     await settle();
   };
+  // The pin is still assigned at runtime, so the warning says transfers still go to that agent.
   const warning =
-    /saved agent is not a member of this agent's inboxes|agente salvo não é membro das caixas/i;
+    /saved agent is not a member of this agent's inboxes in Chatwoot, so they do not see these conversations, but transfers still go to them|agente salvo não é membro das caixas deste agente no Chatwoot, então não vê estas conversas, mas as transferências continuam indo para ele/i;
 
   test("is shown as unavailable, with a warning to pick another", async () => {
     stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);

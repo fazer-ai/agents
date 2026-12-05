@@ -813,8 +813,8 @@ export function ToolGrantsEditor({
   const pinnedKept =
     handoff.mode === "pinned" && pinnedStoredUsable && !!storedPinnedAccount;
   // A saved agent the listing no longer offers, someone who is not a member of this agent's inboxes:
-  // the runtime leaves those transfers to Chatwoot's routing, so the picker names the saved id as
-  // unavailable and asks for a replacement. Only when Chatwoot returned the list: a saved target from
+  // the runtime still assigns the pin as configured, to someone who does not see the conversations,
+  // so the picker names the saved id as unavailable and asks for a replacement. Only when Chatwoot returned the list: a saved target from
   // a list it did not return is kept as saved, unjudged.
   const pinnedItems = [
     ...(handoffData?.agents ?? []).map((a) => ({
@@ -1927,7 +1927,7 @@ export function ToolGrantsEditor({
               <p className="text-warning text-xs" role="status">
                 {t(
                   "editor.handoffInboxWithoutMembers",
-                  "These inboxes have no members in Chatwoot: {{inboxes}}. Until you add members to the inbox in Chatwoot, no agent can be assigned from their conversations, and a handoff to a team sets the team without assigning anyone in it.",
+                  "These inboxes have no members in Chatwoot: {{inboxes}}. Until you add members to the inbox in Chatwoot, no agent is offered for their conversations, and a handoff to a team sets the team without assigning anyone in it.",
                   {
                     inboxes: handoffData.inboxesWithoutMembers
                       .map((i) => i.name)
@@ -2001,7 +2001,7 @@ export function ToolGrantsEditor({
                   <span className="text-warning text-xs" role="status">
                     {t(
                       "editor.handoffUnavailableTargetHint",
-                      "The saved agent is not a member of this agent's inboxes in Chatwoot, so transfers go to Chatwoot's routing. Choose another agent or team.",
+                      "The saved agent is not a member of this agent's inboxes in Chatwoot, so they do not see these conversations, but transfers still go to them. Choose another agent or team.",
                     )}
                   </span>
                 )}

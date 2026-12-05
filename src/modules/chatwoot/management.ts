@@ -2622,6 +2622,10 @@ export async function listAgentsAndTeams(
   // A list Chatwoot did not return, so it is empty here without meaning "nobody": the editor then
   // keeps a saved target instead of calling it unavailable.
   unreadable: Array<"members" | "teams">;
+  // The accounts this agent ANSWERS inboxes in, counted from its local bindings, 404s included: the
+  // rule the contact-auth runtime (`teamTargetUsable` in webhook.ts) applies to a team saved without
+  // its account, so the contact-auth picker judges such a team the same way.
+  responderAccountCount: number;
 }> {
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
@@ -2634,6 +2638,7 @@ export async function listAgentsAndTeams(
         id: true,
         name: true,
         chatwootInboxId: true,
+        agentId: true,
         instance: {
           select: { id: true, accountId: true, accountName: true },
         },
@@ -2641,6 +2646,9 @@ export async function listAgentsAndTeams(
       orderBy: { id: "asc" },
     }),
   );
+  const responderAccountCount = new Set(
+    rows.filter((r) => r.agentId === agentId).map((r) => String(r.instance.id)),
+  ).size;
   const byId = new Map<string, HandoffAccountDto>();
   for (const r of rows) {
     byId.set(String(r.instance.id), {
@@ -2717,6 +2725,7 @@ export async function listAgentsAndTeams(
       accounts,
       inboxesWithoutMembers,
       unreadable: [],
+      responderAccountCount,
     };
   const unreadable: Array<"members" | "teams"> = [];
   // A partial member list would make a member of an unread inbox look like an outsider, so one
@@ -2742,6 +2751,7 @@ export async function listAgentsAndTeams(
     accounts,
     inboxesWithoutMembers,
     unreadable,
+    responderAccountCount,
   };
 }
 

@@ -20,8 +20,7 @@ import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
 // Under "Let the AI choose", the list the turn hands the handoff tool is the conversation's inbox
-// members (and the account's teams), and the tool is told which inbox that is, for its own live read
-// and for the pinned agent's check. Asked of `buildToolset` with the native builder injected, so what
+// members (and the account's teams), the only list a pick resolves against. Asked of `buildToolset` with the native builder injected, so what
 // is checked is the object the runtime passes on.
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
@@ -146,13 +145,12 @@ describe.skipIf(!dbUp)(
       return seen;
     }
 
-    test("each conversation is offered its own inbox's members, and the tool knows the inbox", async () => {
+    test("each conversation is offered its own inbox's members", async () => {
       const inA = await turnSees(4);
       expect(inA?.handoffTargets).toEqual({
         agents: [MARIA],
         teams: [{ id: 3, name: "Suporte" }],
       });
-      expect(inA?.handoffInbox).toEqual({ instanceId, inboxId: 4 });
       const inB = await turnSees(5);
       expect(inB?.handoffTargets).toEqual({
         agents: [BRUNO],
@@ -161,14 +159,13 @@ describe.skipIf(!dbUp)(
     });
 
     // The mirror row may not know its inbox yet: the inbox is then read from Chatwoot, so the model
-    // is offered its members instead of nobody, and the tool is told the same inbox.
+    // is offered its members instead of nobody.
     test("a conversation whose inbox the mirror does not know is offered the members of the inbox Chatwoot names", async () => {
       const seen = await turnSees(null, 77);
       expect(seen?.handoffTargets).toEqual({
         agents: [BRUNO],
         teams: [{ id: 3, name: "Suporte" }],
       });
-      expect(seen?.handoffInbox).toEqual({ instanceId, inboxId: 5 });
     });
 
     test("a conversation whose inbox nobody can read is offered no agent, only the teams", async () => {
@@ -177,7 +174,6 @@ describe.skipIf(!dbUp)(
         agents: [],
         teams: [{ id: 3, name: "Suporte" }],
       });
-      expect(seen?.handoffInbox).toEqual({ instanceId, inboxId: null });
     });
   },
 );

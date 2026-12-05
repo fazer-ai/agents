@@ -77,9 +77,7 @@ import {
 } from "@/modules/cross-inbox-case/settings";
 import type { HandoffConfig } from "@/modules/handoff/settings";
 import {
-  conversationInboxId,
   type HandoffTargets,
-  loadHandoffTargets,
   matchHandoffTarget,
 } from "@/modules/handoff/targets";
 import {
@@ -507,14 +505,10 @@ export interface ToolCtx {
   transferWithSummary?: boolean;
   // Per-agent handoff targeting (route | pinned | agent_choice). Absent ⇒ route (current behavior).
   handoff?: HandoffConfig;
-  // For agent_choice: the live agents/teams (resolved at turn prep), surfaced in the tool description
-  // so the model picks a real name, and used to resolve that name → id. Absent ⇒ resolved live at
-  // call time (and the description falls back to generic text).
+  // For agent_choice: the conversation's inbox members and the teams (resolved at turn prep), surfaced
+  // in the tool description so the model picks a real name, and used to resolve that name → id.
+  // Absent ⇒ nothing was offered (the description falls back to generic text) and no name resolves.
   handoffTargets?: HandoffTargets;
-  // The conversation's inbox, as its Chatwoot instance knows it: the model may hand the conversation
-  // to a member of it (agent_choice's live read when the turn prep had no list). `inboxId` null when
-  // neither the mirror nor Chatwoot named it. Absent off a real conversation (playground).
-  handoffInbox?: { instanceId: bigint; inboxId: number | null };
   // For set_voice_preference (a DB write to Contact.voiceReply, RLS-scoped). Absent on paths
   // without a mirrored contact (the tool then no-ops with a message).
   tenantId?: bigint;
@@ -713,12 +707,23 @@ function withOperatorNote(
   return parts.join("\n\n");
 }
 
-// Renders the agent_choice routing targets as an XML block (agents then teams, each group capped so a
-// large account doesn't bloat the prompt; overflow noted as <more count="N"/>). The <agent>/<team>
-// names are the valid values for the `assignTo` arg. Empty ⇒ "" (description falls back to generic).
+// Each group of agent_choice targets is capped so a large account doesn't bloat the prompt. The
+// capped list is THE OFFER: it is what the description shows and the only list a pick resolves
+// against, so a name past the cap, which the model never saw, does not resolve.
+const HANDOFF_TARGETS_CAP = 25;
+function offeredHandoffTargets(targets: HandoffTargets): HandoffTargets {
+  return {
+    agents: targets.agents.slice(0, HANDOFF_TARGETS_CAP),
+    teams: targets.teams.slice(0, HANDOFF_TARGETS_CAP),
+  };
+}
+
+// Renders the agent_choice routing targets as an XML block (agents then teams, each group capped,
+// overflow noted as <more count="N"/>). The <agent>/<team> names are the valid values for the
+// `assignTo` arg. Empty ⇒ "" (description falls back to generic).
 function handoffTargetsXml(targets: HandoffTargets | undefined): string {
   if (!targets) return "";
-  const CAP = 25;
+  const CAP = HANDOFF_TARGETS_CAP;
   const render = (tag: "agent" | "team", names: string[]): string[] => {
     const out = names
       .slice(0, CAP)
@@ -903,29 +908,16 @@ function handoffTool(ctx: ToolCtx) {
               assigned = " Assigned to the configured team.";
             }
           } else if (agentChoice && assignTo?.trim()) {
-            // Resolve against the list grounded at turn prep; fall back to a live read only if it was
-            // not pre-resolved (e.g. the prep-time fetch failed). The mirror may not know the
-            // conversation's inbox: then it is read from Chatwoot.
-            const inbox = ctx.handoffInbox;
-            const targets =
-              ctx.handoffTargets ??
-              (inbox
-                ? await loadHandoffTargets(
-                    ctx.client,
-                    inbox.instanceId,
-                    inbox.inboxId ??
-                      (await conversationInboxId(
-                        ctx.client,
-                        ctx.conversationId,
-                      )),
-                  )
-                : { agents: [], teams: await ctx.client.listTeams() });
-            const target = matchHandoffTarget(targets, assignTo);
-            // Asked again after the live read of the targets, which is a wait, and right before
-            // the write: the assignment, or the note that says nobody was found.
-            if (!ctx.handoffTargets && !(await wanted(true))) {
-              assigned = " Not assigned (the run was called off).";
-            } else if (target?.kind === "agent") {
+            // Resolved only against the list offered this turn (capped as the description shows
+            // it). No list was offered when the turn prep could not read one: then no name resolves,
+            // rather than a list fetched after the model chose, which it never saw.
+            const target = ctx.handoffTargets
+              ? matchHandoffTarget(
+                  offeredHandoffTargets(ctx.handoffTargets),
+                  assignTo,
+                )
+              : null;
+            if (target?.kind === "agent") {
               // Only a name from the list offered this turn resolves: the model cannot reach anyone
               // outside the conversation's inbox.
               await ctx.client.assignToAgent(ctx.conversationId, target.id);

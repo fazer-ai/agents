@@ -865,6 +865,11 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
       appDb,
     );
     expect(r8.accounts.map((a) => a.instanceId)).toEqual([String(instanceId)]);
+    // The runtime's own count for a contact-auth team saved without its account still sees both.
+    expect(r8.responderAccountCount).toBe(2);
+    expect(r1.responderAccountCount).toBe(1);
+    // A watcher answers no inbox.
+    expect(r3.responderAccountCount).toBe(0);
     expect(r8.agents.map((a) => a.name)).toEqual(["Maria"]);
     expect(r8.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
     // An account that does not answer at all is kept: its inboxes may well exist.

@@ -193,6 +193,10 @@ function coveredWhere(
         // observer settles its own row, `this-delivery` scoped. An explicit list, not `not: true`:
         // `NOT (col = true)` is NULL for a NULL row and would settle nothing.
         OR: [{ routeObserved: null }, { routeObserved: false }],
+        // NOTE: nor a row that recorded it owes memory only: its own pass closes it once the append is
+        // queued, and a failed enqueue leaves it for the sweep. Closed from here, a redelivery's row
+        // turns terminal while what it carries is still unqueued. An explicit list, as above.
+        AND: [{ OR: [{ owesMemoryOnly: null }, { owesMemoryOnly: false }] }],
         // NOTE: nor a row that owes words rather than an answer (the transcribed `message_updated`):
         // matched by the wide scope, the creation's settlement would close it before its ingestion
         // is armed, hiding a later failure from the sweep. It settles its own row through the branch

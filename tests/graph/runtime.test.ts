@@ -9187,7 +9187,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     });
 
     // A conversation-keyed thread has no ingestion, so a message the handled mark covers runs no model
-    // and stays out of it, with debounce on and off alike (issue #1947). A contact-inbox thread folds it in.
+    // and stays out of it, with debounce on and off alike. A contact-inbox thread folds it in.
     test("a message the handled mark covers on a conversation-keyed thread runs no model and stays out (issue #1947)", async () => {
       await seedConversation(19125, null);
       await suDb.conversation.updateMany({
@@ -9285,7 +9285,7 @@ describe.skipIf(!dbUp)("runAgentTurn", () => {
     );
 
     // A redelivery of a dispensed message runs no model on a conversation-keyed thread, which has no
-    // ingestion, and the message stays out of it (issue #1947). A contact-inbox thread folds it in.
+    // ingestion, and the message stays out of it. A contact-inbox thread folds it in.
     test("a redelivery of a dispensed message on a conversation-keyed thread runs no model and stays out (issue #1947)", async () => {
       const convId = 19213;
       await dispenseOne(convId, "dispense");

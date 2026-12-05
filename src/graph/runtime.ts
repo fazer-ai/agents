@@ -2633,8 +2633,8 @@ async function runScopedTurnBody(
     if (await writeCalledOff()) return standDown();
     if (guardrailTripped(inGuard)) {
       // NOTE: The burst stays out of the thread whatever the trip sends, so a later delivery of one of
-      // its messages must find it decided rather than fold the refused text in. Best-effort: a miss
-      // leaves that delivery to fold it in, as without this record.
+      // its messages must find it decided rather than fold the refused text in. A failed write fails
+      // the turn before anything decides the burst, so its retry screens it again.
       if (loaded.contactInboxId != null) {
         await rememberKeptOut({
           tenantId,
@@ -2642,11 +2642,6 @@ async function runScopedTurnBody(
           contactInboxId: loaded.contactInboxId,
           messageIds: params.readMessageIds,
           base,
-        }).catch((err: unknown) => {
-          logger.warn(
-            { err, conv: conversationId },
-            "turn: could not record that the input screening kept the burst out of memory",
-          );
         });
       }
       const inReply = screenedText(inGuard, text);

@@ -2677,6 +2677,15 @@ export async function listAgentsAndTeams(
         base,
         makeClient: deps.makeClient,
       }).catch(() => null);
+      // With one candidate account the teams are read ALONGSIDE the members, not after them: each
+      // read has its own timeout, and two in a row could outlast the request's own budget. The
+      // result is dropped if the account turns out to have only deleted inboxes.
+      const teamsRead: Promise<AgentTeamDto[] | null> | null =
+        byId.size === 1
+          ? client
+            ? client.listTeams().catch(() => null)
+            : Promise.resolve(null)
+          : null;
       const reads = await Promise.all(
         inboxes.map(
           async (
@@ -2705,7 +2714,7 @@ export async function listAgentsAndTeams(
           },
         ),
       );
-      return { account, client, reads };
+      return { account, client, reads, teamsRead };
     }),
   );
   // THE ACCOUNT COUNT COMES AFTER THE 404s: an account whose every bound inbox Chatwoot confirmed
@@ -2757,13 +2766,14 @@ export async function listAgentsAndTeams(
       .map(({ inbox }) => inbox.name);
     if (gaps.length > 0) pinGaps[String(a.id)] = gaps;
   }
-  let teams: AgentTeamDto[] = [];
-  try {
-    if (!only.client) throw new Error("no Chatwoot client");
-    teams = await only.client.listTeams();
-  } catch {
-    unreadable.push("teams");
-  }
+  // Read already when the account was the only candidate. One left after the others proved
+  // deleted is read now, after its member reads.
+  const teamsListed = await (only.teamsRead ??
+    (only.client
+      ? only.client.listTeams().catch(() => null)
+      : Promise.resolve(null)));
+  const teams = teamsListed ?? [];
+  if (!teamsListed) unreadable.push("teams");
   return {
     agents: [...agents.values()],
     teams,

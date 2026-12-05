@@ -658,6 +658,30 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(r1.agents.map((a) => a.name)).toEqual(["Maria", "Bruno"]);
     expect(r1.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
     expect(r1.inboxesWithoutMembers).toEqual([]);
+
+    // With one account the teams are read ALONGSIDE the members: the teams read has already started
+    // when the first member read is asked for, and these member reads refuse otherwise.
+    let teamsAsked = false;
+    const overlapping = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (!teamsAsked) throw new Error("teams read not started");
+        return members[inboxId] ?? [];
+      },
+      listTeams: async () => {
+        teamsAsked = true;
+        return [{ id: 3, name: "Suporte" }];
+      },
+    };
+    const parallel = await listAgentsAndTeams(
+      ctx(tenant),
+      single.id,
+      { makeClient: async () => overlapping as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(parallel.unreadable).toEqual([]);
+    expect(parallel.agents.map((a) => a.name)).toEqual(["Maria", "Bruno"]);
+    expect(parallel.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
     // Bruno is a member of i102 only: pinned, he would still get every transfer from i101, which he
     // does not see, so the editor names that inbox next to him. Maria is in both.
     expect(r1.pinGaps).toEqual({ "10": ["i101"] });

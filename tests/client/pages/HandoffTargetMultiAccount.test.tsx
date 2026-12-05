@@ -59,6 +59,7 @@ function stubAgentsTeams(
   unreadable: Array<"members" | "teams"> = [],
   responderAccountCount: number = accounts.length,
   pinGaps: Record<string, string[]> = {},
+  teams: Array<{ id: number; name: string }> = [],
 ): void {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
@@ -68,7 +69,7 @@ function stubAgentsTeams(
     const body = url.pathname.includes("/agents-teams/")
       ? {
           agents,
-          teams: [],
+          teams,
           accounts,
           inboxesWithoutMembers,
           unreadable,
@@ -377,6 +378,61 @@ describe("contact-auth handoff team, on an agent serving several accounts", () =
   });
 });
 
+// The contact-auth picker reads its list through the same hook as the handoff picker, so a list
+// Chatwoot did not return and a request that failed are said here too, never shown as an empty
+// configuration or as an agent with no inbox.
+describe("contact-auth team list that could not be trusted", () => {
+  const teamsUnreadable =
+    /did not return the teams just now|não devolveu os times agora/i;
+  const loadFailed =
+    /Could not load the agents and teams from Chatwoot|Não foi possível carregar os agentes e times do Chatwoot/i;
+  const attach =
+    /Attach this agent to at least one inbox|Vincule este agente a ao menos uma caixa/i;
+
+  test("teams Chatwoot refused are said, and a saved team is kept", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [], ["teams"]);
+    const { teamIds } = renderContactAuth("7", "1");
+    await settle();
+    expect(screen.queryAllByText(teamsUnreadable).length).toBe(1);
+    expect(teamIds.length).toBe(0);
+  });
+
+  test("a failed request says the list could not be loaded, not to attach an inbox", async () => {
+    stubAgentsTeamsFailing();
+    const { teamIds } = renderContactAuth("7", "1");
+    await settle();
+    expect(screen.queryAllByText(loadFailed).length).toBe(1);
+    expect(screen.queryAllByText(attach).length).toBe(0);
+    expect(teamIds.length).toBe(0);
+  });
+
+  test("a listed team shows no warning", async () => {
+    stubAgentsTeams([ACCOUNT_ONE], [], [], [], 1, {}, [
+      { id: 7, name: "Suporte" },
+    ]);
+    renderContactAuth("7", "1");
+    await settle();
+    expect(screen.queryAllByText(teamsUnreadable).length).toBe(0);
+    expect(screen.queryAllByText(loadFailed).length).toBe(0);
+  });
+
+  // Answers in one account, observes another: a legacy team (no account recorded) is kept, as the
+  // runtime counts answered accounts only, and the hint describes that rule instead of naming an
+  // account it does not have.
+  test("a legacy team kept by the responder count names no account", async () => {
+    stubAgentsTeams([ACCOUNT_ONE, ACCOUNT_TWO], [], [], [], 1);
+    const { teamIds } = renderContactAuth("7", "");
+    await settle();
+    expect(teamIds.length).toBe(0);
+    expect(screen.queryAllByText(/#undefined/).length).toBe(0);
+    expect(
+      screen.queryAllByText(
+        /stored without its account and is applied because this agent answers inboxes in only one account|gravado sem a conta e é aplicado porque este agente responde caixas em uma conta só/i,
+      ).length,
+    ).toBe(1);
+  });
+});
+
 // ── handoff_to_human: the pinned agent or team ───────────────────────────────────────────────
 
 const { NATIVE_TOOL_NAMES, RAG_TOOL_NAMES } = await import(
@@ -636,9 +692,10 @@ describe("a saved agent the listing no longer offers", () => {
     await settle();
   };
   // The pin is still assigned at runtime, but the agent may be gone from the account too, so the
-  // warning says transfers still TRY to assign them, never that they reach them.
+  // warning says transfers still TRY to assign them, never that they reach them. It says nothing
+  // about seeing the conversations: a Chatwoot administrator sees them without being a member.
   const warning =
-    /saved agent is not a member of this agent's inboxes in Chatwoot, or left the account, so they do not see these conversations\. Transfers still try to assign them\.|agente salvo não é membro das caixas deste agente no Chatwoot, ou saiu da conta, então não vê estas conversas\. As transferências continuam tentando atribuir a ele\./i;
+    /saved agent is not a member of this agent's inboxes in Chatwoot, or left the account\. Transfers still try to assign them\.|agente salvo não é membro das caixas deste agente no Chatwoot, ou saiu da conta\. As transferências continuam tentando atribuir a ele\./i;
 
   test("is shown as unavailable, with a warning to pick another", async () => {
     stubAgentsTeams([ACCOUNT_ONE], [], [{ id: 9, name: "Maria" }]);
@@ -672,7 +729,7 @@ describe("a saved agent the listing no longer offers", () => {
   // inbox's transfers without seeing them, so that inbox is named next to the pin.
   test("a pin outside some of the inboxes names them", async () => {
     const gaps =
-      /not a member of these inboxes in Chatwoot: Instagram\.|não é membro destas caixas no Chatwoot: Instagram\./i;
+      /not a member of these inboxes in Chatwoot: Instagram\. Transfers from their conversations still try to assign them\.$|não é membro destas caixas no Chatwoot: Instagram\. As transferências das conversas delas continuam tentando atribuir a ele\.$/i;
     stubAgentsTeams(
       [ACCOUNT_ONE],
       [],

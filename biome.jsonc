@@ -319,6 +319,14 @@
       ],
       "plugins": ["./biome-plugins/one-dashboard-viewer-cookie-reader.grit"]
     },
+    {
+      "includes": [
+        "src/client/**/*.{ts,tsx}",
+        "!src/client/hooks/useChatwootTargets.tsx",
+        "tests/lint/.probe-fence-*/**/*.{ts,tsx}"
+      ],
+      "plugins": ["./biome-plugins/one-chatwoot-targets-reader.grit"]
+    },
     // The fences that were sweeps in tests/ (api, client, graph, modules). Each also applies under
     // tests/lint/.probe-fence-*, where tests/lint/fence-rules.test.ts feeds it a violating and a
     // conforming snippet. A negated path is the module that owns what the rule keeps everyone else off.

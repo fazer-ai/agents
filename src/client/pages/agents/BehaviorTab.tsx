@@ -49,6 +49,10 @@ import {
 } from "@/client/components";
 import { Markdown } from "@/client/components/Markdown";
 import { useTtsCheckInfo } from "@/client/contexts/AuthContext";
+import {
+  ChatwootTargetsWarning,
+  useChatwootTargets,
+} from "@/client/hooks/useChatwootTargets";
 import { stopSampleOf, useSamplePlayer } from "@/client/hooks/useSamplePlayer";
 import { api } from "@/client/lib/api";
 import { credentialCompat } from "@/client/lib/credentialCompat";
@@ -946,44 +950,7 @@ function ContactAuthTeamSelect({
   onChange: (teamId: string, instanceId: string) => void;
 }) {
   const { t } = useTranslation();
-  const [data, setData] = useState<{
-    teams: Array<{ id: number; name: string }>;
-    // Every account the agent serves, so a stored target can be checked against the one it names.
-    accounts: Array<{
-      instanceId: string;
-      accountId: number;
-      accountName: string | null;
-    }>;
-    responderAccountCount: number;
-  } | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { data: d } = await api.api.v1.chatwoot["agents-teams"]({
-          agentId,
-        }).get();
-        if (!cancelled) {
-          setData(
-            d
-              ? {
-                  teams: d.teams,
-                  accounts: d.accounts,
-                  responderAccountCount:
-                    d.responderAccountCount ?? d.accounts.length,
-                }
-              : { teams: [], accounts: [], responderAccountCount: 0 },
-          );
-        }
-      } catch {
-        if (!cancelled)
-          setData({ teams: [], accounts: [], responderAccountCount: 0 });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId]);
+  const data = useChatwootTargets(agentId);
   const teams = data?.teams ?? [];
   const accounts = data?.accounts ?? [];
   const listed = teams.some((tm) => String(tm.id) === value);
@@ -1041,27 +1008,40 @@ function ContactAuthTeamSelect({
             </option>
           ))}
         </Select>
-        {data && accounts.length !== 1 && (
+        <ChatwootTargetsWarning
+          data={data}
+          needs={["teams"]}
+          incomplete={t(
+            "editor.contactAuthTeamsUnreadable",
+            "Chatwoot did not return the teams just now, so none can be listed and a saved team is kept as it is. Reload the page to try again.",
+          )}
+        />
+        {data && !data.failed && accounts.length !== 1 && (
           <span className="text-text-muted text-xs">
             {accounts.length === 0
               ? t(
                   "editor.handoffPinnedNoInbox",
                   "Attach this agent to at least one inbox in the Channels tab first, to answer or to observe it.",
                 )
-              : keptElsewhere
+              : keptElsewhere && storedAccount
                 ? t(
                     "editor.contactAuthTeamKept",
                     "This agent serves more than one Chatwoot account, so teams cannot be listed here. The saved team belongs to {{account}} and is applied only to conversations in that account; elsewhere Chatwoot's inbox routing decides.",
                     {
                       account:
-                        storedAccount?.accountName ??
-                        `#${storedAccount?.accountId}`,
+                        storedAccount.accountName ??
+                        `#${storedAccount.accountId}`,
                     },
                   )
-                : t(
-                    "editor.contactAuthTeamMultiAccount",
-                    "This agent serves more than one Chatwoot account. A team id belongs to one account, so no team can be targeted here — Chatwoot's inbox routing decides who takes a refused conversation.",
-                  )}
+                : keptElsewhere
+                  ? t(
+                      "editor.contactAuthTeamKeptLegacy",
+                      "This agent serves more than one Chatwoot account, so teams cannot be listed here. The saved team was stored without its account and is applied because this agent answers inboxes in only one account.",
+                    )
+                  : t(
+                      "editor.contactAuthTeamMultiAccount",
+                      "This agent serves more than one Chatwoot account. A team id belongs to one account, so no team can be targeted here — Chatwoot's inbox routing decides who takes a refused conversation.",
+                    )}
           </span>
         )}
       </div>

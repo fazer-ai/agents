@@ -24,6 +24,7 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import {
   mediaGateNow,
   processChatwootDelivery,
+  runEagerMedia,
 } from "@/modules/chatwoot/webhook";
 import { rememberWatcherAdmission } from "@/modules/contact-auth/observer";
 import {
@@ -1187,6 +1188,61 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     }
   });
 
+  // A keeper that cannot be read is no proof the refusing agent is someone else: the refusal stays on
+  // the conversation, so the late audio is not read on a later yes.
+  test("a refusal whose keeper cannot be read still marks the media", async () => {
+    const responder = agentOf.get(LATE_RESPONDER_BOT) as bigint;
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: responder },
+      select: { settings: true },
+    });
+    await suDb.agent.update({
+      where: { id: responder },
+      data: {
+        settings: {
+          ...(before.settings as Record<string, unknown>),
+          contactAuth: {
+            enabled: true,
+            rule: { kind: "conversation_type", type: "group" },
+          },
+        },
+      },
+    });
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
+      data: {
+        agentId: responder,
+        responderBoundAt: new Date(Date.now() - 60_000),
+      },
+    });
+    const spy = spyOn(mediaReaderModule, "messageKeeper").mockRejectedValue(
+      new Error("pool timeout"),
+    );
+    try {
+      // NOTE: The delivery itself then fails for the sweep, as any unreadable keeper makes it.
+      await expect(
+        deliver({
+          convId: 52,
+          chatwootInboxId: INBOX_LATE_RESPONDER,
+          bot: LATE_RESPONDER_BOT,
+          messageId: 95_052,
+          text: "quero remarcar",
+        }),
+      ).rejects.toThrow();
+      expect((await mirrorOf(52)).mediaRefusedThroughMessageId).toBe(95_052n);
+    } finally {
+      spy.mockRestore();
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
+        data: { agentId: null, responderBoundAt: null },
+      });
+      await suDb.agent.update({
+        where: { id: responder },
+        data: { settings: before.settings as object },
+      });
+    }
+  });
+
   // ...and inside the second Chatwoot states the emission in, where no clock can tell the binding
   // from the event.
   test("a responder bound inside the emission's second does not cost the media: the watcher's route reads it", async () => {
@@ -1913,6 +1969,71 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       expect(asked).toBe(0);
     },
   );
+
+  // The arrival pass loads the reader's settings before it asks the gate: an inbox gone in between is
+  // no verdict either, so the gated reader's file stays unread.
+  test("the arrival pass with the inbox gone leaves a gated reader's media unread", async () => {
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 51,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:51`,
+        lastEventAt: new Date(),
+      },
+      select: { id: true },
+    });
+    const responder = agentOf.get(GUARDED_RESPONDER_BOT) as bigint;
+    const n = normalizeChatwootEvent({
+      event: "message_created",
+      id: 96_051,
+      content: "",
+      message_type: "incoming",
+      private: false,
+      sender: { id: 751, name: "Cliente", type: "contact" },
+      attachments: [
+        {
+          id: 960_511,
+          file_type: "audio",
+          data_url: `${CW_BASE}/rails/active_storage/blobs/a96051.ogg`,
+        },
+      ],
+      conversation: {
+        id: 51,
+        inbox_id: 1999,
+        status: "pending",
+        group_type: "individual",
+        labels: [],
+        contact_inbox: { id: 195_051 },
+        meta: { sender: { id: 751, name: "Cliente", identifier: "cmr-51" } },
+      },
+    });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+    let asked = 0;
+    await runEagerMedia(tenantId, instanceId, n, appDb, {
+      conversationId: conv.id,
+      agentId: responder,
+      inboxId: null,
+      chatwootInboxId: 1999,
+      deliveryRowId: null,
+      admission: "unverified",
+      deps: {
+        makeClient: stubClient() as never,
+        sttFetch,
+        visionFetch,
+        contactAuthFetch: (async () => {
+          asked++;
+          return new Response(JSON.stringify({ allowed: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }) as unknown as typeof fetch,
+      },
+    });
+    expect(asked).toBe(0);
+    expect(providers).toEqual({ stt: 0, vision: 0 });
+  });
 
   // Whether the reply waits for a late voice note is asked of who would open it: the hearing keeper's
   // note is worth waiting for under a deaf turn agent.

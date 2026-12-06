@@ -1963,9 +1963,10 @@ async function mediaAdmitted(
     // conversation's mark keeps it unread.
     if (owner.admission === "mark") return true;
     const agentId = owner.agentId;
-    // NOTE: A later use asks a gate it already knows is on, so a gate it cannot find is no consent.
-    if (!ctx.inbox || agentId === null || !ctx.reader)
-      return owner.askNow !== true;
+    // NOTE: No reader is no gate, unless a later use asks a gate it already knows is on. A named reader
+    // or its inbox gone since its settings were loaded is no consent.
+    if (agentId === null) return owner.askNow !== true;
+    if (!ctx.inbox || !ctx.reader) return false;
     const cfg = readContactAuthConfig(ctx.reader.settings);
     if (!cfg.enabled) return true;
     if (owner.admission === "allowed") return true;
@@ -4201,17 +4202,18 @@ async function maybeConsumeCommandOrGate(params: {
       }
       if (verdict.outcome !== "allowed") {
         // NOTE: Only the keeper's refusal is the media's (docs/stt.md): a test agent the conversation never
-        // activated, or an agent bound since the keeper was elected, refuses its own reply only.
+        // activated, or an agent bound since the keeper was elected, refuses its own reply only. A keeper
+        // that cannot be read keeps the refusal: the media stays unread rather than read on a guess.
         if (
           !silencedByTestMode &&
           (await params.isKeeper(agentId).catch((err: unknown) => {
             logger.warn(
-              "chatwoot: who keeps message %s could not be read, so its refusal stays this agent's (conv=%s): %s",
+              "chatwoot: who keeps message %s could not be read, so its refusal is kept for the media (conv=%s): %s",
               String(n.message?.id ?? "?"),
               String(conversationId),
               errMsg(err),
             );
-            return false;
+            return true;
           }))
         )
           await recordMediaRefusal(tenantId, ctx.conv.id, n.message?.id, base);

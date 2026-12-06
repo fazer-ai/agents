@@ -1673,9 +1673,9 @@ export const MONITORING_SECTIONS: ReadonlySet<string> = new Set([
   "attributeContext",
   "contactAuth",
   "limits",
-  // NOTE: STT and vision run for a watcher: the receiver's `watcherReads` path runs `runEagerMedia`
-  // under the observer's own settings when that route remembers the message, so their controls and
-  // configuration warnings have to be reachable.
+  // NOTE: STT and vision run for a watcher: the receiver runs `runEagerMedia` under the observer's own
+  // settings when it is the inbox's media reader, so their controls and configuration warnings have to
+  // be reachable.
   "stt",
   "vision",
 ]);

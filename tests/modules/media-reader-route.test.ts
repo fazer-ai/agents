@@ -1,0 +1,731 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
+import { FakeListChatModel } from "@langchain/core/utils/testing";
+import { MemorySaver } from "@langchain/langgraph";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { decryptJson, encryptJson } from "@/api/lib/crypto";
+import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
+import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { clearContactAuthState } from "@/modules/contact-auth/state";
+import { dbProbeFailed } from "@/tests/db-gate";
+import { seedChatwootInstance } from "../utils/chatwoot";
+import { clearFlowLog, flowLogRows } from "../utils/flowlog";
+
+// A customer's media is read by the inbox's reader on its own route and on no other (docs/stt.md,
+// "Who reads a message's media"). Driven through the real receiver on each route, counted at the
+// injected provider fetches, attributed by the `stt`/`vision` lines' agent.
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const CW_BASE = "https://203.0.113.42:9";
+const TRANSCRIPT = "SENTINELA-AUDIO-ROTA";
+const DESCRIPTION = "SENTINELA-DOC-ROTA";
+// A production responder and one observer.
+const INBOX_PROD = 2001;
+const PROD_BOT = 201;
+const PROD_WATCHER_BOT = 202;
+// Observers only: the one attached first has the HIGHER agent id, so attach order and agent order
+// name different agents.
+const INBOX_WATCHED = 2002;
+const FIRST_ATTACHED_BOT = 203;
+const SECOND_ATTACHED_BOT = 204;
+// A test responder and one observer.
+const INBOX_TEST = 2003;
+const TESTER_BOT = 205;
+const TEST_WATCHER_BOT = 206;
+// Observers only: the reader's gate takes groups only, the second watcher's takes everyone.
+const INBOX_PICKY_READER = 2004;
+const PICKY_READER_BOT = 207;
+const OPEN_WATCHER_BOT = 208;
+// A production responder without a gate, and an observer whose gate takes groups only.
+const INBOX_PICKY_WATCHER = 2005;
+const PLAIN_PROD_BOT = 209;
+const PICKY_WATCHER_BOT = 210;
+// A test responder that does not answer, and two observers: the one attached first has the HIGHER
+// agent id.
+const INBOX_TEST_TWO = 2006;
+const TESTER_TWO_BOT = 211;
+const MEMORY_SECOND_BOT = 212;
+const MEMORY_FIRST_BOT = 213;
+// One observer, still inside its attach window (no confirmed row).
+const INBOX_ATTACHING = 2007;
+const ATTACHING_BOT = 214;
+const GROUPS_ONLY = {
+  contactAuth: {
+    enabled: true,
+    rule: { kind: "conversation_type", type: "group" },
+  },
+};
+
+let tenantId = 0n;
+let vaultKeyId = 0n;
+let instanceId = 0n;
+const agentOf = new Map<number, bigint>();
+const providers = { stt: 0, vision: 0 };
+
+const sttFetch = (async () => {
+  providers.stt += 1;
+  return new Response(JSON.stringify({ text: TRANSCRIPT }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}) as unknown as typeof fetch;
+const visionFetch = (async () => {
+  providers.vision += 1;
+  return new Response(
+    JSON.stringify({ choices: [{ message: { content: DESCRIPTION } }] }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}) as unknown as typeof fetch;
+
+function stubClient() {
+  const client = {
+    downloadAttachment: async (url: string) => ({
+      bytes: new ArrayBuffer(64),
+      contentType: url.endsWith(".ogg") ? "audio/ogg" : "application/pdf",
+    }),
+    updateAttachmentMeta: async () => ({}),
+    sendMessage: async () => ({}),
+    sendPrivateNote: async () => ({}),
+    toggleStatus: async () => ({}),
+    assignTeam: async () => ({}),
+    toggleTyping: async () => ({}),
+    getMessages: async () => ({ payload: [] }),
+  } as unknown as ChatwootClient;
+  return async () => client;
+}
+
+let seq = 0;
+let stamp = Math.floor(Date.now() / 1000);
+// One message with a voice note and a PDF, delivered on `bot`'s route. A customer's by default,
+// held by a person when `human` (the bot's answer path is not reached), or an attendant's reply.
+async function deliver(p: {
+  convId: number;
+  chatwootInboxId: number;
+  bot: number;
+  messageId?: number;
+  human?: boolean;
+  attendant?: boolean;
+  heldByBot?: number;
+  senderId?: number;
+  text?: string;
+  at?: Date;
+  emittedAt?: Date;
+  event?: "message_updated";
+  // A replay owed only to memory (no turn).
+  owesMemoryOnly?: boolean;
+}): Promise<number> {
+  seq += 1;
+  stamp += 1;
+  const emittedAt = p.emittedAt ?? p.at;
+  const eventStamp =
+    emittedAt === undefined ? stamp : Math.floor(emittedAt.getTime() / 1000);
+  const messageId = p.messageId ?? 90_000 + seq;
+  const n = normalizeChatwootEvent({
+    event: p.event ?? "message_created",
+    id: messageId,
+    content: p.text ?? "",
+    message_type: p.attendant ? "outgoing" : "incoming",
+    private: false,
+    sender: p.attendant
+      ? { id: 5, name: "Ana", type: "user" }
+      : { id: p.senderId ?? 700 + p.convId, name: "Cliente", type: "contact" },
+    attachments:
+      p.text !== undefined
+        ? []
+        : [
+            {
+              id: messageId * 10 + 1,
+              file_type: "audio",
+              data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+            },
+            {
+              id: messageId * 10 + 2,
+              file_type: "file",
+              data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
+            },
+          ],
+    conversation: {
+      id: p.convId,
+      inbox_id: p.chatwootInboxId,
+      status: p.human || p.attendant ? "open" : "pending",
+      group_type: "individual",
+      labels: [],
+      contact_inbox: { id: 195_000 + p.convId },
+      meta: {
+        assignee:
+          p.heldByBot !== undefined
+            ? { id: p.heldByBot, name: "bot" }
+            : p.human || p.attendant
+              ? { id: 5, name: "Ana" }
+              : null,
+        assignee_type:
+          p.heldByBot !== undefined
+            ? "AgentBot"
+            : p.human || p.attendant
+              ? "User"
+              : undefined,
+        sender: {
+          id: p.senderId ?? 700 + p.convId,
+          name: "Cliente",
+          identifier: `mrr-${p.convId}`,
+        },
+      },
+      channel: "Channel::Api",
+      last_activity_at: eventStamp,
+      updated_at: eventStamp,
+    },
+  });
+  if (!n) throw new Error("unreachable: the fixture is a valid event");
+  const delivery = await suDb.chatwootWebhookDelivery.create({
+    data: {
+      tenantId,
+      chatwootInstanceId: instanceId,
+      deliveryId: `mrr-${process.pid}-${p.convId}-${seq}`,
+      event: p.event ?? "message_created",
+      status: "PENDING",
+      ...(p.at === undefined ? {} : { receivedAt: p.at }),
+    },
+    select: { id: true },
+  });
+  await processChatwootDelivery({
+    tenantId,
+    instanceId,
+    deliveryRowId: delivery.id,
+    agentBotId: p.bot,
+    normalized: n,
+    base: appDb,
+    ...(p.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
+    deps: {
+      makeClient: stubClient() as never,
+      makeModel: () =>
+        new FakeListChatModel({ responses: ["Recebido."] }) as never,
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+      sttFetch,
+      visionFetch,
+    },
+  });
+  return messageId;
+}
+
+async function readingLines(convId: number) {
+  const conv = await suDb.conversation.findFirstOrThrow({
+    where: { tenantId, chatwootConversationId: convId },
+    select: { id: true },
+  });
+  return flowLogRows(suDb, {
+    where: {
+      tenantId,
+      conversationId: conv.id,
+      stage: { in: ["stt", "vision"] },
+    },
+    select: { stage: true, agentId: true, status: true },
+    orderBy: { id: "asc" },
+  });
+}
+
+// The contact gate's lines on a conversation: one per ask.
+async function gateLines(convId: number) {
+  const conv = await suDb.conversation.findFirstOrThrow({
+    where: { tenantId, chatwootConversationId: convId },
+    select: { id: true },
+  });
+  return flowLogRows(suDb, {
+    where: { tenantId, conversationId: conv.id, stage: "contact_auth" },
+    select: { id: true },
+    orderBy: { id: "asc" },
+  });
+}
+
+async function mirrorOf(convId: number) {
+  return suDb.conversation.findFirstOrThrow({
+    where: { tenantId, chatwootConversationId: convId },
+    select: { id: true, mediaRefusedThroughMessageId: true },
+  });
+}
+
+// The memory appends armed for one message, each with the agent it is filed under and its words.
+async function appendsOf(messageId: number) {
+  const rows = await suDb.schedulerJob.findMany({
+    where: {
+      tenantId,
+      kind: "INGEST_MESSAGE",
+      dedupeKey: { endsWith: `:${messageId}` },
+    },
+    select: { payload: true, payloadSecret: true },
+  });
+  return rows.map((r) => ({
+    agentId: BigInt(String((r.payload as { agentId?: unknown }).agentId)),
+    text: r.payloadSecret === null ? "" : decryptJson<string>(r.payloadSecret),
+  }));
+}
+
+describe.skipIf(!dbUp)(
+  "a customer's media, read on the reader's route only",
+  () => {
+    beforeAll(async () => {
+      const t = await suDb.tenant.create({
+        data: { name: "MRR", slug: `mrr-${process.pid}` },
+      });
+      tenantId = t.id;
+      const inst = await seedChatwootInstance(suDb, {
+        tenantId,
+        accountId: 52,
+        baseUrl: CW_BASE,
+        adminToken: encryptJson("ADMIN"),
+      });
+      instanceId = inst.id;
+      const key = await suDb.vaultEntry.create({
+        data: { tenantId, name: "llm-key", secret: encryptJson("sk-test") },
+        select: { id: true },
+      });
+      vaultKeyId = key.id;
+      const media = {
+        stt: {
+          enabled: true,
+          provider: "openai",
+          credentialRef: `vault:${key.id}`,
+        },
+        vision: {
+          enabled: true,
+          provider: "openai",
+          credentialRef: `vault:${key.id}`,
+        },
+      };
+      const mk = async (
+        bot: number,
+        mode: string,
+        settings: Record<string, unknown> = {},
+      ) => {
+        const agent = await suDb.agent.create({
+          data: {
+            tenantId,
+            name: `mrr-${bot}`,
+            systemPrompt: "Você é prestativa.",
+            modelConfig: {
+              provider: "openai",
+              model: "gpt-4o-mini",
+              credentialRef: `vault:${key.id}`,
+            },
+            mode,
+            enabled: true,
+            settings: {
+              debounce: { enabled: false },
+              split: { enabled: false },
+              ...media,
+              ...settings,
+            },
+          },
+          select: { id: true },
+        });
+        await suDb.chatwootAgentBot.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            agentId: agent.id,
+            chatwootAgentBotId: bot,
+            accessToken: encryptJson("BOT"),
+            webhookSecret: encryptJson("S"),
+            webhookRouteTokenHash: `mrr-route-${bot}-${process.pid}`,
+            name: `mrr-${bot}`,
+          },
+        });
+        agentOf.set(bot, agent.id);
+        return agent.id;
+      };
+      const prod = await mk(PROD_BOT, "production");
+      const prodWatcher = await mk(PROD_WATCHER_BOT, "monitoring");
+      // Created first, so its agent id is lower, and attached second.
+      const second = await mk(SECOND_ATTACHED_BOT, "monitoring");
+      const first = await mk(FIRST_ATTACHED_BOT, "monitoring");
+      const tester = await mk(TESTER_BOT, "test");
+      const testWatcher = await mk(TEST_WATCHER_BOT, "monitoring");
+      const pickyReader = await mk(PICKY_READER_BOT, "monitoring", GROUPS_ONLY);
+      const openWatcher = await mk(OPEN_WATCHER_BOT, "monitoring");
+      const plainProd = await mk(PLAIN_PROD_BOT, "production");
+      const pickyWatcher = await mk(
+        PICKY_WATCHER_BOT,
+        "monitoring",
+        GROUPS_ONLY,
+      );
+      const testerTwo = await mk(TESTER_TWO_BOT, "test");
+      const memorySecond = await mk(MEMORY_SECOND_BOT, "monitoring");
+      const memoryFirst = await mk(MEMORY_FIRST_BOT, "monitoring");
+      const inbox = (chatwootInboxId: number, agentId?: bigint) =>
+        suDb.inbox.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootInboxId,
+            name: `mrr-${chatwootInboxId}`,
+            ...(agentId ? { agentId } : {}),
+          },
+        });
+      const prodInbox = await inbox(INBOX_PROD, prod);
+      const watched = await inbox(INBOX_WATCHED);
+      const tested = await inbox(INBOX_TEST, tester);
+      const pickyReaderInbox = await inbox(INBOX_PICKY_READER);
+      const pickyWatcherInbox = await inbox(INBOX_PICKY_WATCHER, plainProd);
+      const testTwoInbox = await inbox(INBOX_TEST_TWO, testerTwo);
+      const attaching = await mk(ATTACHING_BOT, "monitoring");
+      const attachingInbox = await inbox(INBOX_ATTACHING);
+      await suDb.inboxObserver.create({
+        data: {
+          tenantId,
+          inboxId: attachingInbox.id,
+          agentId: attaching,
+          attachedAt: null,
+        },
+      });
+      // In the order attached (`InboxObserver.id`), one row at a time.
+      for (const [inboxId, agentId] of [
+        [prodInbox.id, prodWatcher],
+        [watched.id, first],
+        [watched.id, second],
+        [tested.id, testWatcher],
+        [pickyReaderInbox.id, pickyReader],
+        [pickyReaderInbox.id, openWatcher],
+        [pickyWatcherInbox.id, pickyWatcher],
+        [testTwoInbox.id, memoryFirst],
+        [testTwoInbox.id, memorySecond],
+      ] as const) {
+        await suDb.inboxObserver.create({
+          data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
+        });
+      }
+      await suDb.$executeRawUnsafe(
+        `UPDATE chatwoot_agent_bots SET created_at = now() - interval '1 day', updated_at = now() - interval '1 day' WHERE tenant_id = ${tenantId}`,
+      );
+    });
+
+    beforeEach(() => {
+      providers.stt = 0;
+      providers.vision = 0;
+      clearMediaAnnotations();
+      clearContactAuthState();
+    });
+
+    afterAll(async () => {
+      if (!dbUp) return;
+      await clearFlowLog(suDb, { tenantId });
+      for (const table of [
+        "scheduler_jobs",
+        "chatwoot_webhook_deliveries",
+        "conversations",
+        "contacts",
+        "inbox_observers",
+        "inboxes",
+        "vault_entries",
+        "chatwoot_agent_bots",
+        "agents",
+        "chatwoot_instances",
+        "chatwoot_deployments",
+      ]) {
+        await suDb
+          .$executeRawUnsafe(
+            `DELETE FROM ${table} WHERE tenant_id = ${tenantId}`,
+          )
+          .catch(() => {});
+      }
+      await suDb.$executeRawUnsafe(
+        `DELETE FROM tenants WHERE id = ${tenantId}`,
+      );
+      await suDb.$disconnect();
+      await appDb.$disconnect();
+    });
+
+    // Beside a production responder the responder reads; the observer's route reads nothing.
+    test("the responder reads on its route, and the observer's route reads nothing", async () => {
+      const messageId = await deliver({
+        convId: 1,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_WATCHER_BOT,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      await deliver({
+        convId: 1,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        messageId,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(1))
+        expect(l.agentId).toBe(agentOf.get(PROD_BOT) as bigint);
+    });
+
+    // Observers only: the first attached reads, in both delivery orders.
+    test.each(["reader first", "reader last"] as const)(
+      "the first observer attached reads, whatever arrives first (%s)",
+      async (order) => {
+        const convId = order === "reader first" ? 2 : 3;
+        const routes =
+          order === "reader first"
+            ? [FIRST_ATTACHED_BOT, SECOND_ATTACHED_BOT]
+            : [SECOND_ATTACHED_BOT, FIRST_ATTACHED_BOT];
+        let messageId: number | undefined;
+        for (const bot of routes)
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_WATCHED,
+            bot,
+            human: true,
+            messageId,
+          });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(FIRST_ATTACHED_BOT) as bigint);
+      },
+    );
+
+    // Beside a responder that does not remember, the reader is also the one the message is filed
+    // under, whatever route arrives first.
+    test.each(["reader first", "reader last"] as const)(
+      "the reader is the one that remembers, with what it read (%s)",
+      async (order) => {
+        const convId = order === "reader first" ? 9 : 10;
+        const routes =
+          order === "reader first"
+            ? [MEMORY_FIRST_BOT, MEMORY_SECOND_BOT]
+            : [MEMORY_SECOND_BOT, MEMORY_FIRST_BOT];
+        let messageId: number | undefined;
+        for (const bot of routes)
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_TEST_TWO,
+            bot,
+            human: true,
+            messageId,
+          });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(MEMORY_FIRST_BOT) as bigint);
+        const appends = await appendsOf(messageId as number);
+        expect(appends.map((a) => a.agentId)).toEqual([
+          agentOf.get(MEMORY_FIRST_BOT) as bigint,
+        ]);
+        expect(appends[0]?.text).toContain(TRANSCRIPT);
+      },
+    );
+
+    // A test responder outside a conversation /teste activated does not answer, so the first observer
+    // reads, the attendant's media too.
+    test("outside an activated conversation the observer reads, not the test responder", async () => {
+      const messageId = await deliver({
+        convId: 4,
+        chatwootInboxId: INBOX_TEST,
+        bot: TESTER_BOT,
+      });
+      await deliver({
+        convId: 4,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        messageId,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      await deliver({
+        convId: 4,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        attendant: true,
+      });
+      for (const l of await readingLines(4))
+        expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+    });
+
+    // A replay owed only to memory on the test responder's route reads nothing where it does not
+    // answer: the observer is the reader.
+    test("a memory-only replay on a test responder's route outside an activation reads nothing", async () => {
+      await deliver({
+        convId: 12,
+        chatwootInboxId: INBOX_TEST,
+        bot: TESTER_BOT,
+        owesMemoryOnly: true,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+    });
+
+    test("inside an activated conversation the test responder reads, and the observer's route reads nothing", async () => {
+      await deliver({
+        convId: 5,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 5 },
+        data: { testActivatedAt: new Date() },
+      });
+      await clearFlowLog(suDb, { tenantId });
+      providers.stt = 0;
+      providers.vision = 0;
+      const messageId = await deliver({
+        convId: 5,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      await deliver({
+        convId: 5,
+        chatwootInboxId: INBOX_TEST,
+        bot: TESTER_BOT,
+        messageId,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(5))
+        expect(l.agentId).toBe(agentOf.get(TESTER_BOT) as bigint);
+    });
+
+    // The reader's refusal is the conversation's: nobody reads, its late update included.
+    test("an observer reader's refusal marks the conversation, and the other observer does not read", async () => {
+      const messageId = await deliver({
+        convId: 6,
+        chatwootInboxId: INBOX_PICKY_READER,
+        bot: OPEN_WATCHER_BOT,
+        human: true,
+      });
+      await deliver({
+        convId: 6,
+        chatwootInboxId: INBOX_PICKY_READER,
+        bot: PICKY_READER_BOT,
+        human: true,
+        messageId,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(6)).mediaRefusedThroughMessageId).toBe(
+        BigInt(messageId),
+      );
+      await deliver({
+        convId: 6,
+        chatwootInboxId: INBOX_PICKY_READER,
+        bot: OPEN_WATCHER_BOT,
+        human: true,
+        messageId,
+        event: "message_updated",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      // The reader's gate now lets the conversation through: its route still does not read the refused
+      // message, nor put the question to the gate again.
+      await suDb.agent.update({
+        where: { id: agentOf.get(PICKY_READER_BOT) as bigint },
+        data: {
+          settings: {
+            debounce: { enabled: false },
+            split: { enabled: false },
+            stt: {
+              enabled: true,
+              provider: "openai",
+              credentialRef: `vault:${vaultKeyId}`,
+            },
+            vision: {
+              enabled: true,
+              provider: "openai",
+              credentialRef: `vault:${vaultKeyId}`,
+            },
+            contactAuth: {
+              enabled: true,
+              rule: { kind: "conversation_type", type: "individual" },
+            },
+          },
+        },
+      });
+      const asked = (await gateLines(6)).length;
+      await deliver({
+        convId: 6,
+        chatwootInboxId: INBOX_PICKY_READER,
+        bot: PICKY_READER_BOT,
+        human: true,
+        messageId,
+        event: "message_updated",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await gateLines(6)).length).toBe(asked);
+    });
+
+    // An observer whose attach Chatwoot has not confirmed yet is not the reader of record, but with no
+    // reader at all its own delivery reads.
+    test("an observer inside its attach window reads where the inbox has no reader", async () => {
+      await deliver({
+        convId: 11,
+        chatwootInboxId: INBOX_ATTACHING,
+        bot: ATTACHING_BOT,
+        human: true,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(11))
+        expect(l.agentId).toBe(agentOf.get(ATTACHING_BOT) as bigint);
+    });
+
+    // Another observer's gate decides its own observation only.
+    test("a non-reader observer's refusal marks nothing, and the responder reads", async () => {
+      const messageId = await deliver({
+        convId: 7,
+        chatwootInboxId: INBOX_PICKY_WATCHER,
+        bot: PICKY_WATCHER_BOT,
+      });
+      await deliver({
+        convId: 7,
+        chatwootInboxId: INBOX_PICKY_WATCHER,
+        bot: PLAIN_PROD_BOT,
+        messageId,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      expect((await mirrorOf(7)).mediaRefusedThroughMessageId).toBeNull();
+      for (const l of await readingLines(7))
+        expect(l.agentId).toBe(agentOf.get(PLAIN_PROD_BOT) as bigint);
+    });
+
+    // The late update that brings the voice note is read on the reader's route only.
+    test("a late voice note is read on the reader's route only", async () => {
+      const messageId = await deliver({
+        convId: 8,
+        chatwootInboxId: INBOX_WATCHED,
+        bot: SECOND_ATTACHED_BOT,
+        human: true,
+        event: "message_updated",
+      });
+      expect(providers.stt).toBe(0);
+      await deliver({
+        convId: 8,
+        chatwootInboxId: INBOX_WATCHED,
+        bot: FIRST_ATTACHED_BOT,
+        human: true,
+        messageId,
+        event: "message_updated",
+      });
+      expect(providers.stt).toBe(1);
+      for (const l of await readingLines(8))
+        expect(l.agentId).toBe(agentOf.get(FIRST_ATTACHED_BOT) as bigint);
+    });
+  },
+);

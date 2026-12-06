@@ -22,8 +22,9 @@ export type InboxWatcher = {
   attachedAt: Date | null;
 };
 
-// The switched-on watchers of an inbox, Chatwoot-confirmed, in agent order: every route reads the
-// same list, so the first one is the same memory owner on all of them. Null when unreadable; callers
+// The switched-on watchers of an inbox, Chatwoot-confirmed, in the order they were attached: every
+// route reads the same list, so the first one is the same memory owner on all of them, and the same
+// agent that reads the media (`mediaReaderFor`). Null when unreadable; callers
 // then keep the route's own agent, as a lone watcher does.
 export async function inboxWatchers(
   tenantId: bigint,
@@ -39,7 +40,7 @@ export async function inboxWatchers(
           attachedAt: true,
           agent: { select: { settings: true } },
         },
-        orderBy: { agentId: "asc" },
+        orderBy: { id: "asc" },
       }),
     );
     return rows.map((r) => ({

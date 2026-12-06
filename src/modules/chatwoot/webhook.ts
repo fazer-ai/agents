@@ -107,9 +107,7 @@ import type { AuthContext } from "@/modules/contact-auth/check";
 import {
   mediaRefusedThrough,
   recordMediaRefusal,
-  recordWatcherMediaRefusal,
   refusedCovers,
-  watcherMediaRefusedThrough,
 } from "@/modules/contact-auth/media-refusal";
 import {
   observerArmPermit,
@@ -1852,6 +1850,26 @@ async function episodeActivationForWidget(
   });
 }
 
+// Whether the inbox's test agent answers this conversation, for `mediaReaderFor`: its /teste
+// activation, asked of the episode as the other test gates ask it.
+function testAnswersIn(
+  tenantId: bigint,
+  instanceId: bigint,
+  conversationId: number | null,
+  base: PrismaClient,
+): (bound: { settings: unknown; mode: string }) => Promise<boolean> {
+  return async (bound) =>
+    conversationId !== null &&
+    (await episodeActivationForWidget(
+      tenantId,
+      instanceId,
+      conversationId,
+      readChannelRedirectConfig(bound.settings),
+      bound.mode,
+      base,
+    )) !== null;
+}
+
 // The local ids the eager-media stages are logged against. Every other `source: "inbox"` flow
 // context in this repository fills these from values its caller already holds; this one is no
 // different, and states them as a type so a new call site has to answer rather than inherit a NULL.
@@ -1950,16 +1968,8 @@ async function mediaAdmitted(
       return false;
     }
     // NOTE: A message of ours (an attendant's reply) is not the contact's to authorize: only the
-    // conversation's mark and a refusal the reader itself recorded keep it unread.
-    if (owner.admission === "mark") {
-      return (
-        owner.agentId === null ||
-        !refusedCovers(
-          watcherMediaRefusedThrough(tenantId, convDbId, owner.agentId),
-          messageId,
-        )
-      );
-    }
+    // conversation's mark keeps it unread.
+    if (owner.admission === "mark") return true;
     const agentId = ctx.inbox?.agentId;
     if (!ctx.inbox || !agentId) return true;
     const cfg = readContactAuthConfig(ctx.settings);
@@ -1999,7 +2009,13 @@ async function mediaAdmitted(
                 : null,
           }));
       if (!(await permitOf(agentId, ctx.settings))) {
-        recordWatcherMediaRefusal(tenantId, convDbId, agentId, n.message?.id);
+        await recordMediaRefusal(
+          tenantId,
+          convDbId,
+          n.message?.id,
+          base,
+          owner.sleep,
+        );
         return false;
       }
       if (
@@ -2159,25 +2175,9 @@ export async function runEagerMedia(
       return admittedMemo;
     }
     if (!admittedMemo || owner.conversationId === null) return admittedMemo;
-    if (
-      refusedCovers(
-        await mediaRefusedThrough(tenantId, owner.conversationId, base),
-        n.message?.id,
-      )
-    )
-      return false;
-    // The reader's own refusal, the other mark an attendant's message answers to.
-    return !(
-      owner.admission === "mark" &&
-      owner.agentId !== null &&
-      refusedCovers(
-        watcherMediaRefusedThrough(
-          tenantId,
-          owner.conversationId,
-          owner.agentId,
-        ),
-        n.message?.id,
-      )
+    return !refusedCovers(
+      await mediaRefusedThrough(tenantId, owner.conversationId, base),
+      n.message?.id,
     );
   };
   if (audio && !n.message.transcribedText) {
@@ -2378,7 +2378,17 @@ export async function readAttendantMedia(args: {
       inboxId = inbox.id;
       chatwootInboxId = inbox.chatwootInboxId;
     }
-    reader = await mediaReaderFor(args.tenantId, inboxId, args.base);
+    reader = await mediaReaderFor(
+      args.tenantId,
+      inboxId,
+      args.base,
+      testAnswersIn(
+        args.tenantId,
+        args.instanceId,
+        n.conversationId,
+        args.base,
+      ),
+    );
   } catch (err) {
     logger.warn(
       "chatwoot: could not resolve who reads the attendant's media (conv=%s): %s",
@@ -5716,80 +5726,39 @@ async function processDelivery(
       rt.mode,
       base,
     )) !== null;
-  // A WATCHER bound as the inbox's agent remembers, but analyses media only for a conversation
-  // its own contact gate lets it observe. Another watcher of the inbox stands down on its pass
-  // only when that is known to happen: the bound watcher's conditions allow the conversation and no
-  // endpoint follows them. Otherwise this route analyses for itself, under its own gate, since one
-  // watcher's refusal decides only what that watcher observes.
-  const boundWatcherMayRefuseMedia =
-    responderRemembers &&
-    observer !== null &&
-    responderRt !== null &&
-    isMonitoring(responderRt.mode) &&
-    n.conversationId !== null &&
-    (await (async () => {
-      // NOTE: An audio the bound watcher already refused is one it will not analyze, whatever its
-      // gate says now, turned off included.
+  // Who reads this message's media (docs/stt.md, "Who reads a message's media"): each route asks only
+  // whether its own agent is the inbox's reader now. A route that is not reads nothing, waits for
+  // nobody and decides nothing about the media. Inside its attach window an observer has no confirmed
+  // row yet, so it reads only where the inbox has no reader at all. Unreadable fails the delivery, for
+  // the sweep to repeat, rather than leave the media unread on every route. Asked of a watcher's
+  // message without media too: a reader's refusal marks the conversation, as a responder's gate does.
+  let readsHereMemo: Promise<boolean> | null = null;
+  const readsHere = (): Promise<boolean> => {
+    readsHereMemo ??= (async () => {
       if (
-        refusedCovers(
-          watcherMediaRefusedThrough(
-            params.tenantId,
-            mirror.conversationRowId,
-            responderRt.agentId,
-          ),
-          n.message?.id,
-        )
+        rt === null ||
+        (!observing &&
+          firstAudioAttachment(n) === null &&
+          visualAttachments(n).length === 0)
       )
-        return true;
-      const cfg = readContactAuthConfig(responderRt.settings);
-      if (!cfg.enabled) return false;
-      if (cfg.url !== null && (cfg.rule === null || cfg.askEndpointAfterRule))
-        return true;
-      return (
-        (await observerRuleVerdict(
-          {
-            tenantId: params.tenantId,
-            instanceId: params.instanceId,
-            conversationId: n.conversationId as number,
-            agentId: responderRt.agentId,
-            settings: responderRt.settings,
-            base,
-          },
-          { emit: false },
-        )) !== "allowed"
-      );
-    })());
-  // A TEST responder analyses media too, on the answer path of an activated conversation, so the
-  // observer stands down there as well. Asked only on an observer route beside a test responder.
-  const responderAnalysesMedia =
-    (responderRemembers && !boundWatcherMayRefuseMedia) ||
-    (responderCovers &&
-      responderRt?.enabled === true &&
-      responderRt.mode === "test" &&
-      // NOTE: ...and only where that route would REACH its answer path: on a conversation a human owns or
-      // its bot does not hold, the responder never analyses, and standing down leaves the audio unread.
-      shouldBotHandle(
-        {
-          assigneeType: effectiveAssigneeType,
-          status: effectiveStatus,
-          assigneeId: effectiveAssigneeId,
-        },
-        { ourAgentBotId: responderBotId },
-      ) &&
-      n.conversationId !== null &&
-      (await episodeActivationForWidget(
+        return false;
+      const reader = await mediaReaderFor(
         params.tenantId,
-        params.instanceId,
-        n.conversationId,
-        readChannelRedirectConfig(responderRt.settings),
-        responderRt.mode,
+        rt.inboxId,
         base,
-      )) !== null);
-  // Not from an observer's route beside a responder that remembers: both would transcribe the
-  // same audio (twice the bill, and racing writes into one attachment's stash). The pass follows the
-  // memory. A ROW-BACKED observer analyses whatever its mode, as its ingestion does: a watcher that
-  // remembers an audio as a marker remembers nothing of it.
-  const watcherReads = observer !== null;
+        testAnswersIn(
+          params.tenantId,
+          params.instanceId,
+          n.conversationId,
+          base,
+        ),
+      );
+      return reader === null
+        ? observerAttaching
+        : reader.agentId === rt.agentId;
+    })();
+    return readsHereMemo;
+  };
   // The contact gate on the observer path, asked once per watcher per delivery: the media pass and
   // the arm below put the same question, and two asks would leave two lines (and, with an endpoint,
   // call it twice).
@@ -5834,39 +5803,35 @@ async function processDelivery(
   let mediaAwaitsGate = false;
   if (
     rt?.enabled &&
-    !responderAnalysesMedia &&
-    ((isNewIncoming && (ingestsContinuously(rt.mode) || watcherReads)) ||
+    ((isNewIncoming && (ingestsContinuously(rt.mode) || observer !== null)) ||
       (hasLateMedia &&
         (ingestsContinuously(rt.mode) ||
-          watcherReads ||
-          activatedTestLateMedia)))
+          observer !== null ||
+          activatedTestLateMedia))) &&
+    (await readsHere())
   ) {
-    // Chatwoot follows a voice note with a `message_updated`: the bound watcher's allow for the
-    // message already covers it, so the late update does not put the question to the endpoint again
-    // (the pass still honours a refusal recorded since).
-    // Scoped to the watcher: that admission is its own verdict, never the responder's media gate
-    // nor another agent's that held the inbox before.
+    // Chatwoot follows a voice note with a `message_updated`: the reader's allow for the message
+    // already covers it, so the late update does not put the question to the endpoint again.
     const watcherAdmission =
       observing && n.message?.id != null
         ? `${mediaAdmissionKey(params.tenantId, params.instanceId, n.message.id)}:watcher:${rt.agentId}`
         : null;
-    // A message this watcher already refused stays refused for it, a refusal of a later message
-    // included: its late update is not transcribed by a yes given since, nor by an allow cached for it
-    // before that refusal, and its gate is not asked again.
-    const refusedForWatcher =
-      observing &&
+    // A message the conversation's mark already refuses is not read by a yes given since, and its
+    // gate is not asked again.
+    const refused =
+      mirror.conversationRowId !== null &&
       refusedCovers(
-        watcherMediaRefusedThrough(
+        await mediaRefusedThrough(
           params.tenantId,
           mirror.conversationRowId,
-          rt.agentId,
+          base,
         ),
         n.message?.id,
       );
     // The endpoint's answer is what is reused; the conditions are asked again, since a label
     // removed since then takes the conversation out of scope.
     const lateAdmitted =
-      !refusedForWatcher &&
+      !refused &&
       !isNewIncoming &&
       watcherAdmission !== null &&
       n.conversationId !== null &&
@@ -5888,22 +5853,22 @@ async function processDelivery(
         { emit: false },
       )) === "allowed";
     const watcherPermit =
-      !gateAsksNext && observing && !lateAdmitted && !refusedForWatcher
+      !gateAsksNext && observing && !lateAdmitted && !refused
         ? await observerMayObserve(rt, rt.settings)
         : null;
-    if (gateAsksNext) {
+    if (refused) {
+      // Nothing to read.
+    } else if (gateAsksNext) {
       mediaAwaitsGate = true;
     } else if (observing && !lateAdmitted && !watcherPermit) {
-      // NOTE: A conversation the watcher's gate keeps it out of is not transcribed or described for
-      // it: that analysis exists for the observation the gate just refused. The refusal is remembered
-      // for THIS watcher only (a late update of the same audio is not transcribed by a later yes), never
-      // on the conversation: another watcher of the inbox decides its own media by its own gate, and a
-      // responder's media gate is the responder's.
-      recordWatcherMediaRefusal(
+      // NOTE: The reader's gate keeps the conversation's media from every provider, as a responder's
+      // does: the mark, which no other route reads past (docs/contact-auth.md).
+      await recordMediaRefusal(
         params.tenantId,
         mirror.conversationRowId,
-        rt.agentId,
         n.message?.id,
+        base,
+        params.deps?.sleep,
       );
     } else {
       if (
@@ -5927,10 +5892,9 @@ async function processDelivery(
         sleep: params.deps?.sleep,
         deps: params.deps,
         arriving,
-        // NOTE: On the responder's route the watcher IS the inbox's agent, and its gate just
-        // answered: the pass's own ask would put the same question again (to the endpoint too), and
-        // leave a second line.
-        admission: observing && observer === null ? "allowed" : "unverified",
+        // NOTE: A watcher's gate just answered: the pass's own ask would put the same question again
+        // (to the endpoint too), and leave a second line.
+        admission: observing ? "allowed" : "unverified",
       });
     }
   }
@@ -6690,7 +6654,8 @@ async function processDelivery(
   if (
     rt !== null &&
     !(rt.enabled && ingestsContinuously(rt.mode)) &&
-    ((handedToObserver && consumed) || params.owesMemoryOnly === true)
+    ((handedToObserver && consumed) || params.owesMemoryOnly === true) &&
+    (await readsHere())
   ) {
     await runEagerMedia(params.tenantId, params.instanceId, n, base, {
       conversationId: mirror.conversationRowId,

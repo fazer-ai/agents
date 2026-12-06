@@ -20,7 +20,6 @@ import {
 } from "@/modules/chatwoot/client";
 import { mirrorChatwootEvent } from "@/modules/chatwoot/mirror";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { recordWatcherMediaRefusal } from "@/modules/contact-auth/media-refusal";
 import {
   rememberPosted,
   runCanonicalCopy,
@@ -236,6 +235,19 @@ async function account(over: Partial<OccurrencesConfig> = {}) {
     });
   const rnd = await agent(kr, "RND");
   await agent(ko, "Other");
+  // RND's bot on the account, the route that makes it the inbox's reader.
+  await suDb.chatwootAgentBot.create({
+    data: {
+      tenantId: t.id,
+      chatwootInstanceId: inst.id,
+      agentId: rnd.id,
+      chatwootAgentBotId: 600 + seq,
+      accessToken: encryptJson("BOT"),
+      webhookSecret: encryptJson("S"),
+      webhookRouteTokenHash: `occ-rnd-${process.pid}-${seq}`,
+      name: "RND",
+    },
+  });
   const inbox = await suDb.inbox.create({
     data: {
       tenantId: t.id,
@@ -4885,6 +4897,26 @@ describe.skipIf(!dbUp)("the reading step", () => {
     expect(await r.rows("occurrence_transcription")).toHaveLength(0);
   });
 
+  // The message's keeper switched off since its arrival: its settings send nothing to a provider, and
+  // no other agent reads in its place.
+  test("a stored keeper switched off since recovers nothing, and nobody reads in its place", async () => {
+    const r = await recovering();
+    const c = await r.media("audio");
+    await suDb.$executeRawUnsafe(
+      `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${r.a.tenantId}, ${c.id}, ${c.cw * 100 + 1}, ${r.a.rnd.id})`,
+    );
+    await suDb.agent.update({
+      where: { id: r.a.rnd.id },
+      data: { enabled: false },
+    });
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers).toEqual({ stt: 0, vision: 0 });
+  });
+
   test("an agent with speech-to-text and vision off recovers nothing, and the conversation is still read", async () => {
     const r = await recovering({ stt: false, vision: false });
     const c = await r.media("audio");
@@ -5487,14 +5519,6 @@ describe.skipIf(!dbUp)("the reading step", () => {
         { type: "outgoing", content: "c".repeat(20_000) },
         { type: "incoming", content: "e então?", inReplyTo: c.cw * 100 + 1 },
       );
-    await r.round({ ...r.a.cfg, recoverMedia: true });
-    expect(r.providers.stt).toBe(0);
-  });
-
-  test("a voice note the agent refused as a watcher is not recovered", async () => {
-    const r = await recovering();
-    const c = await r.media("audio");
-    recordWatcherMediaRefusal(r.a.tenantId, c.id, r.a.rnd.id, c.cw * 100 + 1);
     await r.round({ ...r.a.cfg, recoverMedia: true });
     expect(r.providers.stt).toBe(0);
   });

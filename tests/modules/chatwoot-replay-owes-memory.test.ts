@@ -201,6 +201,24 @@ describe.skipIf(!dbUp)("a replay that owes memory only", () => {
       select: { id: true },
     });
     inboxTestDbId = caixaTeste.id;
+    // Each bound agent has its bot on the account, the route that makes it the inbox's reader.
+    for (const [botAgentId, botId] of [
+      [forazinho.id, 9_101],
+      [emTeste.id, 9_102],
+    ] as const) {
+      await suDb.chatwootAgentBot.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          agentId: botAgentId,
+          chatwootAgentBotId: botId,
+          accessToken: encryptJson("BOT"),
+          webhookSecret: encryptJson("S"),
+          webhookRouteTokenHash: `rom-bound-${botId}-${process.pid}`,
+          name: `bound-${botId}`,
+        },
+      });
+    }
   });
 
   afterAll(async () => {

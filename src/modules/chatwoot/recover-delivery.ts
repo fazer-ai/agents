@@ -55,7 +55,10 @@ import {
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
 import { buildRecoveryPayload } from "./recover-payload";
-import { processChatwootDelivery } from "./webhook";
+import {
+  hasPendingInboundMediaUpdate,
+  processChatwootDelivery,
+} from "./webhook";
 
 // How many recoveries one stranded row may ever get, counted by the ledger's `attempts`, which the
 // claim in `processChatwootDelivery` writes. THREE is policy, not tuning. A bound exists because a
@@ -1152,11 +1155,18 @@ async function runRecovery(params: {
   // nothing else, so a rebuild that comes out as anything else (a missing `message_type` normalizes
   // to "other") is a REST response that lost something, and handing it on would run no turn yet close
   // the loss. Either shape the ledger can name, asked as the classifier asks it: a creation must
-  // rebuild as a new incoming message, a transcription strand must still carry its words.
+  // rebuild as a new incoming message, a transcription strand must still carry its words or the voice
+  // note nobody has read yet, which the ledger names before its reading is decided and the replay reads.
   // `unreachable`: the account answered with something unusable, which the next attempt may not.
   const rebuiltInbound = isNewIncomingMessage(normalized)
     ? true
-    : inboundTranscriptionOnUpdate(normalized) !== null;
+    : inboundTranscriptionOnUpdate(normalized) !== null ||
+      hasPendingInboundMediaUpdate(normalized);
+  // A voice note nobody read yet, replayed so it is read: its words are owed until the reading ran.
+  const owesReading =
+    !isNewIncomingMessage(normalized) &&
+    inboundTranscriptionOnUpdate(normalized) === null &&
+    hasPendingInboundMediaUpdate(normalized);
   if (!rebuiltInbound) {
     logger.warn(
       "chatwoot recovery: %s rebuilt as a %s message with nothing to replay, not the %s it was; the REST read is degraded",
@@ -1426,7 +1436,14 @@ async function runRecovery(params: {
     // words to the shared memory, which `no-thread` says no pairing names. Every webhook carries the
     // pairing, so a row without one is a row no webhook reached, often the one an earlier attempt
     // created: whether the row exists says nothing, and the delivery goes back to DEAD.
-    (replayPosts && turnOutcome === null && ingestOutcome === "no-thread");
+    (replayPosts && turnOutcome === null && ingestOutcome === "no-thread") ||
+    // A voice note the replay owed a reading of, whose reading failed on something that may pass (a
+    // file not served yet, a provider that did not answer): nothing holds its words, so the row goes
+    // back for another attempt. A reading declined on purpose (the gate, STT off, a file Chatwoot
+    // refuses for good) is a decision, and closes it.
+    (owesReading &&
+      normalized.message?.transcriptionFailed === true &&
+      !normalized.message.transcribedText);
   if (turnThrew || turnUnsettled || memoryUnsettled) {
     if (turnUnconfirmed) {
       if (!returned) {
@@ -1476,7 +1493,9 @@ async function runRecovery(params: {
         : memoryUnsettled
           ? ingestOutcome === "no-thread"
             ? "never ran and the message has no stored pairing to be remembered under"
-            : "never ran and no route ingested the message either"
+            : owesReading && normalized.message?.transcriptionFailed === true
+              ? "never ran and the voice note's reading failed"
+              : "never ran and no route ingested the message either"
           : `came back "${turnOutcome}"`,
       row.deliveryId,
       conversationId,

@@ -6,6 +6,7 @@ import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { armCompaction } from "@/modules/memory/compact";
+import { readMemoryConfig } from "@/modules/memory/settings";
 import {
   type ClaimedJob,
   dedupeKeyStartsWith,
@@ -493,7 +494,67 @@ export async function fallbackHandler(
     );
     return queued === null;
   };
-  return ingestHandler(job, base, checkpointer, nobodyQueuedIt);
+  const writer = await fallbackWriter(job.tenantId, p, base);
+  if (writer === null) return { outcome: "done" };
+  return ingestHandler(
+    writer === "as-armed"
+      ? job
+      : {
+          ...job,
+          payload: {
+            ...p,
+            agentId: String(writer.agentId),
+            compactionEnabled: writer.compactionEnabled,
+          },
+        },
+    base,
+    checkpointer,
+    nobodyQueuedIt,
+  );
+}
+
+// Whose memory the fallback writes under, asked when it fires: the owner it was armed under while that
+// agent is switched on, otherwise the agent of the route that armed it, as for any owner switched off.
+// Null when that one is switched off too, and then nothing is written. A payload that names no route,
+// or a route or owner no longer on record, keeps its owner.
+export async function fallbackWriter(
+  tenantId: bigint,
+  p: Record<string, unknown>,
+  base: PrismaClient,
+): Promise<
+  { agentId: bigint; compactionEnabled: boolean } | "as-armed" | null
+> {
+  const ownerId = parseDbId(typeof p.agentId === "string" ? p.agentId : null);
+  const instanceId = parseDbId(
+    typeof p.instanceId === "string" ? p.instanceId : null,
+  );
+  if (ownerId === null) return "as-armed";
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const owner = await db.agent.findUnique({
+      where: { id: ownerId },
+      select: { enabled: true },
+    });
+    if (owner?.enabled !== false) return "as-armed";
+    if (instanceId === null || typeof p.watcherBotId !== "number")
+      return "as-armed";
+    const route = await db.chatwootAgentBot.findFirst({
+      where: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootAgentBotId: p.watcherBotId,
+      },
+      select: {
+        agent: { select: { id: true, enabled: true, settings: true } },
+      },
+    });
+    if (route === null) return "as-armed";
+    if (!route.agent.enabled) return null;
+    return {
+      agentId: route.agent.id,
+      compactionEnabled: readMemoryConfig(route.agent.settings).compaction
+        .enabled,
+    };
+  });
 }
 
 // Whether some route already queued this message: a settled delivery of it, on the fallback's event, whose
@@ -518,7 +579,10 @@ async function fallbackCovered(
     tenantId,
     chatwootInstanceId: instanceId,
     conversationId,
-    inboundMessageId: messageId,
+    // A colleague's reply is named by its own column, a customer's message by the inbound one.
+    ...(p.role === "human_agent"
+      ? { humanReplyMessageId: messageId }
+      : { inboundMessageId: messageId }),
     ...(typeof p.event === "string" ? { event: p.event } : {}),
   };
   // Settled, not just claimed: the flag is written just before the append is armed, and a delivery

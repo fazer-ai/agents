@@ -120,6 +120,19 @@ describe.skipIf(!dbUp)("the eager vision pass", () => {
       select: { id: true },
     });
     inboxDbId = inbox.id;
+    // The bound agent's bot on the account, the route that makes it the inbox's reader.
+    await suDb.chatwootAgentBot.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        agentId: agent.id,
+        chatwootAgentBotId: AGENT_BOT_ID,
+        accessToken: encryptJson("BOT"),
+        webhookSecret: encryptJson("S"),
+        webhookRouteTokenHash: `vision-every-${process.pid}`,
+        name: "Atendente",
+      },
+    });
   });
 
   afterAll(async () => {

@@ -36,6 +36,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "ContactAuthGrant",
   "Conversation",
   "MessageReplyClaim",
+  "MessageKeeper",
   "AgentTurnDelivery",
   "DecisionRuleState",
   "DecisionRuleClaim",

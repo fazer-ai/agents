@@ -1,14 +1,21 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { MemorySaver } from "@langchain/langgraph-checkpoint";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
-import { ingestDedupeKey, ingestFallbackKey } from "@/graph/ingest-job";
+import {
+  fallbackHandler,
+  fallbackWriter,
+  ingestDedupeKey,
+  ingestFallbackKey,
+} from "@/graph/ingest-job";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import {
   processChatwootDelivery,
   recordAndProcessChatwootDelivery,
 } from "@/modules/chatwoot/webhook";
+import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
@@ -911,25 +918,14 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     return { key, sttOn, provider, makeClient, writtenBack, audio };
   }
 
-  test("beside other watchers, a voice note the other watcher reads first is read once, and only the owner's route appends it", async () => {
+  test("beside other watchers, a voice note delivered first on the other watcher's route is read once there with the reader's settings, and only the owner's route appends it", async () => {
     const { key, sttOn, provider, makeClient, audio } = await sttHarness();
     try {
       await withSecondWatcher(
         HOUR_AGO(),
         async ({ secondBot }) => {
           const ownerStt = provider("palavras do dono");
-          // While its own pass runs, the other watcher's row already says it remembers nothing, so no
-          // route electing it as owner meanwhile reads its claim's intent as the append.
-          let rememberedDuringPass: boolean | null | undefined;
-          const otherStt = provider("palavras da outra", async () => {
-            rememberedDuringPass = (
-              await suDb.chatwootWebhookDelivery.findFirst({
-                where: { tenantId, status: "PROCESSING" },
-                orderBy: { id: "desc" },
-                select: { routeRemembers: true },
-              })
-            )?.routeRemembers;
-          });
+          const otherStt = provider("palavras da outra");
           const { messageId } = await deliver(
             secondBot,
             504,
@@ -948,10 +944,9 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          // Its own pass runs, for its own observation; the append is left to the owner.
+          // Not the reader's route: it reads with the reader's settings, and the append is left to the owner.
           expect(otherStt.calls.n).toBe(1);
           expect(await fallbackArmed(messageId)).toBe(true);
-          expect(rememberedDuringPass).toBe(false);
           await deliver(
             OBSERVER_BOT,
             504,
@@ -971,8 +966,9 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          // The owner's pass reuses the words this process already read: one provider call in all.
-          expect(ownerStt.calls.n + otherStt.calls.n).toBe(1);
+          // The first watcher attached is the reader, here also the owner: one provider call in all.
+          expect(ownerStt.calls.n).toBe(0);
+          expect(otherStt.calls.n).toBe(1);
           expect(agentOf(await ingestRowFor(messageId))).toBe(
             String(observerId),
           );
@@ -984,9 +980,9 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     }
   });
 
-  // The owner decides what memory holds: an owner whose STT cannot run (no key) remembers the voice
-  // note as unheard even after the other watcher transcribed it in this same process.
-  test("beside other watchers, an owner that cannot transcribe does not take the words the other watcher read", async () => {
+  // The first watcher attached is the inbox's reader (docs/stt.md): one whose STT cannot run (no key)
+  // leaves the voice note unheard on every route, and the memory keeps it unheard.
+  test("beside other watchers, a reader that cannot transcribe leaves the voice note unheard on the other watcher's route too", async () => {
     const { key, sttOn, provider, makeClient, audio } = await sttHarness();
     try {
       await withSecondWatcher(
@@ -1012,7 +1008,7 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          expect(otherStt.calls.n).toBe(1);
+          expect(otherStt.calls.n).toBe(0);
           await deliver(
             OBSERVER_BOT,
             506,
@@ -1125,31 +1121,44 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     });
   });
 
-  test("beside other watchers, a conversation the owner's bot holds: its delivery folds nothing in, so the other watcher's route keeps the message", async () => {
+  test("beside other watchers, a conversation the owner's bot holds: its delivery, on the responder's path, folds the message in as the keeper, and the other watcher's route leaves it", async () => {
     await withSecondWatcher(HOUR_AGO(), async ({ secondBot }) => {
+      const heldByOwner = {
+        assigneeType: "AgentBot" as const,
+        assigneeId: OBSERVER_BOT,
+        status: "pending",
+      };
       const seen: string[] = [];
       const { messageId } = await deliver(
         secondBot,
         507,
         SHARED_INBOX,
-        {
-          assigneeType: "AgentBot",
-          assigneeId: OBSERVER_BOT,
-          status: "pending",
-        },
+        heldByOwner,
         false,
         undefined,
         undefined,
         undefined,
         { onIngest: (o) => seen.push(o) },
       );
-      expect(seen).not.toContain("covered");
-      expect(await ingestRowFor(messageId)).not.toBeNull();
-      expect(await fallbackArmed(messageId)).toBe(false);
+      expect(seen).toEqual(["queued"]);
+      expect(await ingestRowFor(messageId)).toBeNull();
+      expect(await fallbackArmed(messageId)).toBe(true);
+      await deliver(
+        OBSERVER_BOT,
+        507,
+        SHARED_INBOX,
+        heldByOwner,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        { messageId },
+      );
+      expect(agentOf(await ingestRowFor(messageId))).toBe(String(observerId));
     });
   });
 
-  test("beside other watchers, an owner whose own gate refuses the conversation: the other watcher still transcribes for its observation, and the append stays the owner's", async () => {
+  test("beside other watchers, a reader whose own gate refuses the conversation: nothing is transcribed on any route, the conversation is marked, and the append stays the owner's", async () => {
     const { key, sttOn, provider, makeClient, writtenBack, audio } =
       await sttHarness();
     try {
@@ -1178,8 +1187,8 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               onIngest: (o) => seen.push(o),
             },
           );
-          expect(otherStt.calls.n).toBe(1);
-          expect(writtenBack.join("\n")).toContain("palavras da outra");
+          expect(otherStt.calls.n).toBe(0);
+          expect(writtenBack.join("\n")).not.toContain("palavras da outra");
           expect(seen).toEqual(["queued"]);
           expect(await fallbackArmed(messageId)).toBe(true);
           await deliver(
@@ -1202,6 +1211,15 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
             },
           );
           expect(ownerStt.calls.n).toBe(0);
+          // The reader's route asked its gate, and the refusal is the conversation's.
+          expect(
+            (
+              await suDb.conversation.findFirstOrThrow({
+                where: { tenantId, chatwootConversationId: 508 },
+                select: { mediaRefusedThroughMessageId: true },
+              })
+            ).mediaRefusedThroughMessageId,
+          ).toBe(BigInt(messageId));
           expect(agentOf(await ingestRowFor(messageId))).toBe(
             String(observerId),
           );
@@ -2252,6 +2270,367 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     }
   });
 
+  // NO ROUTE SKIPS THE APPEND ON A PREDICTION: the observer leaves the append to a responder it
+  // believes covers the message, and arms a fallback that writes it when the responder's route never
+  // settles it (its bot deleted on Chatwoot, its row still here).
+  async function claimFallback(messageId: number) {
+    const convId = convOfMessage.get(messageId) as number;
+    const job = (
+      await claimDueTrafficJobs(
+        50,
+        appDb,
+        new Date(Date.now() + 11 * 60_000),
+        tenantId,
+      )
+    ).find(
+      (j) =>
+        j.kind === "INGEST_FALLBACK" &&
+        j.dedupeKey === ingestFallbackKey(threadOf(convId), messageId),
+    );
+    if (!job) throw new Error("the fallback was not claimed once due");
+    return job;
+  }
+
+  test("beside a responder that never delivers the message, the observer's fallback writes it", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      const { messageId } = await deliver(
+        OBSERVER_BOT,
+        65,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a resposta que ninguém guardou",
+      );
+      expect(await ingestArmedFor(messageId)).toBe(false);
+      const job = await claimFallback(messageId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(65) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "a resposta que ninguém guardou",
+        ),
+      ).toBe(true);
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // A colleague's reply beside a responder that remembers it is left to the responder on proof too:
+  // the observer arms the fallback, which writes the reply when the responder's delivery never comes.
+  test("beside a responder that never delivers a colleague's reply, the observer's fallback writes it", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    deliverySeq += 1;
+    messageSeq += 1;
+    convOfMessage.set(messageSeq, 93);
+    const replyId = messageSeq;
+    const n = normalizeChatwootEvent({
+      event: "message_created",
+      id: replyId,
+      private: false,
+      content: "Sua troca foi aprovada.",
+      message_type: "outgoing",
+      sender: { id: 5, name: "Ana", type: "user" },
+      conversation: conversation(93, SHARED_INBOX, {
+        assigneeType: "User",
+        status: "open",
+      }),
+    });
+    if (!n) throw new Error("payload did not normalize");
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `obr-${process.pid}-${deliverySeq}`,
+        event: "message_created",
+        status: "PENDING",
+      },
+      select: { id: true },
+    });
+    try {
+      await processChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryRowId: delivery.id,
+        agentBotId: OBSERVER_BOT,
+        normalized: n,
+        base: appDb,
+      });
+      expect(await ingestArmedFor(replyId)).toBe(false);
+      const job = await claimFallback(replyId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(93) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "Sua troca foi aprovada.",
+        ),
+      ).toBe(true);
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // The fallback asks, when it fires, whether the agent it writes under is still switched on: a
+  // responder switched off since is not written under (the route's own agent is), and with that one
+  // off too nothing is written.
+  test("a fallback whose owner is switched off when it fires writes under the route's agent, or nothing", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      const { messageId } = await deliver(
+        OBSERVER_BOT,
+        94,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a resposta de quem desligou",
+      );
+      const job = await claimFallback(messageId);
+      expect((job.payload as { agentId?: unknown }).agentId).toBe(
+        String(responderId),
+      );
+      await suDb.agent.update({
+        where: { id: responderId },
+        data: { enabled: false },
+      });
+      expect(
+        await fallbackWriter(
+          tenantId,
+          job.payload as Record<string, unknown>,
+          appDb,
+        ),
+      ).toEqual({
+        agentId: observerId,
+        compactionEnabled: expect.any(Boolean),
+      });
+      await suDb.agent.update({
+        where: { id: observerId },
+        data: { enabled: false },
+      });
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(94) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "a resposta de quem desligou",
+        ),
+      ).toBe(false);
+    } finally {
+      await suDb.agent.updateMany({
+        where: { id: { in: [responderId, observerId] } },
+        data: { enabled: true },
+      });
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // The proof for a colleague's reply is the responder's settled delivery of that reply, named by the
+  // reply's own ledger column: found there, the fallback writes no second line.
+  test("a responder that settled a colleague's reply keeps the reply's fallback from writing it", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    deliverySeq += 1;
+    messageSeq += 1;
+    convOfMessage.set(messageSeq, 96);
+    const replyId = messageSeq;
+    const n = normalizeChatwootEvent({
+      event: "message_created",
+      id: replyId,
+      private: false,
+      content: "Seu reembolso saiu hoje.",
+      message_type: "outgoing",
+      sender: { id: 5, name: "Ana", type: "user" },
+      conversation: conversation(96, SHARED_INBOX, {
+        assigneeType: "User",
+        status: "open",
+      }),
+    });
+    if (!n) throw new Error("payload did not normalize");
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `obr-${process.pid}-${deliverySeq}`,
+        event: "message_created",
+        status: "PENDING",
+      },
+      select: { id: true },
+    });
+    try {
+      await processChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryRowId: delivery.id,
+        agentBotId: OBSERVER_BOT,
+        normalized: n,
+        base: appDb,
+      });
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `obr-responder-reply-${process.pid}-96`,
+          event: "message_created",
+          conversationId: 96,
+          humanReplyShape: "composer",
+          humanReplyMessageId: replyId,
+          routeAgentBotId: RESPONDER_BOT,
+          routeObserved: false,
+          routeRemembers: true,
+          status: "PROCESSED",
+          claimedAt: new Date(),
+        },
+      });
+      const job = await claimFallback(replyId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(96) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "Seu reembolso saiu hoje.",
+        ),
+      ).toBe(false);
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // A responder kept as the message's keeper but switched off since does not remember it: the observer
+  // writes the message itself instead of waiting on a fallback for a responder that will not.
+  test("beside a stored keeper switched off since, the observer remembers the message itself", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      await deliver(
+        OBSERVER_BOT,
+        95,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "oi",
+      );
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 95 },
+        select: { id: true },
+      });
+      const messageId = messageSeq + 1;
+      await suDb.messageKeeper.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId,
+          agentId: responderId,
+        },
+      });
+      await suDb.agent.update({
+        where: { id: responderId },
+        data: { enabled: false },
+      });
+      await deliver(
+        OBSERVER_BOT,
+        95,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a mensagem de quem desligou",
+      );
+      expect(await ingestArmedFor(messageId)).toBe(true);
+    } finally {
+      await suDb.agent.update({
+        where: { id: responderId },
+        data: { enabled: true },
+      });
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // THE PROOF ARRIVING LATE: the responder's route settles the message after the fallback was armed
+  // and before it runs. The fallback asks again when it runs, and writes nothing.
+  test("a responder that settles the message after the fallback was armed keeps it from writing a second line", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      const { messageId } = await deliver(
+        OBSERVER_BOT,
+        66,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a resposta que o turno guardou",
+      );
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `obr-responder-late-${process.pid}-66`,
+          event: "message_created",
+          conversationId: 66,
+          inboundMessageId: messageId,
+          routeAgentBotId: RESPONDER_BOT,
+          routeObserved: false,
+          routeRemembers: true,
+          status: "PROCESSED",
+          claimedAt: new Date(),
+        },
+      });
+      const job = await claimFallback(messageId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(66) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "a resposta que o turno guardou",
+        ),
+      ).toBe(false);
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
   // NOTE: THE RESOLUTION STANDS BEFORE THE CLAIM, so a transient failure there rejects with the row
   // still PENDING and its role unsaid, the webhook long since acknowledged and no caller left to ask
   // again. A handful of attempts separates "the pool was briefly exhausted" from a message the
@@ -2637,15 +3016,28 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
   // conversations it was assigned back then, and those deliveries stay the assigned bot's.
   test("an observer that holds the conversation is still the assigned bot's route", async () => {
     requests.length = 0;
-    const { messageId } = await deliver(OBSERVER_BOT, 50, SHARED_INBOX, {
-      assigneeType: "AgentBot",
+    const held = {
+      assigneeType: "AgentBot" as const,
       assigneeId: OBSERVER_BOT,
       status: "open",
-    });
-    // The message is folded in under the RESPONDER, which is what the assigned bot's route
-    // does with a conversation no turn covers, never under the watcher, whose route this is not. A
-    // linha desta mensagem tem chave própria: as faixas de `contactInboxId` e `messageId` se
-    // sobrepõem, então substring do payload casa linhas de outras mensagens.
+    };
+    const { messageId } = await deliver(OBSERVER_BOT, 50, SHARED_INBOX, held);
+    // The keeper is the RESPONDER, switched on and in production, so the held watcher's delivery
+    // leaves the message to it, and the responder's own delivery of the same event folds it in, never
+    // under the watcher. A linha desta mensagem tem chave própria: as faixas de `contactInboxId` e
+    // `messageId` se sobrepõem, então substring do payload casa linhas de outras mensagens.
+    expect(await ingestArmedFor(messageId)).toBe(false);
+    await deliver(
+      RESPONDER_BOT,
+      50,
+      SHARED_INBOX,
+      held,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      { messageId },
+    );
     const armed = await ingestRowFor(messageId);
     expect(await ingestArmedFor(messageId)).toBe(true);
     expect(agentOf(armed)).toBe(String(responderId));

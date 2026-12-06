@@ -273,6 +273,19 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       select: { id: true },
     });
     inboxDbId = inbox.id;
+    // The bound agent's bot on the account, the route that makes it the inbox's reader.
+    await suDb.chatwootAgentBot.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        agentId,
+        chatwootAgentBotId: AGENT_BOT_ID,
+        accessToken: encryptJson("BOT"),
+        webhookSecret: encryptJson("S"),
+        webhookRouteTokenHash: `late-bound-${process.pid}`,
+        name: "Atendente",
+      },
+    });
     const watcher = await suDb.agent.create({
       data: {
         tenantId,
@@ -748,7 +761,9 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
     expect(await armedFor(6111)).toHaveLength(1);
   });
 
-  test("an update with nothing analysed leaves the ledger's message column null", async () => {
+  // The voice note is owed a reading from the moment the update arrives: the row names it before the
+  // keeper is read, so a strand replays it rather than closing it as carrying no message.
+  test("an update bringing a voice note nobody read names its message on the ledger", async () => {
     const n = lateAudio(6009, { transcribed: false });
     if (!n) throw new Error("unreachable: the fixture is a valid event");
     const deliveryId = `late-media-ledger-${process.pid}-${crypto.randomUUID()}`;
@@ -779,7 +794,7 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       where: { tenantId, deliveryId },
       select: { inboundMessageId: true },
     });
-    expect(row?.inboundMessageId).toBeNull();
+    expect(row?.inboundMessageId).toBe(6009);
   });
 
   // NOTE: WHEN THE WORDS ARE OURS, NOT THE WIRE'S. `ledgerFactsOf` runs before the eager pass and reads the

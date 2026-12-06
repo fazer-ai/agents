@@ -221,8 +221,9 @@ follows: the conditions first, then the endpoint when `askEndpointAfterRule` ask
 endpoint alone when there are no conditions; same request contract, same timeout, same grants under
 `mode: "once"`. The gate is asked before every place an observation is armed: a new incoming message
 on the observer's route, the resolve that pulls the verdict forward, and the debounce flush handing
-an armed burst over to an agent flipped to monitoring. It is also asked before the observer's media
-pass, because that transcription or description exists for the observation. A refusal arms nothing:
+an armed burst over to an agent flipped to monitoring. On the route of the watcher that is the inbox's
+reader it is also asked before the media pass, one ask for both, since no other route reads the media
+(docs/stt.md, "Who reads a message's media"). A refusal arms nothing:
 the refused delivery queues no observation and costs no media or model call. A refusal at the
 endpoint may also retire an observation an earlier allow queued, leaving a retired `OBSERVE` row
 that does not run unless a later allow re-arms it (see "Asked once per arm").
@@ -257,23 +258,20 @@ that does not run unless a later allow re-arms it (see "Asked once per arm").
   retirement that lands. A tick claimed by another replica does not see that memory. A resolution's verdict retired before it ran can be armed again by a later allow of the
   same resolution. A refusal by the conditions needs none of this, since the tick asks them again. A tick
   already running is not stopped.
-- **The media pass of a watcher bound as the inbox's agent** runs as `allowed` on the verdict the arm
-  reached, since asking the whole gate again would put the same question to the endpoint twice. When
-  that verdict refuses, the pass is skipped and the refusal is recorded for THAT watcher and the
-  message, in this process, so Chatwoot's late update of the same audio is not transcribed by a later
-  allow. It is never written on the conversation (Media waits for the gate): an inbox carries several
-  watchers, and one watcher's refusal decides only what that watcher observes. An allowed message is remembered the same way, so that late update
-  does not ask the endpoint again. A pass
-  that asks for itself under a watcher (an agent flipped to monitoring while its gate waited) asks the
-  whole gate the way the arm does, with the arm's asking, so a concurrent arm and pass share one
-  request. An observer beside a separate responder keeps the responder's `unverified` pass (Media
-  waits for the gate).
+- **The media pass is the reader's** (docs/stt.md, "Who reads a message's media"). A customer's media
+  is read under the gate of the inbox's one reader, on whichever route carries it first, and the other
+  routes join or reuse that reading. When the reader is a watcher, its own route asks the whole gate
+  once for the pass and the arm, so the endpoint is not asked twice there. Another route reading for
+  it asks the reader's gate for the pass, and the reader's own route still asks it for its arm. Its verdict on a customer's message is recorded wherever the gate is asked, the media pass or
+  the observation's arm, with or without media on that delivery, and on whichever path the reader's
+  delivery came (its bot holding the conversation included). The reader's refusal is written on the
+  conversation (Media waits for the gate), so no one
+  reads that media afterwards, and the late update of the same audio is not transcribed by a later
+  allow. An allowed message covers that late update without asking the endpoint again, unless the
+  endpoint refused the conversation since or the conditions no longer let it through.
 - **Several watchers on one inbox.** Each route asks its own watcher's gate, arms its own
-  observation and keeps its own fence. Beside a watcher bound as the inbox's agent, which remembers
-  and so analyses the media for both, another watcher stands down on the media pass only when that
-  analysis is known to happen: the bound watcher has not refused the message and its conditions
-  allow the conversation, with no endpoint following them. Otherwise the route analyses for itself under its own gate, so a conversation the
-  bound watcher refuses is still transcribed for a sibling that observes it.
+  observation and keeps its own fence. Another watcher's refusal keeps only that watcher out of
+  observing: it decides no reading, since that watcher does not read.
 - **Memory is not the gate's to decide.** The burst is still remembered and the handled watermark
   still moves; what the gate withholds is the observation. Remembering is what keeps a later flip to
   production from answering the observed backlog.
@@ -762,12 +760,19 @@ stands:
   the gate path consumed (the refusal, out of hours, a conversation that stopped being the bot's) it
   reads for memory only if the verdict was a yes. On an allowed message this costs nothing, since the
   gate and the pass already ran one after the other.
+  The verdict stands for the agent whose gate gave it (issue #1977): the gate reads the inbox's agent
+  when it runs, and an inbox rebound since the message's keeper was elected hands that agent's yes to
+  a pass that reads with the keeper's settings, so any other reader's pass runs as `unverified` and asks
+  its own gate. The remembered yes is keyed by agent for the same reason. It also stands only under the
+  gate that gave it (`contactAuthPolicy`, the agent's whole contact-auth configuration): a rule
+  tightened or an endpoint changed since makes the next pass ask again, for the verdict and for the
+  remembered yes alike.
 - **`unverified`**: no verdict was asked, which is every pass the gate does not stand in front of: a
-  conversation a person holds, a late attachment on `message_updated`, an observer's route beside a
-  separate responder (after the observer's own rule let the message through; see The observer path),
-  a consumed message handed to memory, a memory-only replay. A watcher that is itself the inbox's
-  agent is the exception: its rule just answered for this message, so its pass runs as `allowed`.
-  The pass asks the gate itself (`mediaAdmitted`), with the same agent (the one bound to the conversation's inbox) and the same request key, so a
+  conversation a person holds, a late attachment on `message_updated`, a consumed message handed to
+  memory, a memory-only replay. A watcher that reads is the exception: its route asked its whole gate
+  for this message just before (see The observer path), so its pass runs as `allowed`. Only the
+  inbox's reader runs a pass (docs/stt.md, "Who reads a message's media").
+  The pass asks the gate itself (`mediaAdmitted`), with the reader's gate and the same request key, so a
   stored grant answers under `mode: "once"`. It asks only when a provider call is about to happen: a
   text message, or media already read, costs the endpoint nothing. Fail-closed like the gate.
 
@@ -780,7 +785,7 @@ as late media) asked the gate again, got the new yes, and read a file sent befor
 no later than that refusal; a message allowed before a later refusal (a revocation) is kept unread on
 a late update too, which is the fail-closed side. The mark is read before ANY yes, the remembered one and the one the gate has just given: a delivery recovered after the refusal was recorded replays the gate, and a consent given in between would answer it. It is read again after the endpoint answers, since a newer message may have been refused during that round trip. The process also holds every refusal it gave in memory, from before the write and for its whole life (never evicted; refusals are rare), so a delivery whose read started before the write committed still sees it, and a write that fails after its retries (an error is logged) is lost only by a restart. Between two extractions of the same pass, and between batches of email body images, the mark is read again, since a newer message may be refused while the first one runs. The pass also asks the gate only after the STT or
 vision config resolved: media nobody would read costs the endpoint nothing. A yes is remembered too, per
-message and in process only (`rememberMediaAdmission`, 15 minutes): Chatwoot follows every voice
+message and per agent and in process only (`rememberMediaAdmission`, 15 minutes): Chatwoot follows every voice
 note with a `message_updated`, which reads as late media, and without it each voice note cost the
 endpoint a second call. Forgetting a yes costs one more
 ask and never a read the gate did not allow, which is why only the yes lives in memory.

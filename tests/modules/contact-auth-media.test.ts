@@ -4,6 +4,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
@@ -18,6 +19,7 @@ import {
   stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import * as mediaReaderModule from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
@@ -68,6 +70,9 @@ const INBOX_DEBOUNCE = 884;
 const INBOX_CLOSED = 885;
 const INBOX_TEST = 886;
 const INBOX_NO_MEDIA = 887;
+// Bound to one agent and rebound to the other inside a delivery.
+const INBOX_REBOUND = 888;
+const INBOX_REBOUND_TO = 889;
 const TRANSCRIPT = "SENTINELA-STT";
 const DESCRIPTION = "SENTINELA-VISAO";
 
@@ -122,7 +127,11 @@ function stubClient() {
   return async () => client;
 }
 
-async function seedConversation(convId: number, chatwootInboxId: number) {
+async function seedConversation(
+  convId: number,
+  chatwootInboxId: number,
+  testActivatedAt: Date | null = null,
+) {
   await suDb.conversation.create({
     data: {
       tenantId,
@@ -133,6 +142,7 @@ async function seedConversation(convId: number, chatwootInboxId: number) {
       threadId: `${tenantId}:${instanceId}:${convId}`,
       lastEventAt: new Date(Date.now() - 2 * 60_000),
       lastInboundAt: new Date(Date.now() - 3 * 60_000),
+      testActivatedAt,
     },
   });
 }
@@ -152,6 +162,8 @@ async function deliver(p: {
   extraImage?: boolean;
   // Receives the normalized event, to read what the delivery left on it.
   seen?: NormalizedChatwootEvent[];
+  // The bot route the delivery arrives on.
+  bot?: number;
 }) {
   seq += 1;
   const messageId = p.messageId ?? 9000 + seq;
@@ -241,7 +253,7 @@ async function deliver(p: {
     tenantId,
     instanceId,
     deliveryRowId: delivery.id,
-    agentBotId: 31,
+    agentBotId: p.bot ?? 31,
     normalized: n,
     base: appDb,
     ...(p.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
@@ -332,6 +344,8 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
       [INBOX_CLOSED, 35, gate],
       [INBOX_TEST, 36, gate],
       [INBOX_NO_MEDIA, 37, gate],
+      [INBOX_REBOUND, 38, gate],
+      [INBOX_REBOUND_TO, 39, gate],
     ];
     for (const [inboxId, botId, contactAuth] of agents) {
       const agent = await suDb.agent.create({
@@ -570,8 +584,9 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
     expect(providers.auth).toBe(0);
   });
 
+  // Activated with /teste: only there is the test agent the inbox's reader (docs/stt.md).
   test("a memory-only replay asks the gate before reading, since no turn asked it", async () => {
-    await seedConversation(8813, INBOX_TEST);
+    await seedConversation(8813, INBOX_TEST, new Date());
     authAnswers.push(false);
     await deliver({
       convId: 8813,
@@ -666,6 +681,49 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
       messageId: id,
     });
     expect(providers.auth).toBe(1);
+  });
+
+  // The yes is the gate's as it stood: an agent whose contact rule changed since asks again.
+  test("the update that follows an allowed voice note asks again once the agent's gate changed", async () => {
+    await seedConversation(8831, INBOX_GATED);
+    const gated = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_GATED) as bigint },
+      select: { agentId: true },
+    });
+    const agentId = gated.agentId as bigint;
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentId },
+      select: { settings: true },
+    });
+    authAnswers.push(true, false);
+    const id = await deliver({ convId: 8831, chatwootInboxId: INBOX_GATED });
+    expect(providers.auth).toBe(1);
+    expect(providers.stt).toBe(1);
+    const bag = before.settings as Record<string, Record<string, unknown>>;
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          ...bag,
+          contactAuth: { ...bag.contactAuth, includeMessageText: true },
+        },
+      },
+    });
+    try {
+      await deliver({
+        convId: 8831,
+        chatwootInboxId: INBOX_GATED,
+        event: "message_updated",
+        messageId: id,
+      });
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: before.settings as object },
+      });
+    }
+    expect(providers.auth).toBe(2);
+    expect(providers.stt).toBe(1);
   });
 
   test("a replayed delivery of a refused message stays unread even when the gate now says yes", async () => {
@@ -859,6 +917,85 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
       humanHeld: true,
     });
     expect(providers.auth).toBe(0);
+  });
+
+  // The keeper is elected while the inbox is still bound to the first agent, and the inbox is rebound
+  // before the gate reads it: the second agent's yes is no answer for the keeper's gate, which is asked
+  // and refuses.
+  test("a yes from the agent the inbox was rebound to does not read the keeper's media", async () => {
+    await seedConversation(8830, INBOX_REBOUND);
+    const first = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_REBOUND) as bigint },
+      select: { agentId: true },
+    });
+    const second = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_REBOUND_TO) as bigint },
+      select: { agentId: true },
+    });
+    const elect = mediaReaderModule.messageKeeper;
+    const spy = spyOn(mediaReaderModule, "messageKeeper").mockImplementation(
+      async (args) => {
+        const kept = await elect(args);
+        await suDb.inbox.update({
+          where: { id: inboxDb.get(INBOX_REBOUND) as bigint },
+          data: { agentId: second.agentId },
+        });
+        return kept;
+      },
+    );
+    // The rebound agent's gate allows, the keeper's refuses.
+    authAnswers.push(true, false);
+    try {
+      await deliver({ convId: 8830, chatwootInboxId: INBOX_REBOUND, bot: 38 });
+    } finally {
+      spy.mockRestore();
+      await suDb.inbox.update({
+        where: { id: inboxDb.get(INBOX_REBOUND) as bigint },
+        data: { agentId: first.agentId },
+      });
+    }
+    expect(providers.auth).toBe(2);
+    expect(providers.stt).toBe(0);
+    expect(providers.vision).toBe(0);
+  });
+
+  // The gate's yes was given under the gate as it read then: a rule changed while the endpoint
+  // answered makes the media pass ask the gate as it reads now.
+  test("a yes from a gate changed since it was asked does not read the media", async () => {
+    await seedConversation(8832, INBOX_GATED);
+    const gated = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_GATED) as bigint },
+      select: { agentId: true },
+    });
+    const agentId = gated.agentId as bigint;
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentId },
+      select: { settings: true },
+    });
+    const bag = before.settings as Record<string, Record<string, unknown>>;
+    authAnswers.push(async () => {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: {
+          settings: {
+            ...bag,
+            contactAuth: { ...bag.contactAuth, includeMessageText: true },
+          },
+        },
+      });
+      return true;
+    }, false);
+    try {
+      await deliver({ convId: 8832, chatwootInboxId: INBOX_GATED });
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: before.settings as object },
+      });
+    }
+    expect(providers.auth).toBe(2);
+    expect(providers.stt).toBe(0);
+    expect(providers.vision).toBe(0);
   });
 
   test("without the gate, the media is read as before, even on a conversation a person holds", async () => {

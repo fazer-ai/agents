@@ -141,7 +141,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/attendant-media-reading.test.ts": 1,
   // NOTE: The capacity lines one conversation produced, read by its conversation.
   "tests/modules/capacity-wait-db.test.ts": 1,
-  "tests/modules/customer-media-reader.test.ts": 1,
+  "tests/modules/customer-media-reader.test.ts": 2,
   // NOTE: The lines a message on the bot token wrote, read by its conversation.
   "tests/modules/foreign-send.test.ts": 1,
   // NOTE: The window-note line the redirect follow-up wrote, which hangs on no conversation of ours.

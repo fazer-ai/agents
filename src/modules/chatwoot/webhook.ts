@@ -213,12 +213,7 @@ import {
   forgetMediaFallbacks,
   handleChannelFailure,
 } from "./channel-failure";
-import {
-  ChatwootApiError,
-  type ChatwootClient,
-  ChatwootStatusConflictError,
-  isTransientAttachmentFailure,
-} from "./client";
+import { type ChatwootClient, ChatwootStatusConflictError } from "./client";
 import { type CommandRoute, commandRoute } from "./command-route";
 import { resetAckSendId } from "./constants";
 import {
@@ -1454,36 +1449,7 @@ interface LedgerFacts {
   bindingGeneration: number | null;
 }
 
-// Names the message a late media update carries on its ledger row, fill-only, before its keeper is
-// read: the reading is owed from then on, and the sweep replays a strand of it (`owed-transcription`).
-// Retried like the other ledger fills, and thrown when it never lands.
-async function nameLateMediaOnLedger(
-  tenantId: bigint,
-  deliveryRowId: bigint | null,
-  n: NormalizedChatwootEvent,
-  base: PrismaClient,
-  sleep?: (ms: number) => Promise<void>,
-): Promise<void> {
-  const messageId = n.message?.id;
-  if (deliveryRowId === null || messageId == null) return;
-  const nap = sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await runScopedOn(base, sysCtx(tenantId), (db) =>
-        db.chatwootWebhookDelivery.updateMany({
-          where: { id: deliveryRowId, inboundMessageId: null },
-          data: { inboundMessageId: messageId },
-        }),
-      );
-      return;
-    } catch (err) {
-      if (attempt >= LEDGER_CLAIM_ATTEMPTS) throw err;
-      await nap(LEDGER_CLAIM_BACKOFF_MS * attempt);
-    }
-  }
-}
-
-// The late write to `inboundMessageId` for an UPDATE whose words this process produced (a
+// The one late write to `inboundMessageId`, for an UPDATE whose words this process produced (a
 // creation's id is decided at INSERT). Guarded on the column being null, so a redelivery cannot move
 // it. Retried against a full pool, since a miss plus a crash leaves the sweep a `message_updated`
 // naming nothing; not thrown when spent (that would cost the append too), logged at `error` instead.
@@ -1997,7 +1963,9 @@ async function mediaAdmitted(
     // conversation's mark keeps it unread.
     if (owner.admission === "mark") return true;
     const agentId = owner.agentId;
-    if (!ctx.inbox || agentId === null || !ctx.reader) return true;
+    // NOTE: A later use asks a gate it already knows is on, so a gate it cannot find is no consent.
+    if (!ctx.inbox || agentId === null || !ctx.reader)
+      return owner.askNow !== true;
     const cfg = readContactAuthConfig(ctx.reader.settings);
     if (!cfg.enabled) return true;
     if (owner.admission === "allowed") return true;
@@ -2117,8 +2085,6 @@ async function mediaAdmitted(
       String(conversationId),
       errMsg(err),
     );
-    // Nothing decided: a replay that owes this reading tries again.
-    if (n.message) n.message.readingRetryable = true;
     return false;
   }
 }
@@ -2295,9 +2261,6 @@ export async function runEagerMedia(
         }
       } catch (err) {
         logger.warn("stt failed (conv=%s): %s", convLabel, errMsg(err));
-        n.message.readingRetryable =
-          !(err instanceof ChatwootApiError) ||
-          isTransientAttachmentFailure(err);
       } finally {
         closeTranscription();
         const heard = mediaAnnotationFor(tenantId, instanceId, n.message.id);
@@ -2306,10 +2269,6 @@ export async function runEagerMedia(
         n.message.transcriptionUnavailable =
           heard?.transcriptionUnavailable === true ||
           heard?.transcriptionTimedOut === true;
-        // A file not served yet or a provider that ran out of time, this attempt's or one this process
-        // remembers: the reading is still owed, not decided.
-        if (!n.message.transcribedText && n.message.transcriptionUnavailable)
-          n.message.readingRetryable = true;
       }
     }
   }
@@ -2880,6 +2839,9 @@ async function maybeConsumeCommandOrGate(params: {
   // The gate's verdict for this message and the agent whose gate gave it, so the media pass after it
   // does not ask that agent again.
   onAuthVerdict?: (allowed: boolean, agentId: bigint) => void;
+  // Whether this agent is the message's keeper, the one whose refusal is the media's: another agent's
+  // refusal answers for its own reply only.
+  isKeeper: (agentId: bigint) => Promise<boolean>;
 }): Promise<boolean> {
   const { tenantId, instanceId, n, command, commandActive, base, deps } =
     params;
@@ -4238,9 +4200,20 @@ async function maybeConsumeCommandOrGate(params: {
         );
       }
       if (verdict.outcome !== "allowed") {
-        // NOTE: A test agent the conversation never activated does not answer, so it is not the media's
-        // reader (docs/stt.md): its refusal is no media refusal, and the reader's gate decides.
-        if (!silencedByTestMode)
+        // NOTE: Only the keeper's refusal is the media's (docs/stt.md): a test agent the conversation never
+        // activated, or an agent bound since the keeper was elected, refuses its own reply only.
+        if (
+          !silencedByTestMode &&
+          (await params.isKeeper(agentId).catch((err: unknown) => {
+            logger.warn(
+              "chatwoot: who keeps message %s could not be read, so its refusal stays this agent's (conv=%s): %s",
+              String(n.message?.id ?? "?"),
+              String(conversationId),
+              errMsg(err),
+            );
+            return false;
+          }))
+        )
           await recordMediaRefusal(tenantId, ctx.conv.id, n.message?.id, base);
         if (silencedByTestMode) {
           logger.info(
@@ -5335,24 +5308,6 @@ async function processDelivery(
   // its delivery being the fact. A read that fails is asked again before the delivery gives up, and
   // then throws, leaving the delivery for the sweep rather than deciding on a guess.
   const keeperMemos = new Map<bigint, Promise<MediaReader | null>>();
-  // An update that brings a file is the only delivery carrying it, and the ledger does not name a raw
-  // update: it is named before any keeper read, each of which can fail, so a delivery that fails there
-  // is replayed by the sweep as owing the reading (`owed-transcription`) rather than closed as
-  // carrying no message.
-  let lateMediaNamed: Promise<void> | null = null;
-  const nameLateMedia = (): Promise<void> => {
-    lateMediaNamed ??=
-      hasLateMedia && !isNewIncoming
-        ? nameLateMediaOnLedger(
-            params.tenantId,
-            params.deliveryRowId,
-            n,
-            base,
-            params.deps?.sleep,
-          )
-        : Promise.resolve();
-    return lateMediaNamed;
-  };
   const keeperIn = (inboxId: bigint): Promise<MediaReader | null> => {
     let memo = keeperMemos.get(inboxId);
     if (!memo) {
@@ -5369,7 +5324,6 @@ async function processDelivery(
           base,
         });
       memo = (async () => {
-        await nameLateMedia();
         for (let attempt = 1; ; attempt++) {
           try {
             return await ask();
@@ -6034,7 +5988,6 @@ async function processDelivery(
             convLabel,
             errMsg(err),
           );
-          if (n.message) n.message.readingRetryable = true;
           return true;
         },
       ));
@@ -6266,6 +6219,7 @@ async function processDelivery(
         gate.verdict = allowed ? "allowed" : "refused";
         gate.agentId = agentId;
       },
+      isKeeper: async (agentId) => (await keeper())?.agentId === agentId,
     });
     // NOTE: Consumed after the pass waited for the gate: memory reads the media only on its yes.
     if (consumed && mediaAwaitsGate) {

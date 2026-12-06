@@ -21,7 +21,10 @@ import * as mediaReaderModule from "@/modules/chatwoot/media-reader";
 import { pickMediaReader } from "@/modules/chatwoot/media-reader";
 import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import {
+  mediaGateNow,
+  processChatwootDelivery,
+} from "@/modules/chatwoot/webhook";
 import { rememberWatcherAdmission } from "@/modules/contact-auth/observer";
 import {
   clearContactAuthState,
@@ -1114,6 +1117,76 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     }
   });
 
+  // A responder bound after the keeper was elected refuses its own reply only: the media is the
+  // keeper's, so the conversation's mark does not move.
+  test("a responder that is not the message's keeper refuses its reply, not the media", async () => {
+    const responder = agentOf.get(LATE_RESPONDER_BOT) as bigint;
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: responder },
+      select: { settings: true },
+    });
+    await suDb.agent.update({
+      where: { id: responder },
+      data: {
+        settings: {
+          ...(before.settings as Record<string, unknown>),
+          contactAuth: {
+            enabled: true,
+            rule: { kind: "conversation_type", type: "group" },
+          },
+        },
+      },
+    });
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
+      data: {
+        agentId: responder,
+        responderBoundAt: new Date(Date.now() - 60_000),
+      },
+    });
+    try {
+      await deliver({
+        convId: 50,
+        chatwootInboxId: INBOX_LATE_RESPONDER,
+        bot: LATE_WATCHER_BOT,
+        text: "oi",
+      });
+      const conv = await mirrorOf(50);
+      const messageId = 95_050;
+      await suDb.$executeRawUnsafe(
+        `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, ${messageId}, ${agentOf.get(LATE_WATCHER_BOT)})`,
+      );
+      await deliver({
+        convId: 50,
+        chatwootInboxId: INBOX_LATE_RESPONDER,
+        bot: LATE_RESPONDER_BOT,
+        messageId,
+        text: "quero remarcar",
+      });
+      const verdicts = await flowLogRows(suDb, {
+        where: {
+          tenantId,
+          conversationId: conv.id,
+          agentId: responder,
+          stage: "contact_auth",
+        },
+        select: { status: true },
+        orderBy: { id: "asc" },
+      });
+      expect(verdicts.length).toBeGreaterThan(0);
+      expect((await mirrorOf(50)).mediaRefusedThroughMessageId).toBeNull();
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
+        data: { agentId: null, responderBoundAt: null },
+      });
+      await suDb.agent.update({
+        where: { id: responder },
+        data: { settings: before.settings as object },
+      });
+    }
+  });
+
   // ...and inside the second Chatwoot states the emission in, where no clock can tell the binding
   // from the event.
   test("a responder bound inside the emission's second does not cost the media: the watcher's route reads it", async () => {
@@ -1793,6 +1866,54 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     expect(providers).toEqual({ stt: 0, vision: 0 });
   });
 
+  // A fill asks a gate it already found on: an inbox or a reader gone by the time the gate is asked is
+  // no verdict, so the file stays unread.
+  test.each([
+    ["inbox", 1999, false],
+    ["reader", INBOX_GATED, true],
+  ] as const)(
+    "asking the gate now with the %s gone leaves the media unread",
+    async (_gone, chatwootInboxId, readerGone) => {
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: readerGone ? 49 : 48,
+          status: "open",
+          threadId: `${tenantId}:${instanceId}:${readerGone ? 49 : 48}`,
+          lastEventAt: new Date(),
+        },
+        select: { id: true },
+      });
+      const responder = agentOf.get(GUARDED_RESPONDER_BOT) as bigint;
+      let asked = 0;
+      const allowed = await mediaGateNow({
+        tenantId,
+        instanceId,
+        conversationId: readerGone ? 49 : 48,
+        chatwootInboxId,
+        conversationRowId: conv.id,
+        inboxRowId: null,
+        messageId: readerGone ? 96_049 : 96_048,
+        text: null,
+        agentId: readerGone ? 987_654_321n : responder,
+        base: appDb,
+        deps: {
+          makeClient: stubClient() as never,
+          contactAuthFetch: (async () => {
+            asked++;
+            return new Response(JSON.stringify({ allowed: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }) as unknown as typeof fetch,
+        },
+      });
+      expect(allowed).toBe(false);
+      expect(asked).toBe(0);
+    },
+  );
+
   // Whether the reply waits for a late voice note is asked of who would open it: the hearing keeper's
   // note is worth waiting for under a deaf turn agent.
   test("a burst waits for a late voice note its keeper would read, whatever the turn agent reads", async () => {
@@ -1898,46 +2019,6 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     });
     expect(providers).toEqual({ stt: 1, vision: 1 });
   });
-
-  // A late file whose keeper cannot be read at all: the update is named on the ledger before any keeper
-  // read, so the sweep replays it as owing the reading instead of closing it as carrying no message. On
-  // a watcher's route and on a test responder's, whose route asks the keeper right after the mirror.
-  test.each([
-    ["a watcher's route", 33, INBOX_TWO, FIRST_BOT],
-    ["a test responder's route", 35, INBOX_TEST, TESTER_BOT],
-  ] as const)(
-    "a late media update whose keeper cannot be read is left named for the sweep, on %s",
-    async (_route, convId, chatwootInboxId, bot) => {
-      const spy = spyOn(mediaReaderModule, "messageKeeper").mockRejectedValue(
-        new Error("pool timeout"),
-      );
-      try {
-        await expect(
-          deliver({
-            convId,
-            chatwootInboxId,
-            bot,
-            human: true,
-            messageId: 95_000 + convId,
-            event: "message_updated",
-          }),
-        ).rejects.toThrow();
-      } finally {
-        spy.mockRestore();
-      }
-      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
-        where: {
-          tenantId,
-          deliveryId: { startsWith: `cmr-${process.pid}-${convId}-` },
-        },
-        select: { inboundMessageId: true, event: true },
-      });
-      expect(row).toEqual({
-        inboundMessageId: 95_000 + convId,
-        event: "message_updated",
-      });
-    },
-  );
 
   // A keeper read that fails once is asked again before the delivery gives up: on a late media update
   // the delivery is the only one carrying the file, and the sweep cannot replay it.

@@ -26,6 +26,7 @@ import { rememberWatcherAdmission } from "@/modules/contact-auth/observer";
 import {
   clearContactAuthState,
   mediaAdmissionKey,
+  rememberMediaAdmission,
 } from "@/modules/contact-auth/state";
 import {
   fillMissingAudio,
@@ -182,6 +183,8 @@ const INBOX_ATTACHING = 1964;
 const ATTACHING_BOT = 106;
 // A watcher whose gate asks an endpoint, bound to no inbox: its yes is its own permit.
 const GUARDED_WATCHER_BOT = 107;
+// A production agent whose gate asks an endpoint, bound to no inbox.
+const GUARDED_RESPONDER_BOT = 108;
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -592,7 +595,11 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     const production = await mk(PRODUCTION_BOT, "production", media(true));
     await mk(GUARDED_WATCHER_BOT, "monitoring", {
       ...media(true),
-      contactAuth: { enabled: true, url: "https://auth.cmr.test/check" },
+      contactAuth: { enabled: true, url: "https://203.0.113.9:9443/check" },
+    });
+    await mk(GUARDED_RESPONDER_BOT, "production", {
+      ...media(true),
+      contactAuth: { enabled: true, url: "https://203.0.113.9:9443/check" },
     });
     const holdingWatcher = await mk(
       HOLDING_WATCHER_BOT,
@@ -1569,104 +1576,221 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     expect(providers).toEqual({ stt: 0, vision: 0 });
   });
 
-  // A watching keeper's yes is the permit its own gate gave for the message, which the fill takes as
-  // the late update does, with the conditions asked again.
-  test("a turn's media fill reads a watching keeper's message on the watcher's own yes", async () => {
-    const inboxRow = await suDb.inbox.findFirstOrThrow({
-      where: { tenantId, chatwootInboxId: INBOX_DEAF_FIRST },
-      select: { id: true },
-    });
+  // A later turn's fill asks the reader's gate now: a yes remembered from the delivery that asked it is
+  // not taken, for another keeper or for the turn's own agent, and the gate's answer decides.
+  test.each([
+    [
+      "a watching keeper other than the turn's agent",
+      40,
+      "watcher",
+      false,
+      false,
+    ],
+    [
+      "a watching keeper other than the turn's agent",
+      42,
+      "watcher",
+      false,
+      true,
+    ],
+    ["the turn's own agent, watching", 43, "watcher", true, false],
+    ["the turn's own agent, watching", 44, "watcher", true, true],
+    ["the turn's own agent, answering", 45, "responder", true, false],
+    ["the turn's own agent, answering", 46, "responder", true, true],
+  ] as const)(
+    "a turn's media fill asks the gate of %s now (conv %d)",
+    async (_who, convId, kind, sameAgent, allow) => {
+      const inboxRow = await suDb.inbox.findFirstOrThrow({
+        where: { tenantId, chatwootInboxId: INBOX_DEAF_FIRST },
+        select: { id: true },
+      });
+      const contact = await suDb.contact.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootContactId: 7_000 + convId,
+          name: "Cliente",
+          phone: `+55119990${convId}`,
+        },
+        select: { id: true },
+      });
+      const conv = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          inboxId: inboxRow.id,
+          contactId: contact.id,
+          status: "open",
+          threadId: `${tenantId}:${instanceId}:${convId}`,
+          lastEventAt: new Date(),
+        },
+        select: { id: true },
+      });
+      const messageId = 96_000 + convId;
+      const guarded = agentOf.get(
+        kind === "watcher" ? GUARDED_WATCHER_BOT : GUARDED_RESPONDER_BOT,
+      ) as bigint;
+      const guardedRow = await suDb.agent.findUniqueOrThrow({
+        where: { id: guarded },
+        select: { settings: true },
+      });
+      const turnId = sameAgent ? guarded : (agentOf.get(HEARING_BOT) as bigint);
+      const turn = await suDb.agent.findUniqueOrThrow({
+        where: { id: turnId },
+        select: { settings: true },
+      });
+      await suDb.messageKeeper.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId,
+          agentId: guarded,
+        },
+      });
+      // The yes the delivery that asked it left behind, under both of the gate's memories.
+      const key = mediaAdmissionKey(tenantId, instanceId, messageId, guarded);
+      rememberMediaAdmission(key);
+      rememberWatcherAdmission(
+        `${key}:watcher`,
+        { askedAt: Date.now(), endpointAsked: true },
+        guardedRow.settings,
+        { tenantId, instanceId, conversationId: convId, agentId: guarded },
+      );
+      let asked = 0;
+      const contactAuthFetch = (async () => {
+        asked += 1;
+        return new Response(JSON.stringify({ authorized: allow }), {
+          status: 200,
+        });
+      }) as unknown as typeof fetch;
+      const rows = parseChatwootMessages({
+        payload: [
+          {
+            id: messageId,
+            content: "",
+            message_type: 0,
+            private: false,
+            created_at: Math.floor(Date.now() / 1000),
+            sender: { id: 700 + convId, name: "Cliente", type: "contact" },
+            attachments: [
+              {
+                id: messageId * 10 + 1,
+                file_type: "audio",
+                data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+              },
+              {
+                id: messageId * 10 + 2,
+                file_type: "file",
+                data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
+              },
+            ],
+          },
+        ],
+      });
+      const fill = {
+        mode: "all" as const,
+        turnId: crypto.randomUUID(),
+        convDbId: conv.id,
+        agentId: turnId,
+        inboxDbId: inboxRow.id,
+        threadId: `${tenantId}:${instanceId}:${convId}`,
+      };
+      const deps = {
+        makeClient: stubClient() as never,
+        sttFetch,
+        visionFetch,
+        contactAuthFetch,
+      };
+      const gateMemo = new Map<string, Promise<boolean>>();
+      await fillMissingVisuals({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        settings: turn.settings,
+        messages: rows,
+        pending: rows,
+        fill,
+        base: appDb,
+        deps,
+        gateMemo,
+      });
+      await fillMissingAudio({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        settings: turn.settings,
+        pending: rows,
+        fill,
+        base: appDb,
+        deps,
+        gateMemo,
+      });
+      // Asked once for both fills.
+      expect(asked).toBe(1);
+      expect(providers).toEqual(
+        allow ? { stt: 1, vision: 1 } : { stt: 0, vision: 0 },
+      );
+    },
+  );
+
+  // With no inbox to name, the gate cannot be asked, and the gated reader opens nothing.
+  test("a turn's media fill with no inbox leaves a gated reader's media unread", async () => {
     const conv = await suDb.conversation.create({
       data: {
         tenantId,
         chatwootInstanceId: instanceId,
-        chatwootConversationId: 40,
-        inboxId: inboxRow.id,
+        chatwootConversationId: 47,
         status: "open",
-        threadId: `${tenantId}:${instanceId}:40`,
+        threadId: `${tenantId}:${instanceId}:47`,
         lastEventAt: new Date(),
       },
       select: { id: true },
     });
-    const guarded = agentOf.get(GUARDED_WATCHER_BOT) as bigint;
-    const guardedRow = await suDb.agent.findUniqueOrThrow({
-      where: { id: guarded },
+    const responder = agentOf.get(GUARDED_RESPONDER_BOT) as bigint;
+    const row = await suDb.agent.findUniqueOrThrow({
+      where: { id: responder },
       select: { settings: true },
     });
-    const hearingId = agentOf.get(HEARING_BOT) as bigint;
-    const hearing = await suDb.agent.findUniqueOrThrow({
-      where: { id: hearingId },
-      select: { settings: true },
-    });
-    await suDb.messageKeeper.create({
-      data: {
-        tenantId,
-        conversationId: conv.id,
-        messageId: 96_040,
-        agentId: guarded,
-      },
-    });
-    rememberWatcherAdmission(
-      `${mediaAdmissionKey(tenantId, instanceId, 96_040, guarded)}:watcher`,
-      { askedAt: Date.now(), endpointAsked: true },
-      guardedRow.settings,
-      { tenantId, instanceId, conversationId: 40, agentId: guarded },
+    rememberMediaAdmission(
+      mediaAdmissionKey(tenantId, instanceId, 96_047, responder),
     );
     const rows = parseChatwootMessages({
       payload: [
         {
-          id: 96_040,
+          id: 96_047,
           content: "",
           message_type: 0,
           private: false,
           created_at: Math.floor(Date.now() / 1000),
-          sender: { id: 740, name: "Cliente", type: "contact" },
+          sender: { id: 747, name: "Cliente", type: "contact" },
           attachments: [
             {
-              id: 960_401,
+              id: 960_471,
               file_type: "audio",
-              data_url: `${CW_BASE}/rails/active_storage/blobs/a96040.ogg`,
-            },
-            {
-              id: 960_402,
-              file_type: "file",
-              data_url: `${CW_BASE}/rails/active_storage/blobs/q96040.pdf`,
+              data_url: `${CW_BASE}/rails/active_storage/blobs/a96047.ogg`,
             },
           ],
         },
       ],
     });
-    const fill = {
-      mode: "all" as const,
-      turnId: crypto.randomUUID(),
-      convDbId: conv.id,
-      agentId: hearingId,
-      inboxDbId: inboxRow.id,
-      threadId: `${tenantId}:${instanceId}:40`,
-    };
-    const deps = { makeClient: stubClient() as never, sttFetch, visionFetch };
-    await fillMissingVisuals({
-      tenantId,
-      instanceId,
-      conversationId: 40,
-      settings: hearing.settings,
-      messages: rows,
-      pending: rows,
-      fill,
-      base: appDb,
-      deps,
-    });
     await fillMissingAudio({
       tenantId,
       instanceId,
-      conversationId: 40,
-      settings: hearing.settings,
+      conversationId: 47,
+      settings: row.settings,
       pending: rows,
-      fill,
+      fill: {
+        turnId: crypto.randomUUID(),
+        convDbId: conv.id,
+        agentId: responder,
+        inboxDbId: null,
+        threadId: `${tenantId}:${instanceId}:47`,
+      },
       base: appDb,
-      deps,
+      deps: { makeClient: stubClient() as never, sttFetch, visionFetch },
     });
-    expect(providers).toEqual({ stt: 1, vision: 1 });
+    expect(providers).toEqual({ stt: 0, vision: 0 });
   });
 
   // Whether the reply waits for a late voice note is asked of who would open it: the hearing keeper's

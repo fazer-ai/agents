@@ -1437,12 +1437,12 @@ async function runRecovery(params: {
     // pairing, so a row without one is a row no webhook reached, often the one an earlier attempt
     // created: whether the row exists says nothing, and the delivery goes back to DEAD.
     (replayPosts && turnOutcome === null && ingestOutcome === "no-thread") ||
-    // A voice note the replay owed a reading of, whose reading failed on something that may pass (a
-    // file not served yet, a provider that did not answer): nothing holds its words, so the row goes
-    // back for another attempt. A reading declined on purpose (the gate, STT off, a file Chatwoot
-    // refuses for good) is a decision, and closes it.
+    // A voice note the replay owed a reading of, whose reading this replay left undecided (a file not
+    // served yet, a provider that did not answer, a gate or refusal mark that could not be read):
+    // nothing holds its words, so the row goes back for another attempt. A reading declined on purpose
+    // (the gate, STT off, a file Chatwoot refuses for good) is a decision, and closes it.
     (owesReading &&
-      normalized.message?.transcriptionFailed === true &&
+      normalized.message?.readingRetryable === true &&
       !normalized.message.transcribedText);
   if (turnThrew || turnUnsettled || memoryUnsettled) {
     if (turnUnconfirmed) {
@@ -1493,7 +1493,7 @@ async function runRecovery(params: {
         : memoryUnsettled
           ? ingestOutcome === "no-thread"
             ? "never ran and the message has no stored pairing to be remembered under"
-            : owesReading && normalized.message?.transcriptionFailed === true
+            : owesReading && normalized.message?.readingRetryable === true
               ? "never ran and the voice note's reading failed"
               : "never ran and no route ingested the message either"
           : `came back "${turnOutcome}"`,

@@ -34,6 +34,7 @@ import * as tenancy from "@/lib/tenancy";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
+import { stashMediaAnnotation } from "@/modules/chatwoot/annotations";
 import {
   ChatwootApiError,
   type ChatwootClient,
@@ -6596,22 +6597,41 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
 
-  // A reading that failed on something that may pass leaves the words owed: the row goes back for
-  // another attempt. A file Chatwoot refuses for good is a decision, and closes it.
+  // A reading this replay left undecided leaves the words owed: the row goes back for another
+  // attempt. That includes a provider timeout this process remembers from an earlier attempt, where the
+  // reading returns nothing without throwing. A file Chatwoot refuses for good is a decision, and
+  // closes it.
   test.each([
     [
       "a provider that did not answer",
       8764,
-      () => new Error("provider timeout"),
+      (): string | null => {
+        throw new Error("provider timeout");
+      },
       "unreachable",
       "DEAD",
     ],
     [
       "a file Chatwoot refuses for good",
       8765,
-      () => new ChatwootApiError(403, "GET attachment"),
+      (): string | null => {
+        throw new ChatwootApiError(403, "GET attachment");
+      },
       "recovered",
       "PROCESSED",
+    ],
+    [
+      "a provider timeout an earlier attempt left in this process",
+      8766,
+      (): string | null => {
+        stashMediaAnnotation(
+          { tenantId, instanceId, messageId: 9766 },
+          { transcriptionTimedOut: true },
+        );
+        return null;
+      },
+      "unreachable",
+      "DEAD",
     ],
   ] as const)(
     "a late voice note whose reading fails on %s",
@@ -6672,9 +6692,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             base: appDb,
             deps: {
               ...depsWith(stub),
-              transcribe: async () => {
-                throw failure();
-              },
+              transcribe: async () => failure(),
             },
           }),
         ).toBe(outcome);

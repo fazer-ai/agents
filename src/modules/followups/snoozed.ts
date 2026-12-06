@@ -41,6 +41,7 @@ import {
 } from "@/modules/chatwoot/transcript";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import {
+  type FillGateMemo,
   fillMissingAudio,
   fillMissingVisuals,
 } from "@/modules/debounce/handler";
@@ -671,6 +672,8 @@ export async function snoozedFollowUpHandler(
         inboxDbId: ctx.conv.inboxId,
         threadId,
       };
+      // One ask of the keeper's gate per message, shared by both fills.
+      const gateMemo: FillGateMemo = new Map();
       await fillMissingVisuals({
         stillWanted,
         tenantId,
@@ -682,6 +685,7 @@ export async function snoozedFollowUpHandler(
         fill: { ...fill, mode: "all" },
         base,
         deps,
+        gateMemo,
       });
       await fillMissingAudio({
         stillWanted,
@@ -693,6 +697,7 @@ export async function snoozedFollowUpHandler(
         fill,
         base,
         deps,
+        gateMemo,
       });
     }
     conversation = renderTranscript(

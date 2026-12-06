@@ -339,14 +339,6 @@ export function readContactAuthUrl(v: unknown): string | null {
   return raw;
 }
 
-// The gate a verdict was given under, as one comparable value: a yes remembered for a message stands
-// only while the agent's gate reads the same, so a rule tightened or an endpoint changed since asks
-// again. The whole configuration, not a chosen part of it: a field that does not change the verdict
-// costs one more ask, and one left out would reuse a yes the new gate never gave.
-export function contactAuthPolicy(settings: unknown): string {
-  return JSON.stringify(readContactAuthConfig(settings));
-}
-
 export function readContactAuthConfig(settings: unknown): ContactAuthConfig {
   const bag =
     settings && typeof settings === "object"

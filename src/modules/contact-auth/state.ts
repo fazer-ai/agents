@@ -170,7 +170,7 @@ export async function singleFlight(
 // note does not ask again. Per message, never a verdict for the next one. Losing an entry costs one
 // more ask; refusals live on the conversation instead, since forgetting one would read the file.
 const MEDIA_ADMISSION_TTL_MS = 15 * 60_000;
-const mediaAdmitted = new Map<string, { until: number; policy: string }>();
+const mediaAdmitted = new Map<string, number>();
 
 export function mediaAdmissionKey(
   tenantId: bigint,
@@ -182,36 +182,33 @@ export function mediaAdmissionKey(
   return `${tenantId}:${instanceId}:${messageId}:${agentId}`;
 }
 
-// `policy` is the gate the yes was given under (`contactAuthPolicy`): asked with another, it is no yes.
 export function rememberMediaAdmission(
   key: string,
-  policy: string,
   nowMs: number = Date.now(),
 ): void {
   if (mediaAdmitted.size >= MAX_ENTRIES) {
-    for (const [k, entry] of mediaAdmitted) {
-      if (entry.until <= nowMs) mediaAdmitted.delete(k);
+    for (const [k, until] of mediaAdmitted) {
+      if (until <= nowMs) mediaAdmitted.delete(k);
     }
     if (mediaAdmitted.size >= MAX_ENTRIES) {
       const first = mediaAdmitted.keys().next().value;
       if (first !== undefined) mediaAdmitted.delete(first);
     }
   }
-  mediaAdmitted.set(key, { until: nowMs + MEDIA_ADMISSION_TTL_MS, policy });
+  mediaAdmitted.set(key, nowMs + MEDIA_ADMISSION_TTL_MS);
 }
 
 export function mediaAlreadyAdmitted(
   key: string,
-  policy: string,
   nowMs: number = Date.now(),
 ): boolean {
-  const entry = mediaAdmitted.get(key);
-  if (entry === undefined) return false;
-  if (entry.until <= nowMs) {
+  const until = mediaAdmitted.get(key);
+  if (until === undefined) return false;
+  if (until <= nowMs) {
     mediaAdmitted.delete(key);
     return false;
   }
-  return entry.policy === policy;
+  return true;
 }
 
 // Every media refusal this process gave, from before its write: a reader whose query started before

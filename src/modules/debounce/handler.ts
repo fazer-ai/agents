@@ -63,14 +63,10 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
-import { turnHadTheWords } from "@/modules/chatwoot/webhook";
+import { mediaGateNow, turnHadTheWords } from "@/modules/chatwoot/webhook";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import { mediaRefusedThrough } from "@/modules/contact-auth/media-refusal";
-import {
-  observerArmPermit,
-  observerRuleVerdict,
-  watcherAdmissionStands,
-} from "@/modules/contact-auth/observer";
+import { observerArmPermit } from "@/modules/contact-auth/observer";
 import {
   authorizeContact,
   type ContactAuthStage,
@@ -79,13 +75,8 @@ import {
 import {
   contactAuthHasEndpointStage,
   contactAuthHasRuleStage,
-  contactAuthPolicy,
   readContactAuthConfig,
 } from "@/modules/contact-auth/settings";
-import {
-  mediaAdmissionKey,
-  mediaAlreadyAdmitted,
-} from "@/modules/contact-auth/state";
 import {
   clearConversationError,
   recordConversationError,
@@ -463,6 +454,7 @@ export async function selectAnswerableBurst(
   // Depois do teto de rajada, porque o que foi cortado dali não entra no turno e não deve custar
   // uma chamada paga.
   let waitedOnMedia = false;
+  const gateMemo: FillGateMemo = new Map();
   if (ctx.fillMedia)
     waitedOnMedia = await fillMissingVisuals({
       tenantId,
@@ -475,6 +467,7 @@ export async function selectAnswerableBurst(
       retryUntil: ctx.mediaWaitUntil,
       base,
       deps,
+      gateMemo,
     });
   // The voice notes nobody transcribed, only for `all`: a person asked for this conversation, and the
   // arrival pass never transcribes one that came in while a person held it. `untried` has no such
@@ -492,6 +485,7 @@ export async function selectAnswerableBurst(
       fill: ctx.fillMedia,
       base,
       deps,
+      gateMemo,
     }))
   )
     waitedOnMedia = true;
@@ -539,6 +533,7 @@ export async function selectAnswerableBurst(
       onlyUnavailable: true,
       marksLost: ctx.mediaMarksLost,
       retryUntil: ctx.mediaWaitUntil,
+      gateMemo,
     }))
   )
     waitedOnMedia = true;
@@ -645,7 +640,6 @@ async function mediaStillRetryable(
     {
       tenantId,
       instanceId,
-      conversationId: ctx.conversationId,
       settings: ctx.settings,
       fill,
       base,
@@ -700,6 +694,8 @@ export async function fillMissingVisuals(args: {
   // Past this instant (epoch ms) a file is no longer opened again for being late: the media wait is
   // over and the reply goes with what it has. Files never tried are still read.
   retryUntil?: number;
+  // The gate's answers of this flush, shared with its audio fill (`fillGate`).
+  gateMemo?: FillGateMemo;
 }): Promise<boolean> {
   // Only a message with no reading at all is opened (checked on the message's aggregate, where
   // attachment meta and the overlaid stash meet): re-extracting a partial one could publish a poorer
@@ -765,6 +761,7 @@ export async function fillMissingVisuals(args: {
     if (leitor === undefined || leitor === null) continue;
     const cfg = readVisionConfig(leitor.settings);
     if (!cfg.enabled) continue;
+    if (!(await fillGate(args, m, leitor))) continue;
     tried = true;
     try {
       const lido = await extractMessageVisuals({
@@ -857,6 +854,7 @@ export async function fillMissingAudio(args: {
   marksLost?: boolean;
   // Past this instant (epoch ms) no further voice note is tried: the media wait is over.
   retryUntil?: number;
+  gateMemo?: FillGateMemo;
   // True once a transcription was attempted: the caller waited on the provider.
 }): Promise<boolean> {
   const alvos = args.pending.filter(
@@ -892,6 +890,7 @@ export async function fillMissingAudio(args: {
     if (leitor === undefined || leitor === null) continue;
     const cfg = readSttConfig(leitor.settings);
     if (!cfg.enabled) continue;
+    if (!(await fillGate(args, m, leitor))) continue;
     attempted = true;
     try {
       const transcribe = args.deps?.transcribe ?? transcribeInboundAudio;
@@ -961,15 +960,12 @@ function audioTried(note: MediaAnnotation | null): boolean {
 // The conversation's media refusal mark, or null without one. Unreadable closes everything.
 // Who reads each message's media in a fill: its stored keeper (null for one switched off since, which
 // reads nothing and is not replaced), or the turn's agent for a message no delivery elected one for.
-// A keeper other than the turn's agent reads only on a yes its own gate gave in this process, under
-// the gate it keeps now: the turn asked the turn agent's gate, never the keeper's. A watching keeper's
-// yes is its own permit for the message (`watcherAdmissionStands`), with its conditions asked again,
-// as the late update asks them. Null when the keepers cannot be read, and then nothing is read.
+// Settings only: whether the keeper's gate lets the file through is asked right before it is opened
+// (`fillGate`). Null when the keepers cannot be read, and then nothing is read.
 async function keepersOfFill(
   args: {
     tenantId: bigint;
     instanceId: bigint;
-    conversationId: number;
     settings: unknown;
     fill: { convDbId: bigint; agentId: bigint; inboxDbId: bigint | null };
     base: PrismaClient;
@@ -1003,60 +999,69 @@ async function keepersOfFill(
       continue;
     }
     const keeper = stored.get(id) ?? null;
-    if (keeper === null || !keeper.enabled) {
-      out.set(id, null);
-      continue;
-    }
-    if (
-      keeper.agentId !== args.fill.agentId &&
-      readContactAuthConfig(keeper.settings).enabled &&
-      !(await keeperAdmitted(args, id, keeper))
-    ) {
-      out.set(id, null);
-      continue;
-    }
-    out.set(id, { agentId: keeper.agentId, settings: keeper.settings });
+    out.set(
+      id,
+      keeper === null || !keeper.enabled
+        ? null
+        : { agentId: keeper.agentId, settings: keeper.settings },
+    );
   }
   return out;
 }
 
-async function keeperAdmitted(
+// One answer per message and reader for the whole flush, shared by its visual and audio fills.
+export type FillGateMemo = Map<string, Promise<boolean>>;
+
+// Whether the reader's gate lets this message's media through, asked now (`mediaGateNow`): a yes the
+// gate gave an earlier delivery, or the turn's own ask, is not taken, the same agent's included.
+// Fail-closed: an inbox that cannot be named on a gated reader reads nothing.
+function fillGate(
   args: {
     tenantId: bigint;
     instanceId: bigint;
     conversationId: number;
+    fill: { convDbId: bigint; inboxDbId: bigint | null };
     base: PrismaClient;
+    deps?: RuntimeDeps;
+    gateMemo?: FillGateMemo;
   },
-  messageId: number,
-  keeper: { agentId: bigint; settings: unknown; mode?: string },
+  m: ChatwootMessageRow,
+  reader: { agentId: bigint; settings: unknown },
 ): Promise<boolean> {
-  const key = mediaAdmissionKey(
-    args.tenantId,
-    args.instanceId,
-    messageId,
-    keeper.agentId,
-  );
-  if (!isMonitoring(keeper.mode ?? ""))
-    return mediaAlreadyAdmitted(key, contactAuthPolicy(keeper.settings));
-  const p = {
-    tenantId: args.tenantId,
-    instanceId: args.instanceId,
-    conversationId: args.conversationId,
-    agentId: keeper.agentId,
-  };
-  // The endpoint's answer is what a watcher's permit spares; a gate of conditions alone asks nothing
-  // remote, and is asked here.
-  if (
-    contactAuthHasEndpointStage(readContactAuthConfig(keeper.settings)) &&
-    !watcherAdmissionStands(`${key}:watcher`, keeper.settings, p)
-  )
-    return false;
-  return (
-    (await observerRuleVerdict(
-      { ...p, settings: keeper.settings, base: args.base },
-      { emit: false },
-    ).catch(() => "unreadable" as const)) === "allowed"
-  );
+  const memo = args.gateMemo ?? new Map<string, Promise<boolean>>();
+  args.gateMemo = memo;
+  const key = `${m.id}:${reader.agentId}`;
+  let asked = memo.get(key);
+  if (!asked) {
+    asked = (async () => {
+      if (!readContactAuthConfig(reader.settings).enabled) return true;
+      const inbox =
+        args.fill.inboxDbId === null
+          ? null
+          : await runScopedOn(args.base, sysCtx(args.tenantId), (db) =>
+              db.inbox.findUnique({
+                where: { id: args.fill.inboxDbId as bigint },
+                select: { chatwootInboxId: true },
+              }),
+            ).catch(() => null);
+      if (!inbox) return false;
+      return mediaGateNow({
+        tenantId: args.tenantId,
+        instanceId: args.instanceId,
+        conversationId: args.conversationId,
+        chatwootInboxId: inbox.chatwootInboxId,
+        conversationRowId: args.fill.convDbId,
+        inboxRowId: args.fill.inboxDbId,
+        messageId: m.id,
+        text: m.content ?? null,
+        agentId: reader.agentId,
+        base: args.base,
+        deps: args.deps,
+      });
+    })();
+    memo.set(key, asked);
+  }
+  return asked;
 }
 
 async function refusalMarkOrClosed(args: {

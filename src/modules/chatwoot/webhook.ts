@@ -134,7 +134,6 @@ import {
 import {
   contactAuthHasEndpointStage,
   contactAuthHasRuleStage,
-  contactAuthPolicy,
   readContactAuthConfig,
 } from "@/modules/contact-auth/settings";
 import {
@@ -1917,9 +1916,9 @@ export interface EagerMediaOwner {
   // the caller just got; `unverified` means none was asked, and the pass asks for itself before paying
   // a provider. `mark`: a message no gate is asked about (an attendant's), held only by the refusal marks.
   admission: "allowed" | "refused" | "unverified" | "mark";
-  // The gate an `allowed` was given under (`contactAuthPolicy`): the pass takes it only while the
-  // reader's gate still reads the same, and asks again otherwise.
-  admissionPolicy?: string | null;
+  // A gate's yes stands only inside the delivery that asked it: a pass for any later use (a fill, a
+  // retry) sets this, and asks the reader's gate now instead of taking a yes remembered for the message.
+  askNow?: boolean;
   // The delivery's own ask of a watcher's whole gate (`observerMayObserve`), for a pass whose reader
   // is observing: the pass and the observation's arm then share one verdict instead of asking the
   // endpoint one after the other.
@@ -2001,21 +2000,17 @@ async function mediaAdmitted(
     if (!ctx.inbox || agentId === null || !ctx.reader) return true;
     const cfg = readContactAuthConfig(ctx.reader.settings);
     if (!cfg.enabled) return true;
-    if (
-      owner.admission === "allowed" &&
-      owner.admissionPolicy === contactAuthPolicy(ctx.reader.settings)
-    )
-      return true;
+    if (owner.admission === "allowed") return true;
     const watcherPass = isMonitoring(ctx.reader.mode);
     // NOTE: Chatwoot follows every voice note with a `message_updated`; the yes already given covers it.
     // Not a watcher's: its allow is per arm, kept on its own route (`watcherAdmissionStands`), and the
     // per-message yes may be another agent's gate.
     if (
       !watcherPass &&
+      owner.askNow !== true &&
       messageId != null &&
       mediaAlreadyAdmitted(
         mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
-        contactAuthPolicy(ctx.reader.settings),
       )
     ) {
       return true;
@@ -2110,10 +2105,9 @@ async function mediaAdmitted(
     ) {
       return false;
     }
-    if (messageId != null) {
+    if (messageId != null && owner.askNow !== true) {
       rememberMediaAdmission(
         mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
-        contactAuthPolicy(ctx.reader.settings),
       );
     }
     return true;
@@ -2123,8 +2117,45 @@ async function mediaAdmitted(
       String(conversationId),
       errMsg(err),
     );
+    // Nothing decided: a replay that owes this reading tries again.
+    if (n.message) n.message.readingRetryable = true;
     return false;
   }
+}
+
+// Whether a later use of a message's media (a turn's fill, its retry) may read it: the keeper's gate
+// is asked now, the whole gate and fail-closed, as the media pass asks it. A yes given to an earlier
+// delivery is not taken, the same agent's included: it stands only inside the delivery that asked it.
+export async function mediaGateNow(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  // Chatwoot's display id of the conversation, and its inbox.
+  conversationId: number;
+  chatwootInboxId: number;
+  conversationRowId: bigint;
+  inboxRowId: bigint | null;
+  messageId: number;
+  text: string | null;
+  agentId: bigint;
+  base: PrismaClient;
+  deps?: RuntimeDeps;
+}): Promise<boolean> {
+  const n = {
+    event: "message_updated",
+    conversationId: p.conversationId,
+    inboxId: p.chatwootInboxId,
+    message: { id: p.messageId, content: p.text },
+  } as unknown as NormalizedChatwootEvent;
+  return mediaAdmitted(p.tenantId, p.instanceId, n, p.chatwootInboxId, p.base, {
+    conversationId: p.conversationRowId,
+    agentId: p.agentId,
+    inboxId: p.inboxRowId,
+    chatwootInboxId: p.chatwootInboxId,
+    deliveryRowId: null,
+    deps: p.deps,
+    admission: "unverified",
+    askNow: true,
+  });
 }
 
 // Eager media analysis: transcribe an incoming voice note and extract an incoming image or document
@@ -2264,7 +2295,7 @@ export async function runEagerMedia(
         }
       } catch (err) {
         logger.warn("stt failed (conv=%s): %s", convLabel, errMsg(err));
-        n.message.transcriptionFailed =
+        n.message.readingRetryable =
           !(err instanceof ChatwootApiError) ||
           isTransientAttachmentFailure(err);
       } finally {
@@ -2275,6 +2306,10 @@ export async function runEagerMedia(
         n.message.transcriptionUnavailable =
           heard?.transcriptionUnavailable === true ||
           heard?.transcriptionTimedOut === true;
+        // A file not served yet or a provider that ran out of time, this attempt's or one this process
+        // remembers: the reading is still owed, not decided.
+        if (!n.message.transcribedText && n.message.transcriptionUnavailable)
+          n.message.readingRetryable = true;
       }
     }
   }
@@ -2844,8 +2879,7 @@ async function maybeConsumeCommandOrGate(params: {
   onAuthContext: (context: AuthContext | null) => void;
   // The gate's verdict for this message and the agent whose gate gave it, so the media pass after it
   // does not ask that agent again.
-  // `policy`: the gate the verdict was given under (`contactAuthPolicy`).
-  onAuthVerdict?: (allowed: boolean, agentId: bigint, policy: string) => void;
+  onAuthVerdict?: (allowed: boolean, agentId: bigint) => void;
 }): Promise<boolean> {
   const { tenantId, instanceId, n, command, commandActive, base, deps } =
     params;
@@ -4197,12 +4231,10 @@ async function maybeConsumeCommandOrGate(params: {
           ? { ...line, detail: { ...line.detail, silencedBy: "test_mode" } }
           : line,
       );
-      const policy = contactAuthPolicy(ctx.agentSettings);
-      params.onAuthVerdict?.(verdict.outcome === "allowed", agentId, policy);
+      params.onAuthVerdict?.(verdict.outcome === "allowed", agentId);
       if (verdict.outcome === "allowed" && n.message?.id != null) {
         rememberMediaAdmission(
           mediaAdmissionKey(tenantId, instanceId, n.message.id, agentId),
-          policy,
         );
       }
       if (verdict.outcome !== "allowed") {
@@ -6002,6 +6034,7 @@ async function processDelivery(
             convLabel,
             errMsg(err),
           );
+          if (n.message) n.message.readingRetryable = true;
           return true;
         },
       ));
@@ -6055,7 +6088,6 @@ async function processDelivery(
         // NOTE: A watcher reader's gate just answered on this route: the pass's own ask would put the
         // same question again (to the endpoint too), and leave a second line.
         admission: readerWatches ? "allowed" : "unverified",
-        admissionPolicy: contactAuthPolicy(reader.settings),
       });
     }
   }
@@ -6193,12 +6225,10 @@ async function processDelivery(
     authContext: AuthContext | null;
     verdict: "allowed" | "refused" | null;
     agentId: bigint | null;
-    policy: string | null;
-  } = { authContext: null, verdict: null, agentId: null, policy: null };
-  // A verdict from the gate is final for the agent whose gate gave it, under the gate it gave it
-  // with (`admissionPolicy`, checked by the pass against the reader's gate as it reads then). For any
-  // other reader (the inbox rebound between the keeper's election and the gate's read), or a gate
-  // changed since, the pass asks the reader's own.
+  } = { authContext: null, verdict: null, agentId: null };
+  // A verdict from the gate is final, inside this delivery, for the agent whose gate gave it. For any
+  // other reader (the inbox rebound between the keeper's election and the gate's read) the pass asks
+  // the reader's own.
   const admissionFromGate = (
     reader: { agentId: bigint } | null | undefined,
   ): EagerMediaOwner["admission"] =>
@@ -6232,10 +6262,9 @@ async function processDelivery(
       onAuthContext: (context) => {
         gate.authContext = context;
       },
-      onAuthVerdict: (allowed, agentId, policy) => {
+      onAuthVerdict: (allowed, agentId) => {
         gate.verdict = allowed ? "allowed" : "refused";
         gate.agentId = agentId;
-        gate.policy = policy;
       },
     });
     // NOTE: Consumed after the pass waited for the gate: memory reads the media only on its yes.
@@ -6250,7 +6279,6 @@ async function processDelivery(
         deps: params.deps,
         arriving,
         admission: admissionFromGate(rt),
-        admissionPolicy: gate.policy,
         watcherPermit: (agentId, settings) =>
           observerMayObserve({ agentId }, settings),
       });
@@ -6273,7 +6301,6 @@ async function processDelivery(
           arriving,
           // NOTE: The gate below is the route runtime's: a reader that is another agent asks its own.
           admission: admissionFromGate(lateReader),
-          admissionPolicy: gate.policy,
           watcherPermit: (agentId, settings) =>
             observerMayObserve({ agentId }, settings),
         });
@@ -6867,7 +6894,6 @@ async function processDelivery(
         arriving,
         // NOTE: A consumption whose cause this line does not know, or a replay that asked no gate.
         admission: admissionFromGate(memoryReader),
-        admissionPolicy: gate.policy,
         watcherPermit: (agentId, settings) =>
           observerMayObserve({ agentId }, settings),
       });

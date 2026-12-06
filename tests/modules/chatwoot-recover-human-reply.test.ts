@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestDedupeKey } from "@/graph/ingest-job";
+import * as episode from "@/modules/channel-redirect/episode";
 import { createChatwootClient } from "@/modules/chatwoot/client";
 import {
   recoverStrandedHumanReply,
@@ -753,6 +754,34 @@ describe.skipIf(!dbUp)(
       );
     });
 
+    // NOTE: A ATIVAÇÃO QUE NÃO SE CONSEGUE LER NÃO É "NÃO ATIVADA". Lida como falso, a linha do agente
+    // em teste viraria `not-owed` e a recuperação terminaria para sempre com a resposta fora da
+    // memória. É um terceiro estado, que a próxima tentativa pode responder.
+    test("a test activation that cannot be read leaves the recovery repairable, not settled", async () => {
+      const convId = 9180;
+      pages.set(convId, [restComposerReply(780, "Ativação ilegível.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: TEST_MODE_INBOX_ID,
+        messageId: 780,
+      });
+      const spy = spyOn(episode, "episodeTestActivatedAt").mockRejectedValue(
+        new Error("pool timeout"),
+      );
+      try {
+        expect(
+          await recoverStrandedHumanReply({
+            tenantId,
+            deliveryRowId: rowId,
+            base: appDb,
+            makeClient,
+          }),
+        ).toBe("unreachable");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await ingestArmedFor(convId, 780)).toBe(false);
+    });
+
     // NOTE: E A LINHA DO OBSERVADOR NA MESMA CONVERSA É ARQUIVADA SOB O AGENTE EM TESTE, a regra do
     // caminho ao vivo: o dono da memória é quem lê, e ali quem lê é o agente em teste.
     test("inside a conversation /teste activated, a watcher's lost append is filed under the test responder", async () => {
@@ -1060,17 +1089,14 @@ describe.skipIf(!dbUp)(
       expect(jobs[0]?.payload.messageId).toBe(728);
     });
 
-    // NOTE: E SEGURAR A CONVERSA ENCERRA A PERGUNTA, com linha de observação ou sem ela. O fork
-    // entrega também ao bot ATRIBUÍDO da conversa, e um agente que respondia esta inbox continua
-    // segurando o que lhe foi atribuído, inclusive depois de virar observador.
-    // `observerRuntimeForRoute` recusa chamar essa rota de observadora sempre que a inbox tem
-    // respondedor próprio; recuperada como do observador, ela folhearia memória numa rota que o
-    // caminho ao vivo resolve para o respondedor da inbox, em `test`, que não lembra nada.
-    test("a conversation the route's own bot holds is not an observer's route", async () => {
+    // NOTE: E SEGURAR A CONVERSA NÃO FAZ DELA UMA ROTA DE OBSERVADOR, com linha de observação ou sem
+    // ela: o fork entrega também ao bot ATRIBUÍDO, e `observerRuntimeForRoute` leva essa entrega pelo
+    // caminho do respondedor. Mas a rota continua sendo do observador que segura, e ao lado de um
+    // respondedor em `test` fora de uma ativação é ele quem guarda a conversa, como o caminho ao vivo
+    // arma: a resposta é devida e arquivada sob ele.
+    test("a conversation the route's own bot holds is that watcher's to remember on the responder's path", async () => {
       const convId = 9136;
-      pages.set(convId, [
-        restComposerReply(734, "Ninguém devia lembrar disto."),
-      ]);
+      pages.set(convId, [restComposerReply(734, "Quem segura lembra.")]);
       const rowId = await seedStranded(convId, {
         inboxId: TEST_MODE_INBOX_ID,
         messageId: 734,
@@ -1087,8 +1113,10 @@ describe.skipIf(!dbUp)(
           base: appDb,
           makeClient,
         }),
-      ).toBe("not-owed");
-      expect(await ingestArmedFor(convId, 734)).toBe(false);
+      ).toBe("remembered");
+      expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
+        String(watcherAgentDbId),
+      );
     });
 
     // NOTE: E A LIGAÇÃO MAIS NOVA QUE A ENTREGA NÃO É EVIDÊNCIA, a mesma regra que o subsistema já

@@ -156,6 +156,24 @@ describe.skipIf(!dbUp)("the eager-media flow context", () => {
       select: { id: true },
     });
     testInboxDbId = testInbox.id;
+    // Each bound agent has its bot on the account, the route that makes it the inbox's reader.
+    for (const [botAgentId, botId] of [
+      [agentId, AGENT_BOT_ID],
+      [testAgentId, 7_078],
+    ] as const) {
+      await suDb.chatwootAgentBot.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          agentId: botAgentId,
+          chatwootAgentBotId: botId,
+          accessToken: encryptJson("BOT"),
+          webhookSecret: encryptJson("S"),
+          webhookRouteTokenHash: `eager-bound-${botId}-${process.pid}`,
+          name: `bound-${botId}`,
+        },
+      });
+    }
     const testConv = await suDb.conversation.create({
       data: {
         tenantId,

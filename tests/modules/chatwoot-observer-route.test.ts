@@ -1114,27 +1114,40 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     });
   });
 
-  test("beside other watchers, a conversation the owner's bot holds: its delivery folds nothing in, so the other watcher's route keeps the message", async () => {
+  test("beside other watchers, a conversation the owner's bot holds: its delivery, on the responder's path, folds the message in as the keeper, and the other watcher's route leaves it", async () => {
     await withSecondWatcher(HOUR_AGO(), async ({ secondBot }) => {
+      const heldByOwner = {
+        assigneeType: "AgentBot" as const,
+        assigneeId: OBSERVER_BOT,
+        status: "pending",
+      };
       const seen: string[] = [];
       const { messageId } = await deliver(
         secondBot,
         507,
         SHARED_INBOX,
-        {
-          assigneeType: "AgentBot",
-          assigneeId: OBSERVER_BOT,
-          status: "pending",
-        },
+        heldByOwner,
         false,
         undefined,
         undefined,
         undefined,
         { onIngest: (o) => seen.push(o) },
       );
-      expect(seen).not.toContain("covered");
-      expect(await ingestRowFor(messageId)).not.toBeNull();
-      expect(await fallbackArmed(messageId)).toBe(false);
+      expect(seen).toEqual(["queued"]);
+      expect(await ingestRowFor(messageId)).toBeNull();
+      expect(await fallbackArmed(messageId)).toBe(true);
+      await deliver(
+        OBSERVER_BOT,
+        507,
+        SHARED_INBOX,
+        heldByOwner,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        { messageId },
+      );
+      expect(agentOf(await ingestRowFor(messageId))).toBe(String(observerId));
     });
   });
 
@@ -2635,15 +2648,28 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
   // conversations it was assigned back then, and those deliveries stay the assigned bot's.
   test("an observer that holds the conversation is still the assigned bot's route", async () => {
     requests.length = 0;
-    const { messageId } = await deliver(OBSERVER_BOT, 50, SHARED_INBOX, {
-      assigneeType: "AgentBot",
+    const held = {
+      assigneeType: "AgentBot" as const,
       assigneeId: OBSERVER_BOT,
       status: "open",
-    });
-    // The message is folded in under the RESPONDER, which is what the assigned bot's route
-    // does with a conversation no turn covers, never under the watcher, whose route this is not. A
-    // linha desta mensagem tem chave própria: as faixas de `contactInboxId` e `messageId` se
-    // sobrepõem, então substring do payload casa linhas de outras mensagens.
+    };
+    const { messageId } = await deliver(OBSERVER_BOT, 50, SHARED_INBOX, held);
+    // The keeper is the RESPONDER, switched on and in production, so the held watcher's delivery
+    // leaves the message to it, and the responder's own delivery of the same event folds it in, never
+    // under the watcher. A linha desta mensagem tem chave própria: as faixas de `contactInboxId` e
+    // `messageId` se sobrepõem, então substring do payload casa linhas de outras mensagens.
+    expect(await ingestArmedFor(messageId)).toBe(false);
+    await deliver(
+      RESPONDER_BOT,
+      50,
+      SHARED_INBOX,
+      held,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      { messageId },
+    );
     const armed = await ingestRowFor(messageId);
     expect(await ingestArmedFor(messageId)).toBe(true);
     expect(agentOf(armed)).toBe(String(responderId));

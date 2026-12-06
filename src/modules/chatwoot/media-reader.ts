@@ -3,13 +3,14 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 
-// WHO READS A MESSAGE'S MEDIA, and pays for it (docs/stt.md, "Who reads a message's media"). The
-// reading belongs to the message, not to the agent that consumes it: a voice note or a file is read
-// once, with this agent's speech-to-text and vision settings and under its contact gate, and every
-// consumer of the conversation (memory, the monitoring transcript, occurrence analysis) uses that one
-// reading. The agent is the one that answers the inbox (switched on, in production, or in test inside
-// a conversation /teste activated); with none, the first switched-on watcher in the order it was
-// attached, a monitoring agent bound as the inbox's own agent ahead of the observers attached to it.
+// WHO READS A MESSAGE'S MEDIA AND REMEMBERS THE MESSAGE, the one role both questions ask (docs/stt.md,
+// "Who reads a message's media"). The reading belongs to the message, not to the agent that consumes
+// it: a voice note or a file is read once, with this agent's speech-to-text and vision settings and
+// under its contact gate, and the same agent writes the conversation's memory, so the memory holds
+// that reading. The agent is the one that answers the inbox (switched on, in production, or in test
+// inside a conversation /teste activated); with none, the first switched-on watcher in the order it
+// was attached, a monitoring agent bound as the inbox's own agent ahead of the observers attached to
+// it. Only an agent with a route (a bot on the account) counts, every candidate asked the same way.
 
 export interface MediaReaderCandidates {
   // `Inbox.agentId`'s agent, when the inbox has one.
@@ -70,14 +71,12 @@ function sysCtx(tenantId: bigint): TenantContext {
 // Only Chatwoot-confirmed observers count: a row still waiting for its attach receives no delivery.
 // `conversationRowId` is the conversation being read, which a test-mode agent's activation is asked
 // of (its own /teste stamp, or its redirect episode's); without one a test agent is not the reader.
+// A read that fails rejects: who reads and remembers is never guessed, and callers retry.
 export async function mediaReaderFor(
   tenantId: bigint,
   inboxId: bigint,
   base: PrismaClient,
   conversationRowId: bigint | null = null,
-  // `boundHasRoute`: false when the caller knows the inbox's own agent has no bot on the account (the
-  // receiver on an observer's route asks it), so it reads nothing on arrival and the observers do.
-  opts: { boundHasRoute?: boolean } = {},
 ): Promise<MediaReader | null> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const inbox = await db.inbox.findUnique({
@@ -129,6 +128,23 @@ export async function mediaReaderFor(
           scoped: db,
         })) !== null;
     }
+    // A route is the agent's bot on this account: an agent whose bot is gone receives no delivery.
+    const candidates = [
+      ...(bound ? [bound.id] : []),
+      ...inbox.observers.map((o) => o.agent.id),
+    ];
+    const routed = new Set(
+      (
+        await db.chatwootAgentBot.findMany({
+          where: {
+            tenantId,
+            chatwootInstanceId: inbox.chatwootInstanceId,
+            agentId: { in: candidates },
+          },
+          select: { agentId: true },
+        })
+      ).map((b) => b.agentId),
+    );
     const reader = pickMediaReader({
       bound: bound
         ? {
@@ -137,7 +153,7 @@ export async function mediaReaderFor(
             settings: bound.settings,
             mode: bound.mode,
             testActive,
-            hasRoute: opts.boundHasRoute,
+            hasRoute: routed.has(bound.id),
           }
         : null,
       observers: inbox.observers.map((o) => ({
@@ -145,6 +161,7 @@ export async function mediaReaderFor(
         enabled: o.agent.enabled,
         settings: o.agent.settings,
         mode: o.agent.mode,
+        hasRoute: routed.has(o.agent.id),
       })),
     });
     return reader

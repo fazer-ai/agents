@@ -235,6 +235,19 @@ async function account(over: Partial<OccurrencesConfig> = {}) {
     });
   const rnd = await agent(kr, "RND");
   await agent(ko, "Other");
+  // RND's bot on the account, the route that makes it the inbox's reader.
+  await suDb.chatwootAgentBot.create({
+    data: {
+      tenantId: t.id,
+      chatwootInstanceId: inst.id,
+      agentId: rnd.id,
+      chatwootAgentBotId: 600 + seq,
+      accessToken: encryptJson("BOT"),
+      webhookSecret: encryptJson("S"),
+      webhookRouteTokenHash: `occ-rnd-${process.pid}-${seq}`,
+      name: "RND",
+    },
+  });
   const inbox = await suDb.inbox.create({
     data: {
       tenantId: t.id,

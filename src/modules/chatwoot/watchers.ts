@@ -1,9 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { ingestsContinuously } from "@/modules/agents/mode";
-import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
-import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 
 // Shared by the live delivery (./webhook.ts) and the human-reply recovery (./recover-human-reply.ts),
 // which both arm the one contact-inbox thread's ingest job on a watcher's behalf. One list, so the
@@ -76,63 +73,4 @@ export function watcherMemoryOwner<
   return first && watchers?.some((w) => w.agentId === route.agentId)
     ? first
     : route;
-}
-
-// Whether an agent's own route folds in the messages no turn of it answers: one ingesting
-// continuously (production, monitoring), or a test agent inside a conversation /teste activated (its
-// own stamp or its redirect episode's), where it answers and reads the media, so it keeps the memory
-// too. `enabled` is asked beside this, never inside. A conversation the mirror does not know yet, or
-// an activation that cannot be read, answers false: the watchers beside it then append, which can
-// cost a duplicate line, never the message.
-export async function remembersUnanswered(
-  tenantId: bigint,
-  instanceId: bigint,
-  chatwootConversationId: number | null,
-  agent: { mode: string; settings: unknown },
-  base: PrismaClient,
-): Promise<boolean> {
-  if (ingestsContinuously(agent.mode)) return true;
-  if (agent.mode !== "test" || chatwootConversationId === null) return false;
-  try {
-    return await runScopedOn(base, sysCtx(tenantId), async (db) => {
-      const conv = await db.conversation.findUnique({
-        where: {
-          tenantId_chatwootInstanceId_chatwootConversationId: {
-            tenantId,
-            chatwootInstanceId: instanceId,
-            chatwootConversationId,
-          },
-        },
-        select: {
-          testActivatedAt: true,
-          contactId: true,
-          inbox: { select: { chatwootInboxId: true } },
-        },
-      });
-      if (conv === null) return false;
-      if (conv.testActivatedAt !== null) return true;
-      return (
-        (await episodeTestActivatedAt({
-          tenantId,
-          instanceId,
-          cfg: readChannelRedirectConfig(agent.settings),
-          agentMode: agent.mode,
-          conv: {
-            testActivatedAt: null,
-            contactId: conv.contactId,
-            chatwootInboxId: conv.inbox?.chatwootInboxId ?? null,
-          },
-          base,
-          scoped: db,
-        })) !== null
-      );
-    });
-  } catch (err) {
-    logger.warn(
-      "chatwoot: could not read whether /teste activated the conversation (conv=%s): %s; the watchers beside it keep the memory",
-      String(chatwootConversationId),
-      errMsg(err),
-    );
-    return false;
-  }
 }

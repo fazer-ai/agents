@@ -273,6 +273,19 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       select: { id: true },
     });
     inboxDbId = inbox.id;
+    // The bound agent's bot on the account, the route that makes it the inbox's reader.
+    await suDb.chatwootAgentBot.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        agentId,
+        chatwootAgentBotId: AGENT_BOT_ID,
+        accessToken: encryptJson("BOT"),
+        webhookSecret: encryptJson("S"),
+        webhookRouteTokenHash: `late-bound-${process.pid}`,
+        name: "Atendente",
+      },
+    });
     const watcher = await suDb.agent.create({
       data: {
         tenantId,

@@ -7,11 +7,13 @@ import { armIngest } from "@/graph/ingest-job";
 import { resetLandedAfter, threadResetBoundary } from "@/graph/reset-episode";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { ingestsContinuously } from "@/modules/agents/mode";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { loadChatwootClient } from "./instance";
+import { type MediaReader, mediaReaderFor } from "./media-reader";
 import {
   attendantRenderable,
   type HumanReplyShape,
@@ -23,11 +25,7 @@ import { buildRecoveryPayload } from "./recover-payload";
 import { renderAttendantMessage } from "./render";
 import { responderCoversMessage } from "./responder-coverage";
 import { isHumanReplyShape } from "./stranded-delivery";
-import {
-  inboxWatchers,
-  remembersUnanswered,
-  watcherMemoryOwner,
-} from "./watchers";
+import { inboxWatchers, watcherMemoryOwner } from "./watchers";
 import { readAttendantMedia } from "./webhook";
 
 // Folding back into the contact's memory the colleague's reply an ingestion lost. The ledger names
@@ -291,8 +289,28 @@ export async function recoverStrandedHumanReply(
             })
           )?.chatwootAgentBotId ?? null)
         : null;
+    // The agent this route is for the keeper's question, as the receiver's `routeAgent` reads it: on
+    // the responder's path, a bot whose agent watches this inbox (holding the conversation) is that
+    // watcher's route, and any other bot is the inbox's.
+    const keeperRouteAgentId =
+      observed ||
+      routeBotAgentId === null ||
+      routeBotAgentId === inbox.agentId ||
+      (await db.inboxObserver.count({
+        where: {
+          tenantId,
+          inboxId: inbox.id,
+          agentId: routeBotAgentId,
+          attachedAt: { not: null },
+          // NOTE: older than the delivery, the rule the role derivation above follows.
+          createdAt: { lte: row.receivedAt },
+        },
+      })) === 0
+        ? routeAgentId
+        : routeBotAgentId;
     return {
       contactInboxId: conv.contactInboxId,
+      keeperRouteAgentId,
       // The MIRROR's row id, which is what a flow-log line hangs on: the reports an operator reads
       // are keyed by it, not by Chatwoot's display id.
       conversationRowId: conv.id,
@@ -364,25 +382,42 @@ export async function recoverStrandedHumanReply(
   ) {
     return "not-owed";
   }
-  // Whether this route remembers at all, asked of the agent and not of the row (see the
-  // header), and per route like the receiver's `routeRemembers`. On a WATCHER's route the mode is not
-  // asked, only the switch, plus whether a responder of ours answers the inbox (its thread is the
-  // memory the watcher folds into); on the responder's own route it is `remembersUnanswered` (the
-  // mode, or a test agent's /teste activation of the conversation). Read as the
-  // responder's on both, a watcher's append would be discarded for good whenever the responder is in
-  // `test` or switched off. A `test` responder outside an activation leaves a row like a failed
-  // enqueue's, and only this tells "owed and failed" from "never owed".
-  const routeRemembers =
-    bound.enabled &&
-    (bound.observed
-      ? bound.responderExists
-      : await remembersUnanswered(
-          tenantId,
-          instanceId,
-          conversationId,
-          bound,
-          base,
-        ));
+  // Who keeps this conversation, the receiver's `keeper` (`mediaReaderFor`). One that cannot be
+  // read is not an answer: the job tries again rather than settling the reply as not owed.
+  let keeper: MediaReader | null;
+  try {
+    keeper = await mediaReaderFor(
+      tenantId,
+      bound.inboxRowId,
+      base,
+      bound.conversationRowId,
+    );
+  } catch (err) {
+    logger.warn(
+      "chatwoot human-reply recovery: %s could not read who keeps conversation %d: %s; retrying",
+      row.deliveryId,
+      conversationId,
+      err instanceof Error ? err.message : String(err),
+    );
+    return "unreachable";
+  }
+  // Where the receiver decides after the mirror (a test responder, or a watcher's bot holding the
+  // conversation), the route remembers as the keeper.
+  const decidesByKeeper =
+    !bound.observed &&
+    (bound.mode === "test" || bound.keeperRouteAgentId !== bound.agentId);
+  // Whether this route remembers at all, asked of the agent and not of the row (see the header), and
+  // per route like the receiver's `routeRemembers`. On a WATCHER's route the mode is not asked, only
+  // the switch, plus whether a responder of ours answers the inbox (its thread is the memory the
+  // watcher folds into). On the responder's own route it is the mode, or, for a test responder or a
+  // watcher's bot holding the conversation, whether the route is the keeper. A `test` responder
+  // outside an activation leaves a row like a failed enqueue's, and only this tells "owed and failed"
+  // from "never owed".
+  const routeRemembers = bound.observed
+    ? bound.enabled && bound.responderExists
+    : decidesByKeeper
+      ? keeper?.agentId === bound.keeperRouteAgentId
+      : bound.enabled && ingestsContinuously(bound.mode);
   if (!routeRemembers) return "not-owed";
   // NO THREAD TO HOLD IT, which is the ingestion's own `"no-thread"` answer arriving by the other
   // road. The receiver already reported that case as the permanent loss it is and settled the row;
@@ -621,23 +656,16 @@ export async function recoverStrandedHumanReply(
   // Whose memory it is filed under, the rule the live path applies (`memoryOwner` in
   // ./webhook.ts). Both stranded rows of one reply arm the same job, the later arm replacing the
   // payload, and the payload's agent decides whose compaction settings summarise the attendance.
-  // Under the responder whenever it received the message and remembers here, so both rows arm the
-  // same payload; on a watcher's route beside other watchers, the first attached of them
-  // (./watchers.ts), as on the live path; otherwise the route's own agent (a responder in `test`
-  // outside an activation, switched off, or bound after the message holds no part of it).
+  // Under the responder whenever it is the keeper and received the message, so both rows arm the same
+  // payload; under the keeper on a route that decides by it; on a watcher's route beside other
+  // watchers, the first attached of them (./watchers.ts), as on the live path; otherwise the route's
+  // own agent (a responder in `test` outside an activation, switched off, or bound after the message).
   const responder = bound.responder;
   const ownedByResponder =
     bound.observed &&
     responder !== null &&
     responder.botId !== null &&
-    responder.enabled &&
-    (await remembersUnanswered(
-      tenantId,
-      instanceId,
-      conversationId,
-      responder,
-      base,
-    )) &&
+    keeper?.agentId === responder.agentId &&
     (await responderCoversMessage(
       tenantId,
       instanceId,
@@ -656,12 +684,14 @@ export async function recoverStrandedHumanReply(
   const owner: { agentId: bigint; settings: unknown } =
     ownedByResponder && responder !== null
       ? { agentId: responder.agentId, settings: responder.settings }
-      : bound.observed
-        ? watcherMemoryOwner(
-            await inboxWatchers(tenantId, bound.inboxRowId, base),
-            { agentId: bound.agentId, settings: bound.settings },
-          )
-        : { agentId: bound.agentId, settings: bound.settings };
+      : decidesByKeeper && keeper !== null
+        ? keeper
+        : bound.observed
+          ? watcherMemoryOwner(
+              await inboxWatchers(tenantId, bound.inboxRowId, base),
+              { agentId: bound.agentId, settings: bound.settings },
+            )
+          : { agentId: bound.agentId, settings: bound.settings };
 
   try {
     await armIngest({

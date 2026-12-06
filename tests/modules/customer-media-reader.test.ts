@@ -4,6 +4,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
@@ -13,6 +14,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import * as mediaReaderModule from "@/modules/chatwoot/media-reader";
 import { pickMediaReader } from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
@@ -139,6 +141,16 @@ const INBOX_TEST_TWO = 1957;
 const LATER_BESIDE_TEST_BOT = 93;
 const FIRST_BESIDE_TEST_BOT = 94;
 const QUIET_TESTER_BOT = 95;
+// Inbox 1960: two watchers, the first attached has lost its bot, no responder.
+const INBOX_GONE_FIRST = 1960;
+const GONE_FIRST_WATCHER_BOT = 96;
+const LIVE_SECOND_WATCHER_BOT = 97;
+// Inboxes 1958 (entry) and 1959 (widget): a redirect episode answered by a test agent, with a
+// watcher on the widget side.
+const INBOX_REDIRECT_ENTRY = 1958;
+const INBOX_REDIRECT_WIDGET = 1959;
+const REDIRECT_TESTER_BOT = 98;
+const REDIRECT_WATCHER_BOT = 99;
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -190,6 +202,10 @@ async function deliver(p: {
   attendant?: boolean;
   // Held by this agent bot (the payload's assignee), as when an observer's bot still holds it.
   heldByBot?: number;
+  // The customer's Chatwoot contact id, when two conversations must be the same person's.
+  senderId?: number;
+  // Text only, without the voice note and the document.
+  text?: string;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -197,24 +213,27 @@ async function deliver(p: {
   const n = normalizeChatwootEvent({
     event: "message_created",
     id: messageId,
-    content: "",
+    content: p.text ?? "",
     message_type: p.attendant ? "outgoing" : "incoming",
     private: false,
     sender: p.attendant
       ? { id: 5, name: "Ana", type: "user" }
-      : { id: 700 + p.convId, name: "Cliente", type: "contact" },
-    attachments: [
-      {
-        id: messageId * 10 + 1,
-        file_type: "audio",
-        data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
-      },
-      {
-        id: messageId * 10 + 2,
-        file_type: "file",
-        data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
-      },
-    ],
+      : { id: p.senderId ?? 700 + p.convId, name: "Cliente", type: "contact" },
+    attachments:
+      p.text !== undefined
+        ? []
+        : [
+            {
+              id: messageId * 10 + 1,
+              file_type: "audio",
+              data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+            },
+            {
+              id: messageId * 10 + 2,
+              file_type: "file",
+              data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
+            },
+          ],
     conversation: {
       id: p.convId,
       inbox_id: p.chatwootInboxId,
@@ -236,7 +255,7 @@ async function deliver(p: {
               ? "User"
               : undefined,
         sender: {
-          id: 700 + p.convId,
+          id: p.senderId ?? 700 + p.convId,
           name: "Cliente",
           identifier: `cmr-${p.convId}`,
         },
@@ -455,6 +474,32 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       media(true),
     );
     const quietTester = await mk(QUIET_TESTER_BOT, "test", media(true));
+    const goneFirstWatcher = await mk(
+      GONE_FIRST_WATCHER_BOT,
+      "monitoring",
+      media(true),
+    );
+    await suDb.chatwootAgentBot.deleteMany({
+      where: { agentId: goneFirstWatcher },
+    });
+    const liveSecondWatcher = await mk(
+      LIVE_SECOND_WATCHER_BOT,
+      "monitoring",
+      media(true),
+    );
+    const redirectTester = await mk(REDIRECT_TESTER_BOT, "test", {
+      ...media(true),
+      channelRedirect: {
+        enabled: true,
+        entryInboxId: INBOX_REDIRECT_ENTRY,
+        widgetInboxId: INBOX_REDIRECT_WIDGET,
+      },
+    });
+    const redirectWatcher = await mk(
+      REDIRECT_WATCHER_BOT,
+      "monitoring",
+      media(true),
+    );
     const inbox = (chatwootInboxId: number, agentId?: bigint) =>
       suDb.inbox.create({
         data: {
@@ -472,6 +517,9 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     const strict = await inbox(INBOX_TEST_GATED, strictTester);
     const noRoute = await inbox(INBOX_NO_ROUTE, gone);
     const testTwo = await inbox(INBOX_TEST_TWO, quietTester);
+    const goneFirst = await inbox(INBOX_GONE_FIRST);
+    await inbox(INBOX_REDIRECT_ENTRY, redirectTester);
+    const redirectWidget = await inbox(INBOX_REDIRECT_WIDGET, redirectTester);
     // In the order attached (`InboxObserver.id`), one row at a time.
     for (const [inboxId, agentId] of [
       [deafFirst.id, deaf],
@@ -485,11 +533,19 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       [noRoute.id, noRouteWatcher],
       [testTwo.id, firstBesideTest],
       [testTwo.id, laterBesideTest],
+      [goneFirst.id, goneFirstWatcher],
+      [goneFirst.id, liveSecondWatcher],
+      [redirectWidget.id, redirectWatcher],
     ] as const) {
       await suDb.inboxObserver.create({
         data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
       });
     }
+    // Bots provisioned long before the messages, as on a real account: a keeper's coverage of a
+    // message is dated by its bot row too, and one written seconds earlier sits inside the clock margin.
+    await suDb.$executeRawUnsafe(
+      `UPDATE chatwoot_agent_bots SET updated_at = now() - interval '1 day' WHERE tenant_id = ${tenantId}`,
+    );
   });
 
   beforeEach(() => {
@@ -754,4 +810,128 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       expect(appends[0]?.text).toContain(DESCRIPTION);
     });
   }
+  test("a first watcher without a bot is not elected: the next watcher with one reads", async () => {
+    await deliver({
+      convId: 14,
+      chatwootInboxId: INBOX_GONE_FIRST,
+      bot: LIVE_SECOND_WATCHER_BOT,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+    for (const l of await readingLines(14))
+      expect(l.agentId).toBe(agentOf.get(LIVE_SECOND_WATCHER_BOT) as bigint);
+  });
+
+  for (const order of [
+    "holding watcher first",
+    "other watcher first",
+  ] as const) {
+    test(`a watcher whose bot holds the conversation is the reader and the writer (${order})`, async () => {
+      const convId = order === "holding watcher first" ? 15 : 16;
+      const routes =
+        order === "holding watcher first"
+          ? [FIRST_BESIDE_TEST_BOT, LATER_BESIDE_TEST_BOT]
+          : [LATER_BESIDE_TEST_BOT, FIRST_BESIDE_TEST_BOT];
+      let messageId: number | undefined;
+      for (const bot of routes) {
+        messageId = await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST_TWO,
+          bot,
+          heldByBot: FIRST_BESIDE_TEST_BOT,
+          messageId,
+        });
+        if (bot === LATER_BESIDE_TEST_BOT && order === "other watcher first")
+          expect(await appendsOf(messageId)).toEqual([]);
+      }
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      const appends = await appendsOf(messageId as number);
+      expect(appends).toHaveLength(1);
+      expect(appends[0]?.agentId).toBe(
+        agentOf.get(FIRST_BESIDE_TEST_BOT) as bigint,
+      );
+      expect(appends[0]?.text).toContain(TRANSCRIPT);
+      expect(appends[0]?.text).toContain(DESCRIPTION);
+    });
+  }
+
+  test("the first message of a conversation inside an activated redirect episode is the test agent's to remember", async () => {
+    const senderId = 7_700;
+    // The episode's other half, on the entry inbox, activated with /teste.
+    await deliver({
+      convId: 17,
+      chatwootInboxId: INBOX_REDIRECT_ENTRY,
+      bot: REDIRECT_TESTER_BOT,
+      human: true,
+      senderId,
+      text: "oi",
+    });
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: 17 },
+      data: { testActivatedAt: new Date() },
+    });
+    // The widget half is new: its first delivery runs before the mirror knows it.
+    const messageId = await deliver({
+      convId: 18,
+      chatwootInboxId: INBOX_REDIRECT_WIDGET,
+      bot: REDIRECT_TESTER_BOT,
+      human: true,
+      senderId,
+    });
+    await deliver({
+      convId: 18,
+      chatwootInboxId: INBOX_REDIRECT_WIDGET,
+      bot: REDIRECT_WATCHER_BOT,
+      human: true,
+      senderId,
+      messageId,
+    });
+    const appends = await appendsOf(messageId);
+    expect(appends).toHaveLength(1);
+    expect(appends[0]?.agentId).toBe(
+      agentOf.get(REDIRECT_TESTER_BOT) as bigint,
+    );
+    expect(appends[0]?.text).toContain(TRANSCRIPT);
+  });
+
+  test("who reads and writes cannot be read: the delivery fails for the sweep instead of deciding", async () => {
+    const spy = spyOn(mediaReaderModule, "mediaReaderFor").mockRejectedValue(
+      new Error("pool timeout"),
+    );
+    try {
+      await expect(
+        deliver({
+          convId: 19,
+          chatwootInboxId: INBOX_TEST_TWO,
+          bot: FIRST_BESIDE_TEST_BOT,
+          human: true,
+        }),
+      ).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(providers).toEqual({ stt: 0, vision: 0 });
+  });
+
+  test("a /teste the test agent's own route consumes in an activated conversation is not remembered", async () => {
+    const first = await deliver({
+      convId: 20,
+      chatwootInboxId: INBOX_TEST,
+      bot: TESTER_BOT,
+      human: true,
+      text: "oi",
+    });
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: 20 },
+      data: { testActivatedAt: new Date() },
+    });
+    const messageId = await deliver({
+      convId: 20,
+      chatwootInboxId: INBOX_TEST,
+      bot: TESTER_BOT,
+      human: true,
+      text: "/teste",
+      messageId: first + 1000,
+    });
+    expect(await appendsOf(messageId)).toEqual([]);
+  });
 });

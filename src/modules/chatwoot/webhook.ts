@@ -286,11 +286,7 @@ import {
   verifyChatwootSignature,
 } from "./signing";
 import type { NormalizedChatwootEvent } from "./types";
-import {
-  inboxWatchers,
-  remembersUnanswered,
-  watcherMemoryOwner,
-} from "./watchers";
+import { inboxWatchers, watcherMemoryOwner } from "./watchers";
 
 // Dedicated Chatwoot Agent Bot webhook receiver: resolve tenant and instance by the opaque routeToken
 // (constant-time hash probe), verify the HMAC with the bot's stored secret (auth AFTER resolution),
@@ -4956,6 +4952,37 @@ async function processDelivery(
     watchersMemo ??= inboxWatchers(params.tenantId, observer.inboxId, base);
     return watchersMemo;
   };
+  // The agent this route is: the delivering bot's. An observer's bot whose conversation fell to the
+  // responder's runtime (it holds it) is still that observer's route; any other bot on this path is the
+  // runtime's own.
+  let routeAgentMemo: Promise<bigint | null> | null = null;
+  const routeAgent = (): Promise<bigint | null> => {
+    if (rt === null) return Promise.resolve(null);
+    routeAgentMemo ??=
+      observer !== null || params.agentBotId === null
+        ? Promise.resolve(rt.agentId)
+        : runScopedOn(base, sysCtx(params.tenantId), async (db) => {
+            const bot = await db.chatwootAgentBot.findFirst({
+              where: {
+                tenantId: params.tenantId,
+                chatwootInstanceId: params.instanceId,
+                chatwootAgentBotId: params.agentBotId as number,
+              },
+              select: { agentId: true },
+            });
+            if (!bot || bot.agentId === rt.agentId) return rt.agentId;
+            const watches = await db.inboxObserver.findFirst({
+              where: {
+                inboxId: rt.inboxId,
+                agentId: bot.agentId,
+                attachedAt: { not: null },
+              },
+              select: { id: true },
+            });
+            return watches ? bot.agentId : rt.agentId;
+          });
+    return routeAgentMemo;
+  };
 
   // tx1: CAS <claimFrom> to PROCESSING; a duplicate that finds nothing to claim skips. Stamped
   // with `claimed_at`, the clock the sweep measures an attempt by. "PENDING" is a delivery arriving;
@@ -4978,38 +5005,32 @@ async function processDelivery(
     return "skipped";
   }
   // What this route does with a message it does not answer, resolved here so the claim states
-  // it. A responder's route folds it in while switched on and remembering here; an observer's
+  // it. A responder's route folds it in while switched on and ingesting continuously; an observer's
   // only beside a responder of ours (the thread's only reader is a responder's turn; the observer
   // reads Chatwoot). A row-backed observer decides this whatever its mode; only its switch is asked.
-  // Reused by `routeIngests` below, so what the delivery RECORDS and what it DOES cannot drift.
-  // Whether the inbox's responder folds in what no turn of it answers, here: continuously, or as a
-  // test agent inside a conversation /teste activated (`remembersUnanswered`). Read once, shared by
-  // its own route's claim and by a watcher's route deciding whether to leave the append to it.
-  let responderRemembersHere: Promise<boolean> | null = null;
-  const responderRemembersUnanswered = (): Promise<boolean> => {
-    if (responderRt === null) return Promise.resolve(false);
-    responderRemembersHere ??= remembersUnanswered(
-      params.tenantId,
-      params.instanceId,
-      n.conversationId,
-      responderRt,
-      base,
-    );
-    return responderRemembersHere;
-  };
-  const routeRemembers =
+  // It becomes `routeRemembers` below, so what the delivery RECORDS and what it DOES cannot drift.
+  const remembersAtClaim =
     rt === null
       ? false
       : rt.enabled &&
         (observer !== null
           ? responderRt !== null
-          : await responderRemembersUnanswered());
+          : ingestsContinuously(rt.mode));
+  // Where the answer depends on the conversation, the responder's path decides after the mirror: a
+  // test agent remembers only inside an activation (its redirect episode's included, which a
+  // conversation the mirror does not know yet cannot show), and a bot that is not the runtime's (an
+  // observer's bot holding the conversation) remembers only as the keeper (`keeper` below).
+  const decidesAfterMirror =
+    observer === null &&
+    rt !== null &&
+    (rt.mode === "test" || (await routeAgent()) !== rt.agentId);
   // What the claim STATES, which other routes read as this one's append (a watcher beside it, the
-  // strand recoveries). An observer's route may still leave the append to the responder or to the
-  // memory owner, decided only after the claim, so it states null ("not decided"), then `false` the
-  // moment it leaves the message to another route and `true` just before it appends.
+  // strand recoveries). A route that decides after the claim states null ("not decided"), then `false`
+  // the moment it leaves the message to another route and `true` just before it appends.
   const claimedRemembers: boolean | null =
-    observer !== null && routeRemembers ? null : routeRemembers;
+    (observer !== null && remembersAtClaim) || decidesAfterMirror
+      ? null
+      : remembersAtClaim;
   // Window 1: the binding moved between receipt and this resolution, and the new reading
   // resolves NO runtime, so claiming would settle PROCESSED having looked at nothing. The row's receipt
   // generation makes this exact. Refuse instead of re-resolving (both readings are about now): the row
@@ -5136,7 +5157,7 @@ async function processDelivery(
   const responderHasRoute = responderBotId !== null;
   const watchingBesideResponder =
     observer !== null && responderRt !== null && responderHasRoute;
-  // The responder's route remembers only while switched on and remembering here (continuously, or a
+  // The responder's route remembers only as the keeper (switched on and ingesting continuously, or a
   // test agent in a conversation /teste activated, which reads the media and so keeps the memory);
   // beside a switched-off responder, or a test one outside an activation, this route remembers. The
   // watermark follows the answering half: a switched-off responder's mark moves, a test responder
@@ -5217,6 +5238,46 @@ async function processDelivery(
     },
   );
   params.onMirrored?.(mirror.heldBack !== true);
+
+  // The conversation's keeper: the one agent that reads its customers' media and writes its memory
+  // (`mediaReaderFor`). Asked once, by every decision below (the media pass, this route's append, a
+  // watcher leaving the append to it), so they cannot disagree. A read that fails throws, and the
+  // delivery is left for the sweep rather than decided on a guess. `fresh` asks again, after a gate
+  // that may have seen an agent's mode change.
+  let keeperMemo: Promise<MediaReader | null> | null = null;
+  const keeper = (fresh = false): Promise<MediaReader | null> => {
+    if (rt === null) return Promise.resolve(null);
+    if (fresh) keeperMemo = null;
+    keeperMemo ??= mediaReaderFor(
+      params.tenantId,
+      rt.inboxId,
+      base,
+      mirror.conversationRowId,
+    );
+    return keeperMemo;
+  };
+  // What this route does with a message no turn of it answers: the claim's answer, or, where the claim
+  // left it undecided, whether this route's agent is the keeper. A command this route consumes is the
+  // operator's, never the customer's, so it is not remembered.
+  const routeRemembers = decidesAfterMirror
+    ? !commandActive &&
+      rt !== null &&
+      (await keeper())?.agentId === (await routeAgent())
+    : remembersAtClaim;
+  if (decidesAfterMirror && !routeRemembers) {
+    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId, routeRemembers: null },
+        data: { routeRemembers: false },
+      }),
+    ).catch((err) => {
+      logger.warn(
+        "chatwoot: could not record that this delivery leaves the message to the keeper (conv=%s): %s",
+        n.conversationId === null ? "?" : String(n.conversationId),
+        errMsg(err),
+      );
+    });
+  }
 
   // A reply the channel refused, reported on a `message_updated` for the route's own outgoing
   // message. Below the mirror so the line hangs off the conversation row; it runs no turn, no debounce,
@@ -5394,17 +5455,17 @@ async function processDelivery(
   // answers is never ingested). So beside a responder this route neither moves the mark nor appends;
   // alone, it keeps only the watermark (`routeRemembers`). What the responder remembers comes from the
   // sibling's own statement when present (a switch may flip between the concurrent deliveries); null
-  // falls back to the mode.
+  // falls back to whether the responder is the keeper.
   const responderRemembers =
     responderCovers &&
     (siblingRemembers ??
-      (responderRt?.enabled === true &&
-        (await responderRemembersUnanswered())));
-  // Beside other watchers and a responder that does not remember, one writer: only the memory owner's
-  // route (`watcherMemoryOwner`) appends the customer's message; another watcher's route still runs
-  // its media pass, for its own observation. Only where the owner ACTUALLY HAS this message, by the
-  // responder's rule (`responderCoversMessage`, against the owner's attach and its bot's sibling):
-  // an owner attached after the emission never got it. See docs/chatwoot.md, "Observer binding".
+      (responderRt !== null &&
+        (await keeper())?.agentId === responderRt.agentId));
+  // Beside other watchers and a responder that does not remember, one writer: only the keeper's route
+  // appends the customer's message, on its own delivery or, when its bot holds the conversation, on
+  // the responder's path. Only where the keeper ACTUALLY HAS this message, by the responder's rule
+  // (`responderCoversMessage`, against its attach and its bot's sibling): a keeper attached after the
+  // emission never got it. See docs/chatwoot.md, "Observer binding".
   const coveringOwner: {
     agentId: bigint;
     settings: unknown;
@@ -5415,9 +5476,13 @@ async function processDelivery(
     !responderRemembers &&
     coveredMessage?.column === "inbound"
       ? await (async () => {
-          const owner = (await watchers())?.[0];
-          if (owner === undefined || owner.agentId === observer.agentId)
+          const elected = await keeper();
+          if (elected === null || elected.agentId === observer.agentId)
             return null;
+          const owner = (await watchers())?.find(
+            (w) => w.agentId === elected.agentId,
+          );
+          if (owner === undefined) return null;
           const ownerBot = await runScopedOn(
             base,
             sysCtx(params.tenantId),
@@ -5440,17 +5505,6 @@ async function processDelivery(
             owner.attachedAt === null || ownerBot.updatedAt > owner.attachedAt
               ? ownerBot.updatedAt
               : owner.attachedAt;
-          // A conversation the owner's bot HOLDS sends its delivery down the responder's path
-          // (`observerRuntimeForRoute`), which beside a responder that does not remember folds nothing
-          // in. Any witness saying so is enough: standing down on the other reading loses the message.
-          const heldBy = (type: string | null | undefined, id: unknown) =>
-            type === "AgentBot" && id === ownerBotId;
-          if (
-            heldBy(n.assigneeType, n.assigneeId) ||
-            heldBy(mirror.assigneeType, mirror.assigneeId) ||
-            heldBy(effectiveAssigneeType, effectiveAssigneeId)
-          )
-            return null;
           if (
             !(await responderCoversMessage(
               params.tenantId,
@@ -5700,70 +5754,22 @@ async function processDelivery(
     });
   }
 
-  // The reader of the customer's media when this route is the reader's, else null: only the inbox's
-  // one reader's route reads (docs/stt.md, "Who reads a message's media"), and the others find its
-  // reading on the attachment. The route is the delivering bot's agent, which is not `rt` when that
-  // bot holds a conversation beside another responder. Asked without media only on a watcher's route,
-  // whose allow or refusal of a creation holds for its late audio. `fresh` asks again, after a gate
-  // that may have seen the agent's mode change.
-  let routeReaderMemo: Promise<MediaReader | null> | null = null;
-  const routeReader = (fresh = false): Promise<MediaReader | null> => {
+  // The keeper when this route is the keeper's, else null: only its route reads a customer's media
+  // (docs/stt.md, "Who reads a message's media"), and the others find its reading on the attachment.
+  // Asked without media only on a watcher's route, whose allow or refusal of a creation holds for its
+  // late audio. `fresh` asks the keeper again.
+  const routeReader = async (fresh = false): Promise<MediaReader | null> => {
     if (
       rt === null ||
       (!observing &&
         firstAudioAttachment(n) === null &&
         visualAttachments(n).length === 0)
     )
-      return Promise.resolve(null);
-    if (fresh) routeReaderMemo = null;
-    routeReaderMemo ??= (async () => {
-      // An observer's bot whose conversation fell to the responder's runtime (it holds it) is still
-      // that observer's route; any other bot on this path is the runtime's own.
-      const routeAgentId =
-        observer !== null || params.agentBotId === null
-          ? rt.agentId
-          : await runScopedOn(base, sysCtx(params.tenantId), async (db) => {
-              const bot = await db.chatwootAgentBot.findFirst({
-                where: {
-                  tenantId: params.tenantId,
-                  chatwootInstanceId: params.instanceId,
-                  chatwootAgentBotId: params.agentBotId as number,
-                },
-                select: { agentId: true },
-              });
-              if (!bot || bot.agentId === rt.agentId) return rt.agentId;
-              const watches = await db.inboxObserver.findFirst({
-                where: {
-                  inboxId: rt.inboxId,
-                  agentId: bot.agentId,
-                  attachedAt: { not: null },
-                },
-                select: { id: true },
-              });
-              return watches ? bot.agentId : rt.agentId;
-            });
-      // The responder counts only while it has a route (`responderHasRoute`, asked on an observer's
-      // route): a delivery that never comes reads nothing.
-      const reader = await mediaReaderFor(
-        params.tenantId,
-        rt.inboxId,
-        base,
-        mirror.conversationRowId,
-        {
-          boundHasRoute:
-            observer === null || responderRt === null || responderHasRoute,
-        },
-      );
-      return reader !== null && reader.agentId === routeAgentId ? reader : null;
-    })().catch((err: unknown) => {
-      logger.warn(
-        "chatwoot: could not resolve who reads the customer's media (conv=%s): %s",
-        convLabel,
-        errMsg(err),
-      );
       return null;
-    });
-    return routeReaderMemo;
+    const elected = await keeper(fresh);
+    return elected !== null && elected.agentId === (await routeAgent())
+      ? elected
+      : null;
   };
   // The contact gate on the observer path, asked once per watcher per delivery: the media pass and
   // the arm below put the same question, and two asks would leave two lines (and, with an endpoint,
@@ -6980,19 +6986,21 @@ async function processDelivery(
   if (rt !== null && routeIngests && !responderRemembers && !responderCommand) {
     // Whose memory the append is filed under, which decides whose compaction settings summarise
     // the attendance. Both routes can arm the same job (the observer appends a colleague's reply until
-    // the responder's delivery finishes) and the later arm wins, so it is the responder whenever it
-    // received the message and remembers here; beside other watchers, the first attached of them
-    // (`inboxWatchers`), the same answer on every watcher's route; otherwise the route's own agent.
+    // the responder's delivery finishes) and the later arm wins, so it is the keeper on the keeper's
+    // route, and the responder on a watcher's route when the responder is the keeper and received the
+    // message; otherwise the first attached watcher (`inboxWatchers`), or the route's own agent.
+    const routeKeeper = await keeper();
     const memoryOwner: { agentId: bigint; settings: unknown } =
-      observer !== null &&
-      responderRt !== null &&
-      responderCovers &&
-      responderRt.enabled &&
-      (await responderRemembersUnanswered())
-        ? responderRt
-        : observer !== null
-          ? watcherMemoryOwner(await watchers(), rt)
-          : rt;
+      routeKeeper !== null && routeKeeper.agentId === (await routeAgent())
+        ? routeKeeper
+        : observer !== null &&
+            responderRt !== null &&
+            responderCovers &&
+            routeKeeper?.agentId === responderRt.agentId
+          ? responderRt
+          : observer !== null
+            ? watcherMemoryOwner(await watchers(), rt)
+            : rt;
     ingested = await ingestUnhandledMessage({
       tenantId: params.tenantId,
       instanceId: params.instanceId,
@@ -7007,7 +7015,10 @@ async function processDelivery(
         !handedToObserver &&
         !stoodDownUnread &&
         !foldRedeliveryIn &&
-        params.owesMemoryOnly !== true,
+        params.owesMemoryOnly !== true &&
+        // NOTE: ...nor where this route is not the runtime's (a watcher's bot holding the
+        // conversation): the runtime's turn is silenced there, so no turn covered the message.
+        (await routeAgent()) === rt.agentId,
       consumed,
       agentId: memoryOwner.agentId,
       compactionEnabled: readMemoryConfig(memoryOwner.settings).compaction

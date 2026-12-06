@@ -11,7 +11,7 @@ import { shouldBotHandle } from "./normalize";
 // one that answers the conversation (switched on, in production, or in test inside a conversation
 // /teste activated that its bot holds); with none, the first switched-on watcher in the order it was
 // attached, a monitoring agent bound as the inbox's own agent ahead of the observers attached to it.
-// Only an agent with a route counts: a bot on the instance, or the route the caller is on.
+// Only an agent with a route counts: its own bot on the instance.
 
 export interface MediaReaderCandidates {
   // `Inbox.agentId`'s agent, when the inbox has one.
@@ -60,11 +60,7 @@ export async function mediaReaderFor(
   tenantId: bigint,
   inboxId: bigint,
   base: PrismaClient,
-  at: {
-    chatwootConversationId: number | null;
-    // The route the caller is on, agent and bot: its delivery is its route.
-    route?: { agentId: bigint; botId: number | null };
-  },
+  at: { chatwootConversationId: number | null },
 ): Promise<MediaReader | null> {
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
     const inbox = await db.inbox.findUnique({
@@ -125,10 +121,8 @@ export async function mediaReaderFor(
   if (found === null) return null;
   const { inbox, bound, bots, conv } = found;
   const botOf = (agentId: bigint) =>
-    bots.find((b) => b.agentId === agentId)?.chatwootAgentBotId ??
-    (agentId === at.route?.agentId ? at.route.botId : null);
-  const hasRoute = (agentId: bigint) =>
-    agentId === at.route?.agentId || botOf(agentId) !== null;
+    bots.find((b) => b.agentId === agentId)?.chatwootAgentBotId ?? null;
+  const hasRoute = (agentId: bigint) => botOf(agentId) !== null;
   // Beside a bound responder, a watcher whose bot holds the conversation is delivered down the
   // responder's path, not as a watcher, so it reads nothing there.
   const heldAsResponder = (agentId: bigint) =>
@@ -181,4 +175,22 @@ export async function mediaReaderFor(
     })),
   });
   return reader ? { ...reader, boundSettings: bound?.settings ?? null } : null;
+}
+
+// Whether `agentId`, running a turn of the conversation, is the one that reads its media: the
+// elected reader, or, with none anywhere, the responder whose turn it is. Unreadable reads nothing.
+// A conversation with no inbox row has no election to ask, and the turn's agent reads as before.
+export async function turnReadsMedia(
+  tenantId: bigint,
+  inboxId: bigint | null,
+  chatwootConversationId: number,
+  agentId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  if (inboxId === null) return true;
+  const reader = await mediaReaderFor(tenantId, inboxId, base, {
+    chatwootConversationId,
+  }).catch(() => undefined);
+  if (reader === undefined) return false;
+  return reader === null || reader.agentId === agentId;
 }

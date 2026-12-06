@@ -5694,7 +5694,6 @@ async function processDelivery(
     if (rt === null) return Promise.resolve(null);
     readerMemo ??= mediaReaderFor(params.tenantId, rt.inboxId, base, {
       chatwootConversationId: n.conversationId,
-      route: { agentId: rt.agentId, botId: params.agentBotId },
     });
     return readerMemo;
   };
@@ -6064,8 +6063,11 @@ async function processDelivery(
       // production agent it already ran, so real work happens only for a test agent that just passed the
       // gate. Best-effort (a failure leaves a "please send text" marker). With `rt` null no config
       // resolves and no line is written. Only where this route's agent is the elected reader: an answer
-      // on a route that is not leaves the reading to the reader's route.
-      if (await isReader())
+      // on a route that is not leaves the reading to the reader's route. A text reply asks nobody.
+      if (
+        (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&
+        (await isReader())
+      )
         await runEagerMedia(params.tenantId, params.instanceId, n, base, {
           conversationId: mirror.conversationRowId,
           agentId: rt?.agentId ?? null,

@@ -18,6 +18,7 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { inboxWatchers } from "@/modules/chatwoot/watchers";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { clearContactAuthState } from "@/modules/contact-auth/state";
+import { fillMissingAudio } from "@/modules/debounce/handler";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
@@ -1072,6 +1073,112 @@ describe.skipIf(!dbUp)(
       const appends = await appendsOf(messageId);
       expect(appends.length).toBe(1);
       expect(appends[0]?.text).toContain("SENTINELA-JA-LIDO");
+    });
+    // A delivery on a bot the responder does not own (the conversation still held by an earlier bot)
+    // is no route of the responder's: a responder without a bot of its own is not elected there.
+    test("a responder without a bot is not elected on another bot's delivery", async () => {
+      await deliver({
+        convId: 24,
+        chatwootInboxId: INBOX_NO_ROUTE,
+        bot: ROUTED_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 24 },
+        data: { assigneeType: "AgentBot", assigneeId: PROD_BOT },
+      });
+      await deliver({
+        convId: 24,
+        chatwootInboxId: INBOX_NO_ROUTE,
+        bot: PROD_BOT,
+        heldByBot: PROD_BOT,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+    });
+
+    // The flush, the snoozed follow-up and the re-engage open a missing file with the turn's agent:
+    // only where that agent is the conversation's elected reader.
+    test("a turn's missing-media fill reads only where its agent is the elected reader", async () => {
+      for (const convId of [25, 26])
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+          text: "oi",
+        });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 26 },
+        data: { testActivatedAt: new Date() },
+      });
+      const tester = await suDb.agent.findUniqueOrThrow({
+        where: { id: agentOf.get(TESTER_BOT) as bigint },
+        select: { settings: true },
+      });
+      const fill = async (convId: number) => {
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: convId },
+          select: { id: true },
+        });
+        let calls = 0;
+        await fillMissingAudio({
+          tenantId,
+          instanceId,
+          conversationId: convId,
+          settings: tester.settings,
+          pending: [
+            {
+              id: 990_000 + convId,
+              audio: { id: 1, dataUrl: `${CW_BASE}/a.ogg` },
+              transcribedText: null,
+            },
+          ] as never,
+          fill: {
+            turnId: crypto.randomUUID(),
+            convDbId: conv.id,
+            agentId: agentOf.get(TESTER_BOT) as bigint,
+            inboxDbId: inboxRow.get(INBOX_TEST) as bigint,
+            threadId: `t-${convId}`,
+          },
+          base: appDb,
+          deps: {
+            transcribe: (async () => {
+              calls += 1;
+              return "lido";
+            }) as never,
+          },
+        });
+        return calls;
+      };
+      expect(await fill(25)).toBe(0);
+      expect(await fill(26)).toBe(1);
+    });
+    // A text reply has no media to read, so its answer path does not ask the election: an election
+    // that cannot be read does not hold up a reply with nothing to read.
+    test("a text reply does not wait on the reader election", async () => {
+      const electionDown = appDb.$extends({
+        query: {
+          chatwootAgentBot: {
+            async findMany() {
+              throw new Error("election is down");
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await deliver({
+        convId: 27,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        text: "oi",
+        base: electionDown,
+      });
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: { startsWith: `mrr-${process.pid}-27-` },
+        },
+        select: { status: true },
+      });
+      expect(row.status).toBe("PROCESSED");
     });
   },
 );

@@ -143,6 +143,7 @@ model Tenant {
   inboxObservers                InboxObserver[]
   conversations                 Conversation[]
   messageReplyClaims            MessageReplyClaim[]
+  messageKeepers                MessageKeeper[]
   agentTurnDeliveries           AgentTurnDelivery[]
   decisionRuleStates            DecisionRuleState[]
   decisionRuleClaims            DecisionRuleClaim[]
@@ -1399,6 +1400,7 @@ model Conversation {
   inbox                  Inbox?                       @relation(fields: [inboxId], references: [id], onDelete: SetNull)
   contact                Contact?                     @relation(fields: [contactId], references: [id], onDelete: SetNull)
   replyClaims            MessageReplyClaim[]
+  messageKeepers         MessageKeeper[]
   turnDeliveries         AgentTurnDelivery[]
   replyDispensals        ReplyDispensal[]
   ruleStates             DecisionRuleState[]
@@ -1480,6 +1482,33 @@ model MessageReplyClaim {
   @@unique([conversationId, messageId])
   @@index([tenantId])
   @@map("message_reply_claims")
+}
+
+// WHO KEEPS A MESSAGE: the one agent that reads its media and files it in the conversation's memory
+// (docs/stt.md, "Who reads a message's media"). Elected once, by the first path that needs it, among
+// the agents that could have received the event, and read by every later delivery, recovery and
+// reading of that message, so no two of them answer from different moments. A table because there is
+// no per-message row to hang a column on, the reason `message_reply_claims` exists.
+model MessageKeeper {
+  id             BigInt   @id @default(autoincrement())
+  tenantId       BigInt   @map("tenant_id")
+  // The MIRROR's row id: Chatwoot message ids are numbered per account.
+  conversationId BigInt   @map("conversation_id")
+  // Chatwoot's message id.
+  messageId      Int      @map("message_id")
+  // Null when no agent could keep the message at its election: nobody reads or remembers it.
+  agentId        BigInt?  @map("agent_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  agent        Agent?       @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  // The election is an insert that does nothing on conflict, then a read of the winner.
+  @@unique([conversationId, messageId])
+  @@index([tenantId])
+  @@index([agentId])
+  @@map("message_keepers")
 }
 
 // THE DISPENSAL THAT CANNOT NAME ITS MESSAGES (issue #690). A gate exit decides before any Chatwoot
@@ -1694,6 +1723,7 @@ model Agent {
   clientApps        ClientApp[]
   ruleStates        DecisionRuleState[]
   ruleClaims        DecisionRuleClaim[]
+  keptMessages      MessageKeeper[]
 
   @@index([tenantId])
   @@map("agents")

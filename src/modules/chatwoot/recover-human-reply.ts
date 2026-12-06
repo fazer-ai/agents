@@ -13,7 +13,7 @@ import { readMemoryConfig } from "@/modules/memory/settings";
 import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { loadChatwootClient } from "./instance";
-import { type MediaReader, mediaReaderFor } from "./media-reader";
+import { type MediaReader, messageKeeper } from "./media-reader";
 import {
   attendantRenderable,
   type HumanReplyShape,
@@ -23,9 +23,7 @@ import {
 } from "./normalize";
 import { buildRecoveryPayload } from "./recover-payload";
 import { renderAttendantMessage } from "./render";
-import { responderCoversMessage } from "./responder-coverage";
 import { isHumanReplyShape } from "./stranded-delivery";
-import { inboxWatchers, watcherMemoryOwner } from "./watchers";
 import { readAttendantMedia } from "./webhook";
 
 // Folding back into the contact's memory the colleague's reply an ingestion lost. The ledger names
@@ -200,9 +198,6 @@ export async function recoverStrandedHumanReply(
         chatwootInboxId: true,
         agentId: true,
         provider: true,
-        // NOTE: when the responder was bound, which `responderCoversMessage` dates the message against
-        // below.
-        responderBoundAt: true,
       },
     });
     if (!inbox?.agentId) return null;
@@ -271,24 +266,8 @@ export async function recoverStrandedHumanReply(
     // folds nothing. Asked of the inbox's binding, the same reading `routeRemembers` makes.
     const responder = await db.agent.findUnique({
       where: { id: inbox.agentId },
-      select: { enabled: true, mode: true, settings: true },
+      select: { id: true },
     });
-    // The responder's bot, which names its route in the ledger: whether it received this
-    // message is asked of its own delivery row. Read only on a watcher's route, the one place it
-    // decides anything.
-    const responderBotId =
-      observed && responder !== null
-        ? ((
-            await db.chatwootAgentBot.findFirst({
-              where: {
-                tenantId,
-                chatwootInstanceId: instanceId,
-                agentId: inbox.agentId,
-              },
-              select: { chatwootAgentBotId: true },
-            })
-          )?.chatwootAgentBotId ?? null)
-        : null;
     // The agent this route is for the keeper's question, as the receiver's `routeAgent` reads it: on
     // the responder's path, a bot whose agent watches this inbox (holding the conversation) is that
     // watcher's route, and any other bot is the inbox's.
@@ -322,17 +301,6 @@ export async function recoverStrandedHumanReply(
       enabled: agent.enabled,
       settings: agent.settings,
       responderExists: responder !== null,
-      responder:
-        responder === null
-          ? null
-          : {
-              agentId: inbox.agentId,
-              enabled: responder.enabled,
-              mode: responder.mode,
-              settings: responder.settings,
-              botId: responderBotId,
-              boundAt: inbox.responderBoundAt,
-            },
       // The role as this recovery RESOLVED it, which is the ledger's when the claim stated one and
       // the binding's when it did not.
       observed,
@@ -382,30 +350,45 @@ export async function recoverStrandedHumanReply(
   ) {
     return "not-owed";
   }
-  // Who keeps this conversation, the receiver's `keeper` (`mediaReaderFor`). One that cannot be
-  // read is not an answer: the job tries again rather than settling the reply as not owed.
-  let keeper: MediaReader | null;
-  try {
-    keeper = await mediaReaderFor(
-      tenantId,
-      bound.inboxRowId,
-      base,
-      bound.conversationRowId,
-    );
-  } catch (err) {
-    logger.warn(
-      "chatwoot human-reply recovery: %s could not read who keeps conversation %d: %s; retrying",
-      row.deliveryId,
-      conversationId,
-      err instanceof Error ? err.message : String(err),
-    );
-    return "unreachable";
-  }
+  // Who keeps this message, the receiver's `keeper`: the stored election, or, where no delivery made
+  // one, an election dated by the earliest evidence of the event at hand (this row's receipt, and
+  // once read back the message's own time). One that cannot be read is not an answer: the job tries
+  // again rather than settling the reply as not owed.
+  const keeperBy = async (
+    receivedBy: Date,
+  ): Promise<MediaReader | null | "unreadable"> => {
+    try {
+      return await messageKeeper({
+        tenantId,
+        inboxId: bound.inboxRowId,
+        conversationRowId: bound.conversationRowId,
+        messageId,
+        receivedBy,
+        base,
+      });
+    } catch (err) {
+      logger.warn(
+        "chatwoot human-reply recovery: %s could not read who keeps message %d on conversation %d: %s; retrying",
+        row.deliveryId,
+        messageId,
+        conversationId,
+        err instanceof Error ? err.message : String(err),
+      );
+      return "unreadable";
+    }
+  };
   // Where the receiver decides after the mirror (a test responder, or a watcher's bot holding the
   // conversation), the route remembers as the keeper.
   const decidesByKeeper =
     !bound.observed &&
     (bound.mode === "test" || bound.keeperRouteAgentId !== bound.agentId);
+  // Read before the network only where it decides whether anything is owed.
+  let keeper: MediaReader | null | undefined;
+  if (decidesByKeeper) {
+    const read = await keeperBy(row.receivedAt);
+    if (read === "unreadable") return "unreachable";
+    keeper = read;
+  }
   // Whether this route remembers at all, asked of the agent and not of the row (see the header), and
   // per route like the receiver's `routeRemembers`. On a WATCHER's route the mode is not asked, only
   // the switch, plus whether a responder of ours answers the inbox (its thread is the memory the
@@ -416,7 +399,7 @@ export async function recoverStrandedHumanReply(
   const routeRemembers = bound.observed
     ? bound.enabled && bound.responderExists
     : decidesByKeeper
-      ? keeper?.agentId === bound.keeperRouteAgentId
+      ? keeper != null && keeper.agentId === bound.keeperRouteAgentId
       : bound.enabled && ingestsContinuously(bound.mode);
   if (!routeRemembers) return "not-owed";
   // NO THREAD TO HOLD IT, which is the ingestion's own `"no-thread"` answer arriving by the other
@@ -552,6 +535,18 @@ export async function recoverStrandedHumanReply(
     );
     return "not-owed";
   }
+  if (keeper === undefined) {
+    // The message's time is in whole seconds: the end of that second, capped by the receipt.
+    const createdAt = messageCreatedAt(message);
+    const emitted =
+      createdAt === null ? null : new Date(createdAt.getTime() + 999);
+    const read = await keeperBy(
+      emitted !== null && emitted < row.receivedAt ? emitted : row.receivedAt,
+    );
+    if (read === "unreadable") return "unreachable";
+    keeper = read;
+  }
+  const messageKeeperRead = keeper;
 
   // REBUILT THROUGH THE SAME BUILDER THE OTHER RECOVERY USES, so the two cannot drift about what a
   // webhook body looks like: the REST and webhook spellings differ in both fields this depends on
@@ -624,6 +619,8 @@ export async function recoverStrandedHumanReply(
     chatwootInboxId: bound.chatwootInboxId,
     conversationRowId: bound.conversationRowId,
     deliveryRowId: null,
+    // NOTE: The keeper read above, the one the append is filed under.
+    keeper: async () => messageKeeperRead,
     base,
     deps: params.makeClient ? { makeClient: params.makeClient } : undefined,
   });
@@ -653,45 +650,14 @@ export async function recoverStrandedHumanReply(
     return "not-owed";
   }
 
-  // Whose memory it is filed under, the rule the live path applies (`memoryOwner` in
-  // ./webhook.ts). Both stranded rows of one reply arm the same job, the later arm replacing the
-  // payload, and the payload's agent decides whose compaction settings summarise the attendance.
-  // Under the responder whenever it is the keeper and received the message, so both rows arm the same
-  // payload; under the keeper on a route that decides by it; on a watcher's route beside other
-  // watchers, the first attached of them (./watchers.ts), as on the live path; otherwise the route's
-  // own agent (a responder in `test` outside an activation, switched off, or bound after the message).
-  const responder = bound.responder;
-  const ownedByResponder =
-    bound.observed &&
-    responder !== null &&
-    responder.botId !== null &&
-    keeper?.agentId === responder.agentId &&
-    (await responderCoversMessage(
-      tenantId,
-      instanceId,
-      params.deliveryRowId,
-      responder.boundAt,
-      responder.botId,
-      conversationId,
-      { id: messageId, column: "humanReply" },
-      // NOTE: when Chatwoot EMITTED it, which is when it chose the recipients: the message's own
-      // `created_at`, the clock the live path reads from the payload, with the receipt as fallback
-      // only where the page names none. Dated by the receipt, a reply emitted before the responder was
-      // bound would read as covered and be filed under a responder that never received it.
-      messageCreatedAt(message),
-      base,
-    ));
-  const owner: { agentId: bigint; settings: unknown } =
-    ownedByResponder && responder !== null
-      ? { agentId: responder.agentId, settings: responder.settings }
-      : decidesByKeeper && keeper !== null
-        ? keeper
-        : bound.observed
-          ? watcherMemoryOwner(
-              await inboxWatchers(tenantId, bound.inboxRowId, base),
-              { agentId: bound.agentId, settings: bound.settings },
-            )
-          : { agentId: bound.agentId, settings: bound.settings };
+  // Whose memory it is filed under, the rule the live path applies (`memoryOwner` in ./webhook.ts):
+  // the message's keeper, so both stranded rows of one reply arm the same payload (the later arm
+  // replaces it, and the payload's agent decides whose compaction settings summarise the
+  // attendance); the route's own agent only where nobody keeps the message.
+  const owner: { agentId: bigint; settings: unknown } = messageKeeperRead ?? {
+    agentId: bound.agentId,
+    settings: bound.settings,
+  };
 
   try {
     await armIngest({

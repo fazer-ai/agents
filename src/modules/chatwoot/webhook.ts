@@ -110,6 +110,7 @@ import {
   refusedCovers,
 } from "@/modules/contact-auth/media-refusal";
 import {
+  type ObserverPermit,
   observerArmPermit,
   observerRuleVerdict,
   rememberWatcherAdmission,
@@ -234,7 +235,11 @@ import {
 } from "./instance";
 import { withConversationLabels } from "./labels";
 import { LEDGER_READ_HORIZON_MS } from "./ledger-retention";
-import { type MediaReader, mediaReaderFor } from "./media-reader";
+import {
+  adoptMessageKeeper,
+  type MediaReader,
+  messageKeeper,
+} from "./media-reader";
 import { mirrorOncePerEvent } from "./mirror-once";
 import {
   attendantRenderable,
@@ -286,7 +291,7 @@ import {
   verifyChatwootSignature,
 } from "./signing";
 import type { NormalizedChatwootEvent } from "./types";
-import { inboxWatchers, watcherMemoryOwner } from "./watchers";
+import { inboxWatchers } from "./watchers";
 
 // Dedicated Chatwoot Agent Bot webhook receiver: resolve tenant and instance by the opaque routeToken
 // (constant-time hash probe), verify the HMAC with the bot's stored secret (auth AFTER resolution),
@@ -2294,10 +2299,11 @@ export async function runEagerMedia(
 }
 
 // An attendant's message is read like any other (docs/stt.md, "Who reads a message's media"): once,
-// by the inbox's reader and with its speech-to-text and vision settings, on whichever route delivers
+// by the message's keeper and with its speech-to-text and vision settings, on whichever route delivers
 // it (the routes share one reading through the in-flight share and the annotation store). Held only by
-// the refusal marks, never by the contact gate. Best-effort: an unread file still renders as its
-// marker.
+// the refusal marks, never by the contact gate. The caller names the keeper, the same one it files the
+// message under, and a keeper that cannot be read rejects. The reading itself is best-effort: an
+// unread file still renders as its marker.
 export async function readAttendantMedia(args: {
   tenantId: bigint;
   instanceId: bigint;
@@ -2309,13 +2315,14 @@ export async function readAttendantMedia(args: {
   conversationRowId: bigint | null;
   deliveryRowId: bigint | null;
   base: PrismaClient;
+  // The message's keeper, given the inbox the conversation resolved to.
+  keeper: (inboxId: bigint) => Promise<MediaReader | null>;
   sleep?: (ms: number) => Promise<void>;
   deps?: RuntimeDeps;
 }): Promise<void> {
   const { n } = args;
   if (firstAudioAttachment(n) === null && visualAttachments(n).length === 0)
     return;
-  let reader: Awaited<ReturnType<typeof mediaReaderFor>>;
   let inboxId = args.inboxId;
   let chatwootInboxId = args.chatwootInboxId;
   try {
@@ -2352,20 +2359,15 @@ export async function readAttendantMedia(args: {
       inboxId = inbox.id;
       chatwootInboxId = inbox.chatwootInboxId;
     }
-    reader = await mediaReaderFor(
-      args.tenantId,
-      inboxId,
-      args.base,
-      args.conversationRowId,
-    );
   } catch (err) {
     logger.warn(
-      "chatwoot: could not resolve who reads the attendant's media (conv=%s): %s",
+      "chatwoot: could not resolve the inbox of the attendant's media (conv=%s): %s",
       String(n.conversationId),
       errMsg(err),
     );
     return;
   }
+  const reader = await args.keeper(inboxId);
   if (reader === null) return;
   await runEagerMedia(args.tenantId, args.instanceId, n, args.base, {
     conversationId: args.conversationRowId,
@@ -5239,23 +5241,49 @@ async function processDelivery(
   );
   params.onMirrored?.(mirror.heldBack !== true);
 
-  // The conversation's keeper: the one agent that reads its customers' media and writes its memory
-  // (`mediaReaderFor`). Asked once, by every decision below (the media pass, this route's append, a
-  // watcher leaving the append to it), so they cannot disagree. A read that fails throws, and the
-  // delivery is left for the sweep rather than decided on a guess. `fresh` asks again, after a gate
-  // that may have seen an agent's mode change.
-  let keeperMemo: Promise<MediaReader | null> | null = null;
-  const keeper = (fresh = false): Promise<MediaReader | null> => {
-    if (rt === null) return Promise.resolve(null);
-    if (fresh) keeperMemo = null;
-    keeperMemo ??= mediaReaderFor(
-      params.tenantId,
-      rt.inboxId,
-      base,
-      mirror.conversationRowId,
-    );
-    return keeperMemo;
+  // The message's keeper: the one agent that reads its media and writes it into memory, elected once
+  // per message and stored (`messageKeeper`), so this delivery, its sibling on another route and every
+  // recovery read the same answer. Every decision below asks it (the media pass, this route's append,
+  // a watcher leaving the append to it, whose memory it is filed under, the settlement's scope). Only
+  // an agent that could have received this event is elected: dated by the earlier of this delivery's
+  // receipt and the payload's own emission time, so an error leans toward leaving out an agent that
+  // did receive it (another candidate reads) rather than electing one that did not. A read that fails
+  // throws, and the delivery is left for the sweep rather than decided on a guess.
+  const keeperMemos = new Map<bigint, Promise<MediaReader | null>>();
+  const keeperIn = (inboxId: bigint): Promise<MediaReader | null> => {
+    let memo = keeperMemos.get(inboxId);
+    if (!memo) {
+      memo = (async () =>
+        messageKeeper({
+          tenantId: params.tenantId,
+          inboxId,
+          conversationRowId: mirror.conversationRowId,
+          messageId: n.message?.id,
+          receivedBy: await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+            db.chatwootWebhookDelivery.findUnique({
+              where: { id: params.deliveryRowId },
+              select: { receivedAt: true },
+            }),
+          ).then((row) => {
+            // Chatwoot states the time in whole seconds, so the event happened somewhere inside that
+            // second: its end, capped by the receipt.
+            const emitted =
+              n.lastActivityAt == null
+                ? null
+                : new Date(n.lastActivityAt * 1000 + 999);
+            const received = row?.receivedAt ?? null;
+            return emitted !== null && (received === null || emitted < received)
+              ? emitted
+              : received;
+          }),
+          base,
+        }))();
+      keeperMemos.set(inboxId, memo);
+    }
+    return memo;
   };
+  const keeper = (): Promise<MediaReader | null> =>
+    rt === null ? Promise.resolve(null) : keeperIn(rt.inboxId);
   // What this route does with a message no turn of it answers: the claim's answer, or, where the claim
   // left it undecided, whether this route's agent is the keeper. A command this route consumes is the
   // operator's, never the customer's, so it is not remembered.
@@ -5608,9 +5636,20 @@ async function processDelivery(
   // linha, e as duas coisas têm que ser a mesma expressão, ou o replay regrava a derivação de agora e
   // uma segunda falha devolve a linha a `DEAD` com o escopo corrompido. O parâmetro vem primeiro: no
   // replay ele é a resposta dada quando era verdade; undefined é a entrega ao vivo.
+  // A route that leaves the message to a keeper on another route settles only its own delivery too:
+  // the keeper's row may still be live, and closing it would leave nothing to retry its append. Asked
+  // only where the responder's path decides by the keeper (a test responder, or a bot that is not the
+  // runtime's): elsewhere on that path the runtime is the keeper.
   const settleScopedHere =
     params.settleScopedToThisDelivery ??
-    (heldByAnotherBot || observer !== null);
+    (heldByAnotherBot ||
+      observer !== null ||
+      (rt !== null &&
+        isNewIncoming &&
+        decidesAfterMirror &&
+        (await keeper().then(
+          async (k) => k !== null && k.agentId !== (await routeAgent()),
+        ))));
   const convLabel = n.conversationId === null ? "?" : String(n.conversationId);
 
   // NOTE: The watcher's final verdict, armed off the resolve EVENT on each route (the mirror's
@@ -5754,30 +5793,66 @@ async function processDelivery(
     });
   }
 
-  // The keeper when this route is the keeper's, else null: only its route reads a customer's media
-  // (docs/stt.md, "Who reads a message's media"), and the others find its reading on the attachment.
-  // Asked without media only on a watcher's route, whose allow or refusal of a creation holds for its
-  // late audio. `fresh` asks the keeper again.
-  const routeReader = async (fresh = false): Promise<MediaReader | null> => {
+  // The keeper when this route is the keeper's and the message carries media, else null: only its
+  // route reads a customer's media (docs/stt.md, "Who reads a message's media"), and the others find
+  // its reading on the attachment. A watcher keeper's allow or refusal of a creation without media is
+  // recorded where its gate is asked (`keeperVerdict`), and holds for the late audio.
+  const routeReader = async (): Promise<MediaReader | null> => {
     if (
       rt === null ||
-      (!observing &&
-        firstAudioAttachment(n) === null &&
-        visualAttachments(n).length === 0)
+      (firstAudioAttachment(n) === null && visualAttachments(n).length === 0)
     )
       return null;
-    const elected = await keeper(fresh);
+    const elected = await keeper();
     return elected !== null && elected.agentId === (await routeAgent())
       ? elected
       : null;
   };
   // The contact gate on the observer path, asked once per watcher per delivery: the media pass and
   // the arm below put the same question, and two asks would leave two lines (and, with an endpoint,
-  // call it twice).
+  // call it twice). On a customer's message the keeper's answer is also the media's, recorded here,
+  // wherever its gate is asked and whether or not this delivery carries the media: a refusal goes on
+  // the conversation, so nobody reads that message's media afterwards, and an allow covers its late
+  // update (`watcherAdmissionStands`).
   const observeVerdicts = new Map<
     string,
     Promise<{ askedAt: number } | null>
   >();
+  const keeperVerdict = async (
+    agentId: bigint,
+    settings: unknown,
+    permit: ObserverPermit | null,
+  ): Promise<void> => {
+    const messageId = n.message?.id;
+    if (
+      messageId == null ||
+      n.conversationId === null ||
+      !(isNewIncoming || hasLateMedia) ||
+      (await keeper())?.agentId !== agentId
+    )
+      return;
+    if (permit === null) {
+      await recordMediaRefusal(
+        params.tenantId,
+        mirror.conversationRowId,
+        messageId,
+        base,
+        params.deps?.sleep,
+      );
+      return;
+    }
+    rememberWatcherAdmission(
+      `${mediaAdmissionKey(params.tenantId, params.instanceId, messageId)}:watcher:${agentId}`,
+      permit,
+      settings,
+      {
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        conversationId: n.conversationId,
+        agentId,
+      },
+    );
+  };
   const observerMayObserve = (
     watcher: { agentId: bigint },
     settings: unknown,
@@ -5799,6 +5874,9 @@ async function processDelivery(
           n.message?.id != null
             ? { id: n.message.id, text: n.message.content ?? null }
             : null,
+      }).then(async (permit) => {
+        await keeperVerdict(watcher.agentId, settings, permit);
+        return permit;
       });
       observeVerdicts.set(key, verdict);
     }
@@ -5883,34 +5961,9 @@ async function processDelivery(
     } else if (awaitsGate) {
       mediaAwaitsGate = true;
     } else if (readerWatches && !lateAdmitted && !watcherPermit) {
-      // NOTE: The reader's gate keeps it out of this conversation, so nobody reads the media: the
-      // refusal goes on the conversation, as the responder's gate's does, and a late update of the same
-      // audio is not read on a later yes.
-      await recordMediaRefusal(
-        params.tenantId,
-        mirror.conversationRowId,
-        n.message?.id,
-        base,
-        params.deps?.sleep,
-      );
+      // NOTE: The reader's gate keeps it out of this conversation, so nobody reads the media: the gate's
+      // ask recorded the refusal on the conversation (`keeperVerdict`).
     } else {
-      if (
-        watcherAdmission !== null &&
-        watcherPermit &&
-        n.conversationId !== null
-      ) {
-        rememberWatcherAdmission(
-          watcherAdmission,
-          watcherPermit,
-          reader.settings,
-          {
-            tenantId: params.tenantId,
-            instanceId: params.instanceId,
-            conversationId: n.conversationId,
-            agentId: reader.agentId,
-          },
-        );
-      }
       await runEagerMedia(params.tenantId, params.instanceId, n, base, {
         conversationId: mirror.conversationRowId,
         agentId: reader.agentId,
@@ -6681,6 +6734,26 @@ async function processDelivery(
     }
     if (observes === "yes") handedToObserver = true;
   }
+  // A message handed to the route's agent as an observer inside this delivery is kept by it where its
+  // election found nobody, so its reading and its append below are that agent's.
+  if (
+    handedToObserver &&
+    rt !== null &&
+    mirror.conversationRowId !== null &&
+    n.message?.id != null &&
+    (await keeper()) === null
+  ) {
+    const adopted = adoptMessageKeeper({
+      tenantId: params.tenantId,
+      inboxId: rt.inboxId,
+      conversationRowId: mirror.conversationRowId,
+      messageId: n.message.id,
+      agentId: rt.agentId,
+      base,
+    });
+    keeperMemos.set(rt.inboxId, adopted);
+    await adopted;
+  }
   // NOTE: The eager media pass for a consumed message newly handed to the observer: a test agent's
   // consuming gate ran neither pass, so the ingestion would remember an audio as a marker. The
   // memory-only replay enters the same way (it suppresses the turn, where a test agent's pass lives).
@@ -6690,7 +6763,7 @@ async function processDelivery(
     !(rt.enabled && ingestsContinuously(rt.mode)) &&
     ((handedToObserver && consumed) || params.owesMemoryOnly === true)
   ) {
-    const memoryReader = await routeReader(true);
+    const memoryReader = await routeReader();
     if (memoryReader !== null)
       await runEagerMedia(params.tenantId, params.instanceId, n, base, {
         conversationId: mirror.conversationRowId,
@@ -6913,6 +6986,7 @@ async function processDelivery(
       chatwootInboxId: rt?.chatwootInboxId ?? n.inboxId ?? null,
       conversationRowId: mirror.conversationRowId,
       deliveryRowId: params.deliveryRowId,
+      keeper: keeperIn,
       base,
       sleep: params.deps?.sleep,
       deps: params.deps,
@@ -6986,21 +7060,11 @@ async function processDelivery(
   if (rt !== null && routeIngests && !responderRemembers && !responderCommand) {
     // Whose memory the append is filed under, which decides whose compaction settings summarise
     // the attendance. Both routes can arm the same job (the observer appends a colleague's reply until
-    // the responder's delivery finishes) and the later arm wins, so it is the keeper on the keeper's
-    // route, and the responder on a watcher's route when the responder is the keeper and received the
-    // message; otherwise the first attached watcher (`inboxWatchers`), or the route's own agent.
-    const routeKeeper = await keeper();
+    // the responder's delivery finishes, a watcher arms a fallback for the keeper) and the later arm
+    // wins, so it is the message's keeper on every route and every recovery; the route's own agent
+    // only where nobody keeps the message.
     const memoryOwner: { agentId: bigint; settings: unknown } =
-      routeKeeper !== null && routeKeeper.agentId === (await routeAgent())
-        ? routeKeeper
-        : observer !== null &&
-            responderRt !== null &&
-            responderCovers &&
-            routeKeeper?.agentId === responderRt.agentId
-          ? responderRt
-          : observer !== null
-            ? watcherMemoryOwner(await watchers(), rt)
-            : rt;
+      (await keeper()) ?? rt;
     ingested = await ingestUnhandledMessage({
       tenantId: params.tenantId,
       instanceId: params.instanceId,

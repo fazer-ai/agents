@@ -2,9 +2,8 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 
-// Shared by the live delivery (./webhook.ts) and the human-reply recovery (./recover-human-reply.ts),
-// which both arm the one contact-inbox thread's ingest job on a watcher's behalf. One list, so the
-// two paths cannot file the same message under different owners.
+// The inbox's watchers as the live delivery reads them (./webhook.ts): a watcher leaving the append to
+// the message's keeper finds the keeper's attach here.
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -23,10 +22,7 @@ export type InboxWatcher = {
 };
 
 // The switched-on watchers of an inbox, Chatwoot-confirmed, in the order they were attached
-// (`InboxObserver.id`), the order the media reader is elected in (./media-reader.ts): every route
-// reads the same list, so the first one is the same memory owner on all of them, and it is the
-// watcher that reads the message's media. Null when unreadable; callers then keep the route's own
-// agent, as a lone watcher does.
+// (`InboxObserver.id`), the order the keeper is elected in (./media-reader.ts). Null when unreadable.
 export async function inboxWatchers(
   tenantId: bigint,
   inboxId: bigint,
@@ -57,20 +53,4 @@ export async function inboxWatchers(
     );
     return null;
   }
-}
-
-// Whose memory a watcher's route files the shared thread's append under: the first of the inbox's
-// watchers, the same answer on every route, so delivery or recovery order cannot change who
-// summarises the attendance, and the one that read the media is the one that remembers it. Only when the route is among them: a route the list does not name (its
-// row taken back since, or unreadable) keeps its own agent, as a lone watcher does.
-export function watcherMemoryOwner<
-  R extends { agentId: bigint; settings: unknown },
->(
-  watchers: { agentId: bigint; settings: unknown }[] | null,
-  route: R,
-): { agentId: bigint; settings: unknown } {
-  const first = watchers?.[0];
-  return first && watchers?.some((w) => w.agentId === route.agentId)
-    ? first
-    : route;
 }

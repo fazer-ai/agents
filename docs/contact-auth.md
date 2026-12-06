@@ -262,7 +262,10 @@ that does not run unless a later allow re-arms it (see "Asked once per arm").
   is read only on the route of the inbox's one reader, under the reader's gate. Every other route
   stands down and finds the reading on the attachment and in the annotation store. When the reader is
   a watcher, its route asks the whole gate once for the pass and the arm, so the endpoint is not asked
-  twice. The reader's refusal is written on the conversation (Media waits for the gate), so no one
+  twice. Its verdict on a customer's message is recorded wherever the gate is asked, the media pass or
+  the observation's arm, with or without media on that delivery, and on whichever path the reader's
+  delivery came (its bot holding the conversation included). The reader's refusal is written on the
+  conversation (Media waits for the gate), so no one
   reads that media afterwards, and the late update of the same audio is not transcribed by a later
   allow. An allowed message covers that late update without asking the endpoint again, unless the
   endpoint refused the conversation since or the conditions no longer let it through.

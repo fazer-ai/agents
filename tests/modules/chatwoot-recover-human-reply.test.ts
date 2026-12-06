@@ -71,7 +71,6 @@ let instanceId = 0n;
 let agentDbId = 0n;
 let watcherAgentDbId = 0n;
 let testAgentDbId = 0n;
-let quietWatcherAgentDbId = 0n;
 let deliverySeq = 0;
 
 // The account's messages, per conversation, in the REST spelling.
@@ -263,7 +262,6 @@ describe.skipIf(!dbUp)(
           settings: {},
         },
       });
-      quietWatcherAgentDbId = quietWatcher.id;
       await suDb.chatwootAgentBot.create({
         data: {
           tenantId,
@@ -315,9 +313,15 @@ describe.skipIf(!dbUp)(
             // minutos atrás). Uma ligação mais NOVA que a entrega não diz nada sobre a rota em que
             // ela chegou, e o produto a ignora de propósito — o que tem teste próprio abaixo.
             createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+            attachedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
           },
         });
       }
+      // The bots predate the seeded deliveries too: a message's keeper is elected only among the
+      // agents that could have received it.
+      await suDb.$executeRawUnsafe(
+        `UPDATE chatwoot_agent_bots SET created_at = now() - interval '2 hours' WHERE tenant_id = ${tenantId}`,
+      );
     });
 
     afterAll(async () => {
@@ -1060,6 +1064,95 @@ describe.skipIf(!dbUp)(
       }
     });
 
+    // WHO KEEPS A MESSAGE IS THE ELECTED WATCHER ON EVERY PATH: a first watcher whose bot is gone
+    // never received the reply, so the recovery files it under the next one, the watcher the live
+    // path elects.
+    test("beside a first watcher whose bot is gone, the lost append is filed under the next watcher", async () => {
+      const gone = await suDb.agent.create({
+        data: {
+          tenantId,
+          name: "Observadora sem bot",
+          mode: "monitoring",
+          enabled: true,
+          systemPrompt: "Você observa.",
+          modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+          settings: {},
+        },
+      });
+      const GONE_FIRST_INBOX_ID = 197;
+      const inbox = await suDb.inbox.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootInboxId: GONE_FIRST_INBOX_ID,
+          name: `WhatsApp ${GONE_FIRST_INBOX_ID}`,
+          provider: "baileys",
+          agentId: testAgentDbId,
+        },
+      });
+      const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      for (const agentId of [gone.id, watcherAgentDbId])
+        await suDb.inboxObserver.create({
+          data: {
+            tenantId,
+            inboxId: inbox.id,
+            agentId,
+            createdAt: longAgo,
+            attachedAt: longAgo,
+          },
+        });
+      const convId = 9181;
+      pages.set(convId, [restComposerReply(7917, "Troca confirmada.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: GONE_FIRST_INBOX_ID,
+        messageId: 7917,
+        routeAgentBotId: WATCHER_BOT,
+        routeObserved: true,
+      });
+      expect(
+        await recoverStrandedHumanReply({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          makeClient,
+        }),
+      ).toBe("remembered");
+      expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
+        String(watcherAgentDbId),
+      );
+    });
+
+    // THE KEEPER A DELIVERY ALREADY ELECTED IS THE ONE THE RECOVERY READS: it does not elect again
+    // over the bindings of now, so the reading and the filing cannot name two agents.
+    test("a reply whose keeper is stored is filed under that keeper", async () => {
+      const convId = 9182;
+      pages.set(convId, [restComposerReply(7918, "Pode deixar.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: TEST_MODE_INBOX_ID,
+        messageId: 7918,
+        routeAgentBotId: WATCHER_BOT,
+        routeObserved: true,
+      });
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      await suDb.$executeRawUnsafe(
+        `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, 7918, ${agentDbId})`,
+      );
+      expect(
+        await recoverStrandedHumanReply({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          makeClient,
+        }),
+      ).toBe("remembered");
+      expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
+        String(agentDbId),
+      );
+    });
+
     // NOTE: O PAPEL QUE A LINHA NÃO DECLAROU SE RECUPERA DA LIGAÇÃO. `route_observed` é escrito pela
     // reivindicação, então uma entrega que encalhou ANTES dela carrega NULO, e `role-unstated` é um
     // dos três vereditos pelos quais a varredura arma esta recuperação: um terço do trabalho de
@@ -1704,8 +1797,9 @@ describe.skipIf(!dbUp)(
     // NOTE: DATADO PELA EMISSÃO, NÃO PELO RECEBIMENTO. O Chatwoot escolhe os destinatários quando
     // emite: uma resposta emitida antes de o respondedor ser ligado nunca chegou a ele, mesmo que a
     // entrega do observador tenha sido recebida depois do vínculo. A página relida traz o
-    // `created_at` da mensagem, e é ele que responde, como o payload responde ao vivo.
-    test("a reply emitted before the responder was bound stays the watcher's, whenever it was received", async () => {
+    // `created_at` da mensagem, e é ele que data a eleição de quem guarda a mensagem: o primeiro
+    // observador ligado, não o respondedor.
+    test("a reply emitted before the responder was bound is kept by the first watcher, whenever it was received", async () => {
       const convId = 9174;
       pages.set(convId, [
         {
@@ -1734,7 +1828,7 @@ describe.skipIf(!dbUp)(
           }),
         ).toBe("remembered");
         expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
-          String(quietWatcherAgentDbId),
+          String(watcherAgentDbId),
         );
       } finally {
         await suDb.inbox.updateMany({
@@ -1785,7 +1879,8 @@ describe.skipIf(!dbUp)(
     });
 
     // NOTE: O RESPONDEDOR DESLIGADO NÃO GUARDA NADA, então não é dono: a rota do observador continua
-    // devendo o append (ao lado de um respondedor, desligado ou não) e o arma sob o próprio agente.
+    // devendo o append (ao lado de um respondedor, desligado ou não) e o arma sob quem guarda a
+    // mensagem, o primeiro observador ligado.
     test("a switched-off responder does not own the watcher's append", async () => {
       const convId = 9173;
       pages.set(convId, [
@@ -1811,7 +1906,7 @@ describe.skipIf(!dbUp)(
           }),
         ).toBe("remembered");
         expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
-          String(quietWatcherAgentDbId),
+          String(watcherAgentDbId),
         );
       } finally {
         await suDb.agent.update({
@@ -1822,8 +1917,8 @@ describe.skipIf(!dbUp)(
     });
 
     // NOTE: O RESPONDEDOR QUE NÃO RECEBEU A MENSAGEM NÃO É DONO DELA. Ligado depois de ela chegar, o
-    // Chatwoot não lhe entregou nada, então só a rota do observador a guardou, e ela a arma sob o
-    // próprio agente, como o caminho ao vivo faz quando `responderCoversMessage` diz que não.
+    // Chatwoot não lhe entregou nada, então ele não entra na eleição, e a rota do observador a arma
+    // sob o primeiro observador ligado, quem guarda a mensagem.
     test("a responder bound after the message does not own the watcher's append", async () => {
       const convId = 9172;
       pages.set(convId, [
@@ -1849,7 +1944,7 @@ describe.skipIf(!dbUp)(
           }),
         ).toBe("remembered");
         const jobs = await ingestJobs(convId);
-        expect(jobs[0]?.payload.agentId).toBe(String(quietWatcherAgentDbId));
+        expect(jobs[0]?.payload.agentId).toBe(String(watcherAgentDbId));
       } finally {
         await suDb.inbox.updateMany({
           where: { tenantId, chatwootInboxId: WATCHED_INBOX_ID },

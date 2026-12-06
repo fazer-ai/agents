@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { type CallReport, withFenceReporter } from "@/graph/tools/fence-report";
@@ -21,6 +21,7 @@ import {
 } from "@/modules/chatwoot/client";
 import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
+import { __resetHandoffTargetsCache } from "@/modules/handoff/targets";
 import { until } from "@/tests/utils/poll";
 import { fakeChatwootAttributeStore } from "../utils/chatwoot-attribute-store";
 
@@ -2972,9 +2973,14 @@ describe("native tools", () => {
 });
 
 describe("handoff targeting", () => {
+  beforeEach(() => __resetHandoffTargetsCache());
+  // `agents` are the inbox's members; `roster` is the whole account (`GET /agents`), which carries
+  // people outside the inbox and must never be offered. The tool reads neither: a pick resolves only
+  // against the list the turn prep offered (`handoffTargets`), and a read here is recorded.
   function targetingClient(
     agents: Array<{ id: number; name: string }> = [],
     teams: Array<{ id: number; name: string }> = [],
+    roster: Array<{ id: number; name: string }> = agents,
   ) {
     const calls: Array<[string, unknown[]]> = [];
     const rec =
@@ -2988,7 +2994,11 @@ describe("handoff targeting", () => {
       toggleStatus: rec("toggleStatus"),
       assignToAgent: rec("assignToAgent"),
       assignTeam: rec("assignTeam"),
-      listAgents: async () => agents,
+      listAgents: async () => roster,
+      listInboxMembers: async (inboxId: number) => {
+        calls.push(["listInboxMembers", [inboxId]]);
+        return agents;
+      },
       listTeams: async () => teams,
     } as unknown as ChatwootClient;
     return { client, calls };
@@ -3012,7 +3022,7 @@ describe("handoff targeting", () => {
   });
 
   test("pinned mode assigns the configured agent", async () => {
-    const { client, calls } = targetingClient();
+    const { client, calls } = targetingClient([{ id: 7, name: "Ana" }]);
     const tools = buildNativeTools({
       client,
       conversationId: 5,
@@ -3053,6 +3063,10 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffTargets: {
+        agents: [{ id: 9, name: "Maria" }],
+        teams: [{ id: 2, name: "Vendas" }],
+      },
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3066,46 +3080,6 @@ describe("handoff targeting", () => {
       customerMessage: "",
     });
     expect(calls).toContainEqual(["assignToAgent", [5, 9]]);
-  });
-
-  // The live read of the targets is a wait: a turn withdrawn during it is transferred already,
-  // and neither assigned nor told in a note that nobody was found.
-  test("a /reset landing while agent_choice reads the targets stops the assignment and the note", async () => {
-    for (const assignTo of ["maria", "ninguém"]) {
-      const { client, calls } = targetingClient(
-        [{ id: 9, name: "Maria" }],
-        [{ id: 2, name: "Vendas" }],
-      );
-      let wanted = true;
-      const reading = {
-        ...client,
-        listAgents: async () => {
-          wanted = false;
-          return client.listAgents();
-        },
-      } as unknown as ChatwootClient;
-      const tools = buildNativeTools({
-        client: reading,
-        conversationId: 5,
-        stillWanted: async () => wanted,
-        handoff: {
-          mode: "agent_choice",
-          targetAgentId: null,
-          targetTeamId: null,
-          targetInstanceId: null,
-          instructions: null,
-        },
-      });
-      const out = String(
-        await byName(tools, "handoff_to_human").invoke({
-          assignTo,
-          customerMessage: "",
-        }),
-      );
-      expect(out).toContain("Not assigned");
-      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
-      expect(calls.map((c) => c[0])).not.toContain("sendPrivateNote");
-    }
   });
 
   // The name the model asked for is quoted in a note, which Chatwoot renders as Liquid.
@@ -3142,6 +3116,10 @@ describe("handoff targeting", () => {
     const tools = buildNativeTools({
       client,
       conversationId: 5,
+      handoffTargets: {
+        agents: [{ id: 9, name: "Maria" }],
+        teams: [{ id: 2, name: "Vendas" }],
+      },
       handoff: {
         mode: "agent_choice",
         targetAgentId: null,
@@ -3217,8 +3195,15 @@ describe("handoff targeting", () => {
       assignToAgent: rec("assignToAgent"),
       assignTeam: rec("assignTeam"),
       // Must NOT be hit when targets are pre-resolved — throwing makes a regression fail loudly.
-      listAgents: async () => {
-        throw new Error("listAgents should not be called when pre-resolved");
+      getConversation: async () => {
+        throw new Error(
+          "getConversation should not be called when pre-resolved",
+        );
+      },
+      listInboxMembers: async () => {
+        throw new Error(
+          "listInboxMembers should not be called when pre-resolved",
+        );
       },
       listTeams: async () => {
         throw new Error("listTeams should not be called when pre-resolved");
@@ -3265,6 +3250,159 @@ describe("handoff targeting", () => {
       calls.some((c) => c[0] === "assignToAgent" || c[0] === "assignTeam"),
     ).toBe(false);
     expect(calls.some((c) => c[0] === "sendPrivateNote")).toBe(true);
+  });
+
+  const maria = { id: 9, name: "Maria" };
+  const handoffMode = (
+    mode: "pinned" | "agent_choice",
+    targetAgentId: number | null = null,
+  ) => ({
+    mode,
+    targetAgentId,
+    targetTeamId: null,
+    targetInstanceId: null,
+    instructions: null,
+  });
+
+  test("agent_choice in an inbox with no members assigns no agent, and a team still works", async () => {
+    const cases: Array<[string, [string, unknown[]] | null]> = [
+      ["Maria", null],
+      ["Vendas", ["assignTeam", [5, 2]]],
+    ];
+    for (const [assignTo, effect] of cases) {
+      __resetHandoffTargetsCache();
+      const { client, calls } = targetingClient(
+        [],
+        [{ id: 2, name: "Vendas" }],
+        [maria],
+      );
+      const tools = buildNativeTools({
+        client,
+        conversationId: 5,
+        handoffTargets: { agents: [], teams: [{ id: 2, name: "Vendas" }] },
+        handoff: handoffMode("agent_choice"),
+      });
+      await byName(tools, "handoff_to_human").invoke({
+        assignTo,
+        customerMessage: "",
+      });
+      expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+      if (effect) expect(calls).toContainEqual(effect);
+    }
+  });
+
+  // The pinned agent is the operator's choice and is assigned as configured: the editor is where
+  // the inbox's members are offered, and the runtime reads no member list.
+  test("a pinned agent is assigned as configured, with no membership read", async () => {
+    const { client, calls } = targetingClient([maria]);
+    const tools = buildNativeTools({
+      client,
+      conversationId: 5,
+      handoff: handoffMode("pinned", 7),
+    });
+    await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
+    expect(calls).toContainEqual(["assignToAgent", [5, 7]]);
+    expect(calls.map((c) => c[0])).not.toContain("listInboxMembers");
+  });
+
+  // The model's pick is input validated against the list it was offered this turn, and nothing else:
+  // a name that is not on it is not assigned, even if Chatwoot would accept the person.
+  test("agent_choice assigns only a name from the list offered this turn", async () => {
+    const ana = { id: 7, name: "Ana" };
+    const { client, calls } = targetingClient([ana, maria], [], [ana, maria]);
+    const tools = buildNativeTools({
+      client,
+      conversationId: 5,
+      handoff: handoffMode("agent_choice"),
+      handoffTargets: { agents: [maria], teams: [] },
+    });
+    const out = String(
+      await byName(tools, "handoff_to_human").invoke({
+        assignTo: "Ana",
+        customerMessage: "",
+      }),
+    );
+    expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+    expect(calls.map((c) => c[0])).not.toContain("listInboxMembers");
+    expect(out).toContain(
+      '"Ana" was not among the agents and teams offered this turn',
+    );
+  });
+
+  // The turn prep could not read a list, so the model was offered none: the description says to omit
+  // `assignTo`, no name resolves, no list is fetched after the model chose (it would be one the model
+  // never saw), and the note says the name was not offered, not that Chatwoot has nobody by that name.
+  test("agent_choice with no list offered resolves no name and reads nothing", async () => {
+    const { client, calls } = targetingClient(
+      [maria],
+      [{ id: 2, name: "Vendas" }],
+    );
+    const tools = buildNativeTools({
+      client,
+      conversationId: 5,
+      handoff: handoffMode("agent_choice"),
+    });
+    const out = String(
+      await byName(tools, "handoff_to_human").invoke({
+        assignTo: "Maria",
+        customerMessage: "",
+      }),
+    );
+    expect(calls.map((c) => c[0])).not.toContain("assignToAgent");
+    expect(calls.map((c) => c[0])).not.toContain("listInboxMembers");
+    expect(out).toContain(
+      '"Maria" was not among the agents and teams offered this turn',
+    );
+    const notes = calls
+      .filter((c) => c[0] === "sendPrivateNote")
+      .map((c) => String(c[1][1]));
+    expect(
+      notes.some((n) =>
+        n.includes(
+          "não estava entre os agentes e times oferecidos neste turno",
+        ),
+      ),
+    ).toBe(true);
+    expect(notes.some((n) => n.includes("no Chatwoot"))).toBe(false);
+    const desc = byName(tools, "handoff_to_human").description ?? "";
+    expect(desc).toContain("omit `assignTo`");
+    expect(desc).not.toContain("names from your instructions");
+  });
+
+  // The description shows 25 names per group. A name past the cap, which the model never saw, does
+  // not resolve: the offer is the capped list.
+  test("agent_choice resolves only names inside the capped offer", async () => {
+    const agents = Array.from({ length: 26 }, (_, i) => ({
+      id: 100 + i,
+      name: `Pessoa ${i + 1}`,
+    }));
+    for (const [assignTo, id] of [
+      ["Pessoa 25", 124],
+      ["Pessoa 26", null],
+    ] as const) {
+      const { client, calls } = targetingClient();
+      const tools = buildNativeTools({
+        client,
+        conversationId: 5,
+        handoff: handoffMode("agent_choice"),
+        handoffTargets: { agents, teams: [] },
+      });
+      await byName(tools, "handoff_to_human").invoke({
+        assignTo,
+        customerMessage: "",
+      });
+      const assigns = calls.filter((c) => c[0] === "assignToAgent");
+      expect(assigns).toEqual(id === null ? [] : [["assignToAgent", [5, id]]]);
+      // Past the cap the person may well exist in Chatwoot: the note says only that the name was
+      // not offered, never that nobody by that name was found.
+      const notes = calls
+        .filter((c) => c[0] === "sendPrivateNote")
+        .map((c) => String(c[1][1]));
+      expect(
+        notes.some((n) => n.includes("não estava entre os agentes e times")),
+      ).toBe(id === null);
+      expect(notes.some((n) => n.includes("no Chatwoot"))).toBe(false);
+    }
   });
 
   const guidanceKanban = {

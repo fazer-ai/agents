@@ -2593,19 +2593,49 @@ export interface HandoffAccountDto {
   accountName: string | null;
 }
 
+// An inbox the agent is bound to (answering or observing) whose Chatwoot member list is empty: no
+// person can be assigned from it, and a team handoff sets the team but nobody in it (Chatwoot picks a
+// team's assignee among the inbox's members), so the editor says to add members in Chatwoot.
+export interface InboxWithoutMembersDto {
+  id: string;
+  name: string;
+}
+
+// The whole listing answers within this budget, under the request's own idle limit: every remote
+// read starts at once, and one that has not answered by then is reported as unreadable.
+const AGENTS_TEAMS_DEADLINE_MS = 10_000;
+
 // Agents/teams for the handoff "pinned" picker, scoped to the accounts the agent serves (via its
-// bound inboxes). A pinned target is account-scoped, so agents/teams are listed ONLY when the agent
-// serves exactly one account; with 0 (no inbox) or ≥2 (multi-account) the lists stay empty and the
-// editor disables pinning. `accounts` always reports the distinct accounts (for the disabled hint).
+// bound inboxes). The agents are the members of those inboxes and nobody else: someone outside every
+// inbox of the agent never sees its conversations. A pinned target is account-scoped, so agents/teams
+// are listed ONLY when the agent serves exactly one account; with 0 (no inbox) or ≥2 (multi-account)
+// the lists stay empty and the editor disables pinning. `accounts` reports the distinct accounts of
+// the local bindings, and `inboxesWithoutMembers` the bound inboxes whose member list came back empty.
 export async function listAgentsAndTeams(
   ctx: TenantContext,
   agentId: bigint,
-  deps: LoadChatwootClientDeps = {},
+  deps: LoadChatwootClientDeps & {
+    // Injectable for tests: resolves when the listing stops waiting.
+    deadline?: Promise<void>;
+  } = {},
   base: PrismaClient = basePrisma,
 ): Promise<{
   agents: AgentTeamDto[];
   teams: AgentTeamDto[];
   accounts: HandoffAccountDto[];
+  inboxesWithoutMembers: InboxWithoutMembersDto[];
+  // A list Chatwoot did not return in time (failed, refused, 404 or past the deadline), so it is
+  // empty here without meaning "nobody": the editor then keeps a saved target instead of calling it
+  // unavailable.
+  unreadable: Array<"members" | "teams">;
+  // The accounts this agent ANSWERS inboxes in, counted from its local bindings: the rule the
+  // contact-auth runtime (`teamTargetUsable` in webhook.ts) applies to a team saved without its
+  // account, so the contact-auth picker judges such a team the same way.
+  responderAccountCount: number;
+  // Per listed agent, the bound inboxes (of the listed account) they are NOT a member of, by name.
+  // An agent pinned there is still assigned every transfer from those inboxes, so the editor names
+  // them next to the pin. Absent for an agent in every inbox.
+  pinGaps: Record<string, string[]>;
 }> {
   if (ctx.tenantId === null) throw new AppError("tenant required", 400);
   const tenantId = ctx.tenantId;
@@ -2615,12 +2645,20 @@ export async function listAgentsAndTeams(
     db.inbox.findMany({
       where: { OR: [{ agentId }, { observers: { some: { agentId } } }] },
       select: {
+        id: true,
+        name: true,
+        chatwootInboxId: true,
+        agentId: true,
         instance: {
           select: { id: true, accountId: true, accountName: true },
         },
       },
+      orderBy: { id: "asc" },
     }),
   );
+  const responderAccountCount = new Set(
+    rows.filter((r) => r.agentId === agentId).map((r) => String(r.instance.id)),
+  ).size;
   const byId = new Map<string, HandoffAccountDto>();
   for (const r of rows) {
     byId.set(String(r.instance.id), {
@@ -2630,20 +2668,99 @@ export async function listAgentsAndTeams(
     });
   }
   const accounts = [...byId.values()];
-  const only = accounts[0];
-  if (accounts.length !== 1 || !only) {
-    return { agents: [], teams: [], accounts };
+  // ONE READ, ONE DEADLINE: every member list and the teams start together, and each answers its
+  // value or null (failed, 404, or not back by the deadline). The deadline is the clients'
+  // `expiresOn`, so when it passes the reads in flight are aborted and a client still loading
+  // dispatches nothing, instead of running on for an answer nobody waits for anymore.
+  const expiry = new AbortController();
+  const timer = deps.deadline
+    ? undefined
+    : setTimeout(() => expiry.abort(), AGENTS_TEAMS_DEADLINE_MS);
+  void deps.deadline?.then(() => expiry.abort());
+  const expired = new Promise<null>((resolve) =>
+    expiry.signal.addEventListener("abort", () => resolve(null), {
+      once: true,
+    }),
+  );
+  const inTime = <T>(read: Promise<T>): Promise<T | null> =>
+    Promise.race([read.catch(() => null), expired]);
+  const perAccount = await Promise.all(
+    accounts.map(async (account) => {
+      // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
+      const instanceId = BigInt(account.instanceId);
+      const client = loadChatwootClient(tenantId, instanceId, {
+        base,
+        makeClient: deps.makeClient,
+        expiresOn: expiry.signal,
+      });
+      const [reads, teams] = await Promise.all([
+        Promise.all(
+          rows
+            .filter((r) => r.instance.id === instanceId)
+            .map(async (inbox) => ({
+              inbox,
+              members: await inTime(
+                client.then((c) => c.listInboxMembers(inbox.chatwootInboxId)),
+              ),
+            })),
+        ),
+        // Teams are listed only for a single account.
+        accounts.length === 1
+          ? inTime(client.then((c) => c.listTeams()))
+          : Promise.resolve(null),
+      ]);
+      return { reads, teams };
+    }),
+  );
+  clearTimeout(timer);
+  const inboxesWithoutMembers: InboxWithoutMembersDto[] = [];
+  for (const { reads } of perAccount)
+    for (const { inbox, members } of reads)
+      if (members?.length === 0)
+        inboxesWithoutMembers.push({ id: String(inbox.id), name: inbox.name });
+  const unreadable: Array<"members" | "teams"> = perAccount.some((a) =>
+    a.reads.some(({ members }) => members === null),
+  )
+    ? ["members"]
+    : [];
+  const only = perAccount.length === 1 ? perAccount[0] : undefined;
+  if (!only)
+    return {
+      agents: [],
+      teams: [],
+      accounts,
+      inboxesWithoutMembers,
+      unreadable,
+      responderAccountCount,
+      pinGaps: {},
+    };
+  // A partial member list would make a member of an unread inbox look like an outsider, so one
+  // unreadable inbox withholds the agents (never the teams).
+  const agents = new Map<number, AgentTeamDto>();
+  if (!unreadable.includes("members"))
+    for (const { members } of only.reads)
+      for (const m of members ?? []) if (!agents.has(m.id)) agents.set(m.id, m);
+  const memberIds = only.reads.map(({ inbox, members }) => ({
+    name: inbox.name,
+    ids: new Set((members ?? []).map((m) => m.id)),
+  }));
+  const pinGaps: Record<string, string[]> = {};
+  for (const a of agents.values()) {
+    const gaps = memberIds
+      .filter(({ ids }) => !ids.has(a.id))
+      .map(({ name }) => name);
+    if (gaps.length > 0) pinGaps[String(a.id)] = gaps;
   }
-  // biome-ignore lint/plugin/no-bigint-cast: an instance id this function stringified from its own row a few lines above.
-  const client = await loadChatwootClient(tenantId, BigInt(only.instanceId), {
-    base,
-    makeClient: deps.makeClient,
-  });
-  const [agents, teams] = await Promise.all([
-    client.listAgents(),
-    client.listTeams(),
-  ]);
-  return { agents, teams, accounts };
+  if (only.teams === null) unreadable.push("teams");
+  return {
+    agents: [...agents.values()],
+    teams: only.teams ?? [],
+    accounts,
+    inboxesWithoutMembers,
+    unreadable,
+    responderAccountCount,
+    pinGaps,
+  };
 }
 
 // The synced definition, so the editor can count a template's parameters and preview it.

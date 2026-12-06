@@ -11,7 +11,10 @@ import {
   normalizeTimeZone,
 } from "@/modules/analytics/service";
 import { listAudit, recordAudit } from "@/modules/audit/service";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+} from "@/modules/chatwoot/client";
 import {
   bindInbox,
   getChatwootDeployment,
@@ -37,6 +40,7 @@ import {
 import { dbProbeFailed } from "@/tests/db-gate";
 import { syntheticAction } from "../utils/audit-action";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { until } from "../utils/poll";
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -596,8 +600,22 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
   });
 
   test("listAgentsAndTeams is agent-scoped: lists only for a single-account agent", async () => {
+    const maria = { id: 9, name: "Maria" };
+    const bruno = { id: 10, name: "Bruno" };
+    // Members per Chatwoot inbox id. The account roster (`GET /agents`) also carries the token's
+    // owner, who is a member of no inbox and must never be listed.
+    const members: Record<number, Array<{ id: number; name: string }>> = {
+      101: [maria],
+      102: [maria, bruno],
+      103: [maria],
+      201: [],
+      202: [bruno],
+      301: [maria],
+      401: [],
+    };
     const stub = {
-      listAgents: async () => [{ id: 9, name: "Maria" }],
+      listAgents: async () => [maria, bruno, { id: 1, name: "Dono do token" }],
+      listInboxMembers: async (inboxId: number) => members[inboxId] ?? [],
       listTeams: async () => [{ id: 3, name: "Suporte" }],
     };
     const makeClient = async () => stub as unknown as ChatwootClient;
@@ -637,8 +655,48 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
       appDb,
     );
     expect(r1.accounts).toHaveLength(1);
-    expect(r1.agents.map((a) => a.name)).toEqual(["Maria"]);
+    // The members of its two inboxes, each once, and nobody else.
+    expect(r1.agents.map((a) => a.name)).toEqual(["Maria", "Bruno"]);
     expect(r1.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(r1.inboxesWithoutMembers).toEqual([]);
+
+    // ONE DEADLINE for the whole listing: a member read that never answers is unreadable once it
+    // passes, while the teams, read at the same time, still list. Read one after the other, the teams
+    // would wait behind the hung read and never start.
+    let teamsAsked = false;
+    const hung = {
+      ...stub,
+      listInboxMembers: (inboxId: number) =>
+        inboxId === 102
+          ? new Promise<never>(() => {})
+          : Promise.resolve(members[inboxId] ?? []),
+      listTeams: async () => {
+        teamsAsked = true;
+        return [{ id: 3, name: "Suporte" }];
+      },
+    };
+    // The deadline is the client's own `expiresOn`: once the listing stops waiting, the hung read
+    // is aborted instead of running on for an answer nobody uses.
+    let expiresOn: AbortSignal | undefined;
+    const late = await listAgentsAndTeams(
+      ctx(tenant),
+      single.id,
+      {
+        makeClient: async (cfg) => {
+          expiresOn = cfg.expiresOn;
+          return hung as unknown as ChatwootClient;
+        },
+        deadline: until("the teams read", () => teamsAsked).then(() => {}),
+      },
+      appDb,
+    );
+    expect(expiresOn?.aborted).toBe(true);
+    expect(late.unreadable).toEqual(["members"]);
+    expect(late.agents).toEqual([]);
+    expect(late.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    // Bruno is a member of i102 only: pinned, he would still get every transfer from i101, which he
+    // does not see, so the editor names that inbox next to him. Maria is in both.
+    expect(r1.pinGaps).toEqual({ "10": ["i101"] });
 
     // Inboxes across TWO accounts → ambiguous: empty lists, both accounts reported. Both accounts
     // share the tenant's single deployment (seedChatwootInstance upserts it).
@@ -679,6 +737,8 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(r2.accounts).toHaveLength(2);
     expect(r2.agents).toHaveLength(0);
     expect(r2.teams).toHaveLength(0);
+    // The hint still names the inbox nobody is a member of, in any account.
+    expect(r2.inboxesWithoutMembers.map((i) => i.name)).toEqual(["a"]);
 
     // A watcher answers no inbox and OBSERVES one: its handoff target is picked from that inbox's
     // account, the same scope its labels and attributes are listed from.
@@ -710,6 +770,184 @@ describe.skipIf(!dbUp)("tier-3 chatwoot management + inbox binding", () => {
     expect(r3.accounts).toHaveLength(1);
     expect(r3.agents.map((a) => a.name)).toEqual(["Maria"]);
     expect(r3.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+
+    // An inbox with no members: no agent at all (no fallback to the roster), teams unchanged, and
+    // the inbox named for the editor's hint.
+    const empty = await suDb.agent.create({
+      data: { tenantId: tenant, name: "Empty", systemPrompt: "x" },
+    });
+    const emptyInbox = await suDb.inbox.create({
+      data: {
+        tenantId: tenant,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 401,
+        name: "Sem ninguém",
+        agentId: empty.id,
+      },
+    });
+    const r4 = await listAgentsAndTeams(
+      ctx(tenant),
+      empty.id,
+      { makeClient },
+      appDb,
+    );
+    expect(r4.agents).toEqual([]);
+    expect(r4.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(r4.inboxesWithoutMembers).toEqual([
+      { id: String(emptyInbox.id), name: "Sem ninguém" },
+    ]);
+
+    // A 404 on a bound inbox's members says nothing certain about the inbox, so it is unreadable like
+    // any other failure: the agents are withheld, the teams still list, and it is not named as an
+    // inbox without members. Removing the inbox in Channels is the action for a deleted one.
+    const gone = await suDb.agent.create({
+      data: { tenantId: tenant, name: "Gone", systemPrompt: "x" },
+    });
+    for (const cw of [103, 199]) {
+      await suDb.inbox.create({
+        data: {
+          tenantId: tenant,
+          chatwootInstanceId: instanceId,
+          chatwootInboxId: cw,
+          name: `g${cw}`,
+          agentId: gone.id,
+        },
+      });
+    }
+    const deleted = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (inboxId === 199)
+          throw new ChatwootApiError(404, "inbox_members/199");
+        return members[inboxId] ?? [];
+      },
+    };
+    const r5 = await listAgentsAndTeams(
+      ctx(tenant),
+      gone.id,
+      { makeClient: async () => deleted as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r5.agents).toEqual([]);
+    expect(r5.unreadable).toEqual(["members"]);
+    expect(r5.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(r5.inboxesWithoutMembers).toEqual([]);
+
+    // The reads are independent. A member list Chatwoot does not answer withholds the agents (a
+    // partial list would make a member of the unread inbox look like an outsider) and keeps the
+    // teams; teams Chatwoot does not answer keep the agents. Each is named in `unreadable`.
+    const down = async () => {
+      throw new Error("chatwoot down");
+    };
+    const membersDown = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (inboxId === 102) throw new Error("chatwoot down");
+        return members[inboxId] ?? [];
+      },
+    };
+    const r6 = await listAgentsAndTeams(
+      ctx(tenant),
+      single.id,
+      { makeClient: async () => membersDown as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r6.accounts).toHaveLength(1);
+    expect(r6.agents).toEqual([]);
+    expect(r6.teams.map((tm) => tm.name)).toEqual(["Suporte"]);
+    expect(r6.unreadable).toEqual(["members"]);
+    const teamsDown = { ...stub, listTeams: down };
+    const r7 = await listAgentsAndTeams(
+      ctx(tenant),
+      single.id,
+      { makeClient: async () => teamsDown as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r7.agents.map((a) => a.name)).toEqual(["Maria", "Bruno"]);
+    expect(r7.teams).toEqual([]);
+    expect(r7.unreadable).toEqual(["teams"]);
+    expect(r1.unreadable).toEqual([]);
+
+    // A binding to an inbox Chatwoot deleted in ANOTHER account still counts: the accounts come from
+    // the local bindings, the 404 is unreadable, and the editor's incomplete-list warning is what
+    // sends the operator to remove that inbox.
+    const stale = await suDb.agent.create({
+      data: { tenantId: tenant, name: "Stale", systemPrompt: "x" },
+    });
+    await suDb.inbox.create({
+      data: {
+        tenantId: tenant,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 104,
+        name: "viva",
+        agentId: stale.id,
+      },
+    });
+    await suDb.inbox.create({
+      data: {
+        tenantId: tenant,
+        chatwootInstanceId: inst2.id,
+        chatwootInboxId: 299,
+        name: "apagada",
+        agentId: stale.id,
+      },
+    });
+    const staleClient = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (inboxId === 299)
+          throw new ChatwootApiError(404, "inbox_members/299");
+        return inboxId === 104 ? [maria] : [];
+      },
+    };
+    const r8 = await listAgentsAndTeams(
+      ctx(tenant),
+      stale.id,
+      { makeClient: async () => staleClient as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r8.accounts.map((a) => a.instanceId)).toEqual([
+      String(instanceId),
+      String(inst2.id),
+    ]);
+    expect(r8.unreadable).toEqual(["members"]);
+    // The runtime's own count for a contact-auth team saved without its account still sees both.
+    expect(r8.responderAccountCount).toBe(2);
+    expect(r1.responderAccountCount).toBe(1);
+    // A watcher answers no inbox.
+    expect(r3.responderAccountCount).toBe(0);
+    expect(r8.agents).toEqual([]);
+    expect(r8.teams).toEqual([]);
+    // An account that does not answer at all is kept: its inboxes may well exist.
+    const r9 = await listAgentsAndTeams(
+      ctx(tenant),
+      stale.id,
+      {
+        makeClient: async () =>
+          ({ ...stub, listInboxMembers: down }) as unknown as ChatwootClient,
+      },
+      appDb,
+    );
+    expect(r9.accounts).toHaveLength(2);
+    // With several accounts nothing is listed, but a member read that failed is still reported, so
+    // the editor does not take the inboxes without members it names for all of them.
+    expect(r9.unreadable).toEqual(["members"]);
+    const multiOneDown = {
+      ...stub,
+      listInboxMembers: async (inboxId: number) => {
+        if (inboxId === 202) throw new Error("chatwoot down");
+        return members[inboxId] ?? [];
+      },
+    };
+    const r10 = await listAgentsAndTeams(
+      ctx(tenant),
+      multi.id,
+      { makeClient: async () => multiOneDown as unknown as ChatwootClient },
+      appDb,
+    );
+    expect(r10.accounts).toHaveLength(2);
+    expect(r10.unreadable).toEqual(["members"]);
+    expect(r2.unreadable).toEqual([]);
   });
 });
 

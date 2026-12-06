@@ -57,6 +57,8 @@ const RULES = {
   dynamicImport: "A dynamic import in the console goes through",
   chartImport: "Import charts only from a chart module",
   viewerCookie: "Only the dashboard viewer's controller and module read",
+  chatwootTargets:
+    "Read the Chatwoot agents and teams through useChatwootTargets",
   unusedWaiver: "Suppression comment has no effect",
 } as const;
 type Rule = keyof typeof RULES;
@@ -126,6 +128,13 @@ const PROBES: Record<string, string> = {
     'declare const cookie: Record<string, { value?: string }>;\ndeclare const VIEWER_COOKIE: string;\nexport const a = cookie.fazerai_dashboard_viewer;\nexport const b = cookie["fazerai_dashboard_viewer"]?.value;\nexport const c = cookie[VIEWER_COOKIE]?.value;\n',
   [P("viewer-cookie-other.ts")]:
     'declare const cookie: Record<string, { value?: string }>;\nexport const a = cookie.fazerai_auth_token?.value;\nexport const b = "dashboard viewer";\n',
+
+  // one-chatwoot-targets-reader
+  [P("chatwoot-targets-read.ts")]:
+    'declare const api: any;\nexport const a = api.api.v1.chatwoot["agents-teams"];\nexport const b = `/api/v1/chatwoot/agents-teams/$' +
+    "{String(1)}`.length;\n",
+  [P("chatwoot-targets-other.ts")]:
+    'declare const api: any;\nexport const a = api.api.v1.chatwoot.labels;\nexport const b = "agents and teams";\n',
 
   // require-textarea-cap, require-highlighted-cap
   [P("textarea-uncapped.tsx")]:
@@ -464,6 +473,8 @@ describe("each fence refuses its shape and nothing else", () => {
     ["chart-lazy.tsx", {}],
     ["viewer-cookie-read.ts", { viewerCookie: 2 }],
     ["viewer-cookie-other.ts", {}],
+    ["chatwoot-targets-read.ts", { chatwootTargets: 2 }],
+    ["chatwoot-targets-other.ts", {}],
     ["textarea-uncapped.tsx", { textarea: 1 }],
     ["textarea-capped.tsx", {}],
     ["textarea-waived.tsx", {}],

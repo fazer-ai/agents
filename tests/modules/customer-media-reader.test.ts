@@ -226,6 +226,8 @@ async function deliver(p: {
   at?: Date;
   // When the event was emitted only, for a delivery received now.
   emittedAt?: Date;
+  // The update Chatwoot sends when the file lands after the message.
+  event?: "message_updated";
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -234,7 +236,7 @@ async function deliver(p: {
     emittedAt === undefined ? stamp : Math.floor(emittedAt.getTime() / 1000);
   const messageId = p.messageId ?? 90_000 + seq;
   const n = normalizeChatwootEvent({
-    event: "message_created",
+    event: p.event ?? "message_created",
     id: messageId,
     content: p.text ?? "",
     message_type: p.attendant ? "outgoing" : "incoming",
@@ -294,7 +296,7 @@ async function deliver(p: {
       tenantId,
       chatwootInstanceId: instanceId,
       deliveryId: `cmr-${process.pid}-${p.convId}-${seq}`,
-      event: "message_created",
+      event: p.event ?? "message_created",
       status: "PENDING",
       ...(p.at === undefined ? {} : { receivedAt: p.at }),
     },
@@ -594,7 +596,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     await suDb.inboxObserver.create({
       data: {
         tenantId,
-        inboxId: (await inbox(INBOX_ATTACHING)).id,
+        inboxId: (await inbox(INBOX_ATTACHING, tester)).id,
         agentId: attaching,
         attachedAt: null,
       },
@@ -1221,6 +1223,56 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
         data: { enabled: true },
       });
     }
+  });
+
+  // An empty election is not stored: the inactive test responder's route elects nobody first, and
+  // the observer delivering inside its attach window is then elected and reads.
+  test("an empty election on the responder's route does not keep the attaching observer from reading", async () => {
+    const messageId = await deliver({
+      convId: 32,
+      chatwootInboxId: INBOX_ATTACHING,
+      bot: TESTER_BOT,
+      human: true,
+    });
+    expect(providers).toEqual({ stt: 0, vision: 0 });
+    await deliver({
+      convId: 32,
+      chatwootInboxId: INBOX_ATTACHING,
+      bot: ATTACHING_BOT,
+      human: true,
+      messageId,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+  });
+
+  // A late file whose keeper cannot be read at all: the update is named on the ledger first, so the
+  // sweep replays it as owing the reading instead of closing it as carrying no message.
+  test("a late media update whose keeper cannot be read is left named for the sweep", async () => {
+    const spy = spyOn(mediaReaderModule, "messageKeeper").mockRejectedValue(
+      new Error("pool timeout"),
+    );
+    try {
+      await expect(
+        deliver({
+          convId: 33,
+          chatwootInboxId: INBOX_TWO,
+          bot: FIRST_BOT,
+          human: true,
+          messageId: 95_033,
+          event: "message_updated",
+        }),
+      ).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+      where: {
+        tenantId,
+        deliveryId: { startsWith: `cmr-${process.pid}-33-` },
+      },
+      select: { inboundMessageId: true, event: true },
+    });
+    expect(row).toEqual({ inboundMessageId: 95_033, event: "message_updated" });
   });
 
   // A keeper read that fails once is asked again before the delivery gives up: on a late media update

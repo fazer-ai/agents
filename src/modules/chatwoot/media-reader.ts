@@ -270,6 +270,9 @@ export async function messageKeeper(args: {
     conversationRowId,
     arriving,
   );
+  // An empty election is not stored: a later delivery (an observer whose attach lands meanwhile)
+  // elects again instead of reading "nobody" for good.
+  if (elected === null) return null;
   await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.messageKeeper.createMany({
       data: [
@@ -277,7 +280,7 @@ export async function messageKeeper(args: {
           tenantId,
           conversationId: conversationRowId,
           messageId,
-          agentId: elected?.agentId ?? null,
+          agentId: elected.agentId,
         },
       ],
       skipDuplicates: true,
@@ -285,8 +288,7 @@ export async function messageKeeper(args: {
   );
   const winner = await readKeeper(tenantId, conversationRowId, messageId, base);
   // NOTE: Gone between the two statements only if its agent was deleted, which takes the row with it.
-  if (winner === undefined || winner === (elected?.agentId ?? null))
-    return elected;
+  if (winner === undefined || winner === elected.agentId) return elected;
   return keeperOf(tenantId, inboxId, winner, base);
 }
 
@@ -351,8 +353,8 @@ export async function storedMessageKeepers(args: {
 }
 
 // A message nobody kept at its election, handed inside the same delivery to an agent that observes
-// it now (switched to monitoring while its turn ran): that agent keeps it. Only an empty election is
-// filled, so a message never has two keepers. Rejects when the row cannot be written or read.
+// it now (switched to monitoring while its turn ran): that agent keeps it. Written only where none is
+// stored, so a message never has two keepers. Rejects when the row cannot be written or read.
 export async function adoptMessageKeeper(args: {
   tenantId: bigint;
   inboxId: bigint;
@@ -362,13 +364,16 @@ export async function adoptMessageKeeper(args: {
   base: PrismaClient;
 }): Promise<MediaReader | null> {
   await runScopedOn(args.base, sysCtx(args.tenantId), (db) =>
-    db.messageKeeper.updateMany({
-      where: {
-        conversationId: args.conversationRowId,
-        messageId: args.messageId,
-        agentId: null,
-      },
-      data: { agentId: args.agentId },
+    db.messageKeeper.createMany({
+      data: [
+        {
+          tenantId: args.tenantId,
+          conversationId: args.conversationRowId,
+          messageId: args.messageId,
+          agentId: args.agentId,
+        },
+      ],
+      skipDuplicates: true,
     }),
   );
   const stored = await readKeeper(
@@ -380,7 +385,7 @@ export async function adoptMessageKeeper(args: {
   return keeperOf(args.tenantId, args.inboxId, stored ?? null, args.base);
 }
 
-// The stored agent id, null for "nobody keeps it", undefined when not elected yet.
+// The stored agent id, undefined when not elected yet (an empty election is not stored).
 async function readKeeper(
   tenantId: bigint,
   conversationRowId: bigint,

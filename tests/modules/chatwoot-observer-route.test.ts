@@ -1,14 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { MemorySaver } from "@langchain/langgraph-checkpoint";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
-import { ingestDedupeKey, ingestFallbackKey } from "@/graph/ingest-job";
+import {
+  fallbackHandler,
+  ingestDedupeKey,
+  ingestFallbackKey,
+} from "@/graph/ingest-job";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import {
   processChatwootDelivery,
   recordAndProcessChatwootDelivery,
 } from "@/modules/chatwoot/webhook";
+import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
@@ -2255,6 +2261,111 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
       expect(customerFacing()).toEqual([]);
       expect(await ingestArmedFor(messageId)).toBe(false);
       expect((await row(63))?.lastHandledMessageId).toBeNull();
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // NO ROUTE SKIPS THE APPEND ON A PREDICTION: the observer leaves the append to a responder it
+  // believes covers the message, and arms a fallback that writes it when the responder's route never
+  // settles it (its bot deleted on Chatwoot, its row still here).
+  async function claimFallback(messageId: number) {
+    const convId = convOfMessage.get(messageId) as number;
+    const job = (
+      await claimDueTrafficJobs(
+        50,
+        appDb,
+        new Date(Date.now() + 11 * 60_000),
+        tenantId,
+      )
+    ).find(
+      (j) =>
+        j.kind === "INGEST_FALLBACK" &&
+        j.dedupeKey === ingestFallbackKey(threadOf(convId), messageId),
+    );
+    if (!job) throw new Error("the fallback was not claimed once due");
+    return job;
+  }
+
+  test("beside a responder that never delivers the message, the observer's fallback writes it", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      const { messageId } = await deliver(
+        OBSERVER_BOT,
+        65,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a resposta que ninguém guardou",
+      );
+      expect(await ingestArmedFor(messageId)).toBe(false);
+      const job = await claimFallback(messageId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(65) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "a resposta que ninguém guardou",
+        ),
+      ).toBe(true);
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // THE PROOF ARRIVING LATE: the responder's route settles the message after the fallback was armed
+  // and before it runs. The fallback asks again when it runs, and writes nothing.
+  test("a responder that settles the message after the fallback was armed keeps it from writing a second line", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      const { messageId } = await deliver(
+        OBSERVER_BOT,
+        66,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a resposta que o turno guardou",
+      );
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `obr-responder-late-${process.pid}-66`,
+          event: "message_created",
+          conversationId: 66,
+          inboundMessageId: messageId,
+          routeAgentBotId: RESPONDER_BOT,
+          routeObserved: false,
+          routeRemembers: true,
+          status: "PROCESSED",
+          claimedAt: new Date(),
+        },
+      });
+      const job = await claimFallback(messageId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(66) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "a resposta que o turno guardou",
+        ),
+      ).toBe(false);
     } finally {
       await suDb.inbox.updateMany({
         where: { tenantId, chatwootInboxId: SHARED_INBOX },

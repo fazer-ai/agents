@@ -643,8 +643,8 @@ describe.skipIf(!dbUp)("the eager-media flow context", () => {
       where: { tenantId, threadId, stage: "stt" },
       select: { agentId: true },
     });
+    expect(sttLines.length).toBeGreaterThan(0);
     expect(sttLines.every((l) => l.agentId === responder.id)).toBe(true);
-    expect(sttLines.some((l) => l.agentId === watcher.id)).toBe(false);
   });
 
   // The same, on the update that brings the audio: the observer's route reads it with the responder's
@@ -793,8 +793,8 @@ describe.skipIf(!dbUp)("the eager-media flow context", () => {
       where: { tenantId, threadId, stage: "stt" },
       select: { agentId: true },
     });
+    expect(sttLines.length).toBeGreaterThan(0);
     expect(sttLines.every((l) => l.agentId === responder.id)).toBe(true);
-    expect(sttLines.some((l) => l.agentId === watcher.id)).toBe(false);
   });
 
   test("names them on the answer path too, where a test-mode episode gets its media", async () => {

@@ -415,7 +415,11 @@ export async function recoverStrandedHumanReply(
   const routeRemembers = bound.observed
     ? bound.enabled && bound.responderExists
     : decidesByKeeper
-      ? keeper?.enabled === true && keeper.agentId === bound.keeperRouteAgentId
+      ? keeper?.enabled === true &&
+        // A watcher's bot holding the conversation owed its append whoever keeps the message now:
+        // armed under the keeper, the ingest dedup holds a second line.
+        (keeper.agentId === bound.keeperRouteAgentId ||
+          bound.keeperRouteAgentId !== bound.agentId)
       : bound.enabled && ingestsContinuously(bound.mode);
   if (!routeRemembers) return "not-owed";
   // NO THREAD TO HOLD IT, which is the ingestion's own `"no-thread"` answer arriving by the other

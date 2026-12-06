@@ -1449,6 +1449,35 @@ interface LedgerFacts {
   bindingGeneration: number | null;
 }
 
+// Names the message a late media update carries on its ledger row, fill-only, when its keeper cannot
+// be read, the one failure before the reading that would otherwise leave the row naming nothing.
+// Retried like the other ledger fills, and thrown when it never lands.
+async function nameLateMediaOnLedger(
+  tenantId: bigint,
+  deliveryRowId: bigint | null,
+  n: NormalizedChatwootEvent,
+  base: PrismaClient,
+  sleep?: (ms: number) => Promise<void>,
+): Promise<void> {
+  const messageId = n.message?.id;
+  if (deliveryRowId === null || messageId == null) return;
+  const nap = sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        db.chatwootWebhookDelivery.updateMany({
+          where: { id: deliveryRowId, inboundMessageId: null },
+          data: { inboundMessageId: messageId },
+        }),
+      );
+      return;
+    } catch (err) {
+      if (attempt >= LEDGER_CLAIM_ATTEMPTS) throw err;
+      await nap(LEDGER_CLAIM_BACKOFF_MS * attempt);
+    }
+  }
+}
+
 // The one late write to `inboundMessageId`, for an UPDATE whose words this process produced (a
 // creation's id is decided at INSERT). Guarded on the column being null, so a redelivery cannot move
 // it. Retried against a full pool, since a miss plus a crash leaves the sweep a `message_updated`
@@ -5896,8 +5925,24 @@ async function processDelivery(
     rt !== null &&
     readContactAuthConfig(rt.settings).enabled;
   let mediaAwaitsGate = false;
+  // An update that brings a file is the only delivery carrying it, and the ledger names a raw update
+  // only once its words exist: a keeper that cannot be read names it before the delivery fails, so
+  // the sweep replays it as owing the reading (`owed-transcription`) instead of closing it as
+  // carrying no message.
   const customerReader =
-    isNewIncoming || hasLateMedia ? await routeReader() : null;
+    isNewIncoming || hasLateMedia
+      ? await routeReader().catch(async (err: unknown) => {
+          if (hasLateMedia && !isNewIncoming)
+            await nameLateMediaOnLedger(
+              params.tenantId,
+              params.deliveryRowId,
+              n,
+              base,
+              params.deps?.sleep,
+            );
+          throw err;
+        })
+      : null;
   if (rt !== null && customerReader !== null) {
     const reader = customerReader;
     // The reader watches (an observer, or a monitoring agent bound to the inbox): its whole gate is
@@ -7062,8 +7107,23 @@ async function processDelivery(
       );
     });
   }
+  // Beside a responder that remembers, a customer's message is left to it on proof, not on the
+  // prediction: this route arms the same fallback a watcher leaves for the owner, which writes the
+  // message only if no delivery of the responder's settles it remembering by the time it runs.
+  const responderFallback =
+    responderRemembers &&
+    !responderCommand &&
+    observer !== null &&
+    responderRt !== null &&
+    responderBotId !== null &&
+    coveredMessage?.column === "inbound";
   // NOTE: For the type checker: the narrowing from `routeIngests` does not survive the const.
-  if (rt !== null && routeIngests && !responderRemembers && !responderCommand) {
+  if (
+    rt !== null &&
+    routeIngests &&
+    (!responderRemembers || responderFallback) &&
+    !responderCommand
+  ) {
     // Whose memory the append is filed under, which decides whose compaction settings summarise
     // the attendance. Both routes can arm the same job (the observer appends a colleague's reply until
     // the responder's delivery finishes, a watcher arms a fallback for the keeper) and the later arm
@@ -7071,16 +7131,18 @@ async function processDelivery(
     // only where nobody keeps the message or its keeper is switched off since. A watcher's route files
     // under a watcher (`watcherRouteOwner`): it appends only what no responder of ours remembers.
     const memoryOwner: { agentId: bigint; settings: unknown } =
-      observer !== null
-        ? ((await watcherRouteOwner({
-            tenantId: params.tenantId,
-            inboxId: observer.inboxId,
-            keeper: await keeper(),
-            conversationRowId: mirror.conversationRowId,
-            responderCovers,
-            base,
-          })) ?? rt)
-        : await keeper().then((k) => (k?.enabled ? k : rt));
+      responderFallback && responderRt !== null
+        ? responderRt
+        : observer !== null
+          ? ((await watcherRouteOwner({
+              tenantId: params.tenantId,
+              inboxId: observer.inboxId,
+              keeper: await keeper(),
+              conversationRowId: mirror.conversationRowId,
+              responderCovers,
+              base,
+            })) ?? rt)
+          : await keeper().then((k) => (k?.enabled ? k : rt));
     ingested = await ingestUnhandledMessage({
       tenantId: params.tenantId,
       instanceId: params.instanceId,
@@ -7121,14 +7183,14 @@ async function processDelivery(
       // owner's append retires once it lands: an owner switched off, gone, or failing between the
       // deliveries leaves it remembered rather than lost, and the delivery settles only once the
       // message is queued, as every observer's does.
-      ...(coveringOwner !== null
+      ...(coveringOwner !== null || responderFallback
         ? {
             fallbackAfterMs: OWNER_APPEND_FALLBACK_MS,
             ...(params.agentBotId === null
               ? {}
               : {
                   fallbackRoutes: {
-                    owner: coveringOwner.botId,
+                    owner: coveringOwner?.botId ?? (responderBotId as number),
                     watcher: params.agentBotId,
                   },
                 }),

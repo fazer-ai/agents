@@ -1153,6 +1153,41 @@ describe.skipIf(!dbUp)(
       );
     });
 
+    // A ROTA QUE SEGURA A CONVERSA NÃO DESCARTA O APPEND POR UMA ELEIÇÃO FEITA DEPOIS: a observadora
+    // cujo bot segura a conversa ao lado de um respondedor em teste devia o append. Um respondedor de
+    // produção ligado antes da varredura vira o guardião, e o append é armado sob ele em vez de
+    // descartado. O dedup da ingestão segura uma segunda linha.
+    test("a held watcher's stranded reply is still armed when a responder is bound before the sweep", async () => {
+      const convId = 9185;
+      pages.set(convId, [restComposerReply(7921, "Deixa comigo.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: TEST_MODE_INBOX_ID,
+        messageId: 7921,
+        routeAgentBotId: WATCHER_BOT,
+        routeObserved: false,
+      });
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: TEST_MODE_INBOX_ID },
+        data: { agentId: agentDbId },
+      });
+      try {
+        expect(
+          await recoverStrandedHumanReply({
+            tenantId,
+            deliveryRowId: rowId,
+            base: appDb,
+            makeClient,
+          }),
+        ).toBe("remembered");
+        expect(await ingestJobs(convId)).toHaveLength(1);
+      } finally {
+        await suDb.inbox.updateMany({
+          where: { tenantId, chatwootInboxId: TEST_MODE_INBOX_ID },
+          data: { agentId: testAgentDbId },
+        });
+      }
+    });
+
     // UM GUARDIÃO DESLIGADO DEPOIS NÃO GUARDA: o append do respondedor volta para o agente da rota,
     // como para qualquer dono desligado.
     test("a stored keeper switched off since is not what the reply is filed under", async () => {

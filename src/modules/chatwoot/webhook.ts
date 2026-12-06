@@ -4155,7 +4155,8 @@ async function maybeConsumeCommandOrGate(params: {
         );
       }
       if (verdict.outcome !== "allowed") {
-        if ((await params.readsMedia?.()) ?? true)
+        // An election that cannot be read keeps the refusal: fail-closed.
+        if ((await params.readsMedia?.().catch(() => true)) ?? true)
           await recordMediaRefusal(tenantId, ctx.conv.id, n.message?.id, base);
         if (silencedByTestMode) {
           logger.info(

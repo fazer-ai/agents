@@ -1180,5 +1180,26 @@ describe.skipIf(!dbUp)(
       });
       expect(row.status).toBe("PROCESSED");
     });
+    // The gate's refusal is kept when the election cannot be read: unknown is not "another route
+    // reads", so the mark is written, fail-closed.
+    test("a gate refusal is marked when the reader election cannot be read", async () => {
+      const electionDown = appDb.$extends({
+        query: {
+          chatwootAgentBot: {
+            async findMany() {
+              throw new Error("election is down");
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await deliver({
+        convId: 28,
+        chatwootInboxId: INBOX_TEST_PICKY,
+        bot: PICKY_TESTER_BOT,
+        text: "oi",
+        base: electionDown,
+      }).catch(() => undefined);
+      expect((await mirrorOf(28)).mediaRefusedThroughMessageId).not.toBeNull();
+    });
   },
 );

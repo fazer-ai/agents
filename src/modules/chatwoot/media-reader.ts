@@ -1,13 +1,17 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
+import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
+import { shouldBotHandle } from "./normalize";
 
 // WHO READS A MESSAGE'S MEDIA, and pays for it (docs/stt.md, "Who reads a message's media"). The
 // reading belongs to the message, not to the agent that consumes it: a voice note or a file is read
 // once, with this agent's speech-to-text and vision settings, and every consumer of the conversation
 // (memory, the monitoring transcript, occurrence analysis) uses that one reading. The agent is the
-// one that answers the inbox (switched on, in production, or in test where the caller says it answers
-// the conversation); with none, the first switched-on watcher in the order it was attached, a
-// monitoring agent bound as the inbox's own agent ahead of the observers attached to it.
+// one that answers the conversation (switched on, in production, or in test inside a conversation
+// /teste activated that its bot holds); with none, the first switched-on watcher in the order it was
+// attached, a monitoring agent bound as the inbox's own agent ahead of the observers attached to it.
+// Only an agent with a route counts: a bot on the instance, or the route the caller is on.
 
 export interface MediaReaderCandidates {
   // `Inbox.agentId`'s agent, when the inbox has one.
@@ -15,11 +19,16 @@ export interface MediaReaderCandidates {
     agentId: bigint;
     enabled: boolean;
     settings: unknown;
-    // False for a test agent the conversation never activated: it does not answer there.
+    // False for a test agent that does not answer this conversation, or an agent with no route.
     answers?: boolean;
   } | null;
   // The inbox's observers, in the order they were attached (`InboxObserver.id`).
-  observers: { agentId: bigint; enabled: boolean; settings: unknown }[];
+  observers: {
+    agentId: bigint;
+    enabled: boolean;
+    settings: unknown;
+    hasRoute?: boolean;
+  }[];
 }
 
 export interface MediaReader {
@@ -31,11 +40,11 @@ export interface MediaReader {
 }
 
 export function pickMediaReader(c: MediaReaderCandidates): MediaReader | null {
-  // A bound agent reads in any mode: answering (production, test), or as the inbox's own watcher,
-  // which comes before the attached ones.
+  // A bound agent reads in any mode it answers in: production, test where it answers, or as the
+  // inbox's own watcher, which comes before the attached ones.
   if (c.bound?.enabled && c.bound.answers !== false)
     return { agentId: c.bound.agentId, settings: c.bound.settings };
-  const first = c.observers.find((o) => o.enabled);
+  const first = c.observers.find((o) => o.enabled && o.hasRoute !== false);
   return first ? { agentId: first.agentId, settings: first.settings } : null;
 }
 
@@ -44,22 +53,26 @@ function sysCtx(tenantId: bigint): TenantContext {
 }
 
 // Only Chatwoot-confirmed observers count: a row still waiting for its attach receives no delivery.
+// Every caller names the conversation, since a test agent's answer is the conversation's. A read that
+// fails throws, the episode's sibling included: a different agent is never the answer to an
+// unreadable one.
 export async function mediaReaderFor(
   tenantId: bigint,
   inboxId: bigint,
   base: PrismaClient,
-  // Whether a bound test agent answers the conversation at hand (its /teste activation). Without
-  // it a bound agent reads in any mode.
-  testAnswers?: (bound: {
-    settings: unknown;
-    mode: string;
-  }) => Promise<boolean>,
+  at: {
+    chatwootConversationId: number | null;
+    // The route the caller is on, agent and bot: its delivery is its route.
+    route?: { agentId: bigint; botId: number | null };
+  },
 ): Promise<MediaReader | null> {
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
     const inbox = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
         agentId: true,
+        chatwootInstanceId: true,
+        chatwootInboxId: true,
         observers: {
           where: { attachedAt: { not: null } },
           orderBy: { id: "asc" },
@@ -69,34 +82,95 @@ export async function mediaReaderFor(
         },
       },
     });
-    if (!inbox) return { inbox: null, bound: null };
+    if (!inbox) return null;
     const bound = inbox.agentId
       ? await db.agent.findUnique({
           where: { id: inbox.agentId },
           select: { id: true, enabled: true, settings: true, mode: true },
         })
       : null;
-    return { inbox, bound };
+    const bots = await db.chatwootAgentBot.findMany({
+      where: {
+        chatwootInstanceId: inbox.chatwootInstanceId,
+        agentId: {
+          in: [
+            ...(bound ? [bound.id] : []),
+            ...inbox.observers.map((o) => o.agent.id),
+          ],
+        },
+      },
+      select: { agentId: true, chatwootAgentBotId: true },
+    });
+    const conv =
+      bound?.mode === "test" && at.chatwootConversationId !== null
+        ? await db.conversation.findUnique({
+            where: {
+              tenantId_chatwootInstanceId_chatwootConversationId: {
+                tenantId,
+                chatwootInstanceId: inbox.chatwootInstanceId,
+                chatwootConversationId: at.chatwootConversationId,
+              },
+            },
+            select: {
+              testActivatedAt: true,
+              contactId: true,
+              status: true,
+              assigneeType: true,
+              assigneeId: true,
+            },
+          })
+        : null;
+    return { inbox, bound, bots, conv };
   });
-  if (!found.inbox) return null;
-  const { inbox, bound } = found;
-  const answers =
-    bound?.enabled && bound.mode === "test" && testAnswers
-      ? await testAnswers(bound)
-      : true;
+  if (found === null) return null;
+  const { inbox, bound, bots, conv } = found;
+  const botOf = (agentId: bigint) =>
+    bots.find((b) => b.agentId === agentId)?.chatwootAgentBotId ??
+    (agentId === at.route?.agentId ? at.route.botId : null);
+  const hasRoute = (agentId: bigint) =>
+    agentId === at.route?.agentId || botOf(agentId) !== null;
+  // A test agent answers a conversation its bot holds, inside an episode /teste activated.
+  const testAnswers = async (b: NonNullable<typeof bound>) =>
+    conv !== null &&
+    shouldBotHandle(
+      {
+        assigneeType: conv.assigneeType,
+        status: conv.status,
+        assigneeId: conv.assigneeId,
+      },
+      { ourAgentBotId: botOf(b.id) },
+    ) &&
+    (await episodeTestActivatedAt({
+      tenantId,
+      instanceId: inbox.chatwootInstanceId,
+      cfg: readChannelRedirectConfig(b.settings),
+      agentMode: b.mode,
+      conv: {
+        testActivatedAt: conv.testActivatedAt,
+        contactId: conv.contactId,
+        chatwootInboxId: inbox.chatwootInboxId,
+      },
+      base,
+      strict: true,
+    })) !== null;
   const reader = pickMediaReader({
     bound: bound
       ? {
           agentId: bound.id,
           enabled: bound.enabled,
           settings: bound.settings,
-          answers,
+          answers:
+            hasRoute(bound.id) &&
+            (bound.mode !== "test" ||
+              !bound.enabled ||
+              (await testAnswers(bound))),
         }
       : null,
     observers: inbox.observers.map((o) => ({
       agentId: o.agent.id,
       enabled: o.agent.enabled,
       settings: o.agent.settings,
+      hasRoute: hasRoute(o.agent.id),
     })),
   });
   return reader ? { ...reader, boundSettings: bound?.settings ?? null } : null;

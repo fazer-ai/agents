@@ -1850,26 +1850,6 @@ async function episodeActivationForWidget(
   });
 }
 
-// Whether the inbox's test agent answers this conversation, for `mediaReaderFor`: its /teste
-// activation, asked of the episode as the other test gates ask it.
-function testAnswersIn(
-  tenantId: bigint,
-  instanceId: bigint,
-  conversationId: number | null,
-  base: PrismaClient,
-): (bound: { settings: unknown; mode: string }) => Promise<boolean> {
-  return async (bound) =>
-    conversationId !== null &&
-    (await episodeActivationForWidget(
-      tenantId,
-      instanceId,
-      conversationId,
-      readChannelRedirectConfig(bound.settings),
-      bound.mode,
-      base,
-    )) !== null;
-}
-
 // The local ids the eager-media stages are logged against. Every other `source: "inbox"` flow
 // context in this repository fills these from values its caller already holds; this one is no
 // different, and states them as a type so a new call site has to answer rather than inherit a NULL.
@@ -2378,17 +2358,9 @@ export async function readAttendantMedia(args: {
       inboxId = inbox.id;
       chatwootInboxId = inbox.chatwootInboxId;
     }
-    reader = await mediaReaderFor(
-      args.tenantId,
-      inboxId,
-      args.base,
-      testAnswersIn(
-        args.tenantId,
-        args.instanceId,
-        n.conversationId,
-        args.base,
-      ),
-    );
+    reader = await mediaReaderFor(args.tenantId, inboxId, args.base, {
+      chatwootConversationId: n.conversationId,
+    });
   } catch (err) {
     logger.warn(
       "chatwoot: could not resolve who reads the attendant's media (conv=%s): %s",
@@ -2823,6 +2795,8 @@ async function maybeConsumeCommandOrGate(params: {
   onAuthContext: (context: AuthContext | null) => void;
   // The gate's verdict for this message, so the media pass after it does not ask again.
   onAuthVerdict?: (allowed: boolean) => void;
+  // Whether this agent is the conversation's media reader: only the reader's refusal is the media's.
+  readsMedia?: () => Promise<boolean>;
 }): Promise<boolean> {
   const { tenantId, instanceId, n, command, commandActive, base, deps } =
     params;
@@ -4181,7 +4155,8 @@ async function maybeConsumeCommandOrGate(params: {
         );
       }
       if (verdict.outcome !== "allowed") {
-        await recordMediaRefusal(tenantId, ctx.conv.id, n.message?.id, base);
+        if ((await params.readsMedia?.()) ?? true)
+          await recordMediaRefusal(tenantId, ctx.conv.id, n.message?.id, base);
         if (silencedByTestMode) {
           logger.info(
             "chatwoot: contact-auth refusal silenced by test mode (conv=%s outcome=%s)",
@@ -5732,33 +5707,28 @@ async function processDelivery(
   // row yet, so it reads only where the inbox has no reader at all. Unreadable fails the delivery, for
   // the sweep to repeat, rather than leave the media unread on every route. Asked of a watcher's
   // message without media too: a reader's refusal marks the conversation, as a responder's gate does.
-  let readsHereMemo: Promise<boolean> | null = null;
-  const readsHere = (): Promise<boolean> => {
-    readsHereMemo ??= (async () => {
-      if (
-        rt === null ||
-        (!observing &&
-          firstAudioAttachment(n) === null &&
-          visualAttachments(n).length === 0)
-      )
-        return false;
-      const reader = await mediaReaderFor(
-        params.tenantId,
-        rt.inboxId,
-        base,
-        testAnswersIn(
-          params.tenantId,
-          params.instanceId,
-          n.conversationId,
-          base,
-        ),
-      );
+  let isReaderMemo: Promise<boolean> | null = null;
+  const isReader = (): Promise<boolean> => {
+    isReaderMemo ??= (async () => {
+      if (rt === null) return false;
+      const reader = await mediaReaderFor(params.tenantId, rt.inboxId, base, {
+        chatwootConversationId: n.conversationId,
+        route: { agentId: rt.agentId, botId: params.agentBotId },
+      });
+      // With no reader anywhere, the responder's own route reads what it handles, and an observer
+      // only inside its attach window: past it, "no row" is also a detached observer's state.
       return reader === null
-        ? observerAttaching
+        ? observer === null || observerAttaching
         : reader.agentId === rt.agentId;
     })();
-    return readsHereMemo;
+    return isReaderMemo;
   };
+  const readsHere = async (): Promise<boolean> =>
+    rt !== null &&
+    (observing ||
+      firstAudioAttachment(n) !== null ||
+      visualAttachments(n).length > 0) &&
+    (await isReader());
   // The contact gate on the observer path, asked once per watcher per delivery: the media pass and
   // the arm below put the same question, and two asks would leave two lines (and, with an endpoint,
   // call it twice).
@@ -6065,6 +6035,7 @@ async function processDelivery(
       onAuthVerdict: (allowed) => {
         gate.verdict = allowed ? "allowed" : "refused";
       },
+      readsMedia: isReader,
     });
     // NOTE: Consumed after the pass waited for the gate: memory reads the media only on its yes.
     if (consumed && mediaAwaitsGate) {

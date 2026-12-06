@@ -63,6 +63,9 @@ export interface EpisodeActivationParams {
   // a thread claim, a second connection would stall on an exhausted pool while the advisory lock is
   // held, and DB_POOL_MAX=1 is a supported setting.
   scoped?: ScopedDb;
+  // Throws when the sibling cannot be read, instead of answering "not activated": for a caller that
+  // would otherwise hand the conversation to another agent.
+  strict?: boolean;
 }
 
 // The episode's activation stamp: this conversation's own, or, when it has none, its redirect
@@ -101,6 +104,7 @@ export async function episodeTestActivatedAt(
     ? read(p.scoped)
     : runScopedOn(p.base, sysCtx(p.tenantId), read)
   ).catch((err: unknown) => {
+    if (p.strict) throw err;
     logger.warn(
       "channel-redirect: could not read the episode sibling's activation (contact=%s): %s",
       String(p.conv.contactId),

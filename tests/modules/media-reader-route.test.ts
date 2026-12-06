@@ -13,6 +13,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { clearContactAuthState } from "@/modules/contact-auth/state";
@@ -80,6 +81,22 @@ const MEMORY_FIRST_BOT = 213;
 // One observer, still inside its attach window (no confirmed row).
 const INBOX_ATTACHING = 2007;
 const ATTACHING_BOT = 214;
+// A test responder whose gate takes groups only, and an observer that takes everyone.
+const INBOX_TEST_PICKY = 2008;
+const PICKY_TESTER_BOT = 215;
+const TEST_PICKY_WATCHER_BOT = 216;
+// A production responder whose bot is gone, and an observer.
+const INBOX_NO_ROUTE = 2009;
+const ROUTELESS_BOT = 218;
+const ROUTED_WATCHER_BOT = 217;
+// The first observer attached has lost its bot; the second still receives traffic.
+const INBOX_LOST_FIRST = 2010;
+const LOST_FIRST_BOT = 219;
+const LIVE_SECOND_BOT = 220;
+// A test responder in a channel redirect episode: this inbox is its widget half.
+const INBOX_REDIRECT = 2011;
+const REDIRECT_TESTER_BOT = 221;
+const REDIRECT_WATCHER_BOT = 222;
 const GROUPS_ONLY = {
   contactAuth: {
     enabled: true,
@@ -89,6 +106,7 @@ const GROUPS_ONLY = {
 
 let tenantId = 0n;
 let vaultKeyId = 0n;
+const inboxRow = new Map<number, bigint>();
 let instanceId = 0n;
 const agentOf = new Map<number, bigint>();
 const providers = { stt: 0, vision: 0 };
@@ -400,6 +418,49 @@ describe.skipIf(!dbUp)(
       const testTwoInbox = await inbox(INBOX_TEST_TWO, testerTwo);
       const attaching = await mk(ATTACHING_BOT, "monitoring");
       const attachingInbox = await inbox(INBOX_ATTACHING);
+      const pickyTester = await mk(PICKY_TESTER_BOT, "test", GROUPS_ONLY);
+      const testPickyWatcher = await mk(TEST_PICKY_WATCHER_BOT, "monitoring");
+      const testPickyInbox = await inbox(INBOX_TEST_PICKY, pickyTester);
+      await suDb.inboxObserver.create({
+        data: {
+          tenantId,
+          inboxId: testPickyInbox.id,
+          agentId: testPickyWatcher,
+          attachedAt: new Date(0),
+        },
+      });
+      const routeless = await mk(ROUTELESS_BOT, "production");
+      await suDb.chatwootAgentBot.deleteMany({
+        where: { tenantId, agentId: routeless },
+      });
+      const routedWatcher = await mk(ROUTED_WATCHER_BOT, "monitoring");
+      const noRouteInbox = await inbox(INBOX_NO_ROUTE, routeless);
+      await suDb.inboxObserver.create({
+        data: {
+          tenantId,
+          inboxId: noRouteInbox.id,
+          agentId: routedWatcher,
+          attachedAt: new Date(0),
+        },
+      });
+      inboxRow.set(INBOX_TEST, tested.id);
+      const lostFirst = await mk(LOST_FIRST_BOT, "monitoring");
+      await suDb.chatwootAgentBot.deleteMany({
+        where: { tenantId, agentId: lostFirst },
+      });
+      const liveSecond = await mk(LIVE_SECOND_BOT, "monitoring");
+      const lostFirstInbox = await inbox(INBOX_LOST_FIRST);
+      inboxRow.set(INBOX_LOST_FIRST, lostFirstInbox.id);
+      const redirectTester = await mk(REDIRECT_TESTER_BOT, "test", {
+        channelRedirect: {
+          enabled: true,
+          entryInboxId: INBOX_REDIRECT + 1,
+          widgetInboxId: INBOX_REDIRECT,
+        },
+      });
+      const redirectWatcher = await mk(REDIRECT_WATCHER_BOT, "monitoring");
+      const redirectInbox = await inbox(INBOX_REDIRECT, redirectTester);
+      inboxRow.set(INBOX_REDIRECT, redirectInbox.id);
       await suDb.inboxObserver.create({
         data: {
           tenantId,
@@ -419,6 +480,9 @@ describe.skipIf(!dbUp)(
         [pickyWatcherInbox.id, pickyWatcher],
         [testTwoInbox.id, memoryFirst],
         [testTwoInbox.id, memorySecond],
+        [lostFirstInbox.id, lostFirst],
+        [lostFirstInbox.id, liveSecond],
+        [redirectInbox.id, redirectWatcher],
       ] as const) {
         await suDb.inboxObserver.create({
           data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
@@ -726,6 +790,136 @@ describe.skipIf(!dbUp)(
       expect(providers.stt).toBe(1);
       for (const l of await readingLines(8))
         expect(l.agentId).toBe(agentOf.get(FIRST_ATTACHED_BOT) as bigint);
+    });
+
+    // Every caller names the conversation, so the occurrence recovery elects the reader the live
+    // delivery does.
+    test("the reader of a conversation follows its activation, for any caller", async () => {
+      const inboxId = inboxRow.get(INBOX_TEST) as bigint;
+      expect(
+        (
+          await mediaReaderFor(tenantId, inboxId, appDb, {
+            chatwootConversationId: 4,
+          })
+        )?.agentId,
+      ).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+      expect(
+        (
+          await mediaReaderFor(tenantId, inboxId, appDb, {
+            chatwootConversationId: 5,
+          })
+        )?.agentId,
+      ).toBe(agentOf.get(TESTER_BOT) as bigint);
+    });
+
+    // A person holding an activated conversation: the test responder does not answer it, so the
+    // observer reads.
+    test("an activated conversation a person holds is read by the observer", async () => {
+      await deliver({
+        convId: 13,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 13 },
+        data: { testActivatedAt: new Date() },
+      });
+      const messageId = await deliver({
+        convId: 13,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        human: true,
+      });
+      await deliver({
+        convId: 13,
+        chatwootInboxId: INBOX_TEST,
+        bot: TESTER_BOT,
+        human: true,
+        messageId,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(13))
+        expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+    });
+
+    // The test responder's own gate refuses, but outside an activation it is not the reader: its
+    // refusal decides its reply, not the media.
+    test.each(["responder first", "observer first"] as const)(
+      "a non-reader test responder's refusal does not keep the observer from reading (%s)",
+      async (order) => {
+        const convId = order === "responder first" ? 14 : 15;
+        const routes =
+          order === "responder first"
+            ? [PICKY_TESTER_BOT, TEST_PICKY_WATCHER_BOT]
+            : [TEST_PICKY_WATCHER_BOT, PICKY_TESTER_BOT];
+        let messageId: number | undefined;
+        for (const bot of routes)
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_TEST_PICKY,
+            bot,
+            messageId,
+          });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        expect(
+          (await mirrorOf(convId)).mediaRefusedThroughMessageId,
+        ).toBeNull();
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(TEST_PICKY_WATCHER_BOT) as bigint);
+      },
+    );
+
+    // A responder whose bot is gone receives no delivery, so it is not the reader.
+    test("a responder with no route is not the reader: the observer reads", async () => {
+      await deliver({
+        convId: 16,
+        chatwootInboxId: INBOX_NO_ROUTE,
+        bot: ROUTED_WATCHER_BOT,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(16))
+        expect(l.agentId).toBe(agentOf.get(ROUTED_WATCHER_BOT) as bigint);
+    });
+    // An observer whose bot is gone receives no delivery either: the next one attached reads.
+    test("an observer with no route is skipped: the next one attached is the reader", async () => {
+      expect(
+        (
+          await mediaReaderFor(
+            tenantId,
+            inboxRow.get(INBOX_LOST_FIRST) as bigint,
+            appDb,
+            { chatwootConversationId: null },
+          )
+        )?.agentId,
+      ).toBe(agentOf.get(LIVE_SECOND_BOT) as bigint);
+    });
+
+    // An activation that cannot be read elects nobody: the observer is never the answer to it.
+    test("an episode sibling that cannot be read fails the election instead of electing the observer", async () => {
+      await deliver({
+        convId: 17,
+        chatwootInboxId: INBOX_REDIRECT,
+        bot: REDIRECT_WATCHER_BOT,
+        text: "oi",
+      });
+      const failing = appDb.$extends({
+        query: {
+          conversation: {
+            async findFirst() {
+              throw new Error("sibling read is down");
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await expect(
+        mediaReaderFor(
+          tenantId,
+          inboxRow.get(INBOX_REDIRECT) as bigint,
+          failing,
+          { chatwootConversationId: 17 },
+        ),
+      ).rejects.toThrow("sibling read is down");
     });
   },
 );

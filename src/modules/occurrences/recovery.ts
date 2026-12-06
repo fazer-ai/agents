@@ -111,7 +111,9 @@ export async function recoverReadingMedia(args: {
   if (pending.length === 0) return;
   // The inbox's reader, the one the arrival pass reads with (docs/stt.md, "Who reads a message's
   // media"), so a message the pass missed is read with the settings it would have had.
-  const agent = await mediaReaderFor(t.tenantId, t.inboxId, base);
+  const agent = await mediaReaderFor(t.tenantId, t.inboxId, base, {
+    chatwootConversationId: t.chatwootConversationId,
+  });
   if (agent === null) return;
   // A contact authorization gate, on the reader or on the inbox's own agent (switched off or not),
   // lends nothing to the CUSTOMER's media: the reading cannot ask that gate, and no refusal on record

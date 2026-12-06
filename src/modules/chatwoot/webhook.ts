@@ -5683,46 +5683,41 @@ async function processDelivery(
     });
   }
 
-  // Production analyzes every new incoming message, and a late attachment on message_updated
-  // without arming debounce or a second turn. Test mode keeps its cost fence and analyzes a late
-  // attachment only on an activated EPISODE, the unit the other gates use; asked of the row alone, a
-  // WhatsApp-side activation would leave the widget side's audio unheard.
-  const activatedTestLateMedia =
-    hasLateMedia &&
-    rt?.enabled === true &&
-    rt.mode === "test" &&
-    act &&
-    n.conversationId !== null &&
-    (await episodeActivationForWidget(
-      params.tenantId,
-      params.instanceId,
-      n.conversationId,
-      readChannelRedirectConfig(rt.settings),
-      rt.mode,
-      base,
-    )) !== null;
   // Who reads this message's media (docs/stt.md, "Who reads a message's media"): each route asks only
   // whether its own agent is the inbox's reader now. A route that is not reads nothing, waits for
   // nobody and decides nothing about the media. Inside its attach window an observer has no confirmed
   // row yet, so it reads only where the inbox has no reader at all. Unreadable fails the delivery, for
   // the sweep to repeat, rather than leave the media unread on every route. Asked of a watcher's
   // message without media too: a reader's refusal marks the conversation, as a responder's gate does.
-  let isReaderMemo: Promise<boolean> | null = null;
-  const isReader = (): Promise<boolean> => {
-    isReaderMemo ??= (async () => {
-      if (rt === null) return false;
-      const reader = await mediaReaderFor(params.tenantId, rt.inboxId, base, {
-        chatwootConversationId: n.conversationId,
-        route: { agentId: rt.agentId, botId: params.agentBotId },
-      });
-      // With no reader anywhere, the responder's own route reads what it handles, and an observer
-      // only inside its attach window: past it, "no row" is also a detached observer's state.
-      return reader === null
-        ? observer === null || observerAttaching
-        : reader.agentId === rt.agentId;
-    })();
-    return isReaderMemo;
+  let readerMemo: ReturnType<typeof mediaReaderFor> | null = null;
+  const reader = (): ReturnType<typeof mediaReaderFor> => {
+    if (rt === null) return Promise.resolve(null);
+    readerMemo ??= mediaReaderFor(params.tenantId, rt.inboxId, base, {
+      chatwootConversationId: n.conversationId,
+      route: { agentId: rt.agentId, botId: params.agentBotId },
+    });
+    return readerMemo;
   };
+  const isReader = async (): Promise<boolean> => {
+    if (rt === null) return false;
+    const r = await reader();
+    // With no reader anywhere, the responder's own route reads what it handles, and an observer
+    // only inside its attach window: past it, "no row" is also a detached observer's state.
+    return r === null
+      ? observer === null || observerAttaching
+      : r.agentId === rt.agentId;
+  };
+  // Production analyzes every new incoming message, and a late attachment on message_updated
+  // without arming debounce or a second turn. Test mode keeps its cost fence and analyzes a late
+  // attachment only where its agent is the elected reader, which asks the activated EPISODE strictly:
+  // an activation that cannot be read fails the delivery rather than leaving the note unheard.
+  const activatedTestLateMedia =
+    hasLateMedia &&
+    rt?.enabled === true &&
+    rt.mode === "test" &&
+    act &&
+    n.conversationId !== null &&
+    (await reader())?.agentId === rt.agentId;
   const readsHere = async (): Promise<boolean> =>
     rt !== null &&
     (observing ||

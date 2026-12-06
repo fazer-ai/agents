@@ -162,6 +162,7 @@ async function deliver(p: {
   event?: "message_updated";
   // A replay owed only to memory (no turn).
   owesMemoryOnly?: boolean;
+  base?: PrismaClient;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -242,7 +243,7 @@ async function deliver(p: {
     deliveryRowId: delivery.id,
     agentBotId: p.bot,
     normalized: n,
-    base: appDb,
+    base: p.base ?? appDb,
     ...(p.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
     deps: {
       makeClient: stubClient() as never,
@@ -796,17 +797,28 @@ describe.skipIf(!dbUp)(
     // delivery does.
     test("the reader of a conversation follows its activation, for any caller", async () => {
       const inboxId = inboxRow.get(INBOX_TEST) as bigint;
+      for (const convId of [19, 20])
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+          text: "oi",
+        });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 20 },
+        data: { testActivatedAt: new Date() },
+      });
       expect(
         (
           await mediaReaderFor(tenantId, inboxId, appDb, {
-            chatwootConversationId: 4,
+            chatwootConversationId: 19,
           })
         )?.agentId,
       ).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
       expect(
         (
           await mediaReaderFor(tenantId, inboxId, appDb, {
-            chatwootConversationId: 5,
+            chatwootConversationId: 20,
           })
         )?.agentId,
       ).toBe(agentOf.get(TESTER_BOT) as bigint);
@@ -920,6 +932,47 @@ describe.skipIf(!dbUp)(
           { chatwootConversationId: 17 },
         ),
       ).rejects.toThrow("sibling read is down");
+    });
+    // A late voice note on a test responder's route waits for the strict election: an activation
+    // the sibling read could not answer fails the delivery instead of leaving the note unread.
+    test("a late voice note whose episode cannot be read fails the test responder's delivery", async () => {
+      await deliver({
+        convId: 18,
+        chatwootInboxId: INBOX_REDIRECT,
+        bot: REDIRECT_TESTER_BOT,
+        text: "oi",
+      });
+      const siblingDown = appDb.$extends({
+        query: {
+          conversation: {
+            async findFirst({ args, query }) {
+              const where = args.where as {
+                inbox?: { chatwootInboxId?: number };
+              };
+              if (where?.inbox?.chatwootInboxId === INBOX_REDIRECT + 1)
+                throw new Error("sibling read is down");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await deliver({
+        convId: 18,
+        chatwootInboxId: INBOX_REDIRECT,
+        bot: REDIRECT_TESTER_BOT,
+        event: "message_updated",
+        base: siblingDown,
+      }).catch(() => {});
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: { startsWith: `mrr-${process.pid}-18-` },
+          event: "message_updated",
+        },
+        select: { status: true },
+      });
+      expect(row.status).not.toBe("PROCESSED");
     });
   },
 );

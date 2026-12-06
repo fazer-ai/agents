@@ -102,7 +102,7 @@ export async function mediaReaderFor(
       select: { agentId: true, chatwootAgentBotId: true },
     });
     const conv =
-      bound?.mode === "test" && at.chatwootConversationId !== null
+      at.chatwootConversationId !== null
         ? await db.conversation.findUnique({
             where: {
               tenantId_chatwootInstanceId_chatwootConversationId: {
@@ -129,6 +129,13 @@ export async function mediaReaderFor(
     (agentId === at.route?.agentId ? at.route.botId : null);
   const hasRoute = (agentId: bigint) =>
     agentId === at.route?.agentId || botOf(agentId) !== null;
+  // Beside a bound responder, a watcher whose bot holds the conversation is delivered down the
+  // responder's path, not as a watcher, so it reads nothing there.
+  const heldAsResponder = (agentId: bigint) =>
+    inbox.agentId !== null &&
+    conv?.assigneeType === "AgentBot" &&
+    conv.assigneeId !== null &&
+    conv.assigneeId === botOf(agentId);
   // A test agent answers a conversation its bot holds, inside an episode /teste activated.
   const testAnswers = async (b: NonNullable<typeof bound>) =>
     conv !== null &&
@@ -170,7 +177,7 @@ export async function mediaReaderFor(
       agentId: o.agent.id,
       enabled: o.agent.enabled,
       settings: o.agent.settings,
-      hasRoute: hasRoute(o.agent.id),
+      hasRoute: hasRoute(o.agent.id) && !heldAsResponder(o.agent.id),
     })),
   });
   return reader ? { ...reader, boundSettings: bound?.settings ?? null } : null;

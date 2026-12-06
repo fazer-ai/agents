@@ -5822,7 +5822,18 @@ async function processDelivery(
         ? await observerMayObserve(rt, rt.settings)
         : null;
     if (refused) {
-      // Nothing to read.
+      // Nothing goes to a provider: the pass only carries over what the attachment already holds.
+      await runEagerMedia(params.tenantId, params.instanceId, n, base, {
+        conversationId: mirror.conversationRowId,
+        agentId: rt.agentId,
+        inboxId: rt.inboxId,
+        chatwootInboxId: rt.chatwootInboxId,
+        deliveryRowId: params.deliveryRowId,
+        sleep: params.deps?.sleep,
+        deps: params.deps,
+        arriving,
+        admission: "refused",
+      });
     } else if (gateAsksNext) {
       mediaAwaitsGate = true;
     } else if (observing && !lateAdmitted && !watcherPermit) {
@@ -6052,20 +6063,22 @@ async function processDelivery(
       // NOTE: Eager media, so the debounce re-fetch and the direct path get text. Idempotent: for a
       // production agent it already ran, so real work happens only for a test agent that just passed the
       // gate. Best-effort (a failure leaves a "please send text" marker). With `rt` null no config
-      // resolves and no line is written.
-      await runEagerMedia(params.tenantId, params.instanceId, n, base, {
-        conversationId: mirror.conversationRowId,
-        agentId: rt?.agentId ?? null,
-        inboxId: rt?.inboxId ?? null,
-        chatwootInboxId: rt?.chatwootInboxId ?? null,
-        deliveryRowId: params.deliveryRowId,
-        sleep: params.deps?.sleep,
-        deps: params.deps,
-        arriving,
-        admission: admissionFromGate(),
-        watcherPermit: (agentId, settings) =>
-          observerMayObserve({ agentId }, settings),
-      });
+      // resolves and no line is written. Only where this route's agent is the elected reader: an answer
+      // on a route that is not leaves the reading to the reader's route.
+      if (await isReader())
+        await runEagerMedia(params.tenantId, params.instanceId, n, base, {
+          conversationId: mirror.conversationRowId,
+          agentId: rt?.agentId ?? null,
+          inboxId: rt?.inboxId ?? null,
+          chatwootInboxId: rt?.chatwootInboxId ?? null,
+          deliveryRowId: params.deliveryRowId,
+          sleep: params.deps?.sleep,
+          deps: params.deps,
+          arriving,
+          admission: admissionFromGate(),
+          watcherPermit: (agentId, settings) =>
+            observerMayObserve({ agentId }, settings),
+        });
 
       // Debounce path: an incoming message on a debounce-enabled agent re-arms the durable DEBOUNCE
       // job (coalescing window) instead of replying balloon-by-balloon. The fast worker flushes it

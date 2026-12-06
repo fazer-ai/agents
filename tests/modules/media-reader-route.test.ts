@@ -15,6 +15,7 @@ import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
+import { inboxWatchers } from "@/modules/chatwoot/watchers";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { clearContactAuthState } from "@/modules/contact-auth/state";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -97,6 +98,11 @@ const LIVE_SECOND_BOT = 220;
 const INBOX_REDIRECT = 2011;
 const REDIRECT_TESTER_BOT = 221;
 const REDIRECT_WATCHER_BOT = 222;
+// A switched-off responder with two watchers, the first one's bot holding the conversation.
+const INBOX_HELD_WATCHER = 2013;
+const OFF_RESPONDER_BOT = 223;
+const HOLDING_WATCHER_BOT = 224;
+const FREE_WATCHER_BOT = 225;
 const GROUPS_ONLY = {
   contactAuth: {
     enabled: true,
@@ -163,6 +169,8 @@ async function deliver(p: {
   // A replay owed only to memory (no turn).
   owesMemoryOnly?: boolean;
   base?: PrismaClient;
+  // Words the voice note already carries (read on an earlier pass).
+  transcribed?: string;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -187,6 +195,9 @@ async function deliver(p: {
               id: messageId * 10 + 1,
               file_type: "audio",
               data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+              ...(p.transcribed === undefined
+                ? {}
+                : { transcribed_text: p.transcribed }),
             },
             {
               id: messageId * 10 + 2,
@@ -462,6 +473,15 @@ describe.skipIf(!dbUp)(
       const redirectWatcher = await mk(REDIRECT_WATCHER_BOT, "monitoring");
       const redirectInbox = await inbox(INBOX_REDIRECT, redirectTester);
       inboxRow.set(INBOX_REDIRECT, redirectInbox.id);
+      const offResponder = await mk(OFF_RESPONDER_BOT, "production");
+      await suDb.agent.update({
+        where: { id: offResponder },
+        data: { enabled: false },
+      });
+      const holdingWatcher = await mk(HOLDING_WATCHER_BOT, "monitoring");
+      const freeWatcher = await mk(FREE_WATCHER_BOT, "monitoring");
+      const heldWatcherInbox = await inbox(INBOX_HELD_WATCHER, offResponder);
+      inboxRow.set(INBOX_HELD_WATCHER, heldWatcherInbox.id);
       await suDb.inboxObserver.create({
         data: {
           tenantId,
@@ -484,6 +504,8 @@ describe.skipIf(!dbUp)(
         [lostFirstInbox.id, lostFirst],
         [lostFirstInbox.id, liveSecond],
         [redirectInbox.id, redirectWatcher],
+        [heldWatcherInbox.id, holdingWatcher],
+        [heldWatcherInbox.id, freeWatcher],
       ] as const) {
         await suDb.inboxObserver.create({
           data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
@@ -973,6 +995,83 @@ describe.skipIf(!dbUp)(
         select: { status: true },
       });
       expect(row.status).not.toBe("PROCESSED");
+    });
+    // The memory owner is elected from the same routed watchers as the reader.
+    test("a watcher with no route owns no memory: the inbox's watchers list only routed ones", async () => {
+      expect(
+        (
+          await inboxWatchers(
+            tenantId,
+            inboxRow.get(INBOX_LOST_FIRST) as bigint,
+            appDb,
+          )
+        )?.map((w) => w.agentId),
+      ).toEqual([agentOf.get(LIVE_SECOND_BOT) as bigint]);
+    });
+
+    // A watcher whose bot holds the conversation is delivered as the responder, so it is not the
+    // reader: the next watcher reads.
+    test("a watcher whose bot holds the conversation is skipped, and the next watcher reads", async () => {
+      await deliver({
+        convId: 21,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: FREE_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(21))
+        expect(l.agentId).toBe(agentOf.get(FREE_WATCHER_BOT) as bigint);
+    });
+
+    // A delivery that runs as the responder on another bot's route (the conversation still held by
+    // that bot) answers it, but the elected reader is the watcher: the answer path reads nothing.
+    test("the answer path reads only where its agent is the elected reader", async () => {
+      await deliver({
+        convId: 22,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 22 },
+        data: {
+          testActivatedAt: new Date(),
+          assigneeType: "AgentBot",
+          assigneeId: PROD_BOT,
+        },
+      });
+      await deliver({
+        convId: 22,
+        chatwootInboxId: INBOX_TEST,
+        bot: PROD_BOT,
+        heldByBot: PROD_BOT,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+    });
+    // A refusal mark sends nothing to a provider, but what the attachment already carries is kept.
+    test("a message under a refusal mark keeps the words its voice note already carries", async () => {
+      await deliver({
+        convId: 23,
+        chatwootInboxId: INBOX_TEST_TWO,
+        bot: MEMORY_FIRST_BOT,
+        human: true,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 23 },
+        data: { mediaRefusedThroughMessageId: 1_000_000_000 },
+      });
+      const messageId = await deliver({
+        convId: 23,
+        chatwootInboxId: INBOX_TEST_TWO,
+        bot: MEMORY_FIRST_BOT,
+        human: true,
+        transcribed: "SENTINELA-JA-LIDO",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      const appends = await appendsOf(messageId);
+      expect(appends.length).toBe(1);
+      expect(appends[0]?.text).toContain("SENTINELA-JA-LIDO");
     });
   },
 );

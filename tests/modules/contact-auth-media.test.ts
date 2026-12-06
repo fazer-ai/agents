@@ -4,6 +4,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
@@ -18,6 +19,7 @@ import {
   stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import * as mediaReaderModule from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
@@ -68,6 +70,9 @@ const INBOX_DEBOUNCE = 884;
 const INBOX_CLOSED = 885;
 const INBOX_TEST = 886;
 const INBOX_NO_MEDIA = 887;
+// Bound to one agent and rebound to the other inside a delivery.
+const INBOX_REBOUND = 888;
+const INBOX_REBOUND_TO = 889;
 const TRANSCRIPT = "SENTINELA-STT";
 const DESCRIPTION = "SENTINELA-VISAO";
 
@@ -157,6 +162,8 @@ async function deliver(p: {
   extraImage?: boolean;
   // Receives the normalized event, to read what the delivery left on it.
   seen?: NormalizedChatwootEvent[];
+  // The bot route the delivery arrives on.
+  bot?: number;
 }) {
   seq += 1;
   const messageId = p.messageId ?? 9000 + seq;
@@ -246,7 +253,7 @@ async function deliver(p: {
     tenantId,
     instanceId,
     deliveryRowId: delivery.id,
-    agentBotId: 31,
+    agentBotId: p.bot ?? 31,
     normalized: n,
     base: appDb,
     ...(p.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
@@ -337,6 +344,8 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
       [INBOX_CLOSED, 35, gate],
       [INBOX_TEST, 36, gate],
       [INBOX_NO_MEDIA, 37, gate],
+      [INBOX_REBOUND, 38, gate],
+      [INBOX_REBOUND_TO, 39, gate],
     ];
     for (const [inboxId, botId, contactAuth] of agents) {
       const agent = await suDb.agent.create({
@@ -865,6 +874,46 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
       humanHeld: true,
     });
     expect(providers.auth).toBe(0);
+  });
+
+  // The keeper is elected while the inbox is still bound to the first agent, and the inbox is rebound
+  // before the gate reads it: the second agent's yes is no answer for the keeper's gate, which is asked
+  // and refuses.
+  test("a yes from the agent the inbox was rebound to does not read the keeper's media", async () => {
+    await seedConversation(8830, INBOX_REBOUND);
+    const first = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_REBOUND) as bigint },
+      select: { agentId: true },
+    });
+    const second = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_REBOUND_TO) as bigint },
+      select: { agentId: true },
+    });
+    const elect = mediaReaderModule.messageKeeper;
+    const spy = spyOn(mediaReaderModule, "messageKeeper").mockImplementation(
+      async (args) => {
+        const kept = await elect(args);
+        await suDb.inbox.update({
+          where: { id: inboxDb.get(INBOX_REBOUND) as bigint },
+          data: { agentId: second.agentId },
+        });
+        return kept;
+      },
+    );
+    // The rebound agent's gate allows, the keeper's refuses.
+    authAnswers.push(true, false);
+    try {
+      await deliver({ convId: 8830, chatwootInboxId: INBOX_REBOUND, bot: 38 });
+    } finally {
+      spy.mockRestore();
+      await suDb.inbox.update({
+        where: { id: inboxDb.get(INBOX_REBOUND) as bigint },
+        data: { agentId: first.agentId },
+      });
+    }
+    expect(providers.auth).toBe(2);
+    expect(providers.stt).toBe(0);
+    expect(providers.vision).toBe(0);
   });
 
   test("without the gate, the media is read as before, even on a conversation a person holds", async () => {

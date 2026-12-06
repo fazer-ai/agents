@@ -55,7 +55,10 @@ import {
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
 import { buildRecoveryPayload } from "./recover-payload";
-import { processChatwootDelivery } from "./webhook";
+import {
+  hasPendingInboundMediaUpdate,
+  processChatwootDelivery,
+} from "./webhook";
 
 // How many recoveries one stranded row may ever get, counted by the ledger's `attempts`, which the
 // claim in `processChatwootDelivery` writes. THREE is policy, not tuning. A bound exists because a
@@ -1152,11 +1155,13 @@ async function runRecovery(params: {
   // nothing else, so a rebuild that comes out as anything else (a missing `message_type` normalizes
   // to "other") is a REST response that lost something, and handing it on would run no turn yet close
   // the loss. Either shape the ledger can name, asked as the classifier asks it: a creation must
-  // rebuild as a new incoming message, a transcription strand must still carry its words.
+  // rebuild as a new incoming message, a transcription strand must still carry its words or the voice
+  // note nobody has read yet, which the ledger names before its reading is decided and the replay reads.
   // `unreachable`: the account answered with something unusable, which the next attempt may not.
   const rebuiltInbound = isNewIncomingMessage(normalized)
     ? true
-    : inboundTranscriptionOnUpdate(normalized) !== null;
+    : inboundTranscriptionOnUpdate(normalized) !== null ||
+      hasPendingInboundMediaUpdate(normalized);
   if (!rebuiltInbound) {
     logger.warn(
       "chatwoot recovery: %s rebuilt as a %s message with nothing to replay, not the %s it was; the REST read is degraded",

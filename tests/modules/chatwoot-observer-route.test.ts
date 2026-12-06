@@ -6,6 +6,7 @@ import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
 import {
   fallbackHandler,
+  fallbackWriter,
   ingestDedupeKey,
   ingestFallbackKey,
 } from "@/graph/ingest-job";
@@ -2317,6 +2318,262 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
         ),
       ).toBe(true);
     } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // A colleague's reply beside a responder that remembers it is left to the responder on proof too:
+  // the observer arms the fallback, which writes the reply when the responder's delivery never comes.
+  test("beside a responder that never delivers a colleague's reply, the observer's fallback writes it", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    deliverySeq += 1;
+    messageSeq += 1;
+    convOfMessage.set(messageSeq, 93);
+    const replyId = messageSeq;
+    const n = normalizeChatwootEvent({
+      event: "message_created",
+      id: replyId,
+      private: false,
+      content: "Sua troca foi aprovada.",
+      message_type: "outgoing",
+      sender: { id: 5, name: "Ana", type: "user" },
+      conversation: conversation(93, SHARED_INBOX, {
+        assigneeType: "User",
+        status: "open",
+      }),
+    });
+    if (!n) throw new Error("payload did not normalize");
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `obr-${process.pid}-${deliverySeq}`,
+        event: "message_created",
+        status: "PENDING",
+      },
+      select: { id: true },
+    });
+    try {
+      await processChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryRowId: delivery.id,
+        agentBotId: OBSERVER_BOT,
+        normalized: n,
+        base: appDb,
+      });
+      expect(await ingestArmedFor(replyId)).toBe(false);
+      const job = await claimFallback(replyId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(93) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "Sua troca foi aprovada.",
+        ),
+      ).toBe(true);
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // The fallback asks, when it fires, whether the agent it writes under is still switched on: a
+  // responder switched off since is not written under (the route's own agent is), and with that one
+  // off too nothing is written.
+  test("a fallback whose owner is switched off when it fires writes under the route's agent, or nothing", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      const { messageId } = await deliver(
+        OBSERVER_BOT,
+        94,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a resposta de quem desligou",
+      );
+      const job = await claimFallback(messageId);
+      expect((job.payload as { agentId?: unknown }).agentId).toBe(
+        String(responderId),
+      );
+      await suDb.agent.update({
+        where: { id: responderId },
+        data: { enabled: false },
+      });
+      expect(
+        await fallbackWriter(
+          tenantId,
+          job.payload as Record<string, unknown>,
+          appDb,
+        ),
+      ).toEqual({
+        agentId: observerId,
+        compactionEnabled: expect.any(Boolean),
+      });
+      await suDb.agent.update({
+        where: { id: observerId },
+        data: { enabled: false },
+      });
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(94) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "a resposta de quem desligou",
+        ),
+      ).toBe(false);
+    } finally {
+      await suDb.agent.updateMany({
+        where: { id: { in: [responderId, observerId] } },
+        data: { enabled: true },
+      });
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // The proof for a colleague's reply is the responder's settled delivery of that reply, named by the
+  // reply's own ledger column: found there, the fallback writes no second line.
+  test("a responder that settled a colleague's reply keeps the reply's fallback from writing it", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    deliverySeq += 1;
+    messageSeq += 1;
+    convOfMessage.set(messageSeq, 96);
+    const replyId = messageSeq;
+    const n = normalizeChatwootEvent({
+      event: "message_created",
+      id: replyId,
+      private: false,
+      content: "Seu reembolso saiu hoje.",
+      message_type: "outgoing",
+      sender: { id: 5, name: "Ana", type: "user" },
+      conversation: conversation(96, SHARED_INBOX, {
+        assigneeType: "User",
+        status: "open",
+      }),
+    });
+    if (!n) throw new Error("payload did not normalize");
+    const delivery = await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `obr-${process.pid}-${deliverySeq}`,
+        event: "message_created",
+        status: "PENDING",
+      },
+      select: { id: true },
+    });
+    try {
+      await processChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryRowId: delivery.id,
+        agentBotId: OBSERVER_BOT,
+        normalized: n,
+        base: appDb,
+      });
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `obr-responder-reply-${process.pid}-96`,
+          event: "message_created",
+          conversationId: 96,
+          humanReplyShape: "composer",
+          humanReplyMessageId: replyId,
+          routeAgentBotId: RESPONDER_BOT,
+          routeObserved: false,
+          routeRemembers: true,
+          status: "PROCESSED",
+          claimedAt: new Date(),
+        },
+      });
+      const job = await claimFallback(replyId);
+      const saver = new MemorySaver();
+      expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+      const saved = await saver.get({
+        configurable: { thread_id: threadOf(96) },
+      });
+      expect(
+        JSON.stringify(saved?.channel_values ?? {}).includes(
+          "Seu reembolso saiu hoje.",
+        ),
+      ).toBe(false);
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: SHARED_INBOX },
+        data: { responderBoundAt: null },
+      });
+    }
+  });
+
+  // A responder kept as the message's keeper but switched off since does not remember it: the observer
+  // writes the message itself instead of waiting on a fallback for a responder that will not.
+  test("beside a stored keeper switched off since, the observer remembers the message itself", async () => {
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: SHARED_INBOX },
+      data: { responderBoundAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    try {
+      await deliver(
+        OBSERVER_BOT,
+        95,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "oi",
+      );
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 95 },
+        select: { id: true },
+      });
+      const messageId = messageSeq + 1;
+      await suDb.messageKeeper.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          messageId,
+          agentId: responderId,
+        },
+      });
+      await suDb.agent.update({
+        where: { id: responderId },
+        data: { enabled: false },
+      });
+      await deliver(
+        OBSERVER_BOT,
+        95,
+        SHARED_INBOX,
+        { assigneeType: "User", status: "open" },
+        false,
+        "a mensagem de quem desligou",
+      );
+      expect(await ingestArmedFor(messageId)).toBe(true);
+    } finally {
+      await suDb.agent.update({
+        where: { id: responderId },
+        data: { enabled: true },
+      });
       await suDb.inbox.updateMany({
         where: { tenantId, chatwootInboxId: SHARED_INBOX },
         data: { responderBoundAt: null },

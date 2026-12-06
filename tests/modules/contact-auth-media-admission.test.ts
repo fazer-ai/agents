@@ -14,7 +14,7 @@ describe("media admission memory", () => {
   beforeEach(() => clearContactAuthState());
 
   test("a message is remembered for its window and forgotten after it", () => {
-    const key = mediaAdmissionKey(1n, 2n, 3);
+    const key = mediaAdmissionKey(1n, 2n, 3, 7n);
     const t0 = 1_000_000;
     rememberMediaAdmission(key, t0);
     expect(mediaAlreadyAdmitted(key, t0 + 14 * 60_000)).toBe(true);
@@ -23,11 +23,21 @@ describe("media admission memory", () => {
     expect(mediaAlreadyAdmitted(key, t0)).toBe(false);
   });
 
-  test("keyed per tenant, instance and message", () => {
-    rememberMediaAdmission(mediaAdmissionKey(1n, 2n, 3), 0);
-    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 2n, 4), 0)).toBe(false);
-    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 9n, 3), 0)).toBe(false);
-    expect(mediaAlreadyAdmitted(mediaAdmissionKey(9n, 2n, 3), 0)).toBe(false);
+  test("keyed per tenant, instance, message and agent", () => {
+    rememberMediaAdmission(mediaAdmissionKey(1n, 2n, 3, 7n), 0);
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 2n, 4, 7n), 0)).toBe(
+      false,
+    );
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 9n, 3, 7n), 0)).toBe(
+      false,
+    );
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(9n, 2n, 3, 7n), 0)).toBe(
+      false,
+    );
+    // Another agent's yes is no answer for this one's gate.
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 2n, 3, 8n), 0)).toBe(
+      false,
+    );
   });
 
   test("a refusal kept in process only moves up", () => {

@@ -176,8 +176,10 @@ export function mediaAdmissionKey(
   tenantId: bigint,
   instanceId: bigint,
   messageId: number,
+  // The agent whose gate said yes: another agent's yes is no answer for this one's gate.
+  agentId: bigint,
 ): string {
-  return `${tenantId}:${instanceId}:${messageId}`;
+  return `${tenantId}:${instanceId}:${messageId}:${agentId}`;
 }
 
 export function rememberMediaAdmission(

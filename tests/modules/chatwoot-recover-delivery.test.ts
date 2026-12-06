@@ -350,7 +350,8 @@ function pageWith(
 function audioPageWith(
   msgs: Array<{
     id: number;
-    transcript: string;
+    // Null for a voice note nobody has transcribed yet: no write-back on the attachment.
+    transcript: string | null;
     createdAt?: number;
     // Text beside the audio. Empty is the ordinary voice note; a command-looking string is the case
     // where the command fence would fire on a message that was never a command.
@@ -375,7 +376,9 @@ function audioPageWith(
           // NOTE: UNDER `meta`, where the REST message list carries an eager pass's write-back (the
           // webhook carries it at the top level). The recovery reads REST, so the webhook spelling
           // here would pass a rebuild that cannot work.
-          meta: { transcribed_text: m.transcript },
+          ...(m.transcript === null
+            ? {}
+            : { meta: { transcribed_text: m.transcript } }),
         },
       ],
     })),
@@ -6501,6 +6504,93 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // Back on the worklist, so the next attempt can find the inbox switched on again.
     expect((await ledger(rowId)).status).toBe("DEAD");
     expect(stub.sent).toEqual([]);
+  });
+
+  // An update that brought a voice note and stranded before anything read it (its keeper could not be
+  // read): the ledger names it, and the replay reads the note and folds the words in, with no turn.
+  test("a late voice note nobody read yet is replayed as owing its reading", async () => {
+    const convId = 8763;
+    const messageId = 9763;
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: convId,
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+        inboxId: inboxDbId,
+        threadId: threadOf(convId),
+        lastEventAt: new Date((SENT_AT - 600) * 1000),
+        contactInboxId: 71_000 + convId,
+      },
+      select: { id: true },
+    });
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      event: "message_updated",
+      routeAgentBotId: AGENT_BOT_ID,
+      receivedAgoMs: 20 * 60 * 1000,
+    });
+    const stub = stubChatwoot({
+      conv: { status: "open", assigneeType: "User", assigneeId: 9 },
+      page: audioPageWith([{ id: messageId, transcript: null }]),
+    });
+    const key = await suDb.vaultEntry.create({
+      data: { tenantId, name: `stt-${convId}`, secret: encryptJson("sk") },
+      select: { id: true },
+    });
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentDbId },
+      select: { settings: true },
+    });
+    await suDb.agent.update({
+      where: { id: agentDbId },
+      data: {
+        settings: {
+          ...(before.settings as Record<string, unknown>),
+          stt: {
+            enabled: true,
+            provider: "openai",
+            credentialRef: `vault:${key.id}`,
+          },
+        },
+      },
+    });
+    let heard = 0;
+    try {
+      expect(
+        await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: appDb,
+          deps: {
+            ...depsWith(stub),
+            transcribe: async () => {
+              heard += 1;
+              return "queria remarcar meu ingresso";
+            },
+          },
+        }),
+      ).toBe("recovered");
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentDbId },
+        data: { settings: before.settings as object },
+      });
+    }
+    expect(heard).toBe(1);
+    expect(stub.sent).toEqual([]);
+    const armed = await suDb.schedulerJob.findMany({
+      where: { tenantId, kind: "INGEST_MESSAGE" },
+      select: { payload: true },
+    });
+    expect(
+      armed.filter((j) => JSON.stringify(j.payload).includes(String(messageId)))
+        .length,
+    ).toBeGreaterThan(0);
+    expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
 
   // The other half: past the identity fence is right where a PERSON holds the conversation, wrong

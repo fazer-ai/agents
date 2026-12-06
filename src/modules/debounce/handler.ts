@@ -49,6 +49,7 @@ import {
   type GateCloseDetail,
 } from "@/modules/chatwoot/gate-close";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
+import { storedMessageKeepers } from "@/modules/chatwoot/media-reader";
 import {
   buildQuoteResolver,
   type ChatwootMessageRow,
@@ -74,7 +75,12 @@ import {
 import {
   contactAuthHasEndpointStage,
   contactAuthHasRuleStage,
+  readContactAuthConfig,
 } from "@/modules/contact-auth/settings";
+import {
+  mediaAdmissionKey,
+  mediaAlreadyAdmitted,
+} from "@/modules/contact-auth/state";
 import {
   clearConversationError,
   recordConversationError,
@@ -658,12 +664,6 @@ export async function fillMissingVisuals(args: {
   // over and the reply goes with what it has. Files never tried are still read.
   retryUntil?: number;
 }): Promise<boolean> {
-  // DAS SETTINGS QUE O TURNO JÁ CARREGOU, sem ir ao banco. `resolveVisionConfig` faz exatamente
-  // isto depois de descobrir o agente pela inbox, e aqui o agente já está decidido: quem chegou até
-  // esta linha é o turno dele. A outra metade daquela função, `agent.enabled`, também já está
-  // respondida — um agente desligado não tem turno.
-  const cfg = readVisionConfig(args.settings);
-  if (!cfg.enabled) return false;
   // Only a message with no reading at all is opened (checked on the message's aggregate, where
   // attachment meta and the overlaid stash meet): re-extracting a partial one could publish a poorer
   // aggregate over the complete one. An email body image has no attachment meta, so only the body
@@ -693,6 +693,14 @@ export async function fillMissingVisuals(args: {
     (m) => recusadaAte === null || m.id > recusadaAte,
   );
   if (abriveis.length === 0) return false;
+  // Each message is read with its keeper's settings and under its keeper's gate, as on arrival, never
+  // with the turn agent's because the file is still unread.
+  const leitores = await keepersOfFill(
+    args,
+    abriveis.map((m) => m.id),
+  );
+  if (leitores === null) return false;
+  let tried = false;
 
   // UMA MENSAGEM DE CADA VEZ, e os anexos DENTRO de cada uma em paralelo (é o que
   // `extractMessageVisuals` faz). O paralelo que importa é o de arquivos da mesma mensagem, que é
@@ -716,6 +724,11 @@ export async function fillMissingVisuals(args: {
       mediaStillArriving({ ...m, transcriptionUnavailable: false })
     )
       continue;
+    const leitor = leitores.get(m.id);
+    if (leitor === undefined || leitor === null) continue;
+    const cfg = readVisionConfig(leitor.settings);
+    if (!cfg.enabled) continue;
+    tried = true;
     try {
       const lido = await extractMessageVisuals({
         tenantId: args.tenantId,
@@ -743,7 +756,7 @@ export async function fillMissingVisuals(args: {
           turnId: args.fill.turnId,
           source: "inbox",
           conversationId: args.fill.convDbId,
-          agentId: args.fill.agentId,
+          agentId: leitor.agentId,
           inboxId: args.fill.inboxDbId,
           threadId: args.fill.threadId,
           base: args.base,
@@ -776,7 +789,7 @@ export async function fillMissingVisuals(args: {
       );
     }
   }
-  return true;
+  return tried;
 }
 
 // The voice notes nobody transcribed, transcribed now with the agent's STT, under the same fences as
@@ -809,8 +822,6 @@ export async function fillMissingAudio(args: {
   retryUntil?: number;
   // True once a transcription was attempted: the caller waited on the provider.
 }): Promise<boolean> {
-  const cfg = readSttConfig(args.settings);
-  if (!cfg.enabled) return false;
   const alvos = args.pending.filter(
     (m) =>
       m.audio &&
@@ -826,6 +837,11 @@ export async function fillMissingAudio(args: {
           !transcriptionOpen(args.tenantId, args.instanceId, m.id))),
   );
   if (alvos.length === 0) return false;
+  const leitores = await keepersOfFill(
+    args,
+    alvos.map((m) => m.id),
+  );
+  if (leitores === null) return false;
   let attempted = false;
   for (const m of alvos) {
     if (args.fill.signal?.aborted) break;
@@ -835,6 +851,10 @@ export async function fillMissingAudio(args: {
     if (recusadaAte !== null && m.id <= recusadaAte) continue;
     const audio = m.audio;
     if (!audio) continue;
+    const leitor = leitores.get(m.id);
+    if (leitor === undefined || leitor === null) continue;
+    const cfg = readSttConfig(leitor.settings);
+    if (!cfg.enabled) continue;
     attempted = true;
     try {
       const transcribe = args.deps?.transcribe ?? transcribeInboundAudio;
@@ -854,7 +874,7 @@ export async function fillMissingAudio(args: {
           turnId: args.fill.turnId,
           source: "inbox",
           conversationId: args.fill.convDbId,
-          agentId: args.fill.agentId,
+          agentId: leitor.agentId,
           inboxId: args.fill.inboxDbId,
           threadId: args.fill.threadId,
           base: args.base,
@@ -902,6 +922,67 @@ function audioTried(note: MediaAnnotation | null): boolean {
 }
 
 // The conversation's media refusal mark, or null without one. Unreadable closes everything.
+// Who reads each message's media in a fill: its stored keeper (null for one switched off since, which
+// reads nothing and is not replaced), or the turn's agent for a message no delivery elected one for.
+// A keeper other than the turn's agent reads only on a yes its own gate gave in this process: the
+// turn asked the turn agent's gate, never the keeper's. Null when the keepers cannot be read, and
+// then nothing is read.
+async function keepersOfFill(
+  args: {
+    tenantId: bigint;
+    instanceId: bigint;
+    settings: unknown;
+    fill: { convDbId: bigint; agentId: bigint; inboxDbId: bigint | null };
+    base: PrismaClient;
+  },
+  messageIds: number[],
+): Promise<Map<number, { agentId: bigint; settings: unknown } | null> | null> {
+  let stored: Awaited<ReturnType<typeof storedMessageKeepers>>;
+  try {
+    stored =
+      args.fill.inboxDbId === null
+        ? new Map()
+        : await storedMessageKeepers({
+            tenantId: args.tenantId,
+            inboxId: args.fill.inboxDbId,
+            conversationRowId: args.fill.convDbId,
+            messageIds,
+            base: args.base,
+          });
+  } catch (err) {
+    logger.warn(
+      "media fill: the messages' keepers could not be read (conv=%s), nothing is read: %s",
+      String(args.fill.convDbId),
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
+  const out = new Map<number, { agentId: bigint; settings: unknown } | null>();
+  for (const id of messageIds) {
+    if (!stored.has(id)) {
+      out.set(id, { agentId: args.fill.agentId, settings: args.settings });
+      continue;
+    }
+    const keeper = stored.get(id) ?? null;
+    if (keeper === null || !keeper.enabled) {
+      out.set(id, null);
+      continue;
+    }
+    if (
+      keeper.agentId !== args.fill.agentId &&
+      readContactAuthConfig(keeper.settings).enabled &&
+      !mediaAlreadyAdmitted(
+        mediaAdmissionKey(args.tenantId, args.instanceId, id, keeper.agentId),
+      )
+    ) {
+      out.set(id, null);
+      continue;
+    }
+    out.set(id, { agentId: keeper.agentId, settings: keeper.settings });
+  }
+  return out;
+}
+
 async function refusalMarkOrClosed(args: {
   tenantId: bigint;
   fill: { convDbId: bigint };

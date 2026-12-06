@@ -760,6 +760,10 @@ stands:
   the gate path consumed (the refusal, out of hours, a conversation that stopped being the bot's) it
   reads for memory only if the verdict was a yes. On an allowed message this costs nothing, since the
   gate and the pass already ran one after the other.
+  The verdict stands for the agent whose gate gave it (issue #1977): the gate reads the inbox's agent
+  when it runs, and an inbox rebound since the message's keeper was elected hands that agent's yes to
+  a pass that reads with the keeper's settings, so any other reader's pass runs as `unverified` and asks
+  its own gate. The remembered yes is keyed by agent for the same reason.
 - **`unverified`**: no verdict was asked, which is every pass the gate does not stand in front of: a
   conversation a person holds, a late attachment on `message_updated`, a consumed message handed to
   memory, a memory-only replay. A watcher that reads is the exception: its route asked its whole gate
@@ -778,7 +782,7 @@ as late media) asked the gate again, got the new yes, and read a file sent befor
 no later than that refusal; a message allowed before a later refusal (a revocation) is kept unread on
 a late update too, which is the fail-closed side. The mark is read before ANY yes, the remembered one and the one the gate has just given: a delivery recovered after the refusal was recorded replays the gate, and a consent given in between would answer it. It is read again after the endpoint answers, since a newer message may have been refused during that round trip. The process also holds every refusal it gave in memory, from before the write and for its whole life (never evicted; refusals are rare), so a delivery whose read started before the write committed still sees it, and a write that fails after its retries (an error is logged) is lost only by a restart. Between two extractions of the same pass, and between batches of email body images, the mark is read again, since a newer message may be refused while the first one runs. The pass also asks the gate only after the STT or
 vision config resolved: media nobody would read costs the endpoint nothing. A yes is remembered too, per
-message and in process only (`rememberMediaAdmission`, 15 minutes): Chatwoot follows every voice
+message and per agent and in process only (`rememberMediaAdmission`, 15 minutes): Chatwoot follows every voice
 note with a `message_updated`, which reads as late media, and without it each voice note cost the
 endpoint a second call. Forgetting a yes costs one more
 ask and never a read the gate did not allow, which is why only the yes lives in memory.

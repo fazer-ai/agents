@@ -34,7 +34,10 @@ import * as tenancy from "@/lib/tenancy";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+} from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
 import * as deliverySweepModule from "@/modules/chatwoot/delivery-sweep";
 import {
@@ -6592,6 +6595,99 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     ).toBeGreaterThan(0);
     expect((await ledger(rowId)).status).toBe("PROCESSED");
   });
+
+  // A reading that failed on something that may pass leaves the words owed: the row goes back for
+  // another attempt. A file Chatwoot refuses for good is a decision, and closes it.
+  test.each([
+    [
+      "a provider that did not answer",
+      8764,
+      () => new Error("provider timeout"),
+      "unreachable",
+      "DEAD",
+    ],
+    [
+      "a file Chatwoot refuses for good",
+      8765,
+      () => new ChatwootApiError(403, "GET attachment"),
+      "recovered",
+      "PROCESSED",
+    ],
+  ] as const)(
+    "a late voice note whose reading fails on %s",
+    async (_case, convId, failure, outcome, status) => {
+      const messageId = convId + 1000;
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "open",
+          assigneeType: "User",
+          assigneeId: 9,
+          inboxId: inboxDbId,
+          threadId: threadOf(convId),
+          lastEventAt: new Date((SENT_AT - 600) * 1000),
+          contactInboxId: 71_000 + convId,
+        },
+        select: { id: true },
+      });
+      const rowId = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        event: "message_updated",
+        routeAgentBotId: AGENT_BOT_ID,
+        receivedAgoMs: 20 * 60 * 1000,
+      });
+      const stub = stubChatwoot({
+        conv: { status: "open", assigneeType: "User", assigneeId: 9 },
+        page: audioPageWith([{ id: messageId, transcript: null }]),
+      });
+      const key = await suDb.vaultEntry.create({
+        data: { tenantId, name: `stt-${convId}`, secret: encryptJson("sk") },
+        select: { id: true },
+      });
+      const before = await suDb.agent.findUniqueOrThrow({
+        where: { id: agentDbId },
+        select: { settings: true },
+      });
+      await suDb.agent.update({
+        where: { id: agentDbId },
+        data: {
+          settings: {
+            ...(before.settings as Record<string, unknown>),
+            stt: {
+              enabled: true,
+              provider: "openai",
+              credentialRef: `vault:${key.id}`,
+            },
+          },
+        },
+      });
+      try {
+        expect(
+          await recoverStrandedDelivery({
+            tenantId,
+            deliveryRowId: rowId,
+            base: appDb,
+            deps: {
+              ...depsWith(stub),
+              transcribe: async () => {
+                throw failure();
+              },
+            },
+          }),
+        ).toBe(outcome);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentDbId },
+          data: { settings: before.settings as object },
+        });
+      }
+      expect(stub.sent).toEqual([]);
+      expect((await ledger(rowId)).status).toBe(status);
+    },
+  );
 
   // The other half: past the identity fence is right where a PERSON holds the conversation, wrong
   // where an AGENT BOT does. The id is the left side of the ownership comparison; null, another bot's

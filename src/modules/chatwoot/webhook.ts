@@ -134,6 +134,7 @@ import {
 import {
   contactAuthHasEndpointStage,
   contactAuthHasRuleStage,
+  contactAuthPolicy,
   readContactAuthConfig,
 } from "@/modules/contact-auth/settings";
 import {
@@ -213,7 +214,12 @@ import {
   forgetMediaFallbacks,
   handleChannelFailure,
 } from "./channel-failure";
-import { type ChatwootClient, ChatwootStatusConflictError } from "./client";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+  ChatwootStatusConflictError,
+  isTransientAttachmentFailure,
+} from "./client";
 import { type CommandRoute, commandRoute } from "./command-route";
 import { resetAckSendId } from "./constants";
 import {
@@ -1911,6 +1917,9 @@ export interface EagerMediaOwner {
   // the caller just got; `unverified` means none was asked, and the pass asks for itself before paying
   // a provider. `mark`: a message no gate is asked about (an attendant's), held only by the refusal marks.
   admission: "allowed" | "refused" | "unverified" | "mark";
+  // The gate an `allowed` was given under (`contactAuthPolicy`): the pass takes it only while the
+  // reader's gate still reads the same, and asks again otherwise.
+  admissionPolicy?: string | null;
   // The delivery's own ask of a watcher's whole gate (`observerMayObserve`), for a pass whose reader
   // is observing: the pass and the observation's arm then share one verdict instead of asking the
   // endpoint one after the other.
@@ -1992,7 +2001,11 @@ async function mediaAdmitted(
     if (!ctx.inbox || agentId === null || !ctx.reader) return true;
     const cfg = readContactAuthConfig(ctx.reader.settings);
     if (!cfg.enabled) return true;
-    if (owner.admission === "allowed") return true;
+    if (
+      owner.admission === "allowed" &&
+      owner.admissionPolicy === contactAuthPolicy(ctx.reader.settings)
+    )
+      return true;
     const watcherPass = isMonitoring(ctx.reader.mode);
     // NOTE: Chatwoot follows every voice note with a `message_updated`; the yes already given covers it.
     // Not a watcher's: its allow is per arm, kept on its own route (`watcherAdmissionStands`), and the
@@ -2002,6 +2015,7 @@ async function mediaAdmitted(
       messageId != null &&
       mediaAlreadyAdmitted(
         mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
+        contactAuthPolicy(ctx.reader.settings),
       )
     ) {
       return true;
@@ -2099,6 +2113,7 @@ async function mediaAdmitted(
     if (messageId != null) {
       rememberMediaAdmission(
         mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
+        contactAuthPolicy(ctx.reader.settings),
       );
     }
     return true;
@@ -2249,6 +2264,9 @@ export async function runEagerMedia(
         }
       } catch (err) {
         logger.warn("stt failed (conv=%s): %s", convLabel, errMsg(err));
+        n.message.transcriptionFailed =
+          !(err instanceof ChatwootApiError) ||
+          isTransientAttachmentFailure(err);
       } finally {
         closeTranscription();
         const heard = mediaAnnotationFor(tenantId, instanceId, n.message.id);
@@ -2826,7 +2844,8 @@ async function maybeConsumeCommandOrGate(params: {
   onAuthContext: (context: AuthContext | null) => void;
   // The gate's verdict for this message and the agent whose gate gave it, so the media pass after it
   // does not ask that agent again.
-  onAuthVerdict?: (allowed: boolean, agentId: bigint) => void;
+  // `policy`: the gate the verdict was given under (`contactAuthPolicy`).
+  onAuthVerdict?: (allowed: boolean, agentId: bigint, policy: string) => void;
 }): Promise<boolean> {
   const { tenantId, instanceId, n, command, commandActive, base, deps } =
     params;
@@ -4178,10 +4197,12 @@ async function maybeConsumeCommandOrGate(params: {
           ? { ...line, detail: { ...line.detail, silencedBy: "test_mode" } }
           : line,
       );
-      params.onAuthVerdict?.(verdict.outcome === "allowed", agentId);
+      const policy = contactAuthPolicy(ctx.agentSettings);
+      params.onAuthVerdict?.(verdict.outcome === "allowed", agentId, policy);
       if (verdict.outcome === "allowed" && n.message?.id != null) {
         rememberMediaAdmission(
           mediaAdmissionKey(tenantId, instanceId, n.message.id, agentId),
+          policy,
         );
       }
       if (verdict.outcome !== "allowed") {
@@ -6034,6 +6055,7 @@ async function processDelivery(
         // NOTE: A watcher reader's gate just answered on this route: the pass's own ask would put the
         // same question again (to the endpoint too), and leave a second line.
         admission: readerWatches ? "allowed" : "unverified",
+        admissionPolicy: contactAuthPolicy(reader.settings),
       });
     }
   }
@@ -6171,13 +6193,16 @@ async function processDelivery(
     authContext: AuthContext | null;
     verdict: "allowed" | "refused" | null;
     agentId: bigint | null;
-  } = { authContext: null, verdict: null, agentId: null };
-  // A verdict from the gate is final for the agent whose gate gave it. For any other reader (the
-  // inbox rebound between the keeper's election and the gate's read) the pass asks the reader's own.
+    policy: string | null;
+  } = { authContext: null, verdict: null, agentId: null, policy: null };
+  // A verdict from the gate is final for the agent whose gate gave it, under the gate it gave it
+  // with (`admissionPolicy`, checked by the pass against the reader's gate as it reads then). For any
+  // other reader (the inbox rebound between the keeper's election and the gate's read), or a gate
+  // changed since, the pass asks the reader's own.
   const admissionFromGate = (
-    readerId: bigint | null | undefined,
+    reader: { agentId: bigint } | null | undefined,
   ): EagerMediaOwner["admission"] =>
-    gate.verdict !== null && readerId != null && gate.agentId === readerId
+    gate.verdict !== null && reader != null && gate.agentId === reader.agentId
       ? gate.verdict
       : "unverified";
   // NOTE: `act || commandActive`: a control command is the OPERATOR driving the tooling, so bot
@@ -6207,9 +6232,10 @@ async function processDelivery(
       onAuthContext: (context) => {
         gate.authContext = context;
       },
-      onAuthVerdict: (allowed, agentId) => {
+      onAuthVerdict: (allowed, agentId, policy) => {
         gate.verdict = allowed ? "allowed" : "refused";
         gate.agentId = agentId;
+        gate.policy = policy;
       },
     });
     // NOTE: Consumed after the pass waited for the gate: memory reads the media only on its yes.
@@ -6223,7 +6249,8 @@ async function processDelivery(
         sleep: params.deps?.sleep,
         deps: params.deps,
         arriving,
-        admission: admissionFromGate(rt?.agentId),
+        admission: admissionFromGate(rt),
+        admissionPolicy: gate.policy,
         watcherPermit: (agentId, settings) =>
           observerMayObserve({ agentId }, settings),
       });
@@ -6245,7 +6272,8 @@ async function processDelivery(
           deps: params.deps,
           arriving,
           // NOTE: The gate below is the route runtime's: a reader that is another agent asks its own.
-          admission: admissionFromGate(lateReader.agentId),
+          admission: admissionFromGate(lateReader),
+          admissionPolicy: gate.policy,
           watcherPermit: (agentId, settings) =>
             observerMayObserve({ agentId }, settings),
         });
@@ -6838,7 +6866,8 @@ async function processDelivery(
         deps: params.deps,
         arriving,
         // NOTE: A consumption whose cause this line does not know, or a replay that asked no gate.
-        admission: admissionFromGate(memoryReader.agentId),
+        admission: admissionFromGate(memoryReader),
+        admissionPolicy: gate.policy,
         watcherPermit: (agentId, settings) =>
           observerMayObserve({ agentId }, settings),
       });
@@ -6929,6 +6958,65 @@ async function processDelivery(
       settleScopedHere ? "this-delivery" : "conversation",
     );
   };
+  // Whether this route ingests at all, hoisted so a route that cannot (silent, which a
+  // memory-only recovery reads as "nobody looked") differs from one that stands down for the responder
+  // (which must say so). `routeRemembers` is the recorded fact; `handedToObserver` corrects it below;
+  // `stoodDownUnread` is a message's last chance on a test agent that does not ingest continuously; and
+  // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
+  const routeIngestsItself =
+    rt !== null &&
+    (routeRemembers ||
+      handedToObserver ||
+      stoodDownUnread ||
+      (rt.enabled && foldRedeliveryIn) ||
+      // NOTE: `rt.enabled` survives the duty: the recorded duty only waives the continuous mode, and
+      // enqueueing against a switch just turned off would declare success over it; the row stays
+      // recoverable until the agent is back.
+      (rt.enabled && params.owesMemoryOnly === true));
+  // A watcher's bot holding the conversation leaves a message (the customer's, or a colleague's
+  // reply) to the keeper on another route on proof, not on the prediction: it arms the same fallback a
+  // watcher leaves for an owning watcher, naming the keeper's bot, which writes the message only if no
+  // delivery of the keeper's settles it remembering by the time it runs. Decided before the
+  // settlement, which waits for that fallback to be queued.
+  const holdingFallbackOwner: {
+    agentId: bigint;
+    settings: unknown;
+    botId: number;
+  } | null =
+    !routeIngestsItself &&
+    decidesAfterMirror &&
+    !commandActive &&
+    rt !== null &&
+    params.agentBotId !== null &&
+    coveredMessage !== null &&
+    (await routeAgent()) !== rt.agentId
+      ? await (async () => {
+          const elected = await keeper();
+          if (
+            elected === null ||
+            !elected.enabled ||
+            elected.agentId === (await routeAgent())
+          )
+            return null;
+          const bot = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+            db.chatwootAgentBot.findFirst({
+              where: {
+                tenantId: params.tenantId,
+                chatwootInstanceId: params.instanceId,
+                agentId: elected.agentId,
+              },
+              select: { chatwootAgentBotId: true },
+            }),
+          );
+          return bot === null
+            ? null
+            : {
+                agentId: elected.agentId,
+                settings: elected.settings,
+                botId: bot.chatwootAgentBotId,
+              };
+        })()
+      : null;
   // When the ingestion is what will hold the message, the settlement waits for it: this code
   // runs long before the continuous ingestion, and a failed enqueue behind a closed row and an advanced
   // mark leaves the message in no memory and in no later turn. Both halves (`!act` and a gate's
@@ -6944,7 +7032,10 @@ async function processDelivery(
   // waiting for it. Narrow otherwise: a route that never attempts ingestion (test, off, no runtime)
   // settles at once, or every such delivery would strand and go DEAD.
   const settleAwaitsIngest =
-    settlesHere && (routeRemembers || params.owesMemoryOnly === true);
+    settlesHere &&
+    (routeRemembers ||
+      params.owesMemoryOnly === true ||
+      holdingFallbackOwner !== null);
   // NOTE: What this pass owes, recorded where it is decided and BEFORE the arm that can fail: the
   // column is read only on passes where the arm failed, so a write beside the arm would be null
   // exactly when it matters. Without it the replay rebuilds ownership half an hour later, finds the
@@ -7072,64 +7163,6 @@ async function processDelivery(
   // on the very delivery that paid for the transcription.
   const carriesTranscription = inboundTranscriptionOnUpdate(n) !== null;
   let ingested: IngestOutcome = "nothing";
-  // Whether this route ingests at all, hoisted so a route that cannot (silent, which a
-  // memory-only recovery reads as "nobody looked") differs from one that stands down for the responder
-  // (which must say so). `routeRemembers` is the recorded fact; `handedToObserver` corrects it below;
-  // `stoodDownUnread` is a message's last chance on a test agent that does not ingest continuously; and
-  // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
-  const routeIngestsItself =
-    rt !== null &&
-    (routeRemembers ||
-      handedToObserver ||
-      stoodDownUnread ||
-      (rt.enabled && foldRedeliveryIn) ||
-      // NOTE: `rt.enabled` survives the duty: the recorded duty only waives the continuous mode, and
-      // enqueueing against a switch just turned off would declare success over it; the row stays
-      // recoverable until the agent is back.
-      (rt.enabled && params.owesMemoryOnly === true));
-  // A watcher's bot holding the conversation leaves a customer's message to the keeper on another
-  // route on proof, not on the prediction: it arms the same fallback a watcher leaves for an owning
-  // watcher, naming the keeper's bot, which writes the message only if no delivery of the keeper's
-  // settles it remembering by the time it runs.
-  const holdingFallbackOwner: {
-    agentId: bigint;
-    settings: unknown;
-    botId: number;
-  } | null =
-    !routeIngestsItself &&
-    decidesAfterMirror &&
-    !commandActive &&
-    rt !== null &&
-    params.agentBotId !== null &&
-    coveredMessage?.column === "inbound" &&
-    (await routeAgent()) !== rt.agentId
-      ? await (async () => {
-          const elected = await keeper();
-          if (
-            elected === null ||
-            !elected.enabled ||
-            elected.agentId === (await routeAgent())
-          )
-            return null;
-          const bot = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-            db.chatwootAgentBot.findFirst({
-              where: {
-                tenantId: params.tenantId,
-                chatwootInstanceId: params.instanceId,
-                agentId: elected.agentId,
-              },
-              select: { chatwootAgentBotId: true },
-            }),
-          );
-          return bot === null
-            ? null
-            : {
-                agentId: elected.agentId,
-                settings: elected.settings,
-                botId: bot.chatwootAgentBotId,
-              };
-        })()
-      : null;
   const routeIngests = routeIngestsItself || holdingFallbackOwner !== null;
   // NOTE: The record follows the hand-over: a claim that recorded `false` and then handed the message
   // to a watcher must say `true`, or the observer beside it, trusting the record, appends a duplicate.
@@ -7407,7 +7440,9 @@ async function processDelivery(
         `chatwoot: ${
           consumed
             ? "a gate silenced the customer's message"
-            : "a person owns the conversation"
+            : holdingFallbackOwner !== null
+              ? "a watcher's bot holds the conversation"
+              : "a person owns the conversation"
         } (conv=${convLabel}) and the ingestion of the customer's message could not be armed; leaving the delivery for the sweep`,
       );
     }

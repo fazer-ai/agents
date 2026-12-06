@@ -16,28 +16,36 @@ describe("media admission memory", () => {
   test("a message is remembered for its window and forgotten after it", () => {
     const key = mediaAdmissionKey(1n, 2n, 3, 7n);
     const t0 = 1_000_000;
-    rememberMediaAdmission(key, t0);
-    expect(mediaAlreadyAdmitted(key, t0 + 14 * 60_000)).toBe(true);
-    expect(mediaAlreadyAdmitted(key, t0 + 15 * 60_000)).toBe(false);
+    rememberMediaAdmission(key, "p", t0);
+    expect(mediaAlreadyAdmitted(key, "p", t0 + 14 * 60_000)).toBe(true);
+    expect(mediaAlreadyAdmitted(key, "p", t0 + 15 * 60_000)).toBe(false);
     // ...and stays forgotten.
-    expect(mediaAlreadyAdmitted(key, t0)).toBe(false);
+    expect(mediaAlreadyAdmitted(key, "p", t0)).toBe(false);
   });
 
   test("keyed per tenant, instance, message and agent", () => {
-    rememberMediaAdmission(mediaAdmissionKey(1n, 2n, 3, 7n), 0);
-    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 2n, 4, 7n), 0)).toBe(
+    rememberMediaAdmission(mediaAdmissionKey(1n, 2n, 3, 7n), "p", 0);
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 2n, 4, 7n), "p", 0)).toBe(
       false,
     );
-    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 9n, 3, 7n), 0)).toBe(
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 9n, 3, 7n), "p", 0)).toBe(
       false,
     );
-    expect(mediaAlreadyAdmitted(mediaAdmissionKey(9n, 2n, 3, 7n), 0)).toBe(
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(9n, 2n, 3, 7n), "p", 0)).toBe(
       false,
     );
     // Another agent's yes is no answer for this one's gate.
-    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 2n, 3, 8n), 0)).toBe(
+    expect(mediaAlreadyAdmitted(mediaAdmissionKey(1n, 2n, 3, 8n), "p", 0)).toBe(
       false,
     );
+  });
+
+  test("a yes stands only under the gate that gave it", () => {
+    const key = mediaAdmissionKey(1n, 2n, 3, 7n);
+    rememberMediaAdmission(key, "rule A", 0);
+    expect(mediaAlreadyAdmitted(key, "rule A", 0)).toBe(true);
+    // The agent's gate changed since: the yes is no answer for the new one.
+    expect(mediaAlreadyAdmitted(key, "rule B", 0)).toBe(false);
   });
 
   test("a refusal kept in process only moves up", () => {

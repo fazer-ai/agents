@@ -12,17 +12,25 @@ import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
-import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
+import {
+  clearMediaAnnotations,
+  stashMediaAnnotation,
+} from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import * as mediaReaderModule from "@/modules/chatwoot/media-reader";
 import { pickMediaReader } from "@/modules/chatwoot/media-reader";
 import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
-import { clearContactAuthState } from "@/modules/contact-auth/state";
+import { rememberWatcherAdmission } from "@/modules/contact-auth/observer";
+import {
+  clearContactAuthState,
+  mediaAdmissionKey,
+} from "@/modules/contact-auth/state";
 import {
   fillMissingAudio,
   fillMissingVisuals,
+  selectAnswerableBurst,
 } from "@/modules/debounce/handler";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -172,6 +180,8 @@ const HOLDING_WATCHER_BOT = 105;
 // One observer whose attach Chatwoot has not confirmed yet: its row has no stamp.
 const INBOX_ATTACHING = 1964;
 const ATTACHING_BOT = 106;
+// A watcher whose gate asks an endpoint, bound to no inbox: its yes is its own permit.
+const GUARDED_WATCHER_BOT = 107;
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -233,6 +243,9 @@ async function deliver(p: {
   emittedAt?: Date;
   // The update Chatwoot sends when the file lands after the message.
   event?: "message_updated";
+  // The scheduler refuses every ingestion job, and the delivery's own row is handed back.
+  failIngestArm?: boolean;
+  onRow?: (rowId: bigint) => void;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -307,14 +320,16 @@ async function deliver(p: {
     },
     select: { id: true },
   });
+  p.onRow?.(delivery.id);
   await processChatwootDelivery({
     tenantId,
     instanceId,
     deliveryRowId: delivery.id,
     agentBotId: p.bot,
     normalized: n,
-    base: appDb,
+    base: p.failIngestArm ? withoutIngestQueue() : appDb,
     deps: {
+      ...(p.failIngestArm ? { sleep: async () => {} } : {}),
       makeClient: stubClient() as never,
       makeModel: () =>
         new FakeListChatModel({ responses: ["Recebido."] }) as never,
@@ -374,6 +389,24 @@ function observeRowsOf(convId: number, bot: number) {
 }
 
 // The memory appends armed for one message, each with the agent it is filed under and its words.
+function withoutIngestQueue(): PrismaClient {
+  return appDb.$extends({
+    query: {
+      schedulerJob: {
+        $allOperations({ args, query }) {
+          const shape = JSON.stringify(args, (_k, v) =>
+            typeof v === "bigint" ? String(v) : v,
+          );
+          if (shape.includes("INGEST_")) {
+            throw new Error("injected: scheduler unavailable");
+          }
+          return query(args);
+        },
+      },
+    },
+  }) as unknown as PrismaClient;
+}
+
 async function appendsOf(messageId: number) {
   const rows = await suDb.schedulerJob.findMany({
     where: {
@@ -557,6 +590,10 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       },
     });
     const production = await mk(PRODUCTION_BOT, "production", media(true));
+    await mk(GUARDED_WATCHER_BOT, "monitoring", {
+      ...media(true),
+      contactAuth: { enabled: true, url: "https://auth.cmr.test/check" },
+    });
     const holdingWatcher = await mk(
       HOLDING_WATCHER_BOT,
       "monitoring",
@@ -1278,6 +1315,77 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     ]);
   });
 
+  // The holding route's delivery stays open until that fallback is queued: settled first, a
+  // fallback that could not be queued leaves the customer's message in no memory and the row closed.
+  test("a holding watcher's route keeps its row open until the keeper's fallback is queued", async () => {
+    await deliver({
+      convId: 38,
+      chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+      bot: HOLDING_WATCHER_BOT,
+      heldByBot: HOLDING_WATCHER_BOT,
+      human: true,
+      text: "oi",
+    });
+    const conv = await mirrorOf(38);
+    const messageId = 95_038;
+    const production = agentOf.get(PRODUCTION_BOT) as bigint;
+    await suDb.$executeRawUnsafe(
+      `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, ${messageId}, ${production})`,
+    );
+    let rowId: bigint | null = null;
+    const run = deliver({
+      convId: 38,
+      chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+      bot: HOLDING_WATCHER_BOT,
+      heldByBot: HOLDING_WATCHER_BOT,
+      human: true,
+      text: "quero falar com alguém",
+      messageId,
+      failIngestArm: true,
+      onRow: (id) => {
+        rowId = id;
+      },
+    });
+    await expect(run).rejects.toThrow("could not be armed");
+    const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+      where: { id: rowId as unknown as bigint },
+      select: { status: true, owesMemoryOnly: true },
+    });
+    expect(row.status).not.toBe("PROCESSED");
+    expect(row.owesMemoryOnly).toBe(true);
+  });
+
+  // A colleague's reply on that route is left to the keeper the same way, on proof.
+  test("a holding watcher's route arms the keeper's fallback for a colleague's reply too", async () => {
+    await deliver({
+      convId: 39,
+      chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+      bot: HOLDING_WATCHER_BOT,
+      heldByBot: HOLDING_WATCHER_BOT,
+      human: true,
+      text: "oi",
+    });
+    const conv = await mirrorOf(39);
+    const replyId = 95_039;
+    const production = agentOf.get(PRODUCTION_BOT) as bigint;
+    await suDb.$executeRawUnsafe(
+      `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, ${replyId}, ${production})`,
+    );
+    await deliver({
+      convId: 39,
+      chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+      bot: HOLDING_WATCHER_BOT,
+      heldByBot: HOLDING_WATCHER_BOT,
+      attendant: true,
+      text: "Oi, aqui é a Ana, já te ajudo.",
+      messageId: replyId,
+    });
+    expect(await appendsOf(replyId)).toEqual([]);
+    expect(await fallbacksOf(replyId)).toEqual([
+      { agentId: production, ownerBotId: PRODUCTION_BOT },
+    ]);
+  });
+
   // A later turn opening media nobody read: a message keeps its keeper's settings there too. The deaf
   // keeper's message stays unread under the hearing turn agent, and a message nobody elected a keeper
   // for is read with the turn's own.
@@ -1458,6 +1566,192 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       base: appDb,
       deps,
     });
+    expect(providers).toEqual({ stt: 0, vision: 0 });
+  });
+
+  // A watching keeper's yes is the permit its own gate gave for the message, which the fill takes as
+  // the late update does, with the conditions asked again.
+  test("a turn's media fill reads a watching keeper's message on the watcher's own yes", async () => {
+    const inboxRow = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_DEAF_FIRST },
+      select: { id: true },
+    });
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 40,
+        inboxId: inboxRow.id,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:40`,
+        lastEventAt: new Date(),
+      },
+      select: { id: true },
+    });
+    const guarded = agentOf.get(GUARDED_WATCHER_BOT) as bigint;
+    const guardedRow = await suDb.agent.findUniqueOrThrow({
+      where: { id: guarded },
+      select: { settings: true },
+    });
+    const hearingId = agentOf.get(HEARING_BOT) as bigint;
+    const hearing = await suDb.agent.findUniqueOrThrow({
+      where: { id: hearingId },
+      select: { settings: true },
+    });
+    await suDb.messageKeeper.create({
+      data: {
+        tenantId,
+        conversationId: conv.id,
+        messageId: 96_040,
+        agentId: guarded,
+      },
+    });
+    rememberWatcherAdmission(
+      `${mediaAdmissionKey(tenantId, instanceId, 96_040, guarded)}:watcher`,
+      { askedAt: Date.now(), endpointAsked: true },
+      guardedRow.settings,
+      { tenantId, instanceId, conversationId: 40, agentId: guarded },
+    );
+    const rows = parseChatwootMessages({
+      payload: [
+        {
+          id: 96_040,
+          content: "",
+          message_type: 0,
+          private: false,
+          created_at: Math.floor(Date.now() / 1000),
+          sender: { id: 740, name: "Cliente", type: "contact" },
+          attachments: [
+            {
+              id: 960_401,
+              file_type: "audio",
+              data_url: `${CW_BASE}/rails/active_storage/blobs/a96040.ogg`,
+            },
+            {
+              id: 960_402,
+              file_type: "file",
+              data_url: `${CW_BASE}/rails/active_storage/blobs/q96040.pdf`,
+            },
+          ],
+        },
+      ],
+    });
+    const fill = {
+      mode: "all" as const,
+      turnId: crypto.randomUUID(),
+      convDbId: conv.id,
+      agentId: hearingId,
+      inboxDbId: inboxRow.id,
+      threadId: `${tenantId}:${instanceId}:40`,
+    };
+    const deps = { makeClient: stubClient() as never, sttFetch, visionFetch };
+    await fillMissingVisuals({
+      tenantId,
+      instanceId,
+      conversationId: 40,
+      settings: hearing.settings,
+      messages: rows,
+      pending: rows,
+      fill,
+      base: appDb,
+      deps,
+    });
+    await fillMissingAudio({
+      tenantId,
+      instanceId,
+      conversationId: 40,
+      settings: hearing.settings,
+      pending: rows,
+      fill,
+      base: appDb,
+      deps,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+  });
+
+  // Whether the reply waits for a late voice note is asked of who would open it: the hearing keeper's
+  // note is worth waiting for under a deaf turn agent.
+  test("a burst waits for a late voice note its keeper would read, whatever the turn agent reads", async () => {
+    const inboxRow = await suDb.inbox.findFirstOrThrow({
+      where: { tenantId, chatwootInboxId: INBOX_DEAF_FIRST },
+      select: { id: true },
+    });
+    const conv = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 41,
+        inboxId: inboxRow.id,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:41`,
+        lastEventAt: new Date(),
+      },
+      select: { id: true },
+    });
+    const deafId = agentOf.get(DEAF_BOT) as bigint;
+    const deaf = await suDb.agent.findUniqueOrThrow({
+      where: { id: deafId },
+      select: { settings: true },
+    });
+    await suDb.messageKeeper.create({
+      data: {
+        tenantId,
+        conversationId: conv.id,
+        messageId: 96_041,
+        agentId: agentOf.get(HEARING_BOT) as bigint,
+      },
+    });
+    stashMediaAnnotation(
+      { tenantId, instanceId, messageId: 96_041 },
+      { transcriptionUnavailable: true },
+    );
+    const page = {
+      payload: [
+        {
+          id: 96_041,
+          content: "",
+          message_type: 0,
+          private: false,
+          created_at: Math.floor(Date.now() / 1000),
+          sender: { id: 741, name: "Cliente", type: "contact" },
+          attachments: [
+            {
+              id: 960_411,
+              file_type: "audio",
+              data_url: `${CW_BASE}/rails/active_storage/blobs/a96041.ogg`,
+            },
+          ],
+        },
+      ],
+    };
+    const client = {
+      getMessages: async () => page,
+    } as unknown as ChatwootClient;
+    const burst = await selectAnswerableBurst(
+      {
+        tenantId,
+        instanceId,
+        conversationId: 41,
+        convDbId: conv.id,
+        selectPending: async (messages) =>
+          messages.filter((m) => m.messageType === "incoming"),
+        settings: deaf.settings,
+        label: "test",
+        // The media wait is over: nothing is opened here, only whether to wait is asked.
+        mediaWaitUntil: Date.now() - 1,
+        fillMedia: {
+          mode: "untried",
+          turnId: crypto.randomUUID(),
+          convDbId: conv.id,
+          agentId: deafId,
+          inboxDbId: inboxRow.id,
+          threadId: `${tenantId}:${instanceId}:41`,
+        },
+      },
+      appDb,
+      { makeClient: (async () => client) as never },
+    );
+    expect(burst?.mediaPending).toBe(true);
     expect(providers).toEqual({ stt: 0, vision: 0 });
   });
 

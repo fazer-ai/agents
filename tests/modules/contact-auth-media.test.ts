@@ -683,6 +683,49 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
     expect(providers.auth).toBe(1);
   });
 
+  // The yes is the gate's as it stood: an agent whose contact rule changed since asks again.
+  test("the update that follows an allowed voice note asks again once the agent's gate changed", async () => {
+    await seedConversation(8831, INBOX_GATED);
+    const gated = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_GATED) as bigint },
+      select: { agentId: true },
+    });
+    const agentId = gated.agentId as bigint;
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentId },
+      select: { settings: true },
+    });
+    authAnswers.push(true, false);
+    const id = await deliver({ convId: 8831, chatwootInboxId: INBOX_GATED });
+    expect(providers.auth).toBe(1);
+    expect(providers.stt).toBe(1);
+    const bag = before.settings as Record<string, Record<string, unknown>>;
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          ...bag,
+          contactAuth: { ...bag.contactAuth, includeMessageText: true },
+        },
+      },
+    });
+    try {
+      await deliver({
+        convId: 8831,
+        chatwootInboxId: INBOX_GATED,
+        event: "message_updated",
+        messageId: id,
+      });
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: before.settings as object },
+      });
+    }
+    expect(providers.auth).toBe(2);
+    expect(providers.stt).toBe(1);
+  });
+
   test("a replayed delivery of a refused message stays unread even when the gate now says yes", async () => {
     await seedConversation(8819, INBOX_GATED);
     authAnswers.push(false);
@@ -909,6 +952,45 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
       await suDb.inbox.update({
         where: { id: inboxDb.get(INBOX_REBOUND) as bigint },
         data: { agentId: first.agentId },
+      });
+    }
+    expect(providers.auth).toBe(2);
+    expect(providers.stt).toBe(0);
+    expect(providers.vision).toBe(0);
+  });
+
+  // The gate's yes was given under the gate as it read then: a rule changed while the endpoint
+  // answered makes the media pass ask the gate as it reads now.
+  test("a yes from a gate changed since it was asked does not read the media", async () => {
+    await seedConversation(8832, INBOX_GATED);
+    const gated = await suDb.inbox.findUniqueOrThrow({
+      where: { id: inboxDb.get(INBOX_GATED) as bigint },
+      select: { agentId: true },
+    });
+    const agentId = gated.agentId as bigint;
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentId },
+      select: { settings: true },
+    });
+    const bag = before.settings as Record<string, Record<string, unknown>>;
+    authAnswers.push(async () => {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: {
+          settings: {
+            ...bag,
+            contactAuth: { ...bag.contactAuth, includeMessageText: true },
+          },
+        },
+      });
+      return true;
+    }, false);
+    try {
+      await deliver({ convId: 8832, chatwootInboxId: INBOX_GATED });
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: before.settings as object },
       });
     }
     expect(providers.auth).toBe(2);

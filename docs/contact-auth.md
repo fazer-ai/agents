@@ -763,7 +763,10 @@ stands:
   The verdict stands for the agent whose gate gave it (issue #1977): the gate reads the inbox's agent
   when it runs, and an inbox rebound since the message's keeper was elected hands that agent's yes to
   a pass that reads with the keeper's settings, so any other reader's pass runs as `unverified` and asks
-  its own gate. The remembered yes is keyed by agent for the same reason.
+  its own gate. The remembered yes is keyed by agent for the same reason. It also stands only under the
+  gate that gave it (`contactAuthPolicy`, the agent's whole contact-auth configuration): a rule
+  tightened or an endpoint changed since makes the next pass ask again, for the verdict and for the
+  remembered yes alike.
 - **`unverified`**: no verdict was asked, which is every pass the gate does not stand in front of: a
   conversation a person holds, a late attachment on `message_updated`, a consumed message handed to
   memory, a memory-only replay. A watcher that reads is the exception: its route asked its whole gate

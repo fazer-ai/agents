@@ -120,6 +120,10 @@ export interface NormalizedChatwootMessage {
   unreadFiles?: UnreadFile[] | null;
   // Filled by the eager STT pass: the voice note's download failed on something that may pass.
   transcriptionUnavailable?: boolean;
+  // Filled by the eager STT pass when its reading of the note failed on something that may pass (any
+  // failure but a download Chatwoot refuses for good), so a replay that owed the words knows they are
+  // still owed. In-process only.
+  transcriptionFailed?: boolean;
   // Filled by the eager vision pass: it went through the email body's images, so the second call
   // site of this delivery does not download them again.
   bodyRead?: boolean;

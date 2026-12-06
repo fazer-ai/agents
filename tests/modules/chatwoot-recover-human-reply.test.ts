@@ -1153,6 +1153,87 @@ describe.skipIf(!dbUp)(
       );
     });
 
+    // UM GUARDIÃO DESLIGADO DEPOIS NÃO GUARDA: o append do respondedor volta para o agente da rota,
+    // como para qualquer dono desligado.
+    test("a stored keeper switched off since is not what the reply is filed under", async () => {
+      const convId = 9183;
+      pages.set(convId, [restComposerReply(7919, "Já vejo isso.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: WATCHED_INBOX_ID,
+        messageId: 7919,
+        routeAgentBotId: OUR_BOT,
+        routeObserved: false,
+      });
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      await suDb.$executeRawUnsafe(
+        `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, 7919, ${watcherAgentDbId})`,
+      );
+      await suDb.agent.update({
+        where: { id: watcherAgentDbId },
+        data: { enabled: false },
+      });
+      try {
+        expect(
+          await recoverStrandedHumanReply({
+            tenantId,
+            deliveryRowId: rowId,
+            base: appDb,
+            makeClient,
+          }),
+        ).toBe("remembered");
+        expect((await ingestJobs(convId))[0]?.payload.agentId).toBe(
+          String(agentDbId),
+        );
+      } finally {
+        await suDb.agent.update({
+          where: { id: watcherAgentDbId },
+          data: { enabled: true },
+        });
+      }
+    });
+
+    // E A ROTA QUE SÓ LEMBRA COMO GUARDIÃ NÃO LEMBRA POR UM GUARDIÃO DESLIGADO.
+    test("a test responder that keeps the reply, switched off since, owes no append", async () => {
+      const convId = 9184;
+      pages.set(convId, [restComposerReply(7920, "Teste.")]);
+      const rowId = await seedStranded(convId, {
+        inboxId: TEST_MODE_INBOX_ID,
+        messageId: 7920,
+        routeAgentBotId: TEST_BOT,
+        routeObserved: false,
+      });
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true },
+      });
+      await suDb.$executeRawUnsafe(
+        `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, 7920, ${testAgentDbId})`,
+      );
+      await suDb.agent.update({
+        where: { id: testAgentDbId },
+        data: { enabled: false },
+      });
+      try {
+        expect(
+          await recoverStrandedHumanReply({
+            tenantId,
+            deliveryRowId: rowId,
+            base: appDb,
+            makeClient,
+          }),
+        ).toBe("not-owed");
+        expect(await ingestJobs(convId)).toEqual([]);
+      } finally {
+        await suDb.agent.update({
+          where: { id: testAgentDbId },
+          data: { enabled: true },
+        });
+      }
+    });
+
     // NOTE: O PAPEL QUE A LINHA NÃO DECLAROU SE RECUPERA DA LIGAÇÃO. `route_observed` é escrito pela
     // reivindicação, então uma entrega que encalhou ANTES dela carrega NULO, e `role-unstated` é um
     // dos três vereditos pelos quais a varredura arma esta recuperação: um terço do trabalho de

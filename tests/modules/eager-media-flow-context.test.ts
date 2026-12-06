@@ -7,7 +7,7 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
-import { flowLogRow } from "../utils/flowlog";
+import { flowLogRow, flowLogRows } from "../utils/flowlog";
 
 // The eager-media stages (`stt`, `vision`) must carry the conversation, agent and inbox:
 // `flowlog/read.ts` filters on conversationId (it has no threadId filter), so the console's route
@@ -513,10 +513,10 @@ describe.skipIf(!dbUp)("the eager-media flow context", () => {
     expect(row.inboxId).toBe(humans.id);
   });
 
-  // BESIDE A RESPONDER the same audio arrives on both routes, and both would transcribe it: twice
-  // the provider bill, and two writes racing into the same attachment's stash. The pass follows the
-  // memory, and beside a responder that remembers, the observer's route remembers nothing.
-  test("beside a responder of ours, the observer's route runs no second media pass", async () => {
+  // BESIDE A RESPONDER the same audio arrives on both routes. Both read it with the responder's
+  // settings, the message's keeper, and the per-attachment share makes it one reading: never the
+  // observer's own settings, and never a second provider bill.
+  test("beside a responder of ours, the observer's route reads with the responder's settings, not its own", async () => {
     const OBSERVER_BOT_ID = 79;
     const RESPONDER_BOT_ID = 80;
     const OBS_INBOX_ID = 4414;
@@ -638,21 +638,18 @@ describe.skipIf(!dbUp)("the eager-media flow context", () => {
     });
     const threadId = `${tenantId}:${instanceId}:${OBS_CONV_ID}`;
     // The delivery awaited its eager media, and `flowLogRow` settles every tracked write first.
-    expect(
-      await flowLogRow(suDb, {
-        orderBy: { id: "asc" },
-        where: { tenantId, threadId, stage: "stt" },
-        select: { agentId: true },
-      }),
-    ).toBeNull();
+    const sttLines = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: { tenantId, threadId, stage: "stt" },
+      select: { agentId: true },
+    });
+    expect(sttLines.every((l) => l.agentId === responder.id)).toBe(true);
+    expect(sttLines.some((l) => l.agentId === watcher.id)).toBe(false);
   });
 
-  // NOTE: The same stand-down, on the update that brings the audio. Where the binding is newer than the event,
-  // the check cannot answer from the clocks and looks for the responder's own delivery of this message
-  // in the ledger, which it can do only if the event NAMES the message. A `message_updated` has to name
-  // it too, or the check answers "not covered" without looking and the observer transcribes an audio the
-  // responder's route is already transcribing (two provider bills, two writes racing into one attachment).
-  test("beside a responder, the observer stands down on the update that brings the audio too", async () => {
+  // The same, on the update that brings the audio: the observer's route reads it with the responder's
+  // settings, which here cannot transcribe (no key), so nothing is downloaded.
+  test("beside a responder, the update that brings the audio is read with the responder's settings too", async () => {
     const OBSERVER_BOT_ID = 81;
     const RESPONDER_BOT_ID = 82;
     const OBS_INBOX_ID = 4415;
@@ -791,13 +788,13 @@ describe.skipIf(!dbUp)("the eager-media flow context", () => {
     });
     const threadId = `${tenantId}:${instanceId}:${OBS_CONV_ID}`;
     // The delivery awaited its eager media, and `flowLogRow` settles every tracked write first.
-    expect(
-      await flowLogRow(suDb, {
-        orderBy: { id: "asc" },
-        where: { tenantId, threadId, stage: "stt" },
-        select: { agentId: true },
-      }),
-    ).toBeNull();
+    const sttLines = await flowLogRows(suDb, {
+      orderBy: { id: "asc" },
+      where: { tenantId, threadId, stage: "stt" },
+      select: { agentId: true },
+    });
+    expect(sttLines.every((l) => l.agentId === responder.id)).toBe(true);
+    expect(sttLines.some((l) => l.agentId === watcher.id)).toBe(false);
   });
 
   test("names them on the answer path too, where a test-mode episode gets its media", async () => {

@@ -259,10 +259,10 @@ that does not run unless a later allow re-arms it (see "Asked once per arm").
   same resolution. A refusal by the conditions needs none of this, since the tick asks them again. A tick
   already running is not stopped.
 - **The media pass is the reader's** (docs/stt.md, "Who reads a message's media"). A customer's media
-  is read only on the route of the inbox's one reader, under the reader's gate. Every other route
-  stands down and finds the reading on the attachment and in the annotation store. When the reader is
-  a watcher, its route asks the whole gate once for the pass and the arm, so the endpoint is not asked
-  twice. Its verdict on a customer's message is recorded wherever the gate is asked, the media pass or
+  is read under the gate of the inbox's one reader, on whichever route carries it first, and the other
+  routes join or reuse that reading. When the reader is a watcher, its own route asks the whole gate
+  once for the pass and the arm, so the endpoint is not asked twice there. Another route reading for
+  it asks the reader's gate for the pass, and the reader's own route still asks it for its arm. Its verdict on a customer's message is recorded wherever the gate is asked, the media pass or
   the observation's arm, with or without media on that delivery, and on whichever path the reader's
   delivery came (its bot holding the conversation included). The reader's refusal is written on the
   conversation (Media waits for the gate), so no one

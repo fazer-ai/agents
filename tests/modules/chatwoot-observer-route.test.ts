@@ -911,7 +911,7 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
     return { key, sttOn, provider, makeClient, writtenBack, audio };
   }
 
-  test("beside other watchers, a voice note delivered first on the other watcher's route is read once, by the reader's route, and only the owner's route appends it", async () => {
+  test("beside other watchers, a voice note delivered first on the other watcher's route is read once there with the reader's settings, and only the owner's route appends it", async () => {
     const { key, sttOn, provider, makeClient, audio } = await sttHarness();
     try {
       await withSecondWatcher(
@@ -937,8 +937,8 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
               },
             },
           );
-          // Not the reader's route: it reads nothing, and the append is left to the owner.
-          expect(otherStt.calls.n).toBe(0);
+          // Not the reader's route: it reads with the reader's settings, and the append is left to the owner.
+          expect(otherStt.calls.n).toBe(1);
           expect(await fallbackArmed(messageId)).toBe(true);
           await deliver(
             OBSERVER_BOT,
@@ -960,8 +960,8 @@ describe.skipIf(!dbUp)("a delivery on an observer's route", () => {
             },
           );
           // The first watcher attached is the reader, here also the owner: one provider call in all.
-          expect(ownerStt.calls.n).toBe(1);
-          expect(otherStt.calls.n).toBe(0);
+          expect(ownerStt.calls.n).toBe(0);
+          expect(otherStt.calls.n).toBe(1);
           expect(agentOf(await ingestRowFor(messageId))).toBe(
             String(observerId),
           );

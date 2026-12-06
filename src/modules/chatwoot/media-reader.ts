@@ -8,8 +8,8 @@ import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 // and written into memory by the same agent. It is the agent that answers the inbox (switched on, in
 // production, or in test inside a conversation /teste activated); with none, the first switched-on
 // watcher in the order attached, a monitoring agent bound as the inbox's own agent ahead of the
-// observers. Only an agent with a route (a bot on the account) that could have received the event
-// counts. `messageKeeper` elects it once and stores it, so every later path reads the same agent.
+// observers. Only an agent with a bot on the account counts. `messageKeeper` elects it once and
+// stores it, so every later path reads the same agent, whichever route carries the message.
 
 export interface MediaReaderCandidates {
   // `Inbox.agentId`'s agent, when the inbox has one.
@@ -36,6 +36,9 @@ export interface MediaReaderCandidates {
 
 export interface MediaReader {
   agentId: bigint;
+  // Its switch now: a stored keeper switched off since reads and remembers nothing, and is not
+  // replaced.
+  enabled: boolean;
   settings: unknown;
   mode?: string;
   // The inbox's own agent's settings, switched on or not: a gate it keeps on the customer still
@@ -54,12 +57,18 @@ export function pickMediaReader(c: MediaReaderCandidates): MediaReader | null {
   )
     return {
       agentId: c.bound.agentId,
+      enabled: true,
       settings: c.bound.settings,
       mode: c.bound.mode,
     };
   const first = c.observers.find((o) => o.enabled && o.hasRoute !== false);
   return first
-    ? { agentId: first.agentId, settings: first.settings, mode: first.mode }
+    ? {
+        agentId: first.agentId,
+        enabled: true,
+        settings: first.settings,
+        mode: first.mode,
+      }
     : null;
 }
 
@@ -67,34 +76,31 @@ function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
 }
 
-// Only Chatwoot-confirmed observers count: a row still waiting for its attach receives no delivery.
-// `conversationRowId` is the conversation being read, which a test-mode agent's activation is asked
-// of (its own /teste stamp, or its redirect episode's); without one a test agent is not the reader.
-// `receivedBy`, when given, keeps only the agents that could have received an event received then: a
-// binding, an attach or a bot made later never got it, unless the ledger already holds this message's
-// delivery on that agent's bot (`messageId`), which no clock can argue with. A read that fails
-// rejects: who reads and remembers is never guessed, and callers retry. Callers that ask about a
-// message go through `messageKeeper`, which elects once and stores the answer.
+// Only Chatwoot-confirmed observers count, and `arriving`, the agent of a route delivering inside its
+// attach window: its delivery is the fact that it observes. `conversationRowId` is the conversation
+// being read, which a test-mode agent's activation is asked of (its own /teste stamp, or its redirect
+// episode's); without one a test agent is not the reader. A read that fails rejects: who reads and
+// remembers is never guessed, and callers retry. Callers that ask about a message go through
+// `messageKeeper`, which elects once and stores the answer.
 export async function mediaReaderFor(
   tenantId: bigint,
   inboxId: bigint,
   base: PrismaClient,
   conversationRowId: bigint | null = null,
-  receivedBy: Date | null = null,
-  messageId: number | null = null,
+  arriving: ArrivingObserver | null = null,
+  // Only the watchers: for a watcher's route, which does not file a message under the responder.
+  watchersOnly = false,
 ): Promise<MediaReader | null> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const inbox = await db.inbox.findUnique({
       where: { id: inboxId },
       select: {
         agentId: true,
-        responderBoundAt: true,
         chatwootInstanceId: true,
         observers: {
           where: { attachedAt: { not: null } },
           orderBy: { id: "asc" },
           select: {
-            attachedAt: true,
             agent: {
               select: { id: true, enabled: true, settings: true, mode: true },
             },
@@ -103,12 +109,13 @@ export async function mediaReaderFor(
       },
     });
     if (!inbox) return null;
-    const bound = inbox.agentId
-      ? await db.agent.findUnique({
-          where: { id: inbox.agentId },
-          select: { id: true, enabled: true, settings: true, mode: true },
-        })
-      : null;
+    const bound =
+      inbox.agentId && !watchersOnly
+        ? await db.agent.findUnique({
+            where: { id: inbox.agentId },
+            select: { id: true, enabled: true, settings: true, mode: true },
+          })
+        : null;
     let testActive = false;
     if (bound?.enabled && bound.mode === "test" && conversationRowId !== null) {
       const conv = await db.conversation.findUnique({
@@ -135,67 +142,38 @@ export async function mediaReaderFor(
           scoped: db,
         })) !== null;
     }
-    // A route is the agent's bot on this account: an agent whose bot is gone receives no delivery.
-    const candidates = [
-      ...(bound ? [bound.id] : []),
-      ...inbox.observers.map((o) => o.agent.id),
-    ];
-    const bots = new Map(
+    const observers: {
+      id: bigint;
+      enabled: boolean;
+      settings: unknown;
+      mode?: string;
+    }[] = inbox.observers.map((o) => o.agent);
+    if (
+      arriving !== null &&
+      arriving.agentId !== bound?.id &&
+      !observers.some((o) => o.id === arriving.agentId)
+    )
+      observers.push({
+        id: arriving.agentId,
+        enabled: arriving.enabled,
+        settings: arriving.settings,
+        mode: arriving.mode,
+      });
+    // An agent with no bot on this account is not connected to the inbox at all.
+    const bots = new Set(
       (
         await db.chatwootAgentBot.findMany({
           where: {
             tenantId,
             chatwootInstanceId: inbox.chatwootInstanceId,
-            agentId: { in: candidates },
+            agentId: {
+              in: [...(bound ? [bound.id] : []), ...observers.map((o) => o.id)],
+            },
           },
-          select: { agentId: true, chatwootAgentBotId: true, createdAt: true },
+          select: { agentId: true },
         })
-      ).map((b) => [b.agentId, b]),
+      ).map((b) => b.agentId),
     );
-    // When each candidate started receiving this inbox's events: its binding (a NULL
-    // `responderBoundAt` predates everything, as `responderCoversMessage` reads it) or attach, and its
-    // bot, whichever is later.
-    const since = new Map<bigint, Date | null>();
-    if (bound)
-      since.set(bound.id, laterOf(inbox.responderBoundAt, bots.get(bound.id)));
-    for (const o of inbox.observers)
-      since.set(o.agent.id, laterOf(o.attachedAt, bots.get(o.agent.id)));
-    const late =
-      receivedBy === null
-        ? []
-        : candidates.filter((id) => {
-            const at = since.get(id);
-            return at != null && at > receivedBy;
-          });
-    // The ledger's direct evidence for a candidate the clocks leave out: a delivery of this message on
-    // its bot that could still see its binding (never claimed, or claimed since).
-    const delivered = new Set<bigint>();
-    if (late.length > 0 && messageId !== null && conversationRowId !== null) {
-      const conv = await db.conversation.findUnique({
-        where: { id: conversationRowId },
-        select: { chatwootConversationId: true },
-      });
-      for (const id of late) {
-        const bot = bots.get(id);
-        const at = since.get(id);
-        if (!bot || !conv || at == null) continue;
-        const seen = await db.chatwootWebhookDelivery.count({
-          where: {
-            chatwootInstanceId: inbox.chatwootInstanceId,
-            conversationId: conv.chatwootConversationId,
-            OR: [
-              { inboundMessageId: messageId },
-              { humanReplyMessageId: messageId },
-            ],
-            routeAgentBotId: bot.chatwootAgentBotId,
-            AND: [{ OR: [{ claimedAt: null }, { claimedAt: { gte: at } }] }],
-          },
-        });
-        if (seen > 0) delivered.add(id);
-      }
-    }
-    const received = (id: bigint) =>
-      bots.has(id) && (!late.includes(id) || delivered.has(id));
     const reader = pickMediaReader({
       bound: bound
         ? {
@@ -204,15 +182,15 @@ export async function mediaReaderFor(
             settings: bound.settings,
             mode: bound.mode,
             testActive,
-            hasRoute: received(bound.id),
+            hasRoute: bots.has(bound.id),
           }
         : null,
-      observers: inbox.observers.map((o) => ({
-        agentId: o.agent.id,
-        enabled: o.agent.enabled,
-        settings: o.agent.settings,
-        mode: o.agent.mode,
-        hasRoute: received(o.agent.id),
+      observers: observers.map((o) => ({
+        agentId: o.id,
+        enabled: o.enabled,
+        settings: o.settings,
+        mode: o.mode,
+        hasRoute: bots.has(o.id),
       })),
     });
     return reader
@@ -221,18 +199,52 @@ export async function mediaReaderFor(
   });
 }
 
-function laterOf(
-  at: Date | null,
-  bot: { createdAt: Date } | undefined,
-): Date | null {
-  if (!bot) return at;
-  return at === null || bot.createdAt > at ? bot.createdAt : at;
+// The agent of a route delivering inside its attach window, before Chatwoot confirmed it.
+export interface ArrivingObserver {
+  agentId: bigint;
+  enabled: boolean;
+  settings: unknown;
+  mode?: string;
 }
 
-// The keeper of one message, elected once. The first caller elects among the agents that could have
-// received the event (`receivedBy`: the first receipt of it on our clock, or for a message no delivery
-// carried, its own time) and stores the answer with insert-if-absent, so a concurrent caller reads the
-// same winner. Every later caller reads the stored agent, with its settings as they are now. A
+// Whose memory a message a watcher's route appends is filed under: the message's keeper, switched on,
+// when it is a watcher, or the responder that received the message (`responderCovers`, the ledger's
+// and the clock's answer the watcher's route already asks). A responder that never received it, or a
+// keeper switched off since, leaves it to the first watcher switched on, as the bindings are now. Null
+// when no watcher qualifies, and the caller files it under its own agent.
+export async function watcherRouteOwner(args: {
+  tenantId: bigint;
+  inboxId: bigint;
+  keeper: MediaReader | null;
+  conversationRowId: bigint | null;
+  responderCovers: boolean;
+  base: PrismaClient;
+}): Promise<MediaReader | null> {
+  const { tenantId, inboxId, keeper, base } = args;
+  if (keeper?.enabled) {
+    const inbox = await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.inbox.findUnique({
+        where: { id: inboxId },
+        select: { agentId: true },
+      }),
+    );
+    if (inbox?.agentId !== keeper.agentId || args.responderCovers)
+      return keeper;
+  }
+  return mediaReaderFor(
+    tenantId,
+    inboxId,
+    base,
+    args.conversationRowId,
+    null,
+    true,
+  );
+}
+
+// The keeper of one message, elected once. The first caller elects over the bindings as they are and
+// stores the answer with insert-if-absent, so a concurrent caller reads the same winner. Nothing here
+// asks which route received the event: every route that carries the message reads its media with
+// this agent's settings, so an election its own route never sees costs a reading, never the media. Every later caller reads the stored agent, with its settings as they are now. A
 // message the mirror cannot name (no conversation row or no message id) is not stored, and is asked of
 // the bindings now. Rejects when the row or the election cannot be read: callers retry rather than
 // decide on a guess.
@@ -241,19 +253,14 @@ export async function messageKeeper(args: {
   inboxId: bigint;
   conversationRowId: bigint | null;
   messageId: number | null | undefined;
-  receivedBy: Date | null;
+  arriving?: ArrivingObserver | null;
   base: PrismaClient;
 }): Promise<MediaReader | null> {
   const { tenantId, inboxId, conversationRowId, base } = args;
   const messageId = args.messageId ?? null;
+  const arriving = args.arriving ?? null;
   if (conversationRowId === null || messageId === null)
-    return mediaReaderFor(
-      tenantId,
-      inboxId,
-      base,
-      conversationRowId,
-      args.receivedBy,
-    );
+    return mediaReaderFor(tenantId, inboxId, base, conversationRowId, arriving);
   const stored = await readKeeper(tenantId, conversationRowId, messageId, base);
   if (stored !== undefined) return keeperOf(tenantId, inboxId, stored, base);
   const elected = await mediaReaderFor(
@@ -261,8 +268,7 @@ export async function messageKeeper(args: {
     inboxId,
     base,
     conversationRowId,
-    args.receivedBy,
-    messageId,
+    arriving,
   );
   await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.messageKeeper.createMany({
@@ -284,25 +290,64 @@ export async function messageKeeper(args: {
   return keeperOf(tenantId, inboxId, winner, base);
 }
 
-// The stored keeper of a message, for a path reading history no delivery may have carried (the
-// occurrence recovery): undefined when no path elected one, and the caller then reads with the inbox's
-// reader of now, without storing it, since no agent's receipt dates an event nobody delivered.
-export async function storedMessageKeeper(args: {
+// The stored keepers of a conversation's messages, for a path reading history no delivery may have
+// carried (the occurrence recovery), in two reads whatever the count: a message no path elected one for
+// is absent from the map, and the caller then reads with the inbox's reader of now, without storing
+// it, since nobody delivered the event its election would be about.
+export async function storedMessageKeepers(args: {
   tenantId: bigint;
   inboxId: bigint;
   conversationRowId: bigint;
-  messageId: number;
+  messageIds: number[];
   base: PrismaClient;
-}): Promise<MediaReader | null | undefined> {
-  const stored = await readKeeper(
-    args.tenantId,
-    args.conversationRowId,
-    args.messageId,
-    args.base,
-  );
-  return stored === undefined
-    ? undefined
-    : keeperOf(args.tenantId, args.inboxId, stored, args.base);
+}): Promise<Map<number, MediaReader | null>> {
+  const out = new Map<number, MediaReader | null>();
+  if (args.messageIds.length === 0) return out;
+  return runScopedOn(args.base, sysCtx(args.tenantId), async (db) => {
+    const rows = await db.messageKeeper.findMany({
+      where: {
+        conversationId: args.conversationRowId,
+        messageId: { in: args.messageIds },
+      },
+      select: { messageId: true, agentId: true },
+    });
+    const ids = [
+      ...new Set(rows.flatMap((r) => (r.agentId === null ? [] : [r.agentId]))),
+    ];
+    const inbox = await db.inbox.findUnique({
+      where: { id: args.inboxId },
+      select: { agentId: true },
+    });
+    const agents = new Map(
+      (
+        await db.agent.findMany({
+          where: {
+            id: { in: [...ids, ...(inbox?.agentId ? [inbox.agentId] : [])] },
+          },
+          select: { id: true, enabled: true, settings: true, mode: true },
+        })
+      ).map((a) => [a.id, a]),
+    );
+    const boundSettings = inbox?.agentId
+      ? (agents.get(inbox.agentId)?.settings ?? null)
+      : null;
+    for (const r of rows) {
+      const agent = r.agentId === null ? undefined : agents.get(r.agentId);
+      out.set(
+        r.messageId,
+        agent === undefined
+          ? null
+          : {
+              agentId: agent.id,
+              enabled: agent.enabled,
+              settings: agent.settings,
+              mode: agent.mode,
+              boundSettings,
+            },
+      );
+    }
+    return out;
+  });
 }
 
 // A message nobody kept at its election, handed inside the same delivery to an agent that observes
@@ -366,7 +411,7 @@ async function keeperOf(
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const agent = await db.agent.findUnique({
       where: { id: agentId },
-      select: { id: true, settings: true, mode: true },
+      select: { id: true, enabled: true, settings: true, mode: true },
     });
     if (agent === null) return null;
     const inbox = await db.inbox.findUnique({
@@ -386,6 +431,7 @@ async function keeperOf(
           : null;
     return {
       agentId: agent.id,
+      enabled: agent.enabled,
       settings: agent.settings,
       mode: agent.mode,
       boundSettings,

@@ -239,6 +239,7 @@ import {
   adoptMessageKeeper,
   type MediaReader,
   messageKeeper,
+  watcherRouteOwner,
 } from "./media-reader";
 import { mirrorOncePerEvent } from "./mirror-once";
 import {
@@ -5241,43 +5242,46 @@ async function processDelivery(
   );
   params.onMirrored?.(mirror.heldBack !== true);
 
-  // The message's keeper: the one agent that reads its media and writes it into memory, elected once
-  // per message and stored (`messageKeeper`), so this delivery, its sibling on another route and every
-  // recovery read the same answer. Every decision below asks it (the media pass, this route's append,
-  // a watcher leaving the append to it, whose memory it is filed under, the settlement's scope). Only
-  // an agent that could have received this event is elected: dated by the earlier of this delivery's
-  // receipt and the payload's own emission time, so an error leans toward leaving out an agent that
-  // did receive it (another candidate reads) rather than electing one that did not. A read that fails
-  // throws, and the delivery is left for the sweep rather than decided on a guess.
+  // The message's keeper: the agent whose settings read its media and whose memory it is filed under,
+  // elected once per message and stored (`messageKeeper`), so this delivery, its sibling on another
+  // route and every recovery read the same answer. It decides no route's work: every route that carries
+  // the message reads its media with the keeper's settings, the first one through doing the reading and
+  // the others joining or reusing it. This route's agent counts as an observer inside its attach window,
+  // its delivery being the fact. A read that fails is asked again before the delivery gives up, and
+  // then throws, leaving the delivery for the sweep rather than deciding on a guess.
   const keeperMemos = new Map<bigint, Promise<MediaReader | null>>();
   const keeperIn = (inboxId: bigint): Promise<MediaReader | null> => {
     let memo = keeperMemos.get(inboxId);
     if (!memo) {
-      memo = (async () =>
+      const ask = () =>
         messageKeeper({
           tenantId: params.tenantId,
           inboxId,
           conversationRowId: mirror.conversationRowId,
           messageId: n.message?.id,
-          receivedBy: await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-            db.chatwootWebhookDelivery.findUnique({
-              where: { id: params.deliveryRowId },
-              select: { receivedAt: true },
-            }),
-          ).then((row) => {
-            // Chatwoot states the time in whole seconds, so the event happened somewhere inside that
-            // second: its end, capped by the receipt.
-            const emitted =
-              n.lastActivityAt == null
-                ? null
-                : new Date(n.lastActivityAt * 1000 + 999);
-            const received = row?.receivedAt ?? null;
-            return emitted !== null && (received === null || emitted < received)
-              ? emitted
-              : received;
-          }),
+          arriving:
+            observerAttaching && observer?.inboxId === inboxId
+              ? observer
+              : null,
           base,
-        }))();
+        });
+      memo = (async () => {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await ask();
+          } catch (err) {
+            if (attempt >= LEDGER_CLAIM_ATTEMPTS) throw err;
+            logger.warn(
+              "chatwoot: who keeps message %s could not be read (attempt %d/%d): %s",
+              String(n.message?.id ?? "?"),
+              attempt,
+              LEDGER_CLAIM_ATTEMPTS,
+              errMsg(err),
+            );
+            await routeSleep(LEDGER_CLAIM_BACKOFF_MS * attempt);
+          }
+        }
+      })();
       keeperMemos.set(inboxId, memo);
     }
     return memo;
@@ -5285,12 +5289,14 @@ async function processDelivery(
   const keeper = (): Promise<MediaReader | null> =>
     rt === null ? Promise.resolve(null) : keeperIn(rt.inboxId);
   // What this route does with a message no turn of it answers: the claim's answer, or, where the claim
-  // left it undecided, whether this route's agent is the keeper. A command this route consumes is the
-  // operator's, never the customer's, so it is not remembered.
+  // left it undecided, whether this route's agent is the keeper, switched on. A command this route
+  // consumes is the operator's, never the customer's, so it is not remembered.
   const routeRemembers = decidesAfterMirror
     ? !commandActive &&
       rt !== null &&
-      (await keeper())?.agentId === (await routeAgent())
+      (await keeper().then(
+        async (k) => k?.enabled === true && k.agentId === (await routeAgent()),
+      ))
     : remembersAtClaim;
   if (decidesAfterMirror && !routeRemembers) {
     await runScopedOn(base, sysCtx(params.tenantId), (db) =>
@@ -5793,10 +5799,11 @@ async function processDelivery(
     });
   }
 
-  // The keeper when this route is the keeper's and the message carries media, else null: only its
-  // route reads a customer's media (docs/stt.md, "Who reads a message's media"), and the others find
-  // its reading on the attachment. A watcher keeper's allow or refusal of a creation without media is
-  // recorded where its gate is asked (`keeperVerdict`), and holds for the late audio.
+  // The keeper when the message carries media and the keeper is switched on, else null. Every route
+  // reads a customer's media with it (docs/stt.md, "Who reads a message's media"): the first one
+  // through reads the attachment, and the others join that reading or reuse it. A watcher keeper's
+  // allow or refusal of a creation without media is recorded where its gate is asked
+  // (`keeperVerdict`), and holds for the late audio.
   const routeReader = async (): Promise<MediaReader | null> => {
     if (
       rt === null ||
@@ -5804,9 +5811,7 @@ async function processDelivery(
     )
       return null;
     const elected = await keeper();
-    return elected !== null && elected.agentId === (await routeAgent())
-      ? elected
-      : null;
+    return elected?.enabled ? elected : null;
   };
   // The contact gate on the observer path, asked once per watcher per delivery: the media pass and
   // the arm below put the same question, and two asks would leave two lines (and, with an endpoint,
@@ -6166,7 +6171,8 @@ async function processDelivery(
     if (!consumed) {
       // Eager media, so the debounce re-fetch and the direct path get text. Idempotent: for a
       // production agent it already ran, so real work happens only where the pass waited for the gate.
-      // Best-effort (a failure leaves a "please send text" marker). Only by the reader, like every pass.
+      // Best-effort (a failure leaves a "please send text" marker). With the reader's settings, like
+      // every pass.
       const lateReader = await routeReader();
       if (lateReader !== null) {
         await runEagerMedia(params.tenantId, params.instanceId, n, base, {
@@ -7062,9 +7068,19 @@ async function processDelivery(
     // the attendance. Both routes can arm the same job (the observer appends a colleague's reply until
     // the responder's delivery finishes, a watcher arms a fallback for the keeper) and the later arm
     // wins, so it is the message's keeper on every route and every recovery; the route's own agent
-    // only where nobody keeps the message.
+    // only where nobody keeps the message or its keeper is switched off since. A watcher's route files
+    // under a watcher (`watcherRouteOwner`): it appends only what no responder of ours remembers.
     const memoryOwner: { agentId: bigint; settings: unknown } =
-      (await keeper()) ?? rt;
+      observer !== null
+        ? ((await watcherRouteOwner({
+            tenantId: params.tenantId,
+            inboxId: observer.inboxId,
+            keeper: await keeper(),
+            conversationRowId: mirror.conversationRowId,
+            responderCovers,
+            base,
+          })) ?? rt)
+        : await keeper().then((k) => (k?.enabled ? k : rt));
     ingested = await ingestUnhandledMessage({
       tenantId: params.tenantId,
       instanceId: params.instanceId,

@@ -164,6 +164,9 @@ const HELD_PICKY_BOT = 103;
 const INBOX_HELD_BESIDE_PRODUCTION = 1963;
 const PRODUCTION_BOT = 104;
 const HOLDING_WATCHER_BOT = 105;
+// One observer whose attach Chatwoot has not confirmed yet: its row has no stamp.
+const INBOX_ATTACHING = 1964;
+const ATTACHING_BOT = 106;
 
 let tenantId = 0n;
 let instanceId = 0n;
@@ -537,6 +540,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       "monitoring",
       media(true),
     );
+    const attaching = await mk(ATTACHING_BOT, "monitoring", media(true));
     const inbox = (chatwootInboxId: number, agentId?: bigint) =>
       suDb.inbox.create({
         data: {
@@ -587,6 +591,14 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
         data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
       });
     }
+    await suDb.inboxObserver.create({
+      data: {
+        tenantId,
+        inboxId: (await inbox(INBOX_ATTACHING)).id,
+        agentId: attaching,
+        attachedAt: null,
+      },
+    });
     // Bots provisioned long before the messages, as on a real account: a keeper's coverage of a
     // message is dated by its bot row too, and one written seconds earlier sits inside the clock margin.
     await suDb.$executeRawUnsafe(
@@ -678,7 +690,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
   });
 
-  test("in a conversation /teste activated, the test responder reads, and the observer's route stands down", async () => {
+  test("in a conversation /teste activated, the test responder's settings read it once, on the route that arrives first", async () => {
     // A first message, without media, mirrors the conversation the activation lives on.
     const first = await deliver({
       convId: 5,
@@ -701,7 +713,7 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       human: true,
       messageId: first + 1000,
     });
-    expect(providers).toEqual({ stt: 0, vision: 0 });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
     await deliver({
       convId: 5,
       chatwootInboxId: INBOX_TEST,
@@ -720,8 +732,8 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       chatwootInboxId: INBOX_GATED,
       bot: PICKY_BOT,
     });
-    // Not the reader's route: it reads nothing and asks no gate about the media.
-    expect(providers).toEqual({ stt: 0, vision: 0 });
+    // Not the reader's route: it reads with the reader's settings, and the reader's route reuses it.
+    expect(providers).toEqual({ stt: 1, vision: 1 });
     await deliver({
       convId: 6,
       chatwootInboxId: INBOX_GATED,
@@ -1006,42 +1018,10 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
       expect(l.agentId).toBe(agentOf.get(LATER_BOT) as bigint);
   });
 
-  // A RESPONDER BOUND AFTER THE EVENT never received it, even when the delivery that carried it is
-  // processed after the binding: the watcher that did receive it reads it and keeps it.
-  test("a responder bound after the event, before its delivery was processed, does not keep it: the watcher reads and remembers", async () => {
-    const emitted = new Date(Date.now() - 2 * 60_000);
-    await suDb.inbox.updateMany({
-      where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
-      data: {
-        agentId: agentOf.get(LATE_RESPONDER_BOT) as bigint,
-        responderBoundAt: new Date(Date.now() - 60_000),
-      },
-    });
-    try {
-      const messageId = await deliver({
-        convId: 22,
-        chatwootInboxId: INBOX_LATE_RESPONDER,
-        bot: LATE_WATCHER_BOT,
-        human: true,
-        at: emitted,
-      });
-      expect(providers).toEqual({ stt: 1, vision: 1 });
-      for (const l of await readingLines(22))
-        expect(l.agentId).toBe(agentOf.get(LATE_WATCHER_BOT) as bigint);
-      const appends = await appendsOf(messageId);
-      expect(appends).toHaveLength(1);
-      expect(appends[0]?.agentId).toBe(agentOf.get(LATE_WATCHER_BOT) as bigint);
-    } finally {
-      await suDb.inbox.updateMany({
-        where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
-        data: { agentId: null, responderBoundAt: null },
-      });
-    }
-  });
-
-  // AND DATED BY THE EVENT, NOT ONLY BY OUR RECEIPT: a binding made between Chatwoot emitting the
-  // event and our receiving it never got it either.
-  test("a responder bound after the event, before our receipt of it, does not keep it: the watcher reads", async () => {
+  // NO ROUTE GIVES UP THE MEDIA ON A PREDICTION: a responder bound after the event is the keeper of a
+  // message its own route never carried, and the watcher's route, which did carry it, reads it with
+  // the keeper's settings. The miss costs nothing.
+  test("a responder bound after the event keeps it, and the watcher's route reads it with the responder's settings", async () => {
     await suDb.inbox.updateMany({
       where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
       data: {
@@ -1051,21 +1031,216 @@ describe.skipIf(!dbUp)("a customer's media, read by the inbox's reader", () => {
     });
     try {
       await deliver({
-        convId: 25,
+        convId: 22,
         chatwootInboxId: INBOX_LATE_RESPONDER,
         bot: LATE_WATCHER_BOT,
         human: true,
-        emittedAt: new Date(Date.now() - 2 * 60_000),
+        at: new Date(Date.now() - 2 * 60_000),
       });
       expect(providers).toEqual({ stt: 1, vision: 1 });
-      for (const l of await readingLines(25))
-        expect(l.agentId).toBe(agentOf.get(LATE_WATCHER_BOT) as bigint);
+      for (const l of await readingLines(22))
+        expect(l.agentId).toBe(agentOf.get(LATE_RESPONDER_BOT) as bigint);
     } finally {
       await suDb.inbox.updateMany({
         where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
         data: { agentId: null, responderBoundAt: null },
       });
     }
+  });
+
+  // ...and inside the second Chatwoot states the emission in, where no clock can tell the binding
+  // from the event.
+  test("a responder bound inside the emission's second does not cost the media: the watcher's route reads it", async () => {
+    const emitted = new Date(Math.floor(Date.now() / 1000) * 1000);
+    await suDb.inbox.updateMany({
+      where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
+      data: {
+        agentId: agentOf.get(LATE_RESPONDER_BOT) as bigint,
+        responderBoundAt: new Date(emitted.getTime() + 400),
+      },
+    });
+    try {
+      await deliver({
+        convId: 25,
+        chatwootInboxId: INBOX_LATE_RESPONDER,
+        bot: LATE_WATCHER_BOT,
+        human: true,
+        emittedAt: emitted,
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+    } finally {
+      await suDb.inbox.updateMany({
+        where: { tenantId, chatwootInboxId: INBOX_LATE_RESPONDER },
+        data: { agentId: null, responderBoundAt: null },
+      });
+    }
+  });
+
+  // A keeper whose bot was deleted on Chatwoot keeps its local row, so it is still elected. Its route
+  // never delivers, and the watcher's route reads with its settings.
+  test("a keeper whose route never delivers does not cost the media: the watcher's route reads it", async () => {
+    await deliver({
+      convId: 26,
+      chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+      bot: HOLDING_WATCHER_BOT,
+      human: true,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+    for (const l of await readingLines(26))
+      expect(l.agentId).toBe(agentOf.get(PRODUCTION_BOT) as bigint);
+  });
+
+  // An observer delivering inside its attach window, before its row is stamped: its delivery is the
+  // fact that it is attached, so the voice note is read rather than left with nobody to read it.
+  test("an observer delivering inside its attach window reads the media", async () => {
+    await deliver({
+      convId: 27,
+      chatwootInboxId: INBOX_ATTACHING,
+      bot: ATTACHING_BOT,
+      human: true,
+    });
+    expect(providers).toEqual({ stt: 1, vision: 1 });
+    for (const l of await readingLines(27))
+      expect(l.agentId).toBe(agentOf.get(ATTACHING_BOT) as bigint);
+  });
+
+  // A KEEPER SWITCHED OFF SINCE IS NOT SUBSTITUTED: nothing reads its message's media with another
+  // agent's settings, and nothing is filed under it.
+  test("a stored keeper switched off since reads nothing and is not replaced", async () => {
+    await deliver({
+      convId: 28,
+      chatwootInboxId: INBOX_TWO,
+      bot: FIRST_BOT,
+      text: "oi",
+    });
+    const conv = await mirrorOf(28);
+    const messageId = 95_028;
+    await suDb.$executeRawUnsafe(
+      `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, ${messageId}, ${agentOf.get(LATER_BOT)})`,
+    );
+    await suDb.agent.update({
+      where: { id: agentOf.get(LATER_BOT) as bigint },
+      data: { enabled: false },
+    });
+    try {
+      for (const bot of [LATER_BOT, FIRST_BOT])
+        await deliver({
+          convId: 28,
+          chatwootInboxId: INBOX_TWO,
+          bot,
+          messageId,
+        });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect(
+        (await appendsOf(messageId)).filter(
+          (a) => a.agentId === agentOf.get(LATER_BOT),
+        ),
+      ).toEqual([]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentOf.get(LATER_BOT) as bigint },
+        data: { enabled: true },
+      });
+    }
+  });
+
+  // The responder's own append of a message whose stored keeper is switched off since is filed under
+  // the responder, as for any owner switched off.
+  test("a responder's append is not filed under a stored keeper switched off since", async () => {
+    await deliver({
+      convId: 30,
+      chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+      bot: PRODUCTION_BOT,
+      human: true,
+      text: "oi",
+    });
+    const conv = await mirrorOf(30);
+    const messageId = 95_030;
+    const holding = agentOf.get(HOLDING_WATCHER_BOT) as bigint;
+    await suDb.$executeRawUnsafe(
+      `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, ${messageId}, ${holding})`,
+    );
+    await suDb.agent.update({
+      where: { id: holding },
+      data: { enabled: false },
+    });
+    try {
+      await deliver({
+        convId: 30,
+        chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+        bot: PRODUCTION_BOT,
+        human: true,
+        text: "quero falar com alguém",
+        messageId,
+      });
+      const appends = await appendsOf(messageId);
+      expect(appends).toHaveLength(1);
+      expect(appends[0]?.agentId).toBe(agentOf.get(PRODUCTION_BOT) as bigint);
+    } finally {
+      await suDb.agent.update({
+        where: { id: holding },
+        data: { enabled: true },
+      });
+    }
+  });
+
+  // A route that remembers only as the keeper does not remember for a keeper switched off since.
+  test("a holding watcher's route does not remember for itself as a keeper switched off since", async () => {
+    await deliver({
+      convId: 31,
+      chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+      bot: HOLDING_WATCHER_BOT,
+      heldByBot: HOLDING_WATCHER_BOT,
+      human: true,
+      text: "oi",
+    });
+    const conv = await mirrorOf(31);
+    const messageId = 95_031;
+    const holding = agentOf.get(HOLDING_WATCHER_BOT) as bigint;
+    await suDb.$executeRawUnsafe(
+      `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${tenantId}, ${conv.id}, ${messageId}, ${holding})`,
+    );
+    await suDb.agent.update({
+      where: { id: holding },
+      data: { enabled: false },
+    });
+    try {
+      await deliver({
+        convId: 31,
+        chatwootInboxId: INBOX_HELD_BESIDE_PRODUCTION,
+        bot: HOLDING_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+        human: true,
+        text: "quero falar com alguém",
+        messageId,
+      });
+      expect(await appendsOf(messageId)).toEqual([]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: holding },
+        data: { enabled: true },
+      });
+    }
+  });
+
+  // A keeper read that fails once is asked again before the delivery gives up: on a late media update
+  // the delivery is the only one carrying the file, and the sweep cannot replay it.
+  test("a keeper read that fails once is asked again, and the media is read", async () => {
+    const real = mediaReaderModule.messageKeeper;
+    const spy = spyOn(mediaReaderModule, "messageKeeper")
+      .mockImplementationOnce(() => Promise.reject(new Error("pool timeout")))
+      .mockImplementation(real);
+    try {
+      await deliver({
+        convId: 29,
+        chatwootInboxId: INBOX_TWO,
+        bot: FIRST_BOT,
+        human: true,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(providers).toEqual({ stt: 1, vision: 1 });
   });
 
   // THE KEEPER'S GATE DECIDES ITS MEDIA WHEREVER IT IS ASKED: a watcher keeping the message on its

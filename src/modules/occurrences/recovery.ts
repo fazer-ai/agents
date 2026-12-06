@@ -9,7 +9,7 @@ import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
 import {
   type MediaReader,
   mediaReaderFor,
-  storedMessageKeeper,
+  storedMessageKeepers,
 } from "@/modules/chatwoot/media-reader";
 import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { usableRow } from "@/modules/chatwoot/transcript";
@@ -116,26 +116,28 @@ export async function recoverReadingMedia(args: {
   // Each message's keeper, the one its arrival pass read with (docs/stt.md, "Who reads a message's
   // media"), so a message the pass missed is read with the settings it would have had. A message no
   // delivery elected one for (history from before the binding, or never delivered) is read with the
-  // inbox's reader of now, which is not stored. A keeper that cannot be read leaves the messages with
-  // their markers, as any failed call does.
-  const keepers = new Map<number, MediaReader | null>();
-  const inboxId = t.inboxId;
-  let current: Promise<MediaReader | null> | null = null;
+  // inbox's reader of now, which is not stored. A keeper switched off since reads nothing, and no other
+  // agent reads in its place. Read in one batch, before the cap or the deadline is spent on a lookup
+  // per message. A keeper that cannot be read leaves the messages with their markers, as any failed
+  // call does.
+  let keepers: Map<number, MediaReader | null>;
   try {
-    for (const r of pending) {
-      const stored = await storedMessageKeeper({
-        tenantId: t.tenantId,
-        inboxId,
-        conversationRowId: t.conversationId,
-        messageId: r.id,
+    keepers = await storedMessageKeepers({
+      tenantId: t.tenantId,
+      inboxId: t.inboxId,
+      conversationRowId: t.conversationId,
+      messageIds: pending.map((r) => r.id),
+      base,
+    });
+    if (pending.some((r) => !keepers.has(r.id)) && !args.signal.aborted) {
+      const current = await mediaReaderFor(
+        t.tenantId,
+        t.inboxId,
         base,
-      });
-      if (stored !== undefined) {
-        keepers.set(r.id, stored);
-        continue;
-      }
-      current ??= mediaReaderFor(t.tenantId, inboxId, base, t.conversationId);
-      keepers.set(r.id, await current);
+        t.conversationId,
+      );
+      for (const r of pending)
+        if (!keepers.has(r.id)) keepers.set(r.id, current);
     }
   } catch (err) {
     logger.warn(
@@ -150,7 +152,7 @@ export async function recoverReadingMedia(args: {
   // about). A person's message on the team is never put to that gate.
   const readerOf = (r: ChatwootMessageRow) => {
     const agent = keepers.get(r.id) ?? null;
-    if (agent === null) return null;
+    if (agent === null || !agent.enabled) return null;
     const stt = readSttConfig(agent.settings);
     return {
       gated:

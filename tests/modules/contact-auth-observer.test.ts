@@ -1447,17 +1447,17 @@ describe.skipIf(!dbUp)("the contact gate's rule on the observer path", () => {
     });
   });
 
-  // Only the reader's route reads, so a per-message endpoint is asked once about one message, even
-  // when another watcher's delivery of it arrives first.
-  test("a message delivered first on another watcher's route is put to the reader's endpoint once, by the reader's route", async () => {
+  // The route that arrives first reads with the reader's gate, and the reader's own route reuses the
+  // reading. Its observation still asks its gate once, as every watcher's arm does.
+  test("a message delivered first on another watcher's route is read there under the reader's gate, and read once", async () => {
     await withSecondWatcher(async (secondBot) => {
       await setGate({ enabled: true, url: AUTH_URL, includeMessageText: true });
       seq += 1;
       await deliverSameOn(secondBot, 55, "individual");
-      expect(providers.auth).toBe(0);
-      expect(providers.stt).toBe(0);
-      await deliverSameOn(OBSERVER_BOT, 55, "individual");
       expect(providers.auth).toBe(1);
+      expect(providers.stt).toBe(1);
+      await deliverSameOn(OBSERVER_BOT, 55, "individual");
+      expect(providers.auth).toBe(2);
       expect(providers.stt).toBe(1);
     });
   });

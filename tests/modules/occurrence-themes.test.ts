@@ -4897,6 +4897,26 @@ describe.skipIf(!dbUp)("the reading step", () => {
     expect(await r.rows("occurrence_transcription")).toHaveLength(0);
   });
 
+  // The message's keeper switched off since its arrival: its settings send nothing to a provider, and
+  // no other agent reads in its place.
+  test("a stored keeper switched off since recovers nothing, and nobody reads in its place", async () => {
+    const r = await recovering();
+    const c = await r.media("audio");
+    await suDb.$executeRawUnsafe(
+      `INSERT INTO message_keepers (tenant_id, conversation_id, message_id, agent_id) VALUES (${r.a.tenantId}, ${c.id}, ${c.cw * 100 + 1}, ${r.a.rnd.id})`,
+    );
+    await suDb.agent.update({
+      where: { id: r.a.rnd.id },
+      data: { enabled: false },
+    });
+    try {
+      await r.round({ ...r.a.cfg, recoverMedia: true });
+    } finally {
+      clearMediaAnnotations();
+    }
+    expect(r.providers).toEqual({ stt: 0, vision: 0 });
+  });
+
   test("an agent with speech-to-text and vision off recovers nothing, and the conversation is still read", async () => {
     const r = await recovering({ stt: false, vision: false });
     const c = await r.media("audio");

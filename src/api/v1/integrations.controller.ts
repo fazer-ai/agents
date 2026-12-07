@@ -59,13 +59,13 @@ export const integrationsController = new Elysia({
     detail: {
       ...doc(
         "Generic inbound webhook",
-        "Public receptor for an integration's events, authenticated by the route token and the instance's own strategy (an HMAC signature or a static header), never by a session or a bearer. It acks within 5 seconds and dispatches asynchronously. An unknown token and a failed authentication answer the same 401, so a probe cannot tell which routes are live.",
+        "Public receptor for an integration's events, authenticated by the route token and the instance's strategy (an HMAC signature, a static header, or the token alone for an Asaas instance set to `NONE`). It acks within 5 seconds and dispatches asynchronously. An unknown token and a failed authentication answer the same 401, so a probe cannot tell which routes are live.",
       ),
       security: [],
       requestBody: {
         required: true,
         description:
-          "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the raw body is signed as hex in `x-webhook-signature`, optionally prefixed `sha256=`, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels as hex, optionally prefixed `sha256=`, in the instance's signature header, `x-webhook-signature` by default. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
         content: {
           "application/json": {
             schema: {

@@ -43,7 +43,7 @@ export function countSentences(text: string): number {
 // A reference to the project's own history or files: an issue or PR number, a repository path or a
 // source file name.
 const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
-  { pattern: /(?:^|[\s(])#\d+\b/, what: "an issue or PR number" },
+  { pattern: /(?:^|[\s(`[])#\d+\b/, what: "an issue or PR number" },
   { pattern: /\b[\w-]+\/[\w-]+#\d+\b/, what: "an issue or PR of a repository" },
   { pattern: /\bPR\s*#?\d+\b/, what: "a PR" },
   {
@@ -55,8 +55,11 @@ const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
       /(?:^|[\s(`])(?:src|docs|scripts|tests|prisma|tooling|workers|generated)\/[\w./-]+/,
     what: "a repository path",
   },
+  // TypeScript sources and the repository's own documents and configuration. A `.js` name is left
+  // out: in prose it is a technology (Node.js), and this repository has no JavaScript sources.
   {
-    pattern: /\b[\w-]+\.(?:ts|tsx|mts|js|mjs|cjs|md|mdx|sql|prisma|ya?ml)\b/,
+    pattern:
+      /\b[\w-]+\.(?:ts|tsx|mts|md|mdx|sql|prisma|ya?ml)\b|\b(?:package|tsconfig|biome)\.jsonc?\b|\bbun\.lock\b|\bDockerfile\b/,
     what: "a source file",
   },
 ];

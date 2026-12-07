@@ -76,6 +76,8 @@ describe("descriptionProblems", () => {
     ["a repository path", "As described in docs/saas.md."],
     ["a source path in code", "Set in `src/config.ts`."],
     ["a source file", "The rule lives in openapi.ts now."],
+    ["the package manifest", "See package.json."],
+    ["an issue number in code", "Fixed in `#12`."],
   ] as const)
     test(`a description citing ${what} fails`, () => {
       expect(descriptionProblems(text).join(" ")).toContain("cites");
@@ -92,6 +94,7 @@ describe("descriptionProblems", () => {
         "Returns up to 100 items as application/json, linked from /docs#limits.",
       ),
     ).toEqual([]);
+    expect(descriptionProblems("Usable from Node.js clients.")).toEqual([]);
   });
 });
 

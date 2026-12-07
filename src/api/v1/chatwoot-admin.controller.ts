@@ -674,8 +674,12 @@ export const chatwootAdminController = new Elysia({
         403,
         404,
         [
+          409,
+          "The inbox's Chatwoot account is disconnected and must be reconnected first.",
+        ],
+        [
           422,
-          "The inbox is not WhatsApp, the agent is not a voice agent, or the request is not valid.",
+          "The inbox is not WhatsApp or not on the fazer.ai connector, the agent is not a voice agent, or the request is not valid.",
         ],
         [
           502,

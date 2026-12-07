@@ -772,7 +772,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         422,
         [
           429,
-          "The playground's spend ceiling is reached, so the classification call is not made.",
+          "The playground's spend ceiling is reached, so the classification call is not made, or the caller's global rate limit is spent.",
         ],
       ),
     },
@@ -873,7 +873,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         ),
         tags: ["Dashboard"],
       },
-      response: errors(400, 401, 404, 422),
+      response: errors(400, 401, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -890,7 +890,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Cost metrics",
-          `Returns the tenant's LLM cost from its usage ledger: the total, a series, the cost per model, the calls no price covered and the Langfuse link when configured. ${GRAIN_NOTE}`,
+          `Returns the tenant's LLM cost from its usage ledger: total, series, per model, unpriced calls and the Langfuse link when configured. ${GRAIN_NOTE}`,
         ),
         tags: ["Dashboard"],
       },

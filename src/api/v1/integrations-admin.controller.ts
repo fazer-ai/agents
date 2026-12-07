@@ -479,7 +479,7 @@ export const integrationsAdminController = new Elysia({
       }),
       response: errors(400, 401, 403, 404, 409, 422, [
         429,
-        `More than ${TEST_RECEPTION_PER_MINUTE} tests a minute in the workspace.`,
+        `More than ${TEST_RECEPTION_PER_MINUTE} tests a minute in the workspace, or the caller's global rate limit is spent.`,
       ]),
     },
   )

@@ -48,12 +48,12 @@ function ctxOrThrow(ctx: TenantContext | null): TenantContext {
 
 // How a route that answers a series groups it (./grain.ts in the analytics module).
 export const GRAIN_NOTE =
-  "A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.";
+  "Points are local days up to 92 days, Monday-first weeks up to 730 and months past that (`grain`), dated by their first local day, and with no `since` a series starts at the first record.";
 // Every block is computed from the records when it is asked for, within the request's budget,
 // so a window too large to fit is a documented answer of each route that computes one.
 export const METRICS_TIMEOUT = [
   503,
-  "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+  "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
 ] as const;
 
 const INSTANT =
@@ -63,7 +63,7 @@ const INSTANT =
 export const dashboardFilterQuery = {
   since: t.Optional(
     t.String({
-      description: `Start of the window, inclusive. Without it, the window starts at the account's first record. ${INSTANT}`,
+      description: `Start of the window, inclusive. Without it, the caller sets no lower bound. ${INSTANT}`,
     }),
   ),
   until: t.Optional(
@@ -157,7 +157,7 @@ export const dashboardController = new Elysia({
         "Dashboard filter options",
         "Every agent and inbox of the tenant by id and name, not paged, for the dashboard's filters, and an inbox sharing its name with another carries its Chatwoot `account`. `flowLogRetentionDays` is how many days the flow log keeps, so an older flow-log day has no data, not zero. `firstRecordAt` is where an all-time view starts.",
       ),
-      response: errors(401, 403, 404),
+      response: errors(401, 403, 404, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -242,7 +242,7 @@ export const dashboardController = new Elysia({
       query: filterOnly,
       detail: doc(
         "Handoff reasons",
-        `Conversations handed over per cause per local day, week or month (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. ${GRAIN_NOTE}`,
+        `Conversations handed over per cause per period (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. ${GRAIN_NOTE}`,
       ),
       response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },

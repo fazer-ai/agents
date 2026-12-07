@@ -4475,11 +4475,11 @@
             }
           },
           "403": {
-            "description": "Called with an API key or without a signed-in SUPER_ADMIN session, or the step-up password is wrong.",
+            "description": "The caller is signed in but not as a SUPER_ADMIN session (an API key or a lower role), or the step-up password is wrong.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Called with an API key or without a signed-in SUPER_ADMIN session, or the step-up password is wrong.",
+                  "description": "The caller is signed in but not as a SUPER_ADMIN session (an API key or a lower role), or the step-up password is wrong.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8447,11 +8447,11 @@
             }
           },
           "429": {
-            "description": "The playground's spend ceiling is reached, so the classification call is not made.",
+            "description": "The playground's spend ceiling is reached, so the classification call is not made, or the caller's global rate limit is spent.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The playground's spend ceiling is reached, so the classification call is not made.",
+                  "description": "The playground's spend ceiling is reached, so the classification call is not made, or the caller's global rate limit is spent.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8686,7 +8686,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -8885,7 +8885,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -9068,11 +9068,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9100,7 +9100,7 @@
     "/v1/metrics/timeseries": {
       "get": {
         "summary": "Metrics timeseries",
-        "description": "Returns the LLM usage as a series, scoped by usage source. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
+        "description": "Returns the LLM usage as a series, scoped by usage source. Points are local days up to 92 days, Monday-first weeks up to 730 and months past that (`grain`), dated by their first local day, and with no `since` a series starts at the first record.",
         "tags": [
           "Dashboard"
         ],
@@ -9110,206 +9110,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "until",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "description": "End of the window, exclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "source",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "inbox",
-                "playground",
-                "client"
-              ]
-            }
-          },
-          {
-            "name": "audience",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "identified",
-                "anonymous"
-              ]
-            }
-          },
-          {
-            "name": "agentId",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "inboxId",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "description": "Only this inbox (its database id).",
-              "type": "string"
-            }
-          },
-          {
-            "name": "tz",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "description": "IANA timezone (e.g. America/Sao_Paulo) the local days, weeks and months of a series are cut in; an unknown zone is refused with a 400.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": true,
-            "description": "SUPER_ADMIN tenant selector (tenant id as a string). Picks the target tenant for this request; ignored for non-super-admin principals, who are pinned to their own tenant. Not truly required — prefilled and marked required here only so Scalar sends it by default.",
-            "schema": {
-              "type": "string",
-              "default": "1"
-            },
-            "example": "1"
-          }
-        ],
-        "responses": {
-          "400": {
-            "description": "Bad request — validation failed or the input was malformed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "Bad request — validation failed or the input was malformed.",
-                  "type": "object",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string"
-                    },
-                    "field": {
-                      "type": "string"
-                    },
-                    "turnId": {
-                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized — missing or invalid credentials.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "Unauthorized — missing or invalid credentials.",
-                  "type": "object",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string"
-                    },
-                    "field": {
-                      "type": "string"
-                    },
-                    "turnId": {
-                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "Not found.",
-                  "type": "object",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string"
-                    },
-                    "field": {
-                      "type": "string"
-                    },
-                    "turnId": {
-                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
-                  "type": "object",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "string"
-                    },
-                    "field": {
-                      "type": "string"
-                    },
-                    "turnId": {
-                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "operationId": "getV1MetricsTimeseries"
-      }
-    },
-    "/v1/metrics/costs": {
-      "get": {
-        "summary": "Cost metrics",
-        "description": "Returns the tenant's LLM cost from its usage ledger: the total, a series, the cost per model, the calls no price covered and the Langfuse link when configured. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
-        "tags": [
-          "Dashboard"
-        ],
-        "parameters": [
-          {
-            "name": "since",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -9492,11 +9293,236 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "getV1MetricsTimeseries"
+      }
+    },
+    "/v1/metrics/costs": {
+      "get": {
+        "summary": "Cost metrics",
+        "description": "Returns the tenant's LLM cost from its usage ledger: total, series, per model, unpriced calls and the Langfuse link when configured. Points are local days up to 92 days, Monday-first weeks up to 730 and months past that (`grain`), dated by their first local day, and with no `since` a series starts at the first record.",
+        "tags": [
+          "Dashboard"
+        ],
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "End of the window, exclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "inbox",
+                "playground",
+                "client"
+              ]
+            }
+          },
+          {
+            "name": "audience",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "identified",
+                "anonymous"
+              ]
+            }
+          },
+          {
+            "name": "agentId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "inboxId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Only this inbox (its database id).",
+              "type": "string"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "IANA timezone (e.g. America/Sao_Paulo) the local days, weeks and months of a series are cut in; an unknown zone is refused with a 400.",
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": true,
+            "description": "SUPER_ADMIN tenant selector (tenant id as a string). Picks the target tenant for this request; ignored for non-super-admin principals, who are pinned to their own tenant. Not truly required — prefilled and marked required here only so Scalar sends it by default.",
+            "schema": {
+              "type": "string",
+              "default": "1"
+            },
+            "example": "1"
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "Bad request — validation failed or the input was malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Bad request — validation failed or the input was malformed.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized — missing or invalid credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Unauthorized — missing or invalid credentials.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Not found.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39182,6 +39208,32 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "operationId": "getV1MetricsFilter-options",
@@ -39206,14 +39258,14 @@
           "Dashboard"
         ],
         "summary": "Outcome trend",
-        "description": "Involvement, resolution and handoff counts per local day, week or month over the conversations of the view, with totals, optionally repeated per agent or inbox. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
+        "description": "Involvement, resolution and handoff counts per local day, week or month over the conversations of the view, with totals, optionally repeated per agent or inbox. Points are local days up to 92 days, Monday-first weeks up to 730 and months past that (`grain`), dated by their first local day, and with no `since` a series starts at the first record.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -39431,11 +39483,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39473,7 +39525,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -39691,11 +39743,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39726,14 +39778,14 @@
           "Dashboard"
         ],
         "summary": "Handoff reasons",
-        "description": "Conversations handed over per cause per local day, week or month (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
+        "description": "Conversations handed over per cause per period (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. Points are local days up to 92 days, Monday-first weeks up to 730 and months past that (`grain`), dated by their first local day, and with no `since` a series starts at the first record.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -39942,11 +39994,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39984,7 +40036,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40193,11 +40245,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40235,7 +40287,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40444,11 +40496,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40486,7 +40538,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40695,11 +40747,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40737,7 +40789,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the caller sets no lower bound. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40946,11 +40998,11 @@
             }
           },
           "503": {
-            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -44425,11 +44477,11 @@
           "Integrations"
         ],
         "summary": "Generic inbound webhook",
-        "description": "Public receptor for an integration's events, authenticated by the route token and the instance's own strategy (an HMAC signature or a static header), never by a session or a bearer. It acks within 5 seconds and dispatches asynchronously. An unknown token and a failed authentication answer the same 401, so a probe cannot tell which routes are live.",
+        "description": "Public receptor for an integration's events, authenticated by the route token and the instance's strategy (an HMAC signature, a static header, or the token alone for an Asaas instance set to `NONE`). It acks within 5 seconds and dispatches asynchronously. An unknown token and a failed authentication answer the same 401, so a probe cannot tell which routes are live.",
         "security": [],
         "requestBody": {
           "required": true,
-          "description": "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the raw body is signed as hex in `x-webhook-signature`, optionally prefixed `sha256=`, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "description": "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels as hex, optionally prefixed `sha256=`, in the instance's signature header, `x-webhook-signature` by default. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
           "content": {
             "application/json": {
               "schema": {
@@ -46773,11 +46825,11 @@
             }
           },
           "429": {
-            "description": "More than 10 tests a minute in the workspace.",
+            "description": "More than 10 tests a minute in the workspace, or the caller's global rate limit is spent.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "More than 10 tests a minute in the workspace.",
+                  "description": "More than 10 tests a minute in the workspace, or the caller's global rate limit is spent.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62392,12 +62444,38 @@
               }
             }
           },
-          "422": {
-            "description": "The inbox is not WhatsApp, the agent is not a voice agent, or the request is not valid.",
+          "409": {
+            "description": "The inbox's Chatwoot account is disconnected and must be reconnected first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The inbox is not WhatsApp, the agent is not a voice agent, or the request is not valid.",
+                  "description": "The inbox's Chatwoot account is disconnected and must be reconnected first.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The inbox is not WhatsApp or not on the fazer.ai connector, the agent is not a voice agent, or the request is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The inbox is not WhatsApp or not on the fazer.ai connector, the agent is not a voice agent, or the request is not valid.",
                   "type": "object",
                   "required": [
                     "error"

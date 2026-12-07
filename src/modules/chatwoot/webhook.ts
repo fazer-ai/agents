@@ -5691,14 +5691,14 @@ async function processDelivery(
   // the sweep to repeat, rather than leave the media unread on every route. Asked of a watcher's
   // message without media too: a reader's refusal marks the conversation, as a responder's gate does.
   let readerMemo: ReturnType<typeof mediaReaderFor> | null = null;
-  const reader = (): ReturnType<typeof mediaReaderFor> => {
-    if (rt === null) return Promise.resolve(null);
-    readerMemo ??= mediaReaderFor(params.tenantId, rt.inboxId, base, {
+  const electReader = (
+    inboxId: bigint,
+    boundCovers: boolean,
+  ): ReturnType<typeof mediaReaderFor> =>
+    mediaReaderFor(params.tenantId, inboxId, base, {
       chatwootConversationId: n.conversationId,
       live: {
-        // The inbox's own agent got this message: on its own route always, on a watcher's only
-        // where the coverage check says so.
-        boundCovers: observer === null || responderCovers,
+        boundCovers,
         status: effectiveStatus,
         payload: {
           stated: assigneeKnown,
@@ -5711,6 +5711,14 @@ async function processDelivery(
         },
       },
     });
+  const reader = (): ReturnType<typeof mediaReaderFor> => {
+    if (rt === null) return Promise.resolve(null);
+    // The inbox's own agent got this message: on its own route always, on a watcher's only where
+    // the coverage check says so.
+    readerMemo ??= electReader(
+      rt.inboxId,
+      observer === null || responderCovers,
+    );
     return readerMemo;
   };
   const isReader = async (): Promise<boolean> => {
@@ -5852,15 +5860,25 @@ async function processDelivery(
     } else if (gateAsksNext) {
       mediaAwaitsGate = true;
     } else if (observing && !lateAdmitted && !watcherPermit) {
-      // NOTE: The reader's gate keeps the conversation's media from every provider, as a responder's
-      // does: the mark, which no other route reads past (docs/contact-auth.md).
-      await recordMediaRefusal(
-        params.tenantId,
-        mirror.conversationRowId,
-        n.message?.id,
-        base,
-        params.deps?.sleep,
-      );
+      // Whether this refusal is only the coverage check's doubt: the responder's sibling is still
+      // unseen and its own route would elect the responder. Then it declines for this watcher alone.
+      // Otherwise the reader's gate keeps the conversation's media from every provider, as a
+      // responder's does: the mark, which no other route reads past (docs/contact-auth.md).
+      const contested =
+        responderRt !== null &&
+        !responderCovers &&
+        (await electReader(rt.inboxId, true).then(
+          (r) => r?.agentId !== rt.agentId,
+          () => false,
+        ));
+      if (!contested)
+        await recordMediaRefusal(
+          params.tenantId,
+          mirror.conversationRowId,
+          n.message?.id,
+          base,
+          params.deps?.sleep,
+        );
     } else {
       if (
         watcherAdmission !== null &&
@@ -6644,6 +6662,23 @@ async function processDelivery(
     }
     if (observes === "yes") handedToObserver = true;
   }
+  // The media's reader owns the message's memory, so a watcher beside it leaves the append to this
+  // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
+  // this route writes the message to the thread itself, with what it read. A command is the
+  // operator's, and an unreadable watcher list errs toward the line over the loss.
+  const readerConsumed =
+    consumed &&
+    !handedToObserver &&
+    isNewIncoming &&
+    observer === null &&
+    command === null &&
+    rt !== null &&
+    !(rt.enabled && ingestsContinuously(rt.mode)) &&
+    (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&
+    (await inboxWatchers(params.tenantId, rt.inboxId, base).then(
+      (w) => w === null || w.length > 0,
+    )) &&
+    (await isReader().catch(() => false));
   // NOTE: The eager media pass for a consumed message newly handed to the observer: a test agent's
   // consuming gate ran neither pass, so the ingestion would remember an audio as a marker. The
   // memory-only replay enters the same way (it suppresses the turn, where a test agent's pass lives).
@@ -6651,7 +6686,9 @@ async function processDelivery(
   if (
     rt !== null &&
     !(rt.enabled && ingestsContinuously(rt.mode)) &&
-    ((handedToObserver && consumed) || params.owesMemoryOnly === true) &&
+    ((handedToObserver && consumed) ||
+      (readerConsumed && !mediaAwaitsGate) ||
+      params.owesMemoryOnly === true) &&
     (await readsHere())
   ) {
     await runEagerMedia(params.tenantId, params.instanceId, n, base, {
@@ -6770,7 +6807,8 @@ async function processDelivery(
   // waiting for it. Narrow otherwise: a route that never attempts ingestion (test, off, no runtime)
   // settles at once, or every such delivery would strand and go DEAD.
   const settleAwaitsIngest =
-    settlesHere && (routeRemembers || params.owesMemoryOnly === true);
+    settlesHere &&
+    (routeRemembers || readerConsumed || params.owesMemoryOnly === true);
   // NOTE: What this pass owes, recorded where it is decided and BEFORE the arm that can fail: the
   // column is read only on passes where the arm failed, so a write beside the arm would be null
   // exactly when it matters. Without it the replay rebuilds ownership half an hour later, finds the
@@ -6937,6 +6975,7 @@ async function processDelivery(
     (routeRemembers ||
       handedToObserver ||
       stoodDownUnread ||
+      readerConsumed ||
       (rt.enabled && foldRedeliveryIn) ||
       // NOTE: `rt.enabled` survives the duty: the recorded duty only waives the continuous mode, and
       // enqueueing against a switch just turned off would declare success over it; the row stays
@@ -7044,6 +7083,7 @@ async function processDelivery(
         carriesTranscription ||
         // NOTE: The append is the last chance here too: no turn will cover it.
         stoodDownUnread ||
+        readerConsumed ||
         foldRedeliveryIn,
       completesOnly: foldRedeliveryIn && foldOnlyCompletes,
       sleep: params.deps?.sleep,

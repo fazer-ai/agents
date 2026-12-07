@@ -108,6 +108,9 @@ const FREE_WATCHER_BOT = 225;
 const INBOX_LATE_BIND = 2014;
 const LATE_RESPONDER_BOT = 226;
 const LATE_WATCHER_BOT = 227;
+// A test responder with no observer.
+const INBOX_TEST_ALONE = 2015;
+const TESTER_ALONE_BOT = 228;
 const GROUPS_ONLY = {
   contactAuth: {
     enabled: true,
@@ -174,6 +177,7 @@ async function deliver(p: {
   // A replay owed only to memory (no turn).
   owesMemoryOnly?: boolean;
   base?: PrismaClient;
+  sleep?: (ms: number) => Promise<void>;
   // Words the voice note already carries (read on an earlier pass).
   transcribed?: string;
   // The payload's status, where it differs from the one its assignee implies.
@@ -275,6 +279,7 @@ async function deliver(p: {
       persistUsage: async () => {},
       sttFetch,
       visionFetch,
+      ...(p.sleep ? { sleep: p.sleep } : {}),
     },
   });
   return messageId;
@@ -438,6 +443,7 @@ describe.skipIf(!dbUp)(
       const tested = await inbox(INBOX_TEST, tester);
       const pickyReaderInbox = await inbox(INBOX_PICKY_READER);
       const pickyWatcherInbox = await inbox(INBOX_PICKY_WATCHER, plainProd);
+      inboxRow.set(INBOX_PICKY_WATCHER, pickyWatcherInbox.id);
       const testTwoInbox = await inbox(INBOX_TEST_TWO, testerTwo);
       const attaching = await mk(ATTACHING_BOT, "monitoring");
       const attachingInbox = await inbox(INBOX_ATTACHING);
@@ -493,6 +499,8 @@ describe.skipIf(!dbUp)(
       const freeWatcher = await mk(FREE_WATCHER_BOT, "monitoring");
       const heldWatcherInbox = await inbox(INBOX_HELD_WATCHER, offResponder);
       inboxRow.set(INBOX_HELD_WATCHER, heldWatcherInbox.id);
+      const testerAlone = await mk(TESTER_ALONE_BOT, "test");
+      await inbox(INBOX_TEST_ALONE, testerAlone);
       const lateResponder = await mk(LATE_RESPONDER_BOT, "production");
       const lateWatcher = await mk(LATE_WATCHER_BOT, "monitoring");
       const lateBindInbox = await inbox(INBOX_LATE_BIND, lateResponder);
@@ -1588,6 +1596,262 @@ describe.skipIf(!dbUp)(
       expect(providers).toEqual({ stt: 1, vision: 1 });
       for (const l of await readingLines(30))
         expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+    });
+
+    // The observer leaves the append to the reader's turn, and the responder's availability gate
+    // consumes the message before any turn: the responder's route writes it to the thread with what it
+    // read, in either order.
+    const closedHours = async <T>(bot: number, run: () => Promise<T>) => {
+      const tester = agentOf.get(bot) as bigint;
+      const closed = await suDb.businessHours.create({
+        data: {
+          tenantId,
+          name: `mrr-fechado-${bot}-${seq}`,
+          timezone: "UTC",
+          windows: [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+            day,
+            start: "00:00",
+            end: "23:59",
+          })),
+          exceptions: [
+            {
+              date: new Date(Date.now() - 86_400_000)
+                .toISOString()
+                .slice(0, 10),
+              dateEnd: new Date(Date.now() + 86_400_000)
+                .toISOString()
+                .slice(0, 10),
+              label: "Fechado",
+              ranges: [],
+            },
+          ],
+        },
+        select: { id: true },
+      });
+      await suDb.agent.update({
+        where: { id: tester },
+        data: { businessHoursId: closed.id },
+      });
+      try {
+        return await run();
+      } finally {
+        await suDb.agent.update({
+          where: { id: tester },
+          data: { businessHoursId: null },
+        });
+      }
+    };
+    const activate = async (
+      convId: number,
+      chatwootInboxId: number,
+      bot: number,
+    ) => {
+      await deliver({ convId, chatwootInboxId, bot, text: "oi" });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { testActivatedAt: new Date() },
+      });
+    };
+    test.each(["responder first", "observer first"] as const)(
+      "a message the reader's gate consumes without a turn is remembered with what it read (%s)",
+      async (order) => {
+        const convId = order === "responder first" ? 52 : 53;
+        await activate(convId, INBOX_TEST, TEST_WATCHER_BOT);
+        await closedHours(TESTER_BOT, async () => {
+          providers.stt = 0;
+          providers.vision = 0;
+          let messageId: number | undefined;
+          for (const bot of order === "responder first"
+            ? [TESTER_BOT, TEST_WATCHER_BOT]
+            : [TEST_WATCHER_BOT, TESTER_BOT])
+            messageId = await deliver({
+              convId,
+              chatwootInboxId: INBOX_TEST,
+              bot,
+              messageId,
+            });
+          const appends = await appendsOf(messageId as number);
+          expect(appends).toHaveLength(1);
+          expect(appends[0]?.text).toContain(TRANSCRIPT);
+          expect(providers).toEqual({ stt: 1, vision: 1 });
+        });
+      },
+    );
+
+    // A consumed message with no media is not the reader's: the observer appends it, and the
+    // responder's route files no copy of its own.
+    test("a consumed text message stays the observer's append", async () => {
+      await activate(57, INBOX_TEST, TEST_WATCHER_BOT);
+      await closedHours(TESTER_BOT, async () => {
+        let messageId: number | undefined;
+        for (const bot of [TEST_WATCHER_BOT, TESTER_BOT])
+          messageId = await deliver({
+            convId: 57,
+            chatwootInboxId: INBOX_TEST,
+            bot,
+            messageId,
+            text: "fora do horário",
+          });
+        expect(
+          (await appendsOf(messageId as number)).map((a) => a.agentId),
+        ).toEqual([agentOf.get(TEST_WATCHER_BOT) as bigint]);
+      });
+    });
+
+    // The append is the message's only way into the memory: a queue that refuses it is asked again,
+    // and then the delivery stays open for the sweep instead of settling.
+    test("a consumed message whose append cannot be queued leaves the delivery open", async () => {
+      await activate(58, INBOX_TEST, TEST_WATCHER_BOT);
+      let arms = 0;
+      const noQueue = appDb.$extends({
+        query: {
+          schedulerJob: {
+            $allOperations({ args, query }) {
+              const shape = JSON.stringify(args, (_k, v) =>
+                typeof v === "bigint" ? String(v) : v,
+              );
+              if (shape.includes("INGEST_MESSAGE")) {
+                arms += 1;
+                throw new Error("injected: scheduler unavailable");
+              }
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await closedHours(TESTER_BOT, async () => {
+        const messageId = await deliver({
+          convId: 58,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+        });
+        await expect(
+          deliver({
+            convId: 58,
+            chatwootInboxId: INBOX_TEST,
+            bot: TESTER_BOT,
+            messageId,
+            base: noQueue,
+            sleep: async () => {},
+          }),
+        ).rejects.toThrow("could not be armed");
+        expect(arms).toBeGreaterThan(1);
+        const last = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: { tenantId },
+          orderBy: { id: "desc" },
+          select: { status: true },
+        });
+        expect(last.status).toBe("PROCESSING");
+      });
+    });
+
+    // The same transit beside a responder switched off: its own route would elect the observer too,
+    // so the observer's refusal is the reader's, and it marks the conversation.
+    test("an observer's refusal beside a switched-off responder in transit marks the conversation", async () => {
+      const row = inboxRow.get(INBOX_PICKY_WATCHER) as bigint;
+      const responder = agentOf.get(PLAIN_PROD_BOT) as bigint;
+      await suDb.inbox.update({
+        where: { id: row },
+        data: { responderBoundAt: new Date() },
+      });
+      await suDb.agent.update({
+        where: { id: responder },
+        data: { enabled: false },
+      });
+      try {
+        await deliver({
+          convId: 59,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PICKY_WATCHER_BOT,
+          emittedAt: new Date(),
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        expect(
+          (await mirrorOf(59)).mediaRefusedThroughMessageId,
+        ).not.toBeNull();
+      } finally {
+        await suDb.agent.update({
+          where: { id: responder },
+          data: { enabled: true },
+        });
+        await suDb.inbox.update({
+          where: { id: row },
+          data: { responderBoundAt: null },
+        });
+      }
+    });
+
+    // With no watcher beside it, nothing stood down for the turn: the gate's consumption leaves the
+    // memory as a test agent always has.
+    test("a test responder with no watcher keeps a consumed message out of the memory", async () => {
+      await activate(55, INBOX_TEST_ALONE, TESTER_ALONE_BOT);
+      await closedHours(TESTER_ALONE_BOT, async () => {
+        const messageId = await deliver({
+          convId: 55,
+          chatwootInboxId: INBOX_TEST_ALONE,
+          bot: TESTER_ALONE_BOT,
+        });
+        expect(await appendsOf(messageId)).toEqual([]);
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+      });
+    });
+
+    // Not activated, the test responder is not the reader and its gate consumes the message: the
+    // observer reads and appends, and the responder's route adds no second copy.
+    test("a consumption on a route that is not the reader's leaves the append to the observer", async () => {
+      const messageId = await deliver({
+        convId: 56,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+      });
+      await deliver({
+        convId: 56,
+        chatwootInboxId: INBOX_TEST,
+        bot: TESTER_BOT,
+        messageId,
+      });
+      const appends = await appendsOf(messageId);
+      expect(appends.map((a) => a.agentId)).toEqual([
+        agentOf.get(TEST_WATCHER_BOT) as bigint,
+      ]);
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+    });
+
+    // A production responder bound a moment ago whose delivery has not landed yet: the observer's
+    // route elects the observer, whose gate refuses. That refusal is the watcher's own and marks
+    // nothing, so the responder, which received the message, reads it under its own gate.
+    test("an observer's refusal while the responder's delivery is in transit marks nothing", async () => {
+      const row = inboxRow.get(INBOX_PICKY_WATCHER) as bigint;
+      await suDb.inbox.update({
+        where: { id: row },
+        data: { responderBoundAt: new Date() },
+      });
+      try {
+        const emittedAt = new Date();
+        const messageId = await deliver({
+          convId: 54,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PICKY_WATCHER_BOT,
+          emittedAt,
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        await deliver({
+          convId: 54,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PLAIN_PROD_BOT,
+          messageId,
+          emittedAt,
+        });
+        expect((await mirrorOf(54)).mediaRefusedThroughMessageId).toBeNull();
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        for (const l of await readingLines(54))
+          expect(l.agentId).toBe(agentOf.get(PLAIN_PROD_BOT) as bigint);
+      } finally {
+        await suDb.inbox.update({
+          where: { id: row },
+          data: { responderBoundAt: null },
+        });
+      }
     });
   },
 );

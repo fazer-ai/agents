@@ -480,7 +480,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get agent",
-        "Returns a single agent by id. `agent.settings` is the bag as stored, which a PATCH sends back. `effective.limits` is read-only: the execution limits the runtime enforces, with every absent or `null` field read as its default.",
+        "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective.limits`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60 and `maxProactivePerDay` 10. A stored `0` on the last two means no limit.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -508,7 +508,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get guardrail health",
-        "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and its error. A check counted here judged nothing, and the message followed `onFailure` (let through, or held for a hand-over), though the other direction may still have screened the turn.",
+        "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and its error. A check counted here judged nothing, but the other direction may still have screened the turn, and a split output analysis can carry an error from one half and a violation from the other.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -535,7 +535,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get agent configuration health",
-        "The configuration warnings the agent editor shows, computed over the saved agent, each with a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the language of Accept-Language. `healthy` is true when no blocking or degraded issue is live. `unchecked` names the live readings not taken (Chatwoot, guardrail health), so only an empty `unchecked` makes a clean answer trustworthy.",
+        "The configuration warnings the agent editor shows, computed over the saved agent, as `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the language of Accept-Language, and `healthy` is true when no blocking or degraded issue is live. Only an empty `unchecked`, the live readings not taken, makes a clean answer trustworthy.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -585,7 +585,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Estimate the agent's call floor",
-        'An estimate, in tokens, of what every model call of the saved agent sends before the first line of history: its instructions, what the runtime appends to them and each granted tool\'s schema, largest first. It is a floor, since what a conversation supplies is not in it. An agent on the decisions engine answers `{ engine: "decisions" }` with no numbers.',
+        'An estimate, in tokens, of what every model call of the saved agent sends before the first line of history, as `{ engine: "llm", instructions, instructionsAdded, instructionsAddedBy { grounding, mcp }, tools[{ name, category, estimatedTokens }], total }`, tools largest first. It is a floor, since what a conversation supplies is not in it. An agent on the decisions engine answers `{ engine: "decisions" }` with no numbers.',
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

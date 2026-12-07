@@ -5,6 +5,7 @@ import {
   descriptionProblems,
   MAX_SENTENCES,
   MAX_WORDS,
+  NO_DESCRIPTION,
   operationDescriptionProblems,
 } from "../../scripts/lib/openapi-descriptions";
 
@@ -66,6 +67,12 @@ describe("descriptionProblems", () => {
     ["an issue number in parentheses", "Kept for clients (#804)."],
     ["an issue of another repository", "See fazer-ai/projects#697."],
     ["a PR", "Added in PR 12."],
+    ["an issue link", "See https://github.com/fazer-ai/agents/issues/771."],
+    [
+      "a PR link in Markdown",
+      "See [the change](https://github.com/o/r/pull/771).",
+    ],
+    ["a Forgejo PR link", "See https://git.fazer.ai/o/r/pulls/12."],
     ["a repository path", "As described in docs/saas.md."],
     ["a source path in code", "Set in `src/config.ts`."],
     ["a source file", "The rule lives in openapi.ts now."],
@@ -73,6 +80,11 @@ describe("descriptionProblems", () => {
     test(`a description citing ${what} fails`, () => {
       expect(descriptionProblems(text).join(" ")).toContain("cites");
     });
+
+  test("an empty or blank description fails", () => {
+    expect(descriptionProblems("")).toEqual([NO_DESCRIPTION]);
+    expect(descriptionProblems("   ")).toEqual([NO_DESCRIPTION]);
+  });
 
   test("a number, a hash in a URL fragment or a JSON media type is not a reference", () => {
     expect(
@@ -103,7 +115,11 @@ describe("operationDescriptionProblems", () => {
     expect(problems.map((p) => `${p.method} ${p.path}`)).toEqual([
       "POST /v1/a",
       "PUT /v1/b",
+      "DELETE /v1/b",
       "PATCH /v1/b",
+    ]);
+    expect(problems.find((p) => p.method === "DELETE")?.problems).toEqual([
+      NO_DESCRIPTION,
     ]);
   });
 

@@ -1315,11 +1315,11 @@
             }
           },
           "409": {
-            "description": "The person already belongs to the tenant.",
+            "description": "The person already belongs to the tenant, or a fleet invitation's invitee is already a super admin.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The person already belongs to the tenant.",
+                  "description": "The person already belongs to the tenant, or a fleet invitation's invitee is already a super admin.",
                   "type": "object",
                   "required": [
                     "error"
@@ -4475,11 +4475,11 @@
             }
           },
           "403": {
-            "description": "Called with an API key, or without a signed-in SUPER_ADMIN session.",
+            "description": "Called with an API key or without a signed-in SUPER_ADMIN session, or the step-up password is wrong.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Called with an API key, or without a signed-in SUPER_ADMIN session.",
+                  "description": "Called with an API key or without a signed-in SUPER_ADMIN session, or the step-up password is wrong.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8242,7 +8242,7 @@
     "/v1/conversations/{id}/decisions-test": {
       "post": {
         "summary": "Test a decisions agent on a conversation",
-        "description": "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns what the conversation page draws for a tick: the answers, the rules that would fire (`outcome: decided`), those held back by their trigger and the near misses, or why it could not run (`outcome: failed` or `skipped`). Nothing is executed or written.",
+        "description": "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns the tick the conversation page draws, or why it could not run (`outcome: failed` or `skipped`). It makes one paid classification call, recorded like a playground turn. No rule action runs and nothing is written to the conversation or the trigger state.",
         "tags": [
           "Conversations"
         ],
@@ -8447,11 +8447,11 @@
             }
           },
           "429": {
-            "description": "The playground's spend ceiling is reached. The test makes one paid classification call, recorded and limited like a playground turn.",
+            "description": "The playground's spend ceiling is reached, so the classification call is not made.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The playground's spend ceiling is reached. The test makes one paid classification call, recorded and limited like a playground turn.",
+                  "description": "The playground's spend ceiling is reached, so the classification call is not made.",
                   "type": "object",
                   "required": [
                     "error"
@@ -10140,7 +10140,7 @@
           "Agents"
         ],
         "summary": "Get agent",
-        "description": "Returns a single agent by id. `agent.settings` is the bag as stored, which a PATCH sends back. `effective.limits` is read-only: the execution limits the runtime enforces, with every absent or `null` field read as its default.",
+        "description": "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective.limits`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60 and `maxProactivePerDay` 10. A stored `0` on the last two means no limit.",
         "parameters": [
           {
             "name": "id",
@@ -11124,7 +11124,7 @@
           "Agents"
         ],
         "summary": "Get guardrail health",
-        "description": "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and its error. A check counted here judged nothing, and the message followed `onFailure` (let through, or held for a hand-over), though the other direction may still have screened the turn.",
+        "description": "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and its error. A check counted here judged nothing, but the other direction may still have screened the turn, and a split output analysis can carry an error from one half and a violation from the other.",
         "parameters": [
           {
             "name": "id",
@@ -11262,7 +11262,7 @@
           "Agents"
         ],
         "summary": "Get agent configuration health",
-        "description": "The configuration warnings the agent editor shows, computed over the saved agent, each with a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the language of Accept-Language. `healthy` is true when no blocking or degraded issue is live. `unchecked` names the live readings not taken (Chatwoot, guardrail health), so only an empty `unchecked` makes a clean answer trustworthy.",
+        "description": "The configuration warnings the agent editor shows, computed over the saved agent, as `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the language of Accept-Language, and `healthy` is true when no blocking or degraded issue is live. Only an empty `unchecked`, the live readings not taken, makes a clean answer trustworthy.",
         "parameters": [
           {
             "name": "id",
@@ -11538,7 +11538,7 @@
           "Agents"
         ],
         "summary": "Estimate the agent's call floor",
-        "description": "An estimate, in tokens, of what every model call of the saved agent sends before the first line of history: its instructions, what the runtime appends to them and each granted tool's schema, largest first. It is a floor, since what a conversation supplies is not in it. An agent on the decisions engine answers `{ engine: \"decisions\" }` with no numbers.",
+        "description": "An estimate, in tokens, of what every model call of the saved agent sends before the first line of history, as `{ engine: \"llm\", instructions, instructionsAdded, instructionsAddedBy { grounding, mcp }, tools[{ name, category, estimatedTokens }], total }`, tools largest first. It is a floor, since what a conversation supplies is not in it. An agent on the decisions engine answers `{ engine: \"decisions\" }` with no numbers.",
         "parameters": [
           {
             "name": "id",
@@ -44429,39 +44429,50 @@
         "security": [],
         "requestBody": {
           "required": true,
-          "description": "The event as the integration sends it, with the shape below for a GENERIC integration. With HMAC_SHA256 the raw body is signed as hex in `x-webhook-signature`, optionally prefixed `sha256=`, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "description": "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the raw body is signed as hex in `x-webhook-signature`, optionally prefixed `sha256=`, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "event_id",
-                  "conversation_ref",
-                  "text"
-                ],
-                "properties": {
-                  "event_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "The idempotency key of the event."
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "title": "GENERIC event",
+                    "required": [
+                      "event_id",
+                      "conversation_ref",
+                      "text"
+                    ],
+                    "properties": {
+                      "event_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The idempotency key of the event."
+                      },
+                      "conversation_ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The value an HTTP tool of the agent sent as `{{conversation_ref}}`."
+                      },
+                      "text": {
+                        "type": "string",
+                        "maxLength": 4000,
+                        "pattern": "\\S",
+                        "description": "What the agent passes on to the customer of that conversation, line breaks kept, or leaves as a private note when a person holds it. Not blank."
+                      },
+                      "status": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "The sender's status for the event, kept with it."
+                      }
+                    }
                   },
-                  "conversation_ref": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "The value an HTTP tool of the agent sent as `{{conversation_ref}}`."
-                  },
-                  "text": {
-                    "type": "string",
-                    "maxLength": 4000,
-                    "description": "What the agent passes on to the customer of that conversation, line breaks kept, or leaves as a private note when a person holds it."
-                  },
-                  "status": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64,
-                    "description": "The sender's status for the event, kept with it."
+                  {
+                    "type": "object",
+                    "title": "Provider notification",
+                    "description": "A provider's own payload, read by that integration's mapper, or a notification a fetch-back instance uses to read the record back."
                   }
-                }
+                ]
               }
             }
           }
@@ -56470,11 +56481,11 @@
             }
           },
           "400": {
-            "description": "The client or the redirect_uri is not valid, answered here and never redirected to the supplied redirect_uri.",
+            "description": "The request is not valid: an unknown client, a redirect_uri outside its list, a response type other than `code`, a missing or non-S256 PKCE challenge, or a `resource` that is not this server's. It is answered here and never redirected to the supplied redirect_uri.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The client or the redirect_uri is not valid, answered here and never redirected to the supplied redirect_uri.",
+                  "description": "The request is not valid: an unknown client, a redirect_uri outside its list, a response type other than `code`, a missing or non-S256 PKCE challenge, or a `resource` that is not this server's. It is answered here and never redirected to the supplied redirect_uri.",
                   "type": "object",
                   "required": [
                     "error"
@@ -61922,11 +61933,11 @@
             }
           },
           "409": {
-            "description": "The inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read. The error names the field `replaceForeignBot`.",
+            "description": "The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read. The error names the field `replaceForeignBot`.",
+                  "description": "The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
                   "type": "object",
                   "required": [
                     "error"

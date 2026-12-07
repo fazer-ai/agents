@@ -65,38 +65,50 @@ export const integrationsController = new Elysia({
       requestBody: {
         required: true,
         description:
-          "The event as the integration sends it, with the shape below for a GENERIC integration. With HMAC_SHA256 the raw body is signed as hex in `x-webhook-signature`, optionally prefixed `sha256=`, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the raw body is signed as hex in `x-webhook-signature`, optionally prefixed `sha256=`, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
         content: {
           "application/json": {
             schema: {
-              type: "object",
-              required: ["event_id", "conversation_ref", "text"],
-              properties: {
-                event_id: {
-                  type: "string",
-                  minLength: 1,
-                  description: "The idempotency key of the event.",
+              anyOf: [
+                {
+                  type: "object",
+                  title: "GENERIC event",
+                  required: ["event_id", "conversation_ref", "text"],
+                  properties: {
+                    event_id: {
+                      type: "string",
+                      minLength: 1,
+                      description: "The idempotency key of the event.",
+                    },
+                    conversation_ref: {
+                      type: "string",
+                      minLength: 1,
+                      description:
+                        "The value an HTTP tool of the agent sent as `{{conversation_ref}}`.",
+                    },
+                    text: {
+                      type: "string",
+                      maxLength: 4000,
+                      pattern: "\\S",
+                      description:
+                        "What the agent passes on to the customer of that conversation, line breaks kept, or leaves as a private note when a person holds it. Not blank.",
+                    },
+                    status: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: 64,
+                      description:
+                        "The sender's status for the event, kept with it.",
+                    },
+                  },
                 },
-                conversation_ref: {
-                  type: "string",
-                  minLength: 1,
+                {
+                  type: "object",
+                  title: "Provider notification",
                   description:
-                    "The value an HTTP tool of the agent sent as `{{conversation_ref}}`.",
+                    "A provider's own payload, read by that integration's mapper, or a notification a fetch-back instance uses to read the record back.",
                 },
-                text: {
-                  type: "string",
-                  maxLength: 4000,
-                  description:
-                    "What the agent passes on to the customer of that conversation, line breaks kept, or leaves as a private note when a person holds it.",
-                },
-                status: {
-                  type: "string",
-                  minLength: 1,
-                  maxLength: 64,
-                  description:
-                    "The sender's status for the event, kept with it.",
-                },
-              },
+              ],
             },
           },
         },

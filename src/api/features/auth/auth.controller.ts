@@ -718,7 +718,10 @@ const baseAuthController = new Elysia({
           401,
           "The email already has an account, and neither the session nor `password` proves it is the caller's.",
         ],
-        [409, "The person already belongs to the tenant."],
+        [
+          409,
+          "The person already belongs to the tenant, or a fleet invitation's invitee is already a super admin.",
+        ],
         [410, "The invitation is invalid or expired."],
         422,
       ),

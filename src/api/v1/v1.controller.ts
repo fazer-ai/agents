@@ -760,7 +760,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Test a decisions agent on a conversation",
-          "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns what the conversation page draws for a tick: the answers, the rules that would fire (`outcome: decided`), those held back by their trigger and the near misses, or why it could not run (`outcome: failed` or `skipped`). Nothing is executed or written.",
+          "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns the tick the conversation page draws, or why it could not run (`outcome: failed` or `skipped`). It makes one paid classification call, recorded like a playground turn. No rule action runs and nothing is written to the conversation or the trigger state.",
         ),
         tags: ["Conversations"],
       },
@@ -772,7 +772,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         422,
         [
           429,
-          "The playground's spend ceiling is reached. The test makes one paid classification call, recorded and limited like a playground turn.",
+          "The playground's spend ceiling is reached, so the classification call is not made.",
         ],
       ),
     },

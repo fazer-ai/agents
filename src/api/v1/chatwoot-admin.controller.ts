@@ -634,7 +634,7 @@ export const chatwootAdminController = new Elysia({
         404,
         [
           409,
-          "The inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read. The error names the field `replaceForeignBot`.",
+          "The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
         ],
         422,
         [502, "Chatwoot was unreachable."],

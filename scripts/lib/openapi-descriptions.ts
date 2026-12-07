@@ -47,6 +47,10 @@ const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
   { pattern: /\b[\w-]+\/[\w-]+#\d+\b/, what: "an issue or PR of a repository" },
   { pattern: /\bPR\s*#?\d+\b/, what: "a PR" },
   {
+    pattern: /\/(?:issues|pulls?)\/\d+\b/,
+    what: "an issue or PR link",
+  },
+  {
     pattern:
       /(?:^|[\s(`])(?:src|docs|scripts|tests|prisma|tooling|workers|generated)\/[\w./-]+/,
     what: "a repository path",
@@ -57,7 +61,11 @@ const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
   },
 ];
 
+export const NO_DESCRIPTION =
+  "no description: say what the route does in at least one sentence";
+
 export function descriptionProblems(description: string): string[] {
+  if (description.trim() === "") return [NO_DESCRIPTION];
   const problems: string[] = [];
   const sentences = countSentences(description);
   if (sentences > MAX_SENTENCES)
@@ -93,8 +101,10 @@ export function operationDescriptionProblems(doc: {
       const operation = (item as Record<string, unknown>)[method];
       if (!operation || typeof operation !== "object") continue;
       const description = (operation as { description?: unknown }).description;
-      if (typeof description !== "string") continue;
-      const problems = descriptionProblems(description);
+      const problems =
+        typeof description === "string"
+          ? descriptionProblems(description)
+          : [NO_DESCRIPTION];
       if (problems.length > 0)
         out.push({ method: method.toUpperCase(), path, problems });
     }

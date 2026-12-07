@@ -300,7 +300,7 @@ export const mcpOAuthController = new Elysia({
         ...errors(
           [
             400,
-            "The client or the redirect_uri is not valid, answered here and never redirected to the supplied redirect_uri.",
+            "The request is not valid: an unknown client, a redirect_uri outside its list, a response type other than `code`, a missing or non-S256 PKCE challenge, or a `resource` that is not this server's. It is answered here and never redirected to the supplied redirect_uri.",
           ],
           403,
           422,

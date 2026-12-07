@@ -458,7 +458,7 @@ export const adminController = new Elysia({
         401,
         [
           403,
-          "Called with an API key, or without a signed-in SUPER_ADMIN session.",
+          "Called with an API key or without a signed-in SUPER_ADMIN session, or the step-up password is wrong.",
         ],
         [409, "The person is already a super admin."],
         422,

@@ -6669,12 +6669,52 @@ async function processDelivery(
     }
     if (observes === "yes") handedToObserver = true;
   }
+  // The observer marks only after its ingestion has the message (queued, or nothing to queue):
+  // marked ahead, a missing thread or a failed enqueue loses it for good. No thread: unmarked and
+  // unsettled; a FAILED enqueue fails the delivery for the sweep's recovery (./recover-delivery.ts).
+  // The other two reasons (human-held context, a deliberate consume) mark ahead of the ingestion,
+  // except under an observer, where every mark follows the enqueue's answer.
+  const observerHolds = (observing || handedToObserver) && isNewIncoming;
+  // When the ingestion is what will hold the message, the settlement waits for it: this code
+  // runs long before the continuous ingestion, and a failed enqueue behind a closed row and an advanced
+  // mark leaves the message in no memory and in no later turn. Both halves (`!act` and a gate's
+  // `consumed`) wait, since `owes_memory_only` keeps a replay from answering over the gate. A replay
+  // that owes memory only enters as `!act` would, or the next burst answers it. `!observerHolds` keeps
+  // this disjoint from the observer's stop below. See docs/graph.md, "Continuous ingestion".
+  const settlesHere =
+    isNewIncoming &&
+    (!act || consumed || params.owesMemoryOnly === true) &&
+    !observerHolds;
+  // NOTE: What this pass owes, recorded where it is decided and BEFORE the election and the arm that can fail: the
+  // column is read only on passes where the arm failed, so a write beside the arm would be null
+  // exactly when it matters. Without it the replay rebuilds ownership half an hour later, finds the
+  // bot back, and posts a reply nobody is owed. Best-effort: a missed write reads null, as before.
+  if (settlesHere) {
+    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId },
+        // NOTE: Both facts at the one instant both are true, with the scope from the expression
+        // `markHandledAndSettle` settles with.
+        data: {
+          owesMemoryOnly: true,
+          settleScopedToThisDelivery: settleScopedHere,
+        },
+      }),
+    ).catch((err) => {
+      logger.warn(
+        "chatwoot: could not record that this delivery owes memory only (conv=%s): %s; a replay of it may answer a message nobody is waiting on",
+        n.conversationId === null ? "?" : String(n.conversationId),
+        errMsg(err),
+      );
+    });
+  }
   // The media's reader owns the message's memory, so a watcher beside it leaves the append to this
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
   // this route writes the message to the thread itself, with what it read. Only an elected reader,
   // not the no-reader fallback, since no watcher left anything to it then. A command is the
   // operator's, an unreadable watcher list errs toward the line over the loss, and an unreadable
-  // election fails the delivery before it settles, for the sweep to repeat.
+  // election fails the delivery before it settles: the sweep replays it as the memory-only pass the
+  // ledger already records above, so it is remembered and never answered.
   const readerConsumed =
     consumed &&
     !handedToObserver &&
@@ -6715,12 +6755,6 @@ async function processDelivery(
         observerMayObserve({ agentId }, settings),
     });
   }
-  // The observer marks only after its ingestion has the message (queued, or nothing to queue):
-  // marked ahead, a missing thread or a failed enqueue loses it for good. No thread: unmarked and
-  // unsettled; a FAILED enqueue fails the delivery for the sweep's recovery (./recover-delivery.ts).
-  // The other two reasons (human-held context, a deliberate consume) mark ahead of the ingestion,
-  // except under an observer, where every mark follows the enqueue's answer.
-  const observerHolds = (observing || handedToObserver) && isNewIncoming;
   // NOTE: A watched reply on the widget conversation still retires the redirect ladder: an observer
   // never reaches the re-arm that doubles as cancel-on-reply, and a later flip to production would
   // send a template to a lead who answered. Compared against the RUNTIME's inbox (a sparse payload
@@ -6801,16 +6835,6 @@ async function processDelivery(
       settleScopedHere ? "this-delivery" : "conversation",
     );
   };
-  // When the ingestion is what will hold the message, the settlement waits for it: this code
-  // runs long before the continuous ingestion, and a failed enqueue behind a closed row and an advanced
-  // mark leaves the message in no memory and in no later turn. Both halves (`!act` and a gate's
-  // `consumed`) wait, since `owes_memory_only` keeps a replay from answering over the gate. A replay
-  // that owes memory only enters as `!act` would, or the next burst answers it. `!observerHolds` keeps
-  // this disjoint from the observer's stop below. See docs/graph.md, "Continuous ingestion".
-  const settlesHere =
-    isNewIncoming &&
-    (!act || consumed || params.owesMemoryOnly === true) &&
-    !observerHolds;
   // Waits in both halves, and for the recorded duty too (`owesMemoryOnly`, replay only), not just
   // `routeRemembers`: otherwise a test-mode route's replay would enqueue the append without the row
   // waiting for it. Narrow otherwise: a route that never attempts ingestion (test, off, no runtime)
@@ -6818,29 +6842,6 @@ async function processDelivery(
   const settleAwaitsIngest =
     settlesHere &&
     (routeRemembers || readerConsumed || params.owesMemoryOnly === true);
-  // NOTE: What this pass owes, recorded where it is decided and BEFORE the arm that can fail: the
-  // column is read only on passes where the arm failed, so a write beside the arm would be null
-  // exactly when it matters. Without it the replay rebuilds ownership half an hour later, finds the
-  // bot back, and posts a reply nobody is owed. Best-effort: a missed write reads null, as before.
-  if (settlesHere) {
-    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-      db.chatwootWebhookDelivery.updateMany({
-        where: { id: params.deliveryRowId },
-        // NOTE: Both facts at the one instant both are true, with the scope from the expression
-        // `markHandledAndSettle` settles with.
-        data: {
-          owesMemoryOnly: true,
-          settleScopedToThisDelivery: settleScopedHere,
-        },
-      }),
-    ).catch((err) => {
-      logger.warn(
-        "chatwoot: could not record that this delivery owes memory only (conv=%s): %s; a replay of it may answer a message nobody is waiting on",
-        n.conversationId === null ? "?" : String(n.conversationId),
-        errMsg(err),
-      );
-    });
-  }
   if (settlesHere && !settleAwaitsIngest) {
     await markHandledAndSettle({ onWatermarkFailure: "settle" });
   } else if (settlesHere && consumed) {

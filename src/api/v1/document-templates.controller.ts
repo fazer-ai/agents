@@ -1,5 +1,10 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  binaryResponse,
+  doc,
+  errors,
+  successResponses,
+} from "@/api/lib/openapi";
 import { tRanged } from "@/api/lib/ranged";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
@@ -237,10 +242,15 @@ export const documentTemplatesController = new Elysia({
           }),
         ),
       }),
-      detail: doc(
-        "Preview document template",
-        "Renders a saved template or an unsaved draft to PDF, without issuing anything.",
-      ),
+      detail: {
+        ...doc(
+          "Preview document template",
+          "Renders a saved template or an unsaved draft to PDF, without issuing anything.",
+        ),
+        ...successResponses({
+          200: binaryResponse("The rendered PDF.", ["application/pdf"]),
+        }),
+      },
       // 404 and 409 because a preview by `id` looks the template up: an id naming nothing here is a
       // 404 as on a GET, and a template a newer build wrote takes the write's 409
       // (`documentTemplateUnreadable`). Elysia answers an undeclared status anyway, and the Eden

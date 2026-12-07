@@ -4,6 +4,8 @@
 // which mean nothing to a reader of the reference. `bun openapi:check` and `bun openapi:generate`
 // fail on a description that breaks it (scripts/build-openapi.ts).
 
+import { inlinedComponents } from "@/api/lib/openapi";
+
 export const MAX_SENTENCES = 3;
 export const MAX_WORDS = 60;
 
@@ -219,9 +221,11 @@ export interface DescriptionProblem {
 }
 
 export function operationDescriptionProblems(
-  doc: { paths?: unknown },
+  spec: { paths?: unknown },
   files?: RepoFiles,
 ): DescriptionProblem[] {
+  // a shared error or parameter is checked where each operation points at it
+  const doc = inlinedComponents(spec);
   const out: DescriptionProblem[] = [];
   if (!doc.paths || typeof doc.paths !== "object") return out;
   for (const [path, item] of Object.entries(

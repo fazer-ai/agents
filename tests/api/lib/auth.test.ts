@@ -244,15 +244,18 @@ describe("authPlugin", () => {
         expect((await res.json()).id).toBe(mockUser.id.toString());
       });
 
+      // The probes below are routes of their own under the metrics prefix, not the published ones:
+      // the suite checks a published route's answer against the spec (tests/openapi-contract.ts),
+      // and a probe answers what the test reads.
       test("a metrics route reads the session through the metrics pool, any other route through the main one", async () => {
         const token = await mintToken();
         const app = new Elysia().group("/api", (api) =>
           api
             .use(authPlugin)
-            .get("/v1/metrics/costs", async ({ getAuthUser }) => ({
+            .get("/v1/metrics/probe", async ({ getAuthUser }) => ({
               id: (await getAuthUser())?.id.toString() ?? null,
             }))
-            .get("/v1/agents", async ({ getAuthUser }) => ({
+            .get("/v1/probe", async ({ getAuthUser }) => ({
               id: (await getAuthUser())?.id.toString() ?? null,
             })),
         );
@@ -265,7 +268,7 @@ describe("authPlugin", () => {
         mockMetricsPrisma.user.findUnique.mockResolvedValueOnce(mockPersonRow);
         mockMetricsPrisma.$transaction.mockClear();
         mockMetricsPrisma.tenantUser.findMany.mockClear();
-        expect((await (await ask("/api/v1/metrics/costs")).json()).id).toBe(
+        expect((await (await ask("/api/v1/metrics/probe")).json()).id).toBe(
           mockUser.id.toString(),
         );
         // Inside a transaction whose wait and run are what is left of the request's metrics budget.
@@ -275,7 +278,7 @@ describe("authPlugin", () => {
         // The memberships are a read of their own, so the deadline is set before each one.
         expect(mockMetricsPrisma.tenantUser.findMany).toHaveBeenCalledTimes(1);
         mockMetricsPrisma.user.findUnique.mockResolvedValueOnce(mockPersonRow);
-        expect((await (await ask("/api/v1/agents")).json()).id).toBeNull();
+        expect((await (await ask("/api/v1/probe")).json()).id).toBeNull();
       });
 
       test("a metrics route's key lookup keeps to what is left of the request's metrics budget, any other to the main one", () => {
@@ -338,14 +341,14 @@ describe("authPlugin", () => {
         const app = new Elysia().use(localeMiddleware).group("/api", (api) =>
           api
             .use(authPlugin)
-            .get("/v1/metrics/kpis", async ({ getAuthUser }) => {
+            .get("/v1/metrics/probe", async ({ getAuthUser }) => {
               const user = await getAuthUser();
               return { user, tally: requestContext.getStore()?.metrics };
             }),
         );
         try {
           const res = await app.handle(
-            new BunRequest("http://localhost/api/v1/metrics/kpis", {
+            new BunRequest("http://localhost/api/v1/metrics/probe", {
               headers: { Authorization: "Bearer fazerai_abc" },
             }),
           );
@@ -362,7 +365,7 @@ describe("authPlugin", () => {
         const app = new Elysia().use(localeMiddleware).group("/api", (api) =>
           api
             .use(authPlugin)
-            .get("/v1/metrics/costs", async ({ getAuthUser }) =>
+            .get("/v1/metrics/probe", async ({ getAuthUser }) =>
               getAuthUser().then(
                 () => ({ status: 200 }),
                 (e: { statusCode?: number; field?: string }) => ({
@@ -374,7 +377,7 @@ describe("authPlugin", () => {
         );
         const ask = () =>
           app.handle(
-            new BunRequest("http://localhost/api/v1/metrics/costs", {
+            new BunRequest("http://localhost/api/v1/metrics/probe", {
               headers: { Cookie: `fazerai_auth_token=${token}` },
             }),
           );

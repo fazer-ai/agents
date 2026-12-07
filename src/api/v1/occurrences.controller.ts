@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, successStatus } from "@/api/lib/openapi";
 import { badQueryParam, parseQueryInstant } from "@/api/lib/query-filters";
 import { tRanged } from "@/api/lib/ranged";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
@@ -550,10 +550,13 @@ export const occurrencesController = new Elysia({
     {
       requireRole: "TENANT_ADMIN",
       body: t.Object({ name: monitorName }),
-      detail: doc(
-        "Create an occurrence monitor",
-        `A new monitor, off, with the default configuration; configure it with \`PUT /v1/occurrences/monitors/{id}/config\`. The name is unique in the account (409 when taken). At most ${MONITORS_MAX} per account (422).`,
-      ),
+      detail: {
+        ...doc(
+          "Create an occurrence monitor",
+          `A new monitor, off, with the default configuration; configure it with \`PUT /v1/occurrences/monitors/{id}/config\`. The name is unique in the account (409 when taken). At most ${MONITORS_MAX} per account (422).`,
+        ),
+        ...successStatus(201),
+      },
       response: errors(400, 401, 403, 404, 409, 422),
     },
   )
@@ -636,10 +639,13 @@ export const occurrencesController = new Elysia({
       requireRole: "TENANT_ADMIN",
       params: monitorParams,
       body: t.Optional(t.Object({ name: t.Optional(monitorName) })),
-      detail: doc(
-        "Duplicate an occurrence monitor",
-        `A new monitor with the same configuration, off and with no inboxes, so it never reads a conversation twice by accident; themes and rounds stay with the original. Without a name it is the original's, numbered ("Name (2)"). At most ${MONITORS_MAX} per account (422).`,
-      ),
+      detail: {
+        ...doc(
+          "Duplicate an occurrence monitor",
+          `A new monitor with the same configuration, off and with no inboxes, so it never reads a conversation twice by accident; themes and rounds stay with the original. Without a name it is the original's, numbered ("Name (2)"). At most ${MONITORS_MAX} per account (422).`,
+        ),
+        ...successStatus(201),
+      },
       response: errors(400, 401, 403, 404, 409, 422),
     },
   )

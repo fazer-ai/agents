@@ -1,6 +1,11 @@
 import { Elysia, t } from "elysia";
 import { currentLocale } from "@/api/lib/i18n";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  binaryResponse,
+  doc,
+  errors,
+  successResponses,
+} from "@/api/lib/openapi";
 import { parseQueryText } from "@/api/lib/query-filters";
 import { confirmStepUp, STEP_UP_PASSWORD_DESCRIPTION } from "@/api/lib/step-up";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
@@ -1512,10 +1517,18 @@ export const agentsController = new Elysia({
       });
     },
     {
-      detail: doc(
-        "Stream playground media",
-        "Streams a persisted playground blob (recorded audio, TTS reply, or uploaded file) for in-app playback.",
-      ),
+      detail: {
+        ...doc(
+          "Stream playground media",
+          "Streams a persisted playground blob (recorded audio, TTS reply, or uploaded file) for in-app playback.",
+        ),
+        ...successResponses({
+          200: binaryResponse(
+            "The blob's bytes, in the type it was stored with.",
+            ["*/*"],
+          ),
+        }),
+      },
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
       params: t.Object({

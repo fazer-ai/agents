@@ -2,10 +2,12 @@ import { Elysia, t } from "elysia";
 import type { UserRole } from "@/../generated/prisma/client";
 import { authPlugin } from "@/api/lib/auth";
 import {
+  binaryResponse,
   doc,
   errors,
   jsonResponse,
   NO_TENANT_SELECTOR,
+  successResponses,
 } from "@/api/lib/openapi";
 import { ForbiddenError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
@@ -112,6 +114,18 @@ export const brandingController = new Elysia({
           "Get branding asset",
           "Serves a logo, favicon or mark binary for the given kind and theme variant, long-cached and busted via the ?v= query. Public so assets load before any auth context.",
         ),
+        ...successResponses({
+          200: binaryResponse(
+            "The asset's bytes, in the type it was uploaded as.",
+            [
+              "image/png",
+              "image/jpeg",
+              "image/webp",
+              "image/svg+xml",
+              "image/x-icon",
+            ],
+          ),
+        }),
         security: [],
       },
       response: errors(400, 404, 422),

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { type DocumentDecoration, type TSchema, t } from "elysia";
 
 // Shared OpenAPI documentation helpers (DEV-only docs at /api/docs): a standard error-response
@@ -165,6 +166,159 @@ export function errorResponse(
   };
 }
 
+// A raw body (a file, an image, a PDF), for a route that answers with a Response: the generator
+// reads the 2xx of every other route from the type its handler returns (scripts/lib/openapi-success.ts),
+// and a Response says nothing about its bytes, so these routes declare their success by hand.
+export function binaryResponse(
+  description: string,
+  mediaTypes: readonly string[],
+): ResponseDoc {
+  return {
+    description,
+    content: Object.fromEntries(
+      mediaTypes.map((type) => [
+        type,
+        { schema: { type: "string", format: "binary" } },
+      ]),
+    ),
+  };
+}
+
+// The success responses of the published spec. Every operation's 2xx body is read from the type its
+// handler returns, and `bun openapi:generate` writes it to SUCCESS_DOCUMENT_FILE, which the spec route
+// merges into each operation (withSuccessResponses). A route declares its success here, in `detail`,
+// only when the type cannot say it: a raw Response (successResponses), or a status other than 200
+// (successStatus). Both are vendor keys that withSuccessResponses reads and removes, because the
+// openapi plugin replaces `detail.responses` wholesale when a route has a `response` map, and a 2xx in
+// that map would turn on runtime validation of the body.
+export const SUCCESS_RESPONSES_KEY = "x-success-responses";
+export const SUCCESS_STATUS_KEY = "x-success-status";
+
+export function successResponses(
+  responses: Readonly<Record<number, ResponseDoc>>,
+): DocumentDecoration {
+  return {
+    [SUCCESS_RESPONSES_KEY]: responses,
+  } as unknown as DocumentDecoration;
+}
+
+// For a handler that sets `set.status = 201` (or 202): the body is still read from its type, under
+// this status instead of 200.
+export function successStatus(status: 201 | 202): DocumentDecoration {
+  return { [SUCCESS_STATUS_KEY]: status } as unknown as DocumentDecoration;
+}
+
+export type JsonSchema = Record<string, unknown>;
+
+// What `bun openapi:generate` writes: the 2xx body schema of each operation keyed `METHOD /path` in the
+// spec's spelling, and the named DTOs those schemas reference by `#/components/schemas/<name>`.
+export interface SuccessDocument {
+  components: Record<string, JsonSchema>;
+  operations: Record<string, Record<string, JsonSchema>>;
+}
+
+export const SUCCESS_DOCUMENT_FILE = "openapi-success.generated.json";
+
+// Read on each request for the spec, which only the development server and `bun openapi:generate`
+// make, so the document always reflects the file the generator just wrote. Missing, it is empty, and
+// every operation then fails the check for a 2xx.
+export function readSuccessDocument(): SuccessDocument {
+  try {
+    return JSON.parse(
+      readFileSync(`${import.meta.dir}/${SUCCESS_DOCUMENT_FILE}`, "utf8"),
+    ) as SuccessDocument;
+  } catch {
+    return { components: {}, operations: {} };
+  }
+}
+
+const SUCCESS_DESCRIPTION: Record<string, string> = {
+  "200": "OK.",
+  "201": "Created.",
+  "202": "Accepted.",
+};
+
+type SuccessOperation = {
+  responses?: Record<string, unknown>;
+  [SUCCESS_RESPONSES_KEY]?: Record<string, unknown>;
+  [SUCCESS_STATUS_KEY]?: number;
+};
+
+function declaresSuccess(responses: Record<string, unknown>): boolean {
+  return Object.keys(responses).some((status) => /^[23]/.test(status));
+}
+
+// Returns a copy of the generated document with each operation's success responses: the ones it
+// declares by hand (detail.responses on a route without a `response` map, or successResponses), else
+// the 2xx read from its handler's type, under successStatus when the route set one. A hand-declared
+// success with a description and no body takes the body from the type. The named DTOs join
+// components.schemas.
+export function withSuccessResponses<T>(spec: T, success: SuccessDocument): T {
+  const doc = structuredClone(spec) as SpecDocument & {
+    components?: { schemas?: Record<string, unknown> };
+  };
+  for (const [rawPath, item] of Object.entries(doc.paths ?? {})) {
+    const path = rawPath === "/" ? rawPath : rawPath.replace(/\/$/, "");
+    for (const [method, raw] of Object.entries(item)) {
+      if (raw === null || typeof raw !== "object") continue;
+      const op = raw as SuccessOperation;
+      const byHand = op[SUCCESS_RESPONSES_KEY];
+      const status = op[SUCCESS_STATUS_KEY];
+      delete op[SUCCESS_RESPONSES_KEY];
+      delete op[SUCCESS_STATUS_KEY];
+      if (!OPENAPI_OPERATION_METHODS.has(method)) continue;
+      const responses = op.responses ?? {};
+      if (byHand) {
+        op.responses = { ...byHand, ...responses };
+        continue;
+      }
+      const inferred = success.operations[`${method.toUpperCase()} ${path}`];
+      if (declaresSuccess(responses)) {
+        // a success declared by hand with only its description takes the body from the type
+        for (const [code, response] of Object.entries(responses)) {
+          const schema = inferred?.[code];
+          const declared = response as { content?: unknown };
+          if (
+            schema &&
+            declared &&
+            typeof declared === "object" &&
+            !declared.content
+          )
+            responses[code] = {
+              ...declared,
+              content: { "application/json": { schema } },
+            };
+        }
+        continue;
+      }
+      if (!inferred) continue;
+      const out: Record<string, unknown> = {};
+      for (const [code, schema] of Object.entries(inferred)) {
+        const published = code === "200" && status ? String(status) : code;
+        out[published] = {
+          description: SUCCESS_DESCRIPTION[published] ?? "Success.",
+          content: { "application/json": { schema } },
+        };
+      }
+      op.responses = { ...out, ...responses };
+    }
+  }
+  const names = Object.keys(success.components);
+  if (names.length > 0) {
+    doc.components ??= {};
+    doc.components.schemas ??= {};
+    const schemas = doc.components.schemas;
+    for (const name of names) {
+      if (name in schemas)
+        throw new Error(
+          `openapi: the DTO ${name} collides with a component the route schemas already declare`,
+        );
+      schemas[name] = success.components[name];
+    }
+  }
+  return doc as T;
+}
+
 // The `x-tenant-id` header picks the tenant a request runs in, and for a person in several tenants the
 // membership whose role it carries. It lives in no route schema (a header schema would make Elysia
 // drop every other header from the context), so the spec declares it from here: on every
@@ -318,13 +472,169 @@ export function fileBodiesAsMultipart(node: unknown): unknown {
   return out;
 }
 
-// The document the spec route serves: the tenant header declared, and a file body as multipart only.
+const ERROR_RESPONSE_NAMES: Record<string, string> = {
+  "400": "BadRequest",
+  "401": "Unauthorized",
+  "403": "Forbidden",
+  "404": "NotFound",
+  "409": "Conflict",
+  "410": "Gone",
+  "413": "PayloadTooLarge",
+  "415": "UnsupportedMediaType",
+  "422": "Unprocessable",
+  "429": "TooManyRequests",
+  "500": "InternalError",
+  "502": "BadGateway",
+  "503": "ServiceUnavailable",
+  "504": "GatewayTimeout",
+};
+const TENANT_PARAMETER = "TenantId";
+
+// JSON with the keys of every object sorted: two nodes with the same content compare equal.
+function canonical(node: unknown): string {
+  if (Array.isArray(node)) return `[${node.map(canonical).join(",")}]`;
+  if (node === null || typeof node !== "object") return JSON.stringify(node);
+  return `{${Object.keys(node)
+    .sort()
+    .map(
+      (key) =>
+        `${JSON.stringify(key)}:${canonical((node as Record<string, unknown>)[key])}`,
+    )
+    .join(",")}}`;
+}
+
+type SharedDocument = SpecDocument & {
+  components?: Record<string, Record<string, unknown> | undefined>;
+};
+
+// Every error response that two or more operations publish identically goes once into
+// components.responses, and the `x-tenant-id` header into components.parameters, each operation
+// pointing at it by $ref. Only the document is shaped: what each route declares is unchanged. The
+// names are deterministic for a tree: per status, the variant most operations share takes the plain
+// name (Unauthorized), the others a number after it, ties broken by their canonical JSON.
+export function sharedComponents<T>(spec: T): T {
+  const doc = structuredClone(spec) as SharedDocument;
+  const variants = new Map<
+    string,
+    { status: string; body: unknown; count: number }
+  >();
+  const operations: SpecOperation[] = [];
+  for (const item of Object.values(doc.paths ?? {})) {
+    for (const [method, raw] of Object.entries(item)) {
+      if (
+        !OPENAPI_OPERATION_METHODS.has(method) ||
+        !raw ||
+        typeof raw !== "object"
+      )
+        continue;
+      const op = raw as SpecOperation & { responses?: Record<string, unknown> };
+      operations.push(op);
+      for (const [status, body] of Object.entries(op.responses ?? {})) {
+        if (!/^[45]\d\d$/.test(status) || !body || typeof body !== "object")
+          continue;
+        const key = `${status} ${canonical(body)}`;
+        const seen = variants.get(key);
+        if (seen) seen.count++;
+        else variants.set(key, { status, body, count: 1 });
+      }
+    }
+  }
+  const refs = new Map<string, string>();
+  const responses: Record<string, unknown> = {};
+  const byStatus = new Map<
+    string,
+    [string, { body: unknown; count: number }][]
+  >();
+  for (const [key, variant] of variants) {
+    if (variant.count < 2) continue;
+    const list = byStatus.get(variant.status) ?? [];
+    list.push([key, variant]);
+    byStatus.set(variant.status, list);
+  }
+  for (const [status, list] of byStatus) {
+    list.sort(
+      ([a, x], [b, y]) => y.count - x.count || (a < b ? -1 : a > b ? 1 : 0),
+    );
+    const base = ERROR_RESPONSE_NAMES[status] ?? `Status${status}`;
+    list.forEach(([key, variant], index) => {
+      const name = index === 0 ? base : `${base}${index + 1}`;
+      responses[name] = variant.body;
+      refs.set(key, `#/components/responses/${name}`);
+    });
+  }
+  let tenant: SpecParameter | undefined;
+  for (const op of operations) {
+    const own = (op as { responses?: Record<string, unknown> }).responses ?? {};
+    for (const [status, body] of Object.entries(own)) {
+      const ref = refs.get(`${status} ${canonical(body)}`);
+      if (ref) own[status] = { $ref: ref };
+    }
+    op.parameters = op.parameters?.map((parameter) => {
+      if (parameter?.name !== "x-tenant-id" || parameter?.in !== "header")
+        return parameter;
+      if (tenant && canonical(tenant) !== canonical(parameter))
+        return parameter;
+      tenant = parameter;
+      return {
+        $ref: `#/components/parameters/${TENANT_PARAMETER}`,
+      } as SpecParameter;
+    });
+  }
+  if (refs.size > 0 || tenant) doc.components ??= {};
+  if (refs.size > 0 && doc.components)
+    doc.components.responses = Object.fromEntries(
+      Object.keys(responses)
+        .sort()
+        .map((name) => [name, responses[name]]),
+    );
+  if (tenant && doc.components)
+    doc.components.parameters = { [TENANT_PARAMETER]: tenant };
+  return doc as T;
+}
+
+// A copy of the document with every $ref into components.responses and components.parameters
+// replaced by what it points at: for a reader of one operation (the description check) that wants
+// its responses and parameters in place.
+export function inlinedComponents<T>(spec: T): T {
+  const doc = structuredClone(spec) as SharedDocument;
+  const resolve = (node: unknown): unknown => {
+    const ref = (node as { $ref?: unknown } | null)?.$ref;
+    if (typeof ref !== "string") return node;
+    const match = /^#\/components\/(responses|parameters)\/(.+)$/.exec(ref);
+    if (!match) return node;
+    return structuredClone(
+      doc.components?.[match[1] as string]?.[match[2] as string] ?? node,
+    );
+  };
+  for (const item of Object.values(doc.paths ?? {})) {
+    for (const raw of Object.values(item)) {
+      if (!raw || typeof raw !== "object") continue;
+      const op = raw as {
+        responses?: Record<string, unknown>;
+        parameters?: unknown[];
+      };
+      if (op.responses)
+        for (const [status, body] of Object.entries(op.responses))
+          op.responses[status] = resolve(body);
+      if (Array.isArray(op.parameters))
+        op.parameters = op.parameters.map(resolve);
+    }
+  }
+  return doc as T;
+}
+
+// The document the spec route serves: the success responses merged, the tenant header declared, a
+// file body as multipart only, and the shared errors and tenant header as components.
 // The development server (Scalar) and `bun openapi:generate` read the same thing, the prefill apart.
 export function servedDocument<T>(
   spec: T,
-  { prefill }: { prefill: boolean },
+  { prefill, success }: { prefill: boolean; success: SuccessDocument },
 ): T {
-  return fileBodiesAsMultipart(declareTenantHeader(spec, { prefill })) as T;
+  return sharedComponents(
+    fileBodiesAsMultipart(
+      declareTenantHeader(withSuccessResponses(spec, success), { prefill }),
+    ),
+  ) as T;
 }
 
 // What the dev-only spec hook returns for a response on the spec path: the transformed document when
@@ -344,5 +654,6 @@ export function servedSpecResponse(
     return undefined;
   return servedDocument(response, {
     prefill: !request.headers.has(OPENAPI_PUBLISH_HEADER),
+    success: readSuccessDocument(),
   });
 }

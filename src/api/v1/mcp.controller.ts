@@ -1,11 +1,10 @@
-import { Elysia } from "elysia";
+import { Elysia, t } from "elysia";
 import {
   doc,
-  ErrorResponse,
   errors,
   jsonResponse,
   NO_TENANT_SELECTOR,
-  type ResponseDoc,
+  successResponses,
 } from "@/api/lib/openapi";
 import config from "@/config";
 import { verifyApiKey } from "@/modules/api-keys/verify";
@@ -28,17 +27,31 @@ function bearer(req: Request): string | null {
   return auth.startsWith("Bearer ") ? auth.slice(7).trim() : null;
 }
 
-// Doc-only 405 shared by the not-offered GET/DELETE stubs below, carrying the `Allow` header
-// the handlers always set.
-const methodNotAllowedResponse: ResponseDoc = {
-  ...jsonResponse(
-    "Always returned: this transport does not offer the method (`Allow: POST`).",
-    ErrorResponse,
-  ),
-  headers: {
-    Allow: { description: "Always `POST`.", schema: { type: "string" } },
+// What the transport answers with `enableJsonResponse` (src/modules/mcp/server.ts): a JSON-RPC 2.0
+// response to a request, or a batch of them, and 202 with no body when the message was only
+// notifications or responses.
+const JsonRpcResponse = t.Object(
+  {
+    jsonrpc: t.Literal("2.0"),
+    id: t.Union([t.String(), t.Number(), t.Null()]),
+    result: t.Optional(
+      t.Record(t.String(), t.Unknown(), {
+        description: "The method's result, present when it succeeded.",
+      }),
+    ),
+    error: t.Optional(
+      t.Object(
+        {
+          code: t.Number(),
+          message: t.String(),
+          data: t.Optional(t.Unknown()),
+        },
+        { description: "The JSON-RPC error, present when the method failed." },
+      ),
+    ),
   },
-};
+  { description: "A JSON-RPC 2.0 response." },
+);
 
 export const mcpController = new Elysia({
   prefix: "/v1/mcp",
@@ -72,6 +85,16 @@ export const mcpController = new Elysia({
         // comes from the token, or from the `tenant` argument of a tool for a fleet key.
         security: [{ bearerToken: [] }],
         ...NO_TENANT_SELECTOR,
+        ...successResponses({
+          200: jsonResponse(
+            "The JSON-RPC response to the request, or the array of responses to a batch.",
+            t.Union([JsonRpcResponse, t.Array(JsonRpcResponse)]),
+          ),
+          202: {
+            description:
+              "Accepted: the message carried only notifications or responses, which get no reply.",
+          },
+        }),
       },
       response: errors(401),
     },
@@ -87,16 +110,9 @@ export const mcpController = new Elysia({
       set.headers.Allow = "POST";
       return { error: "method_not_allowed" };
     },
-    {
-      detail: {
-        ...doc(
-          "MCP SSE stream (not offered)",
-          "Always 405 with `Allow: POST`. This transport is stateless and tools-only, so the OPTIONAL server-to-client SSE stream does not exist; the route is declared so a probing client gets an explicit 405 instead of falling through to the SPA 404 guard and reconnecting in a loop.",
-        ),
-        security: [],
-        responses: { 405: methodNotAllowedResponse },
-      },
-    },
+    // Out of the published spec: the route only ever answers 405, so there is no success to
+    // document, and a client of the reference has nothing to call here.
+    { detail: { hide: true } },
   )
   .delete(
     "/",
@@ -105,14 +121,5 @@ export const mcpController = new Elysia({
       set.headers.Allow = "POST";
       return { error: "method_not_allowed" };
     },
-    {
-      detail: {
-        ...doc(
-          "MCP session teardown (not offered)",
-          "Always 405 with `Allow: POST`. The transport is stateless, so there is no session to tear down; declared for the same reason as the GET above.",
-        ),
-        security: [],
-        responses: { 405: methodNotAllowedResponse },
-      },
-    },
+    { detail: { hide: true } },
   );

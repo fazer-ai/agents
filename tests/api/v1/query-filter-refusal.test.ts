@@ -19,16 +19,13 @@ import {
 setupPrismaMock();
 
 const seen: Record<string, unknown> = {};
+// Each reader answers its own empty page, the body the route really returns for it: the suite
+// checks every answer against the published spec (tests/openapi-contract.ts).
 const record =
-  (key: string) =>
+  (key: string, page: Record<string, unknown>) =>
   (...args: unknown[]) => {
     seen[key] = args[1];
-    return Promise.resolve({
-      items: [],
-      nextCursor: null,
-      entries: [],
-      latestAt: null,
-    });
+    return Promise.resolve(page);
   };
 
 // Spies on the module objects, not registry rewrites: undoing a rewrite with the namespace
@@ -42,12 +39,19 @@ const listExecutionLogs = spyOn(
   flowlogRead,
   "listExecutionLogs",
 ).mockImplementation(
-  record("logs") as unknown as typeof flowlogRead.listExecutionLogs,
+  record("logs", {
+    items: [],
+    nextCursor: null,
+  }) as unknown as typeof flowlogRead.listExecutionLogs,
 );
 
 const auditService = await import("@/modules/audit/service");
 const listAudit = spyOn(auditService, "listAudit").mockImplementation(
-  record("audit") as unknown as typeof auditService.listAudit,
+  record("audit", {
+    entries: [],
+    nextCursor: null,
+    latestAt: null,
+  }) as unknown as typeof auditService.listAudit,
 );
 
 const conversationsService = await import("@/modules/conversations/service");
@@ -55,9 +59,10 @@ const listConversations = spyOn(
   conversationsService,
   "listConversations",
 ).mockImplementation(
-  record(
-    "conversations",
-  ) as unknown as typeof conversationsService.listConversations,
+  record("conversations", {
+    items: [],
+    nextCursor: null,
+  }) as unknown as typeof conversationsService.listConversations,
 );
 
 const adminService = await import("@/api/features/admin/admin.service");

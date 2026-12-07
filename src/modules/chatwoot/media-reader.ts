@@ -138,12 +138,14 @@ export async function mediaReaderFor(
     bots.find((b) => b.agentId === agentId)?.chatwootAgentBotId ?? null;
   const hasRoute = (agentId: bigint) => botOf(agentId) !== null;
   // Beside a bound responder, a watcher whose bot holds the conversation is delivered down the
-  // responder's path, not as a watcher, so it reads nothing there.
+  // responder's path, not as a watcher, so it reads nothing there. Held by the delivery's own holder
+  // when there is one, the witness that chose that path.
+  const holder = at.live?.holder ?? conv;
   const heldAsResponder = (agentId: bigint) =>
     inbox.agentId !== null &&
-    conv?.assigneeType === "AgentBot" &&
-    conv.assigneeId !== null &&
-    conv.assigneeId === botOf(agentId);
+    holder?.assigneeType === "AgentBot" &&
+    holder.assigneeId != null &&
+    holder.assigneeId === botOf(agentId);
   // A test agent answers a conversation its bot holds, inside an episode /teste activated.
   const testAnswers = async (b: NonNullable<typeof bound>) =>
     conv !== null &&

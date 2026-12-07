@@ -750,6 +750,44 @@ describe.skipIf(!dbUp)(
       },
     );
 
+    // Only a new customer message is the test responder's turn's to write: an attendant's reply and a
+    // late transcript run no turn, so the observer's route still appends them.
+    test.each(["attendant reply", "late transcript"] as const)(
+      "inside an activated conversation the observer's route still appends a message no turn writes (%s)",
+      async (kind) => {
+        const convId = kind === "attendant reply" ? 33 : 34;
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+          text: "oi",
+        });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { testActivatedAt: new Date() },
+        });
+        const messageId =
+          kind === "attendant reply"
+            ? await deliver({
+                convId,
+                chatwootInboxId: INBOX_TEST,
+                bot: TEST_WATCHER_BOT,
+                attendant: true,
+                heldByBot: TESTER_BOT,
+              })
+            : await deliver({
+                convId,
+                chatwootInboxId: INBOX_TEST,
+                bot: TEST_WATCHER_BOT,
+                event: "message_updated",
+                transcribed: TRANSCRIPT,
+              });
+        expect((await appendsOf(messageId)).map((a) => a.agentId)).toContain(
+          agentOf.get(TEST_WATCHER_BOT) as bigint,
+        );
+      },
+    );
+
     // The reader's refusal is the conversation's: nobody reads, its late update included.
     test("an observer reader's refusal marks the conversation, and the other observer does not read", async () => {
       const messageId = await deliver({
@@ -1079,6 +1117,50 @@ describe.skipIf(!dbUp)(
       for (const l of await readingLines(21))
         expect(l.agentId).toBe(agentOf.get(FREE_WATCHER_BOT) as bigint);
     });
+
+    // The delivery's own holder decides which watcher is held, as it decides which path the route
+    // takes: a stored row that has not caught up does not leave the media unread.
+    test.each(["payload holds", "payload releases"] as const)(
+      "a held watcher is the one the delivery says holds the conversation (%s)",
+      async (kind) => {
+        const convId = kind === "payload holds" ? 35 : 36;
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_HELD_WATCHER,
+          bot: FREE_WATCHER_BOT,
+          text: "oi",
+        });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data:
+            kind === "payload holds"
+              ? { assigneeType: null, assigneeId: null, status: "pending" }
+              : {
+                  assigneeType: "AgentBot",
+                  assigneeId: HOLDING_WATCHER_BOT,
+                  status: "pending",
+                },
+        });
+        providers.stt = 0;
+        providers.vision = 0;
+        let messageId: number | undefined;
+        for (const bot of [HOLDING_WATCHER_BOT, FREE_WATCHER_BOT])
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_HELD_WATCHER,
+            bot,
+            messageId,
+            ...(kind === "payload holds"
+              ? { heldByBot: HOLDING_WATCHER_BOT }
+              : {}),
+          });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        const expected =
+          kind === "payload holds" ? FREE_WATCHER_BOT : HOLDING_WATCHER_BOT;
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(expected) as bigint);
+      },
+    );
 
     // A delivery that runs as the responder on another bot's route (the conversation still held by
     // that bot) answers it, but the elected reader is the watcher: the answer path reads nothing.

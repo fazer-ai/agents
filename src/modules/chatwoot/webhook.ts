@@ -6892,17 +6892,14 @@ async function processDelivery(
   // on the very delivery that paid for the transcription.
   const carriesTranscription = inboundTranscriptionOnUpdate(n) !== null;
   let ingested: IngestOutcome = "nothing";
-  // Whether this route ingests at all, hoisted so a route that cannot (silent, which a
-  // memory-only recovery reads as "nobody looked") differs from one that stands down for the responder
-  // (which must say so). `routeRemembers` is the recorded fact; `handedToObserver` corrects it below;
-  // `stoodDownUnread` is a message's last chance on a test agent that does not ingest continuously; and
-  // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
   // The media's reader owns the message's memory: beside a responder that does not remember but whose
   // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
-  // to the thread with what it read, and this route's append would add the same message unread.
+  // to the thread with what it read, and this route's append would add the same message unread. Only a
+  // new customer message: an attendant's reply and a late update run no turn.
   const responderTurnReads =
     observer !== null &&
     responderRt !== null &&
+    isNewIncoming &&
     responderCovers &&
     !responderRemembers &&
     (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&
@@ -6924,6 +6921,11 @@ async function processDelivery(
       );
     });
   }
+  // Whether this route ingests at all, hoisted so a route that cannot (silent, which a
+  // memory-only recovery reads as "nobody looked") differs from one that stands down for the responder
+  // (which must say so). `routeRemembers` is the recorded fact; `handedToObserver` corrects it below;
+  // `stoodDownUnread` is a message's last chance on a test agent that does not ingest continuously; and
+  // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
   const routeIngests =
     rt !== null &&
     !responderTurnReads &&

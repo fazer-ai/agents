@@ -3920,11 +3920,11 @@
             }
           },
           "409": {
-            "description": "The change would leave a tenant or the fleet with no administrator.",
+            "description": "The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The change would leave a tenant or the fleet with no administrator.",
+                  "description": "The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8242,7 +8242,7 @@
     "/v1/conversations/{id}/decisions-test": {
       "post": {
         "summary": "Test a decisions agent on a conversation",
-        "description": "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns the tick the conversation page draws, or why it could not run (`outcome: failed` or `skipped`). It makes one paid classification call, recorded like a playground turn. No rule action runs and nothing is written to the conversation or the trigger state.",
+        "description": "Runs the agent's saved questions and rules on this conversation as a tick would, with one paid classification call the usage ledger records. It returns the answers, the rules that would fire (`outcome: decided`), those held back and near misses, or why it did not run (`outcome: failed` or `skipped`). No rule action runs, and the conversation and trigger state stay untouched.",
         "tags": [
           "Conversations"
         ],
@@ -9068,11 +9068,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9293,11 +9293,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9518,11 +9518,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -11288,7 +11288,7 @@
           "Agents"
         ],
         "summary": "Get agent configuration health",
-        "description": "The configuration warnings the agent editor shows, computed over the saved agent, as `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the language of Accept-Language, and `healthy` is true when no blocking or degraded issue is live. Only an empty `unchecked`, the live readings not taken, makes a clean answer trustworthy.",
+        "description": "The configuration warnings the agent editor shows, computed over the saved agent. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the Accept-Language, `healthy` is true when no blocking or degraded issue is live, and only an empty `unchecked` (the live readings not taken) makes a clean answer trustworthy.",
         "parameters": [
           {
             "name": "id",
@@ -39210,11 +39210,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39483,11 +39483,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39743,11 +39743,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39994,11 +39994,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40245,11 +40245,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40496,11 +40496,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40747,11 +40747,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40998,11 +40998,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be computed in time, or the database is unavailable. A window too large for METRICS_TIMEOUT_MS, counted from the request's arrival, is the one that answers with the field `since`.",
+                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
                   "type": "object",
                   "required": [
                     "error"

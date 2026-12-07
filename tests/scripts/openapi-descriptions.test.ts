@@ -77,6 +77,9 @@ describe("descriptionProblems", () => {
     ["a source path in code", "Set in `src/config.ts`."],
     ["a source file", "The rule lives in openapi.ts now."],
     ["the package manifest", "See package.json."],
+    ["the bun configuration", "See bunfig.toml."],
+    ["the committed spec", "See openapi.json."],
+    ["the example environment", "Listed in .env.example."],
     ["an issue number in code", "Fixed in `#12`."],
   ] as const)
     test(`a description citing ${what} fails`, () => {

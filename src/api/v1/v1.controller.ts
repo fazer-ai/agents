@@ -760,7 +760,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Test a decisions agent on a conversation",
-          "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns the tick the conversation page draws, or why it could not run (`outcome: failed` or `skipped`). It makes one paid classification call, recorded like a playground turn. No rule action runs and nothing is written to the conversation or the trigger state.",
+          "Runs the agent's saved questions and rules on this conversation as a tick would, with one paid classification call the usage ledger records. It returns the answers, the rules that would fire (`outcome: decided`), those held back and near misses, or why it did not run (`outcome: failed` or `skipped`). No rule action runs, and the conversation and trigger state stay untouched.",
         ),
         tags: ["Conversations"],
       },

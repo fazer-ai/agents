@@ -59,7 +59,7 @@ const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
   // out: in prose it is a technology (Node.js), and this repository has no JavaScript sources.
   {
     pattern:
-      /\b[\w-]+\.(?:ts|tsx|mts|md|mdx|sql|prisma|ya?ml)\b|\b(?:package|tsconfig|biome)\.jsonc?\b|\bbun\.lock\b|\bDockerfile\b/,
+      /\b[\w-]+\.(?:ts|tsx|mts|md|mdx|sql|prisma|ya?ml)\b|\b(?:package|tsconfig|biome|openapi)\.jsonc?\b|\bbun(?:fig\.toml|\.lock)\b|\bDockerfile\b|\.env\.example\b/,
     what: "a source file",
   },
 ];

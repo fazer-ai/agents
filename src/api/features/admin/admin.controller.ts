@@ -304,7 +304,7 @@ export const adminController = new Elysia({
         404,
         [
           409,
-          "The change would leave a tenant or the fleet with no administrator.",
+          "The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
         ],
         422,
       ),

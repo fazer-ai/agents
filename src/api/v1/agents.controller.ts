@@ -535,7 +535,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get agent configuration health",
-        "The configuration warnings the agent editor shows, computed over the saved agent, as `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the language of Accept-Language, and `healthy` is true when no blocking or degraded issue is live. Only an empty `unchecked`, the live readings not taken, makes a clean answer trustworthy.",
+        "The configuration warnings the agent editor shows, computed over the saved agent. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the Accept-Language, `healthy` is true when no blocking or degraded issue is live, and only an empty `unchecked` (the live readings not taken) makes a clean answer trustworthy.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

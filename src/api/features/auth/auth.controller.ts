@@ -708,11 +708,20 @@ const baseAuthController = new Elysia({
       detail: {
         ...doc(
           "Accept invitation",
-          "Consumes an invitation token to join the invitee to the tenant (tenant and role bound to the invite row) and logs them in. An email with no account gets one created with the given password; an email that already has one gets the membership added, proven by the session or the account's current password (401 otherwise). Bypasses signup gates by design. Returns 410 for an invalid or expired invite and 409 if the person already belongs to the tenant.",
+          "Consumes an invitation token, joins the invitee to the invitation's tenant with its role and signs them in. An email with no account gets one with the given password, and an email that has one gets the membership, proven by the session or its current password. Signup gates do not apply.",
         ),
         security: [],
       },
-      response: errors(400, 401, 409, 410, 422),
+      response: errors(
+        400,
+        [
+          401,
+          "The email already has an account, and neither the session nor `password` proves it is the caller's.",
+        ],
+        [409, "The person already belongs to the tenant."],
+        [410, "The invitation is invalid or expired."],
+        422,
+      ),
     },
   )
   .post(

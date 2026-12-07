@@ -15,7 +15,7 @@ import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import {
   dashboardFilterQuery,
   GRAIN_NOTE,
-  METRICS_NOTE,
+  METRICS_TIMEOUT,
   parseDashboardFilter,
 } from "@/api/v1/dashboard.controller";
 import config from "@/config";
@@ -760,11 +760,21 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Test a decisions agent on a conversation",
-          "Runs the agent's SAVED questions and rules once on this conversation, as a tick would (the same evidence, its classifier and key), and returns the result in the shape the conversation page draws a tick with: answers, the rules that would fire with their action (`outcome: decided`), the ones held back by their trigger, and the near misses. Nothing is executed and nothing is written to the conversation or the trigger state. One paid classification call, recorded and gated as the playground (429 past its spend ceiling). A tick that cannot run says why (`outcome: failed` or `skipped`) instead of answers. Requires TENANT_ADMIN or above.",
+          "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns what the conversation page draws for a tick: the answers, the rules that would fire (`outcome: decided`), those held back by their trigger and the near misses, or why it could not run (`outcome: failed` or `skipped`). Nothing is executed or written.",
         ),
         tags: ["Conversations"],
       },
-      response: errors(400, 401, 403, 404, 422, 429),
+      response: errors(
+        400,
+        401,
+        [403, "The caller is below TENANT_ADMIN."],
+        404,
+        422,
+        [
+          429,
+          "The playground's spend ceiling is reached. The test makes one paid classification call, recorded and limited like a playground turn.",
+        ],
+      ),
     },
   )
   .post(
@@ -838,13 +848,10 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       query: t.Object(dashboardFilterQuery),
       requireAuth: true,
       detail: {
-        ...doc(
-          "Dashboard KPIs",
-          `Returns the headline dashboard KPIs since an optional start time. ${METRICS_NOTE}`,
-        ),
+        ...doc("Dashboard KPIs", "Returns the headline dashboard KPIs."),
         tags: ["Dashboard"],
       },
-      response: errors(400, 401, 404, 422),
+      response: errors(400, 401, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -862,7 +869,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Metrics timeseries",
-          `Returns the LLM usage per local day, week or month since an optional start time, scoped by usage source. ${GRAIN_NOTE}`,
+          `Returns the LLM usage as a series, scoped by usage source. ${GRAIN_NOTE}`,
         ),
         tags: ["Dashboard"],
       },
@@ -883,10 +890,10 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Cost metrics",
-          `Returns the tenant's LLM cost from its own usage ledger since an optional start time: total, per local day, week or month, per model, the calls no price covered, and the Langfuse link when configured. ${GRAIN_NOTE} ${METRICS_NOTE}`,
+          `Returns the tenant's LLM cost from its usage ledger: the total, a series, the cost per model, the calls no price covered and the Langfuse link when configured. ${GRAIN_NOTE}`,
         ),
         tags: ["Dashboard"],
       },
-      response: errors(400, 401, 404, 422),
+      response: errors(400, 401, 404, 422, METRICS_TIMEOUT),
     },
   );

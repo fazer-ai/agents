@@ -9,6 +9,13 @@
 // config reads NODE_ENV at module-eval time. Force development BEFORE anything imports config: this
 // assignment must run before the dynamic `@/app` import evaluates, so `@/app`/`@/config` are imported
 // dynamically below (a static import would be hoisted above this line and read the ambient NODE_ENV).
+// A pure module with no import of its own, so importing it statically reads no config before the
+// assignment below.
+import {
+  MAX_WORDS,
+  operationDescriptionProblems,
+} from "./lib/openapi-descriptions";
+
 process.env.NODE_ENV = "development";
 process.env.LOG_LEVEL ??= "warn";
 // The published spec is the default install's: a route behind a switch that is off by default
@@ -181,22 +188,36 @@ async function generate(): Promise<string> {
   });
 }
 
+// A description that breaks the rule of scripts/lib/openapi-descriptions.ts fails both modes, after
+// the file is written, so `--write` still leaves the spec in sync with the routes.
+function reportDescriptions(generated: string): number {
+  const problems = operationDescriptionProblems(JSON.parse(generated));
+  if (problems.length === 0) return 0;
+  console.error(
+    `Error: ${problems.length} route description(s) break the rule (one to three sentences, at most ${MAX_WORDS} words, no issue, PR or file):`,
+  );
+  for (const { method, path, problems: list } of problems)
+    console.error(`  ${method} ${path}: ${list.join("; ")}`);
+  return 1;
+}
+
 async function main() {
   const write = process.argv.includes("--write");
   const generated = await generate();
+  const descriptions = reportDescriptions(generated);
 
   const outFile = Bun.file(OUTPUT_PATH);
   const existing = (await outFile.exists()) ? await outFile.text() : "";
 
   if (generated === existing) {
     if (write) console.error(`${OUTPUT_PATH} is up to date.`);
-    return 0;
+    return descriptions;
   }
 
   await Bun.write(OUTPUT_PATH, generated);
   if (write) {
     console.error(`${OUTPUT_PATH} written.`);
-    return 0;
+    return descriptions;
   }
 
   console.error(

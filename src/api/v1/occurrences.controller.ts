@@ -124,15 +124,25 @@ const monitorModelSchema = t.Object({
 });
 
 const patchBody = t.Object({
-  enabled: t.Optional(t.Boolean()),
+  enabled: t.Optional(
+    t.Boolean({
+      description:
+        "Switches the monitor on or off. On needs an inbox, the model and a reason field.",
+    }),
+  ),
   inboxIds: t.Optional(
     t.Array(t.String({ pattern: "^[1-9][0-9]{0,18}$" }), {
       maxItems: INBOXES_MAX,
       description:
-        "The inboxes whose conversations the monitor reads (row ids as strings); replaces the list.",
+        "The inboxes whose conversations the monitor reads (row ids as strings), replacing the list. Each must be one of the account's, and one no agent receives is read through the Chatwoot API once per round.",
     }),
   ),
-  fields: t.Optional(t.Array(fieldSchema, { maxItems: FIELDS_MAX })),
+  fields: t.Optional(
+    t.Array(fieldSchema, {
+      maxItems: FIELDS_MAX,
+      description: "The declared fields, replacing the list.",
+    }),
+  ),
   reasonField: t.Optional(
     nullableString(
       "The key of the field read as the conversation's reason, which the model groups into themes; required to switch the monitor on.",
@@ -267,7 +277,7 @@ export function refuseUnknownOccurrenceKeys(body: unknown): void {
 const unknownKeyRefusals = new WeakMap<Request, unknown>();
 
 const SET_DOC =
-  "Changes any part of the monitor; a field left out keeps its value, `fields` and `inboxIds` replace their lists. Switching it on needs an inbox, the model and a reason field (a declared field); the reference field is optional. An inbox the write adds must be one of the account's; one no agent receives is read through the Chatwoot API once per round.";
+  "Changes any part of the monitor, and a field left out keeps its value. Switching it on needs an inbox, the model and a reason field.";
 
 const monitorParams = t.Object({
   id: t.String({ description: "The monitor's id." }),
@@ -413,7 +423,7 @@ export const occurrencesController = new Elysia({
       body: patchBody,
       detail: doc(
         "Set the first monitor's configuration",
-        `${SET_DOC} Writes the account's first monitor, and creates it (named "Ocorrências") when the account has none. From before there were several monitors; name the monitor instead.`,
+        `${SET_DOC} Writes the account's first monitor, created as "Ocorrências" when the account has none, and stays from before there were several monitors.`,
       ),
       response: errors(400, 401, 403, 404, 422),
     },
@@ -679,11 +689,11 @@ export const occurrencesController = new Elysia({
         }
       },
       body: patchBody,
-      detail: doc(
-        "Set a monitor's configuration",
-        `${SET_DOC} A field copied to a Chatwoot attribute that another monitor already copies to on a shared inbox is refused (422), naming that monitor.`,
-      ),
-      response: errors(400, 401, 403, 404, 422),
+      detail: doc("Set a monitor's configuration", SET_DOC),
+      response: errors(400, 401, 403, 404, [
+        422,
+        "The request is not valid, or a field is copied to a Chatwoot attribute that another monitor already copies to on a shared inbox, which the error names.",
+      ]),
     },
   )
   .get(
@@ -770,7 +780,7 @@ export const occurrencesController = new Elysia({
       query: flagEpisodesQuery,
       detail: doc(
         "List a monitor's flag episodes",
-        "Every stretch a theme stayed flagged (held included) that overlaps the period, newest first: the title it had then, the theme it belongs to now (the survivor, after a merge), its reference, every kind it was flagged for, when it started and ended (`endedAt` null while it is still flagged), its peak window count, and the theme's conversations from a window before it started until it ended. `total` counts every episode of the period, past the limit too.",
+        "Every stretch a theme stayed flagged, held included, that overlaps the period, newest first. Each has its title then, its theme now, its reference, its flag kinds, its start and end (`endedAt` null while flagged), its peak window count and the theme's conversations from a window before it to its end. `total` counts the period's episodes past the limit too.",
       ),
       response: errors(400, 401, 403, 404, 422),
     },

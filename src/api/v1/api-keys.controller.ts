@@ -160,7 +160,7 @@ export const apiKeysController = new Elysia({
       requireRole: "SUPER_ADMIN",
       detail: doc(
         "Create fleet API key",
-        "Creates a fleet-scoped Bearer API key — SUPER_ADMIN authority with no home tenant — and returns the plaintext token ONCE (only its hash is stored). Use it as `Authorization: Bearer <token>`; select a tenant per request with `X-Tenant-Id` (REST) or the `tenant` argument (MCP), exactly like a SUPER_ADMIN session. Only a signed-in SUPER_ADMIN session may create one, confirmed with the current password; a Bearer key is refused.",
+        "Creates a fleet Bearer API key, with SUPER_ADMIN authority and no home tenant, and returns the plaintext token once, since only its hash is stored. Like a SUPER_ADMIN session, it picks a tenant per request with `X-Tenant-Id` or the MCP `tenant` argument. Only a signed-in SUPER_ADMIN session may create one, and a Bearer key is refused.",
       ),
       body: t.Object({
         displayName: t.String({

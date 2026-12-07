@@ -287,7 +287,7 @@ export const mcpOAuthController = new Elysia({
     {
       detail: doc(
         "Authorization endpoint",
-        "OAuth 2.1 authorization endpoint, behind the app session. An anonymous visitor is 302-redirected to the login screen with this URL as the return destination (it is opened by a browser, so an API 401 would dead-end the flow); the client and redirect_uri are only validated after that, on the authenticated pass, so an anonymous request carrying a bogus client_id also lands on the login screen rather than a 400. Once authenticated, for the scopes the principal may hold and a redirect_uri in the client's exact allowlist, it either redirects to the consent screen (default) or, when the client is first-party or a sufficient prior approval exists, mints a single-use code and 302-redirects back with code + state + iss. An invalid client/redirect is rejected with 400 and is never redirected TO THE SUPPLIED redirect_uri, which is what prevents open redirects — the only pre-authentication redirect is the local /login one.",
+        "OAuth 2.1 authorization endpoint, behind the app session and opened by a browser, so an anonymous visitor goes to the login screen and comes back here, before the client is validated. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
       ),
       // NOTE: every success path here is a redirect (login, consent, or the client callback), so the
       // 302 is the operation's real contract and belongs in the spec — `errors()` alone would
@@ -295,9 +295,16 @@ export const mcpOAuthController = new Elysia({
       response: {
         302: t.Void({
           description:
-            "Redirect to the login screen, the consent screen, or the client's registered callback (with code + state + iss). Destination in the `Location` header.",
+            "Redirect to the login screen, the only redirect before authentication, to the consent screen, or to the client's registered callback with code, state and iss. The destination is in the `Location` header.",
         }),
-        ...errors(400, 403, 422),
+        ...errors(
+          [
+            400,
+            "The client or the redirect_uri is not valid, answered here and never redirected to the supplied redirect_uri.",
+          ],
+          403,
+          422,
+        ),
       },
       query: t.Object({
         client_id: t.String({

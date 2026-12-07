@@ -192,7 +192,7 @@ export const chatwootAdminController = new Elysia({
       requireRole: "SUPER_ADMIN",
       detail: doc(
         "Edit Chatwoot deployment",
-        "Move the deployment to a new base URL of the same Chatwoot (a domain change), replace its admin token (affects every account under it) and/or set its two optional addresses. A new base URL is refused unless it answers as the same Chatwoot: the same user behind the token and every connected account under its id. A new webhook base moves the deployment's live bots onto it.",
+        "Moves the deployment to a new base URL of the same Chatwoot, replaces its admin token for every account under it, or sets its two optional addresses. A new base URL must answer as the same Chatwoot, with the same user behind the token and every connected account under its id.",
       ),
       body: t.Object({
         baseUrl: t.Optional(
@@ -211,7 +211,7 @@ export const chatwootAdminController = new Elysia({
         webhookBaseUrl: t.Optional(
           t.Union([t.String(), t.Null()], {
             description:
-              "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL; set it to the agents' private address when the Chatwoot reaches them on a private network.",
+              "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL, and the agents' private address fits when the Chatwoot reaches them on a private network. A new value moves the deployment's live bots onto it.",
           }),
         ),
         publicUrl: t.Optional(
@@ -610,7 +610,7 @@ export const chatwootAdminController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Bind inbox to agent",
-        "Set or clear which agent answers an inbox. Binding lazily provisions the instance's Agent Bot and connects it to the inbox on Chatwoot; unbinding disconnects it. Unbinding an inbox that was deleted in Chatwoot still succeeds: there is no bot left to disconnect. 409 with field replaceForeignBot means the inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read: binding replaces it and unbinding later does not bring it back, so send replaceForeignBot: true to confirm. 502 means Chatwoot was unreachable.",
+        "Sets or clears which agent answers an inbox. Binding provisions the instance's Agent Bot when needed and connects it to the inbox on Chatwoot, and unbinding disconnects it. Unbinding an inbox deleted in Chatwoot still succeeds, since there is no bot left to disconnect.",
       ),
       params: t.Object({
         id: t.String({ description: "Inbox id (BigInt string)." }),
@@ -623,11 +623,22 @@ export const chatwootAdminController = new Elysia({
         replaceForeignBot: t.Optional(
           t.Boolean({
             description:
-              "Confirms replacing an Agent Bot this instance does not own (or one that could not be read). Without it, such a bind answers 409.",
+              "Confirms replacing an Agent Bot this instance does not own, or one that could not be read. Unbinding later does not bring the replaced bot back. Without it, such a bind answers 409.",
           }),
         ),
       }),
-      response: errors(400, 401, 403, 404, 409, 422, 502),
+      response: errors(
+        400,
+        401,
+        403,
+        404,
+        [
+          409,
+          "The inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read. The error names the field `replaceForeignBot`.",
+        ],
+        422,
+        [502, "Chatwoot was unreachable."],
+      ),
     },
   )
   // The VOICE binding: the voice agent that answers the inbox's calls, beside the
@@ -647,7 +658,7 @@ export const chatwootAdminController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Set the voice agent of an inbox",
-        "Set or clear (`agentId: null`) which voice agent answers the inbox's WhatsApp calls, and write it to the fazer.ai Chatwoot: the inbox's call audio goes to this deployment, and only an enabled voice agent in production takes the calls (otherwise they ring the human agents). Independent of the agent that answers the inbox's messages. 422 for an inbox that is not WhatsApp or an agent that is not a voice agent; 502 when Chatwoot could not be written (the binding is kept, and saving the agent writes it again).",
+        "Sets or clears which voice agent answers the inbox's WhatsApp calls, apart from the agent that answers its messages, and writes it to the fazer.ai Chatwoot so the call audio comes to this deployment. Only an enabled voice agent in production takes the calls, and otherwise they ring the human agents.",
       ),
       params: t.Object({
         id: t.String({ description: "Inbox id (BigInt string)." }),
@@ -657,7 +668,20 @@ export const chatwootAdminController = new Elysia({
           description: "Voice agent id (BigInt string), or null to unbind.",
         }),
       }),
-      response: errors(400, 401, 403, 404, 422, 502),
+      response: errors(
+        400,
+        401,
+        403,
+        404,
+        [
+          422,
+          "The inbox is not WhatsApp, the agent is not a voice agent, or the request is not valid.",
+        ],
+        [
+          502,
+          "Chatwoot could not be written. The binding is kept, and saving the agent writes it again.",
+        ],
+      ),
     },
   )
   // The OBSERVER binding: a monitoring agent attached to the inbox on the fork as an
@@ -677,7 +701,7 @@ export const chatwootAdminController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Add an observer to an inbox",
-        "Attach a MONITORING agent to the inbox as an observer: it receives every event of the inbox on its own Agent Bot and never answers, and the inbox keeps starting conversations open for whoever answers it. Lazily provisions the agent's bot and attaches it as an observer on Chatwoot (needs the fazer.ai Chatwoot with agent bot observers). 422 for an agent that is not in monitoring mode or that already answers the inbox; 502 when Chatwoot was unreachable or has no observer binding.",
+        "Attaches a MONITORING agent to the inbox as an observer, which receives every event of the inbox on its own Agent Bot and never answers. The inbox keeps starting conversations open for whoever answers it. It needs the fazer.ai Chatwoot with Agent Bot observers.",
       ),
       params: t.Object({
         id: t.String({ description: "Inbox id (BigInt string)." }),
@@ -687,7 +711,18 @@ export const chatwootAdminController = new Elysia({
           description: "Agent id (BigInt string) of a monitoring agent.",
         }),
       }),
-      response: errors(400, 401, 403, 404, 409, 422, 502),
+      response: errors(
+        400,
+        401,
+        403,
+        404,
+        409,
+        [
+          422,
+          "The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
+        ],
+        [502, "Chatwoot was unreachable or has no observer binding."],
+      ),
     },
   )
   .delete(
@@ -726,12 +761,19 @@ export const chatwootAdminController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Remove inbox mirror",
-        "Remove the local mirror of an inbox that was deleted in Chatwoot. Only allowed once Chatwoot answers that the inbox is gone: 409 while it still exists there (delete it in Chatwoot first), 502 when that could not be confirmed. Past conversations are kept and stop naming an inbox; past usage and log lines are kept and keep naming the removed one.",
+        "Removes the local mirror of an inbox that was deleted in Chatwoot, once Chatwoot answers that it is gone. Past conversations are kept and stop naming an inbox, while past usage and log lines keep naming the removed one.",
       ),
       params: t.Object({
         id: t.String({ description: "Inbox id (BigInt string)." }),
       }),
-      response: errors(400, 401, 403, 404, 409, 502),
+      response: errors(
+        400,
+        401,
+        403,
+        404,
+        [409, "The inbox still exists in Chatwoot, so delete it there first."],
+        [502, "Chatwoot could not confirm that the inbox is gone."],
+      ),
     },
   )
   // Re-provision + reconnect the bound inbox's persona bot (recovery when the bot was deleted on

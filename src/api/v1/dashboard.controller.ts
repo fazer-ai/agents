@@ -48,9 +48,13 @@ function ctxOrThrow(ctx: TenantContext | null): TenantContext {
 
 // How a route that answers a series groups it (./grain.ts in the analytics module).
 export const GRAIN_NOTE =
-  "A series has one point per local day up to 92 days, per local week (Monday first) up to 730 days, and per local month past that; `grain` says which, and each point's date is the first local day of its group. A window with no `since` starts at the account's first record.";
-export const METRICS_NOTE =
-  "Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.";
+  "A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.";
+// Every block is computed from the records when it is asked for, within the request's budget,
+// so a window too large to fit is a documented answer of each route that computes one.
+export const METRICS_TIMEOUT = [
+  503,
+  "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+] as const;
 
 const INSTANT =
   "ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.";
@@ -58,7 +62,9 @@ const INSTANT =
 // The query every dashboard route accepts. Shared with the headline routes in v1.controller.ts.
 export const dashboardFilterQuery = {
   since: t.Optional(
-    t.String({ description: `Start of the window, inclusive. ${INSTANT}` }),
+    t.String({
+      description: `Start of the window, inclusive. Without it, the window starts at the account's first record. ${INSTANT}`,
+    }),
   ),
   until: t.Optional(
     t.String({ description: `End of the window, exclusive. ${INSTANT}` }),
@@ -149,7 +155,7 @@ export const dashboardController = new Elysia({
       requireAuth: true,
       detail: doc(
         "Dashboard filter options",
-        "Every agent and inbox of the tenant, by id and name, for the dashboard's agent and inbox filters; an inbox whose name another inbox also has carries its Chatwoot account (`account: {id, name}`). Whole, not paged. `flowLogRetentionDays` is how many days the flow log keeps (`FLOWLOG_RETENTION_DAYS`): a day of a flow-log block before the cutoff has no data, never zero. `firstRecordAt` is the tenant's first conversation or ledger row, where an all-time view starts.",
+        "Every agent and inbox of the tenant by id and name, not paged, for the dashboard's filters, and an inbox sharing its name with another carries its Chatwoot `account`. `flowLogRetentionDays` is how many days the flow log keeps, so an older flow-log day has no data, not zero. `firstRecordAt` is where an all-time view starts.",
       ),
       response: errors(401, 403, 404),
     },
@@ -182,9 +188,9 @@ export const dashboardController = new Elysia({
       }),
       detail: doc(
         "Outcome trend",
-        `Involvement, resolution and handoff counts per local day, week or month over the conversations of the view, with totals, optionally repeated per agent or inbox. ${GRAIN_NOTE} ${METRICS_NOTE}`,
+        `Involvement, resolution and handoff counts per local day, week or month over the conversations of the view, with totals, optionally repeated per agent or inbox. ${GRAIN_NOTE}`,
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -213,9 +219,9 @@ export const dashboardController = new Elysia({
       }),
       detail: doc(
         "Usage breakdown",
-        `The view's ledger rows grouped by agent, inbox, model or call type: conversations, requests, cost, cost per conversation, resolution rate and cache share. ${METRICS_NOTE}`,
+        `The view's ledger rows grouped by agent, inbox, model or call type: conversations, requests, cost, cost per conversation, resolution rate and cache share.`,
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -236,9 +242,9 @@ export const dashboardController = new Elysia({
       query: filterOnly,
       detail: doc(
         "Handoff reasons",
-        `Conversations handed over per cause per local day, week or month (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. ${GRAIN_NOTE} ${METRICS_NOTE}`,
+        `Conversations handed over per cause per local day, week or month (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. ${GRAIN_NOTE}`,
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -256,9 +262,9 @@ export const dashboardController = new Elysia({
       query: filterOnly,
       detail: doc(
         "Outcome by label",
-        `Volume and outcome of the view's conversations per Chatwoot label, and how many carry none. ${METRICS_NOTE}`,
+        `Volume and outcome of the view's conversations per Chatwoot label, and how many carry none.`,
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -279,9 +285,9 @@ export const dashboardController = new Elysia({
       query: filterOnly,
       detail: doc(
         "Health",
-        `Model call latency p50/p90 by model, and warn/error flow-log lines by stage and tool. ${METRICS_NOTE}`,
+        `Model call latency p50/p90 by model, and warn/error flow-log lines by stage and tool.`,
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -302,9 +308,9 @@ export const dashboardController = new Elysia({
       query: filterOnly,
       detail: doc(
         "Follow-up activity",
-        `Follow-up steps delivered in the window, the conversations they reached, how many customers wrote back and how many the last step closed. ${METRICS_NOTE}`,
+        `Follow-up steps delivered in the window, the conversations they reached, how many customers wrote back and how many the last step closed.`,
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },
   )
   .get(
@@ -322,8 +328,8 @@ export const dashboardController = new Elysia({
       query: filterOnly,
       detail: doc(
         "Knowledge suggestions",
-        `Knowledge suggestions proposed in the window and where each stands: waiting, discarded by the reviewer, approved, rejected. ${METRICS_NOTE}`,
+        `Knowledge suggestions proposed in the window and where each stands: waiting, discarded by the reviewer, approved, rejected.`,
       ),
-      response: errors(400, 401, 403, 404, 422),
+      response: errors(400, 401, 403, 404, 422, METRICS_TIMEOUT),
     },
   );

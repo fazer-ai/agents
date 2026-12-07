@@ -1173,7 +1173,7 @@
           "Auth"
         ],
         "summary": "Accept invitation",
-        "description": "Consumes an invitation token to join the invitee to the tenant (tenant and role bound to the invite row) and logs them in. An email with no account gets one created with the given password; an email that already has one gets the membership added, proven by the session or the account's current password (401 otherwise). Bypasses signup gates by design. Returns 410 for an invalid or expired invite and 409 if the person already belongs to the tenant.",
+        "description": "Consumes an invitation token, joins the invitee to the invitation's tenant with its role and signs them in. An email with no account gets one with the given password, and an email that has one gets the membership, proven by the session or its current password. Signup gates do not apply.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -1289,11 +1289,11 @@
             }
           },
           "401": {
-            "description": "Unauthorized — missing or invalid credentials.",
+            "description": "The email already has an account, and neither the session nor `password` proves it is the caller's.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Unauthorized — missing or invalid credentials.",
+                  "description": "The email already has an account, and neither the session nor `password` proves it is the caller's.",
                   "type": "object",
                   "required": [
                     "error"
@@ -1315,11 +1315,11 @@
             }
           },
           "409": {
-            "description": "Conflict — a duplicate or a state conflict.",
+            "description": "The person already belongs to the tenant.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflict — a duplicate or a state conflict.",
+                  "description": "The person already belongs to the tenant.",
                   "type": "object",
                   "required": [
                     "error"
@@ -1341,11 +1341,11 @@
             }
           },
           "410": {
-            "description": "Gone — the resource has expired.",
+            "description": "The invitation is invalid or expired.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Gone — the resource has expired.",
+                  "description": "The invitation is invalid or expired.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2039,7 +2039,7 @@
           "Auth"
         ],
         "summary": "Start registering a passkey",
-        "description": "Asks for the credential the account already has: the current password, or a Google ID token for the account's own Google identity (a session alone would let a stolen cookie plant a passkey that outlives a password change). Within 5 minutes of a password or Google sign-in the session itself is that proof and the body may carry none; a proof that is sent is still checked. 400 when the proof does not check out. Returns a single-use challenge (5 minutes) for `navigator.credentials.create`: discoverable credential, user verification required, the caller's existing passkeys excluded. `conditional: true` asks for options for the browser's silent upgrade (`mediation: \"conditional\"`): user verification preferred, and the response may report neither presence nor verification. On the strict credential rate limit, since it takes a password. Refused (403) with an API key.",
+        "description": "Returns a single-use challenge, valid for 5 minutes, for `navigator.credentials.create`: a discoverable credential with user verification required, excluding the caller's existing passkeys. It asks for proof of the credential the account already has, because a session alone would let a stolen cookie plant a passkey that outlives a password change. It is on the strict credential rate limit.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2049,13 +2049,16 @@
                 "properties": {
                   "password": {
                     "maxLength": 256,
+                    "description": "The account's current password, as proof. Not needed within 5 minutes of a password or Google sign-in, and checked when sent.",
                     "type": "string"
                   },
                   "googleCredential": {
                     "maxLength": 8192,
+                    "description": "A Google ID token for the account's own Google identity, as proof in place of the password.",
                     "type": "string"
                   },
                   "conditional": {
+                    "description": "Options for the browser's silent upgrade (`mediation: \"conditional\"`): user verification preferred, and the response may report neither presence nor verification.",
                     "type": "boolean"
                   }
                 }
@@ -2067,13 +2070,16 @@
                 "properties": {
                   "password": {
                     "maxLength": 256,
+                    "description": "The account's current password, as proof. Not needed within 5 minutes of a password or Google sign-in, and checked when sent.",
                     "type": "string"
                   },
                   "googleCredential": {
                     "maxLength": 8192,
+                    "description": "A Google ID token for the account's own Google identity, as proof in place of the password.",
                     "type": "string"
                   },
                   "conditional": {
+                    "description": "Options for the browser's silent upgrade (`mediation: \"conditional\"`): user verification preferred, and the response may report neither presence nor verification.",
                     "type": "boolean"
                   }
                 }
@@ -2085,13 +2091,16 @@
                 "properties": {
                   "password": {
                     "maxLength": 256,
+                    "description": "The account's current password, as proof. Not needed within 5 minutes of a password or Google sign-in, and checked when sent.",
                     "type": "string"
                   },
                   "googleCredential": {
                     "maxLength": 8192,
+                    "description": "A Google ID token for the account's own Google identity, as proof in place of the password.",
                     "type": "string"
                   },
                   "conditional": {
+                    "description": "Options for the browser's silent upgrade (`mediation: \"conditional\"`): user verification preferred, and the response may report neither presence nor verification.",
                     "type": "boolean"
                   }
                 }
@@ -2101,11 +2110,11 @@
         },
         "responses": {
           "400": {
-            "description": "Bad request — validation failed or the input was malformed.",
+            "description": "The password or Google proof does not check out.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad request — validation failed or the input was malformed.",
+                  "description": "The password or Google proof does not check out.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2153,11 +2162,11 @@
             }
           },
           "403": {
-            "description": "Forbidden — authenticated but not allowed (role or tenant gate).",
+            "description": "Called with an API key.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Forbidden — authenticated but not allowed (role or tenant gate).",
+                  "description": "Called with an API key.",
                   "type": "object",
                   "required": [
                     "error"
@@ -3702,7 +3711,7 @@
           "Admin"
         ],
         "summary": "Update user role",
-        "description": "Change the role a user holds in a tenant. A tenant administrator re-roles members of their own tenant; the fleet names the tenant (or the user's only one). Demoting a fleet administrator is explicit (`demoteFleet`): a person with memberships keeps them and names no tenant, a person with none must name the tenant they join. Refuses (409) to demote the last administrator of a scope.",
+        "description": "Changes the role a user holds in a tenant. A tenant administrator re-roles members of their own tenant, and a fleet administrator names the tenant, or takes the fleet role away with `demoteFleet`.",
         "parameters": [
           {
             "name": "id",
@@ -3911,11 +3920,11 @@
             }
           },
           "409": {
-            "description": "Conflict — a duplicate or a state conflict.",
+            "description": "The change would leave a tenant or the fleet with no administrator.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflict — a duplicate or a state conflict.",
+                  "description": "The change would leave a tenant or the fleet with no administrator.",
                   "type": "object",
                   "required": [
                     "error"
@@ -4203,7 +4212,7 @@
           "Admin"
         ],
         "summary": "Preview adding a super admin",
-        "description": "Say what adding this email as a super admin would do right now: `promote` (an account exists), `invite` (no account; a fleet invitation would be minted), `verify` (an account exists, but public signup is open and it has no Google identity, so it gets the invitation and must accept it signed in) or `already` (the person is already a super admin). Exact, case-insensitive match. A preview only; the write decides again.",
+        "description": "Says what adding this email as a super admin would do now, matched exactly and ignoring case: `promote` (an account exists), `invite` (no account, so a fleet invitation would be minted), `verify` (the account gets the invitation and accepts it signed in, because public signup is open and it has no Google identity) or `already`. The write decides again.",
         "parameters": [
           {
             "name": "email",
@@ -4343,7 +4352,7 @@
           "Admin"
         ],
         "summary": "Add a super admin",
-        "description": "Make a person a fleet super admin. An email that already has an account is promoted immediately and keeps its tenant memberships (`result: promoted`), unless public signup is open and the account has no Google identity, since then nothing proved the address is its owner's; that account, and an email with no account, get a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link). Requires a signed-in SUPER_ADMIN session and its password; refuses an API key. Returns 409 when the person is already a super admin.",
+        "description": "Makes a person a fleet super admin. An account is promoted at once and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4466,11 +4475,11 @@
             }
           },
           "403": {
-            "description": "Forbidden — authenticated but not allowed (role or tenant gate).",
+            "description": "Called with an API key, or without a signed-in SUPER_ADMIN session.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Forbidden — authenticated but not allowed (role or tenant gate).",
+                  "description": "Called with an API key, or without a signed-in SUPER_ADMIN session.",
                   "type": "object",
                   "required": [
                     "error"
@@ -4492,11 +4501,11 @@
             }
           },
           "409": {
-            "description": "Conflict — a duplicate or a state conflict.",
+            "description": "The person is already a super admin.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflict — a duplicate or a state conflict.",
+                  "description": "The person is already a super admin.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8233,7 +8242,7 @@
     "/v1/conversations/{id}/decisions-test": {
       "post": {
         "summary": "Test a decisions agent on a conversation",
-        "description": "Runs the agent's SAVED questions and rules once on this conversation, as a tick would (the same evidence, its classifier and key), and returns the result in the shape the conversation page draws a tick with: answers, the rules that would fire with their action (`outcome: decided`), the ones held back by their trigger, and the near misses. Nothing is executed and nothing is written to the conversation or the trigger state. One paid classification call, recorded and gated as the playground (429 past its spend ceiling). A tick that cannot run says why (`outcome: failed` or `skipped`) instead of answers. Requires TENANT_ADMIN or above.",
+        "description": "Runs the agent's saved questions and rules once on this conversation, as a tick would, and returns what the conversation page draws for a tick: the answers, the rules that would fire (`outcome: decided`), those held back by their trigger and the near misses, or why it could not run (`outcome: failed` or `skipped`). Nothing is executed or written.",
         "tags": [
           "Conversations"
         ],
@@ -8360,11 +8369,11 @@
             }
           },
           "403": {
-            "description": "Forbidden — authenticated but not allowed (role or tenant gate).",
+            "description": "The caller is below TENANT_ADMIN.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Forbidden — authenticated but not allowed (role or tenant gate).",
+                  "description": "The caller is below TENANT_ADMIN.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8438,11 +8447,11 @@
             }
           },
           "429": {
-            "description": "Too many requests — rate limited, or a spend ceiling has been reached.",
+            "description": "The playground's spend ceiling is reached. The test makes one paid classification call, recorded and limited like a playground turn.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Too many requests — rate limited, or a spend ceiling has been reached.",
+                  "description": "The playground's spend ceiling is reached. The test makes one paid classification call, recorded and limited like a playground turn.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8677,7 +8686,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -8866,7 +8875,7 @@
     "/v1/metrics/kpis": {
       "get": {
         "summary": "Dashboard KPIs",
-        "description": "Returns the headline dashboard KPIs since an optional start time. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Returns the headline dashboard KPIs.",
         "tags": [
           "Dashboard"
         ],
@@ -8876,7 +8885,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -9057,6 +9066,32 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "operationId": "getV1MetricsKpis"
@@ -9065,7 +9100,7 @@
     "/v1/metrics/timeseries": {
       "get": {
         "summary": "Metrics timeseries",
-        "description": "Returns the LLM usage per local day, week or month since an optional start time, scoped by usage source. A series has one point per local day up to 92 days, per local week (Monday first) up to 730 days, and per local month past that; `grain` says which, and each point's date is the first local day of its group. A window with no `since` starts at the account's first record.",
+        "description": "Returns the LLM usage as a series, scoped by usage source. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
         "tags": [
           "Dashboard"
         ],
@@ -9075,7 +9110,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -9264,7 +9299,7 @@
     "/v1/metrics/costs": {
       "get": {
         "summary": "Cost metrics",
-        "description": "Returns the tenant's LLM cost from its own usage ledger since an optional start time: total, per local day, week or month, per model, the calls no price covered, and the Langfuse link when configured. A series has one point per local day up to 92 days, per local week (Monday first) up to 730 days, and per local month past that; `grain` says which, and each point's date is the first local day of its group. A window with no `since` starts at the account's first record. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Returns the tenant's LLM cost from its usage ledger: the total, a series, the cost per model, the calls no price covered and the Langfuse link when configured. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
         "tags": [
           "Dashboard"
         ],
@@ -9274,7 +9309,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -9436,6 +9471,32 @@
               "application/json": {
                 "schema": {
                   "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -10079,7 +10140,7 @@
           "Agents"
         ],
         "summary": "Get agent",
-        "description": "Returns a single agent by id. `agent.settings` is the bag as stored, which is what a PATCH sends back. `effective.limits` is what the runtime enforces: the stored execution limits with every absent or `null` field read as its default (`maxToolCalls` 10, `maxHistoryTokens` null = no ceiling, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60, `maxProactivePerDay` 10; a stored `0` on the last two means no limit). It is read-only: do not send it back.",
+        "description": "Returns a single agent by id. `agent.settings` is the bag as stored, which a PATCH sends back. `effective.limits` is read-only: the execution limits the runtime enforces, with every absent or `null` field read as its default.",
         "parameters": [
           {
             "name": "id",
@@ -11063,7 +11124,7 @@
           "Agents"
         ],
         "summary": "Get guardrail health",
-        "description": "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and the error it carried. A check counted here judged nothing: the screening let the message through by default (`onFailure: pass`), or held it and asked for a hand-over under `onFailure: hold`. It does not follow that the turn went out unscreened: the other direction may still have screened it, and a split output analysis can carry an error from one half and a violation from the other.",
+        "description": "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and its error. A check counted here judged nothing, and the message followed `onFailure` (let through, or held for a hand-over), though the other direction may still have screened the turn.",
         "parameters": [
           {
             "name": "id",
@@ -11201,7 +11262,7 @@
           "Agents"
         ],
         "summary": "Get agent configuration health",
-        "description": "The configuration warnings the agent editor shows, computed server-side over the SAVED agent: a feature switched on with no credential, a credential referenced but never filled, a credential the vault no longer holds, two settings that cancel each other out, and text past the cap its reader keeps. Each issue carries a `severity` — `blocking` (the agent does not answer, or answers without a protection whose switch reads \"on\"), `degraded` (it answers, and a feature that is on does not run) or `advisory` (nothing is off; the operator has a choice to make) — plus the same sentence the console shows, in the language of Accept-Language. `unchecked` names the live readings this call did not take (Chatwoot, guardrail health), because both of those fail as an empty result that reads exactly like a clean one — an empty `unchecked` is what makes a clean answer trustworthy. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`, where `healthy` is true when no blocking and no degraded issue is live.",
+        "description": "The configuration warnings the agent editor shows, computed over the saved agent, each with a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the language of Accept-Language. `healthy` is true when no blocking or degraded issue is live. `unchecked` names the live readings not taken (Chatwoot, guardrail health), so only an empty `unchecked` makes a clean answer trustworthy.",
         "parameters": [
           {
             "name": "id",
@@ -11339,7 +11400,7 @@
           "Agents"
         ],
         "summary": "Get the agent's full-detail usage",
-        "description": "What this agent keeps of its turns' full detail (`settings.observability.fullDetailRetentionDays`, every tool result and the audited system prompt whole, beside the log lines cut at 2,000 characters) and what that is using now. `retentionDays` is the setting (null = off), `effectiveDays` the days a line written now is kept (the setting, capped by `FLOWLOG_RETENTION_DAYS`), `lines` the log lines whose full text is still kept, and `bytes` what the distinct texts they point to take on disk, compressed. A text identical across lines is stored once, and one shared with another agent counts for both. Read the texts themselves on `GET /api/v1/conversations/:id` (`trail[].fullOutput`).",
+        "description": "What this agent keeps of its turns' full detail, and the disk it uses now. `retentionDays` is the setting (null = off), `effectiveDays` the days a line written now is kept (capped by `FLOWLOG_RETENTION_DAYS`), `lines` the log lines whose full text is kept and `bytes` the compressed size of the distinct texts they point to.",
         "parameters": [
           {
             "name": "id",
@@ -11477,7 +11538,7 @@
           "Agents"
         ],
         "summary": "Estimate the agent's call floor",
-        "description": "An ESTIMATE, in tokens, of what every model call of the saved agent sends before the first line of history: its instructions, what the runtime appends to them (the knowledge-base grounding rules, the MCP server block) and each granted tool's schema, largest first. A heuristic count that can run low against what a provider bills. What only a conversation supplies (contact attributes, appointments, other-inbox context, per-turn notices) is not in it, so it is a floor, not the size of a call. An agent that observes with the decisions engine never sends this prompt and answers `{ engine: \"decisions\" }` with no numbers. Shape: `{ engine: \"llm\", instructions, instructionsAdded, instructionsAddedBy{ grounding, mcp }, tools[{ name, category, estimatedTokens }], total }`.",
+        "description": "An estimate, in tokens, of what every model call of the saved agent sends before the first line of history: its instructions, what the runtime appends to them and each granted tool's schema, largest first. It is a floor, since what a conversation supplies is not in it. An agent on the decisions engine answers `{ engine: \"decisions\" }` with no numbers.",
         "parameters": [
           {
             "name": "id",
@@ -11613,7 +11674,7 @@
           "Agents"
         ],
         "summary": "Estimate the call floor of an unsaved tool set",
-        "description": "The same estimate as `GET /v1/agents/{id}/call-floor`, measured with the given grants (and settings, when sent) in place of the saved ones, so an editor can show what saving them would send. Nothing is written. The grants are validated as `PUT /v1/agents/{id}/tool-selections` validates them; a grant pointing at something this tenant does not have counts as absent, as it would at runtime.",
+        "description": "The same estimate as `GET /v1/agents/{id}/call-floor`, with the given grants and settings in place of the saved ones, so an editor can show what saving them would send. Nothing is written. The grants are validated as `PUT /v1/agents/{id}/tool-selections` does, and one pointing at something the tenant lacks counts as absent.",
         "parameters": [
           {
             "name": "id",
@@ -12076,7 +12137,7 @@
           "Agents"
         ],
         "summary": "Check and sync the agent's calls",
-        "description": "Over the SAVED agent: resolves the key of the voice provider `settings.calls.provider` names (ElevenLabs Agents, the only one today; for it the audio replies' ElevenLabs key also serves), checks it can run that provider's agents, and creates or updates the agent that carries this agent's WhatsApp calls on the customer's account there, writing its id to `settings.calls.providerAgentId`. Answers `{ ok: true, providerAgentId }`, or `{ ok: false, problem, detail }` with problem one of `disabled`, `no_credential`, `credential_unusable`, `invalid_key`, `missing_permission` (a text-to-speech-only key), `unreachable`, `sync_failed`. Every call runs the same sync as it opens; this is what the console runs after a save, so a bad key shows on the screen rather than on the first call.",
+        "description": "Checks the key of the voice provider `settings.calls.provider` names, and creates or updates the provider agent that carries this agent's WhatsApp calls, writing its id to `settings.calls.providerAgentId`. It answers `{ ok: true, providerAgentId }` or `{ ok: false, problem, detail }`, with `problem` one of `disabled`, `no_credential`, `credential_unusable`, `invalid_key`, `missing_permission`, `unreachable` or `sync_failed`.",
         "parameters": [
           {
             "name": "id",
@@ -12352,7 +12413,7 @@
           "Agents"
         ],
         "summary": "List inboxes that answer out of hours",
-        "description": "The agent's bound inboxes whose Chatwoot inbox-level out-of-office reply is configured (working hours enabled AND a message set), read live from Chatwoot. Chatwoot's schedule is keyed on the day of the week alone, so it cannot express the dated closures this product's business hours can: the two calendars disagree on holidays by construction. An inbox on an unreachable Chatwoot account is omitted rather than reported, so an empty list means \"nothing found\", not \"nothing to find\".",
+        "description": "The agent's bound inboxes whose Chatwoot out-of-office reply is configured (working hours on and a message set), read live from Chatwoot, whose weekly schedule cannot express this product's dated closures. An inbox on an unreachable Chatwoot account is left out, so an empty list means nothing was found, not that there is nothing to find.",
         "parameters": [
           {
             "name": "id",
@@ -19979,7 +20040,7 @@
           "Resources"
         ],
         "summary": "Test a tool definition",
-        "description": "Issues one real request for the supplied (unsaved) HTTP tool definition and returns the provider's raw response alongside the exact text the model would receive. Adds no capability over saving the tool and calling it: the same allowlist, SSRF guard, redirect refusal and timeout apply. The request headers are never echoed back, and no appointment is registered. A definition this endpoint refuses answers 400; a provider that cannot be reached answers 502, and one that does not answer within the runtime's timeout answers 504.",
+        "description": "Issues one real request for the supplied, unsaved HTTP tool definition and returns the provider's raw response next to the exact text the model would receive. The allowlist, SSRF guard, redirect refusal and timeout of a saved tool apply, the request headers are never echoed back and no appointment is registered.",
         "requestBody": {
           "required": true,
           "content": {
@@ -20356,11 +20417,11 @@
         },
         "responses": {
           "400": {
-            "description": "Bad request — validation failed or the input was malformed.",
+            "description": "The definition is refused.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad request — validation failed or the input was malformed.",
+                  "description": "The definition is refused.",
                   "type": "object",
                   "required": [
                     "error"
@@ -20486,11 +20547,11 @@
             }
           },
           "502": {
-            "description": "Bad gateway — an upstream dependency failed.",
+            "description": "The provider cannot be reached.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad gateway — an upstream dependency failed.",
+                  "description": "The provider cannot be reached.",
                   "type": "object",
                   "required": [
                     "error"
@@ -20512,11 +20573,11 @@
             }
           },
           "504": {
-            "description": "Error.",
+            "description": "The provider did not answer within the runtime's timeout.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "The provider did not answer within the runtime's timeout.",
                   "type": "object",
                   "required": [
                     "error"
@@ -24766,7 +24827,7 @@
           "Resources"
         ],
         "summary": "Set the first monitor's configuration",
-        "description": "Changes any part of the monitor; a field left out keeps its value, `fields` and `inboxIds` replace their lists. Switching it on needs an inbox, the model and a reason field (a declared field); the reference field is optional. An inbox the write adds must be one of the account's; one no agent receives is read through the Chatwoot API once per round. Writes the account's first monitor, and creates it (named \"Ocorrências\") when the account has none. From before there were several monitors; name the monitor instead.",
+        "description": "Changes any part of the monitor, and a field left out keeps its value. Switching it on needs an inbox, the model and a reason field. Writes the account's first monitor, created as \"Ocorrências\" when the account has none, and stays from before there were several monitors.",
         "requestBody": {
           "required": true,
           "content": {
@@ -24775,11 +24836,12 @@
                 "type": "object",
                 "properties": {
                   "enabled": {
+                    "description": "Switches the monitor on or off. On needs an inbox, the model and a reason field.",
                     "type": "boolean"
                   },
                   "inboxIds": {
                     "maxItems": 50,
-                    "description": "The inboxes whose conversations the monitor reads (row ids as strings); replaces the list.",
+                    "description": "The inboxes whose conversations the monitor reads (row ids as strings), replacing the list. Each must be one of the account's, and one no agent receives is read through the Chatwoot API once per round.",
                     "type": "array",
                     "items": {
                       "pattern": "^[1-9][0-9]{0,18}$",
@@ -24788,6 +24850,7 @@
                   },
                   "fields": {
                     "maxItems": 10,
+                    "description": "The declared fields, replacing the list.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -25054,11 +25117,12 @@
                 "type": "object",
                 "properties": {
                   "enabled": {
+                    "description": "Switches the monitor on or off. On needs an inbox, the model and a reason field.",
                     "type": "boolean"
                   },
                   "inboxIds": {
                     "maxItems": 50,
-                    "description": "The inboxes whose conversations the monitor reads (row ids as strings); replaces the list.",
+                    "description": "The inboxes whose conversations the monitor reads (row ids as strings), replacing the list. Each must be one of the account's, and one no agent receives is read through the Chatwoot API once per round.",
                     "type": "array",
                     "items": {
                       "pattern": "^[1-9][0-9]{0,18}$",
@@ -25067,6 +25131,7 @@
                   },
                   "fields": {
                     "maxItems": 10,
+                    "description": "The declared fields, replacing the list.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -25333,11 +25398,12 @@
                 "type": "object",
                 "properties": {
                   "enabled": {
+                    "description": "Switches the monitor on or off. On needs an inbox, the model and a reason field.",
                     "type": "boolean"
                   },
                   "inboxIds": {
                     "maxItems": 50,
-                    "description": "The inboxes whose conversations the monitor reads (row ids as strings); replaces the list.",
+                    "description": "The inboxes whose conversations the monitor reads (row ids as strings), replacing the list. Each must be one of the account's, and one no agent receives is read through the Chatwoot API once per round.",
                     "type": "array",
                     "items": {
                       "pattern": "^[1-9][0-9]{0,18}$",
@@ -25346,6 +25412,7 @@
                   },
                   "fields": {
                     "maxItems": 10,
+                    "description": "The declared fields, replacing the list.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -27549,7 +27616,7 @@
           "Resources"
         ],
         "summary": "Set a monitor's configuration",
-        "description": "Changes any part of the monitor; a field left out keeps its value, `fields` and `inboxIds` replace their lists. Switching it on needs an inbox, the model and a reason field (a declared field); the reference field is optional. An inbox the write adds must be one of the account's; one no agent receives is read through the Chatwoot API once per round. A field copied to a Chatwoot attribute that another monitor already copies to on a shared inbox is refused (422), naming that monitor.",
+        "description": "Changes any part of the monitor, and a field left out keeps its value. Switching it on needs an inbox, the model and a reason field.",
         "parameters": [
           {
             "name": "id",
@@ -27580,11 +27647,12 @@
                 "type": "object",
                 "properties": {
                   "enabled": {
+                    "description": "Switches the monitor on or off. On needs an inbox, the model and a reason field.",
                     "type": "boolean"
                   },
                   "inboxIds": {
                     "maxItems": 50,
-                    "description": "The inboxes whose conversations the monitor reads (row ids as strings); replaces the list.",
+                    "description": "The inboxes whose conversations the monitor reads (row ids as strings), replacing the list. Each must be one of the account's, and one no agent receives is read through the Chatwoot API once per round.",
                     "type": "array",
                     "items": {
                       "pattern": "^[1-9][0-9]{0,18}$",
@@ -27593,6 +27661,7 @@
                   },
                   "fields": {
                     "maxItems": 10,
+                    "description": "The declared fields, replacing the list.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -27859,11 +27928,12 @@
                 "type": "object",
                 "properties": {
                   "enabled": {
+                    "description": "Switches the monitor on or off. On needs an inbox, the model and a reason field.",
                     "type": "boolean"
                   },
                   "inboxIds": {
                     "maxItems": 50,
-                    "description": "The inboxes whose conversations the monitor reads (row ids as strings); replaces the list.",
+                    "description": "The inboxes whose conversations the monitor reads (row ids as strings), replacing the list. Each must be one of the account's, and one no agent receives is read through the Chatwoot API once per round.",
                     "type": "array",
                     "items": {
                       "pattern": "^[1-9][0-9]{0,18}$",
@@ -27872,6 +27942,7 @@
                   },
                   "fields": {
                     "maxItems": 10,
+                    "description": "The declared fields, replacing the list.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -28138,11 +28209,12 @@
                 "type": "object",
                 "properties": {
                   "enabled": {
+                    "description": "Switches the monitor on or off. On needs an inbox, the model and a reason field.",
                     "type": "boolean"
                   },
                   "inboxIds": {
                     "maxItems": 50,
-                    "description": "The inboxes whose conversations the monitor reads (row ids as strings); replaces the list.",
+                    "description": "The inboxes whose conversations the monitor reads (row ids as strings), replacing the list. Each must be one of the account's, and one no agent receives is read through the Chatwoot API once per round.",
                     "type": "array",
                     "items": {
                       "pattern": "^[1-9][0-9]{0,18}$",
@@ -28151,6 +28223,7 @@
                   },
                   "fields": {
                     "maxItems": 10,
+                    "description": "The declared fields, replacing the list.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -28520,11 +28593,11 @@
             }
           },
           "422": {
-            "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+            "description": "The request is not valid, or a field is copied to a Chatwoot attribute that another monitor already copies to on a shared inbox, which the error names.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "description": "The request is not valid, or a field is copied to a Chatwoot attribute that another monitor already copies to on a shared inbox, which the error names.",
                   "type": "object",
                   "required": [
                     "error"
@@ -29096,7 +29169,7 @@
           "Resources"
         ],
         "summary": "List a monitor's flag episodes",
-        "description": "Every stretch a theme stayed flagged (held included) that overlaps the period, newest first: the title it had then, the theme it belongs to now (the survivor, after a merge), its reference, every kind it was flagged for, when it started and ended (`endedAt` null while it is still flagged), its peak window count, and the theme's conversations from a window before it started until it ended. `total` counts every episode of the period, past the limit too.",
+        "description": "Every stretch a theme stayed flagged, held included, that overlaps the period, newest first. Each has its title then, its theme now, its reference, its flag kinds, its start and end (`endedAt` null while flagged), its peak window count and the theme's conversations from a window before it to its end. `total` counts the period's episodes past the limit too.",
         "parameters": [
           {
             "name": "id",
@@ -33798,7 +33871,7 @@
           "Settings"
         ],
         "summary": "Get spend-ceiling usage",
-        "description": "Dollars spent this calendar month per traffic source, as the usage ledger priced the calls, against the configured ceiling, with the figure's health (when it was last refreshed, whether the poll is failing) and the calls no price covered, by model. Returned for both sources whether or not a ceiling is set, so the number is available to whoever has to pick one.",
+        "description": "Dollars spent this calendar month per traffic source, as the usage ledger priced the calls, against the ceiling, with when the figure was refreshed, whether the poll is failing and the unpriced calls by model. Both sources answer with or without a ceiling, so whoever picks one sees the number.",
         "responses": {
           "401": {
             "description": "Unauthorized — missing or invalid credentials.",
@@ -34292,7 +34365,7 @@
           "Settings"
         ],
         "summary": "Get the proactive breaker",
-        "description": "The account-wide breaker for proactive messages: its mode (`auto`, `fixed` or `off`), the limit in force and, for the automatic one, the peak it came from; the proactive messages counted toward it now; and whether it is tripped, since when and at what count. Readable by every member of the account, since the console shows a banner on every page while it is tripped.",
+        "description": "The account-wide breaker for proactive messages: its mode (`auto`, `fixed` or `off`), the limit in force and the peak an automatic one came from, the messages counted now and whether it is tripped, since when and at what count. Every member can read it, because the console shows a banner on every page while it is tripped.",
         "responses": {
           "401": {
             "description": "Unauthorized — missing or invalid credentials.",
@@ -38299,7 +38372,7 @@
           "API keys"
         ],
         "summary": "Create fleet API key",
-        "description": "Creates a fleet-scoped Bearer API key — SUPER_ADMIN authority with no home tenant — and returns the plaintext token ONCE (only its hash is stored). Use it as `Authorization: Bearer <token>`; select a tenant per request with `X-Tenant-Id` (REST) or the `tenant` argument (MCP), exactly like a SUPER_ADMIN session. Only a signed-in SUPER_ADMIN session may create one, confirmed with the current password; a Bearer key is refused.",
+        "description": "Creates a fleet Bearer API key, with SUPER_ADMIN authority and no home tenant, and returns the plaintext token once, since only its hash is stored. Like a SUPER_ADMIN session, it picks a tenant per request with `X-Tenant-Id` or the MCP `tenant` argument. Only a signed-in SUPER_ADMIN session may create one, and a Bearer key is refused.",
         "requestBody": {
           "required": true,
           "content": {
@@ -39030,7 +39103,7 @@
           "Dashboard"
         ],
         "summary": "Dashboard filter options",
-        "description": "Every agent and inbox of the tenant, by id and name, for the dashboard's agent and inbox filters; an inbox whose name another inbox also has carries its Chatwoot account (`account: {id, name}`). Whole, not paged. `flowLogRetentionDays` is how many days the flow log keeps (`FLOWLOG_RETENTION_DAYS`): a day of a flow-log block before the cutoff has no data, never zero. `firstRecordAt` is the tenant's first conversation or ledger row, where an all-time view starts.",
+        "description": "Every agent and inbox of the tenant by id and name, not paged, for the dashboard's filters, and an inbox sharing its name with another carries its Chatwoot `account`. `flowLogRetentionDays` is how many days the flow log keeps, so an older flow-log day has no data, not zero. `firstRecordAt` is where an all-time view starts.",
         "responses": {
           "401": {
             "description": "Unauthorized — missing or invalid credentials.",
@@ -39133,14 +39206,14 @@
           "Dashboard"
         ],
         "summary": "Outcome trend",
-        "description": "Involvement, resolution and handoff counts per local day, week or month over the conversations of the view, with totals, optionally repeated per agent or inbox. A series has one point per local day up to 92 days, per local week (Monday first) up to 730 days, and per local month past that; `grain` says which, and each point's date is the first local day of its group. A window with no `since` starts at the account's first record. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Involvement, resolution and handoff counts per local day, week or month over the conversations of the view, with totals, optionally repeated per agent or inbox. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -39356,6 +39429,32 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "operationId": "getV1MetricsOutcomes"
@@ -39367,14 +39466,14 @@
           "Dashboard"
         ],
         "summary": "Usage breakdown",
-        "description": "The view's ledger rows grouped by agent, inbox, model or call type: conversations, requests, cost, cost per conversation, resolution rate and cache share. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "The view's ledger rows grouped by agent, inbox, model or call type: conversations, requests, cost, cost per conversation, resolution rate and cache share.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -39590,6 +39689,32 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "operationId": "getV1MetricsBreakdown"
@@ -39601,14 +39726,14 @@
           "Dashboard"
         ],
         "summary": "Handoff reasons",
-        "description": "Conversations handed over per cause per local day, week or month (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. A series has one point per local day up to 92 days, per local week (Monday first) up to 730 days, and per local month past that; `grain` says which, and each point's date is the first local day of its group. A window with no `since` starts at the account's first record. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Conversations handed over per cause per local day, week or month (the agent, a skip_reply by reason, a guardrail, a person), and skip_reply calls by reason. A series point covers a local day up to 92 days, a Monday-first local week up to 730 and a local month past that, as `grain` says.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -39796,6 +39921,32 @@
               "application/json": {
                 "schema": {
                   "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39826,14 +39977,14 @@
           "Dashboard"
         ],
         "summary": "Outcome by label",
-        "description": "Volume and outcome of the view's conversations per Chatwoot label, and how many carry none. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Volume and outcome of the view's conversations per Chatwoot label, and how many carry none.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40021,6 +40172,32 @@
               "application/json": {
                 "schema": {
                   "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40051,14 +40228,14 @@
           "Dashboard"
         ],
         "summary": "Health",
-        "description": "Model call latency p50/p90 by model, and warn/error flow-log lines by stage and tool. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Model call latency p50/p90 by model, and warn/error flow-log lines by stage and tool.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40246,6 +40423,32 @@
               "application/json": {
                 "schema": {
                   "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40276,14 +40479,14 @@
           "Dashboard"
         ],
         "summary": "Follow-up activity",
-        "description": "Follow-up steps delivered in the window, the conversations they reached, how many customers wrote back and how many the last step closed. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Follow-up steps delivered in the window, the conversations they reached, how many customers wrote back and how many the last step closed.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40471,6 +40674,32 @@
               "application/json": {
                 "schema": {
                   "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40501,14 +40730,14 @@
           "Dashboard"
         ],
         "summary": "Knowledge suggestions",
-        "description": "Knowledge suggestions proposed in the window and where each stands: waiting, discarded by the reviewer, approved, rejected. Computed from the records when asked, within METRICS_TIMEOUT_MS counted from the request's arrival; a window that does not fit is refused with a 503 naming `since`.",
+        "description": "Knowledge suggestions proposed in the window and where each stands: waiting, discarded by the reviewer, approved, rejected.",
         "parameters": [
           {
             "name": "since",
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Start of the window, inclusive. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
+              "description": "Start of the window, inclusive. Without it, the window starts at the account's first record. ISO instant (2026-01-01T00:00:00Z). A value that is not one is refused with a 400 naming the parameter.",
               "type": "string"
             }
           },
@@ -40696,6 +40925,32 @@
               "application/json": {
                 "schema": {
                   "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "field": {
+                      "type": "string"
+                    },
+                    "turnId": {
+                      "description": "The playground turn this refusal ended, for its lines on the Logs page (source=playground).",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "The window does not fit in METRICS_TIMEOUT_MS, counted from the request's arrival, because the figures are computed from the records when asked. The error names `since`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -42599,7 +42854,7 @@
           "Instance health"
         ],
         "summary": "Read the database screen",
-        "description": "Returns the database's own figures: the two statement signals (timeouts per minute, slowest mean as a share of the budget) with their value, threshold and state against it; pg_stat_statements deltas over the window (top statements by total and by mean time, with calls, rows, the mean as a share of DB_TX_TIMEOUT_MS and a mean-time series; or, without the extension, how to enable it), the statements that hit their statement_timeout with the plan captured under the scope they ran in and the window's count of them, the size of the screen's tables and their growth, per table its size, growth, tuples, dead-row ratio, whether autovacuum is overdue and vacuum times, never-scanned indexes and the tables read most by sequential scan. Statement texts are normalized by Postgres ($N for every value).",
+        "description": "The database's figures over the window: the two statement signals against their thresholds, the top statements from pg_stat_statements (or how to enable it) and the statements that hit `statement_timeout`, with their plans. Per table it gives size, growth, dead rows and vacuum state, plus never-scanned indexes and the tables most read by sequential scan. Statement texts are normalized by Postgres.",
         "parameters": [
           {
             "name": "window",
@@ -44170,8 +44425,47 @@
           "Integrations"
         ],
         "summary": "Generic inbound webhook",
-        "description": "Public inbound receptor for integrations (n8n-style webhook node); authenticated by the opaque per-instance route token plus the per-instance auth strategy (e.g. HMAC or static header, verified in-handler after tenant resolution), not by a session cookie or bearer. Acks fast (<5s) and dispatches asynchronously; an unknown token and failed auth collapse into the same 401, so a probe cannot tell which routes are live. A GENERIC integration takes `{event_id, conversation_ref, text (at most 4000 characters, line breaks kept), status?}`: `conversation_ref` is the value an HTTP tool of the agent sent as `{{conversation_ref}}`, `event_id` is the idempotency key, and the agent passes `text` on to the customer of that conversation (or leaves a private note when a person holds it). HMAC_SHA256 signs the raw body as hex in `x-webhook-signature` (optionally `sha256=`-prefixed) unless the instance names another signed message: a template over the body, request headers, query-string parameters of this URL and the parts of a `key=value` signature header (the shape Mercado Pago and Stripe sign).",
+        "description": "Public receptor for an integration's events, authenticated by the route token and the instance's own strategy (an HMAC signature or a static header), never by a session or a bearer. It acks within 5 seconds and dispatches asynchronously. An unknown token and a failed authentication answer the same 401, so a probe cannot tell which routes are live.",
         "security": [],
+        "requestBody": {
+          "required": true,
+          "description": "The event as the integration sends it, with the shape below for a GENERIC integration. With HMAC_SHA256 the raw body is signed as hex in `x-webhook-signature`, optionally prefixed `sha256=`, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "event_id",
+                  "conversation_ref",
+                  "text"
+                ],
+                "properties": {
+                  "event_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The idempotency key of the event."
+                  },
+                  "conversation_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The value an HTTP tool of the agent sent as `{{conversation_ref}}`."
+                  },
+                  "text": {
+                    "type": "string",
+                    "maxLength": 4000,
+                    "description": "What the agent passes on to the customer of that conversation, line breaks kept, or leaves as a private note when a person holds it."
+                  },
+                  "status": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "The sender's status for the event, kept with it."
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Returned once the caller is authenticated; `outcome` says what happened to the delivery.",
@@ -46177,7 +46471,7 @@
           "Integrations"
         ],
         "summary": "Test inbound reception",
-        "description": "Runs a pasted sample notification (raw body, optional headers and query string) through this instance's inbound path and returns each stage: signature (header read, signed message, verdict in the receptor's reason vocabulary), mapping, the lookup tool when the instance has one, correlation, and what would be recorded. `dryRun` (default true) writes nothing; false delivers the event as a real notification would. Never returns the secret. At most 10 a minute per workspace.",
+        "description": "Runs a pasted sample notification through this instance's inbound path and returns each stage: the signature check, the mapping, the lookup tool when the instance has one, the correlation and what would be recorded. The secret is never returned.",
         "parameters": [
           {
             "name": "id",
@@ -46232,7 +46526,7 @@
                     "type": "string"
                   },
                   "dryRun": {
-                    "description": "Default true: nothing is written.",
+                    "description": "Default true: nothing is written. False delivers the event as a real notification would.",
                     "type": "boolean"
                   }
                 }
@@ -46267,7 +46561,7 @@
                     "type": "string"
                   },
                   "dryRun": {
-                    "description": "Default true: nothing is written.",
+                    "description": "Default true: nothing is written. False delivers the event as a real notification would.",
                     "type": "boolean"
                   }
                 }
@@ -46302,7 +46596,7 @@
                     "type": "string"
                   },
                   "dryRun": {
-                    "description": "Default true: nothing is written.",
+                    "description": "Default true: nothing is written. False delivers the event as a real notification would.",
                     "type": "boolean"
                   }
                 }
@@ -46468,11 +46762,11 @@
             }
           },
           "429": {
-            "description": "Too many requests — rate limited, or a spend ceiling has been reached.",
+            "description": "More than 10 tests a minute in the workspace.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Too many requests — rate limited, or a spend ceiling has been reached.",
+                  "description": "More than 10 tests a minute in the workspace.",
                   "type": "object",
                   "required": [
                     "error"
@@ -49514,7 +49808,7 @@
           "Resources"
         ],
         "summary": "Index pending knowledge-base documents",
-        "description": "Queue ingestion + embedding for every not-yet-indexed (UNINDEXED) document in the base, e.g. after importing an agent that bundled its documents. Pass includeFailed=true to also re-queue FAILED documents (bulk recovery), and includeIndexed=true to re-embed the documents already indexed too (a base indexed before document titles went into the vectors gets them this way). If the tenant's embedding credential is unconfigured or its secret is not filled yet, nothing is queued and `blocked` explains why (the documents keep their status).",
+        "description": "Queues ingestion and embedding for every UNINDEXED document in the base, as after importing an agent that bundled its documents, and the query adds FAILED or READY ones. Without a usable embedding credential nothing is queued, the documents keep their status and `blocked` says why.",
         "parameters": [
           {
             "name": "id",
@@ -49539,7 +49833,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Also re-embed READY documents: the whole base is indexed again, with each document's title in its vectors.",
+              "description": "Also re-embed READY documents: the whole base is indexed again, with each document's title in its vectors, which a base indexed before titles went into the vectors needs.",
               "type": "boolean"
             }
           },
@@ -56075,7 +56369,7 @@
           "MCP"
         ],
         "summary": "Authorization endpoint",
-        "description": "OAuth 2.1 authorization endpoint, behind the app session. An anonymous visitor is 302-redirected to the login screen with this URL as the return destination (it is opened by a browser, so an API 401 would dead-end the flow); the client and redirect_uri are only validated after that, on the authenticated pass, so an anonymous request carrying a bogus client_id also lands on the login screen rather than a 400. Once authenticated, for the scopes the principal may hold and a redirect_uri in the client's exact allowlist, it either redirects to the consent screen (default) or, when the client is first-party or a sufficient prior approval exists, mints a single-use code and 302-redirects back with code + state + iss. An invalid client/redirect is rejected with 400 and is never redirected TO THE SUPPLIED redirect_uri, which is what prevents open redirects — the only pre-authentication redirect is the local /login one.",
+        "description": "OAuth 2.1 authorization endpoint, behind the app session and opened by a browser, so an anonymous visitor goes to the login screen and comes back here, before the client is validated. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
         "parameters": [
           {
             "name": "client_id",
@@ -56165,7 +56459,7 @@
         ],
         "responses": {
           "302": {
-            "description": "Redirect to the login screen, the consent screen, or the client's registered callback (with code + state + iss). Destination in the `Location` header.",
+            "description": "Redirect to the login screen, the only redirect before authentication, to the consent screen, or to the client's registered callback with code, state and iss. The destination is in the `Location` header.",
             "headers": {
               "Location": {
                 "description": "Redirect destination.",
@@ -56176,11 +56470,11 @@
             }
           },
           "400": {
-            "description": "Bad request — validation failed or the input was malformed.",
+            "description": "The client or the redirect_uri is not valid, answered here and never redirected to the supplied redirect_uri.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad request — validation failed or the input was malformed.",
+                  "description": "The client or the redirect_uri is not valid, answered here and never redirected to the supplied redirect_uri.",
                   "type": "object",
                   "required": [
                     "error"
@@ -58388,7 +58682,7 @@
           "Channels"
         ],
         "summary": "Chatwoot bot webhook",
-        "description": "Public Agent Bot webhook receiver; authenticated by the opaque per-instance route token plus the HMAC signature header (verified in-handler after tenant resolution), not by a session cookie or bearer. Records the delivery durably, then acks (<5s) and processes asynchronously; a delivery that could not be recorded is a 503, for the sender to retry. An unknown token and a bad signature collapse into the same 401, so a probe cannot tell which routes are live.",
+        "description": "Public Agent Bot webhook receiver, authenticated by the route token and the HMAC signature header, never by a session or a bearer. It records the delivery, acks within 5 seconds and processes it asynchronously.",
         "security": [],
         "responses": {
           "200": {
@@ -58459,11 +58753,11 @@
             }
           },
           "401": {
-            "description": "Unauthorized — missing or invalid credentials.",
+            "description": "The token is unknown or the signature is bad, which answer alike so a probe cannot tell which routes are live.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Unauthorized — missing or invalid credentials.",
+                  "description": "The token is unknown or the signature is bad, which answer alike so a probe cannot tell which routes are live.",
                   "type": "object",
                   "required": [
                     "error"
@@ -58485,11 +58779,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "The delivery could not be recorded, so the sender should retry.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "The delivery could not be recorded, so the sender should retry.",
                   "type": "object",
                   "required": [
                     "error"
@@ -58946,7 +59240,7 @@
           "Channels"
         ],
         "summary": "Edit Chatwoot deployment",
-        "description": "Move the deployment to a new base URL of the same Chatwoot (a domain change), replace its admin token (affects every account under it) and/or set its two optional addresses. A new base URL is refused unless it answers as the same Chatwoot: the same user behind the token and every connected account under its id. A new webhook base moves the deployment's live bots onto it.",
+        "description": "Moves the deployment to a new base URL of the same Chatwoot, replaces its admin token for every account under it, or sets its two optional addresses. A new base URL must answer as the same Chatwoot, with the same user behind the token and every connected account under its id.",
         "requestBody": {
           "required": true,
           "content": {
@@ -58965,7 +59259,7 @@
                     "type": "string"
                   },
                   "webhookBaseUrl": {
-                    "description": "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL; set it to the agents' private address when the Chatwoot reaches them on a private network.",
+                    "description": "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL, and the agents' private address fits when the Chatwoot reaches them on a private network. A new value moves the deployment's live bots onto it.",
                     "type": [
                       "string",
                       "null"
@@ -58996,7 +59290,7 @@
                     "type": "string"
                   },
                   "webhookBaseUrl": {
-                    "description": "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL; set it to the agents' private address when the Chatwoot reaches them on a private network.",
+                    "description": "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL, and the agents' private address fits when the Chatwoot reaches them on a private network. A new value moves the deployment's live bots onto it.",
                     "type": [
                       "string",
                       "null"
@@ -59027,7 +59321,7 @@
                     "type": "string"
                   },
                   "webhookBaseUrl": {
-                    "description": "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL; set it to the agents' private address when the Chatwoot reaches them on a private network.",
+                    "description": "The base this Chatwoot calls the agents on (each bot's webhook). Empty or null means PUBLIC_URL, and the agents' private address fits when the Chatwoot reaches them on a private network. A new value moves the deployment's live bots onto it.",
                     "type": [
                       "string",
                       "null"
@@ -61431,7 +61725,7 @@
           "Channels"
         ],
         "summary": "Bind inbox to agent",
-        "description": "Set or clear which agent answers an inbox. Binding lazily provisions the instance's Agent Bot and connects it to the inbox on Chatwoot; unbinding disconnects it. Unbinding an inbox that was deleted in Chatwoot still succeeds: there is no bot left to disconnect. 409 with field replaceForeignBot means the inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read: binding replaces it and unbinding later does not bring it back, so send replaceForeignBot: true to confirm. 502 means Chatwoot was unreachable.",
+        "description": "Sets or clears which agent answers an inbox. Binding provisions the instance's Agent Bot when needed and connects it to the inbox on Chatwoot, and unbinding disconnects it. Unbinding an inbox deleted in Chatwoot still succeeds, since there is no bot left to disconnect.",
         "parameters": [
           {
             "name": "id",
@@ -61472,7 +61766,7 @@
                     ]
                   },
                   "replaceForeignBot": {
-                    "description": "Confirms replacing an Agent Bot this instance does not own (or one that could not be read). Without it, such a bind answers 409.",
+                    "description": "Confirms replacing an Agent Bot this instance does not own, or one that could not be read. Unbinding later does not bring the replaced bot back. Without it, such a bind answers 409.",
                     "type": "boolean"
                   }
                 }
@@ -61493,7 +61787,7 @@
                     ]
                   },
                   "replaceForeignBot": {
-                    "description": "Confirms replacing an Agent Bot this instance does not own (or one that could not be read). Without it, such a bind answers 409.",
+                    "description": "Confirms replacing an Agent Bot this instance does not own, or one that could not be read. Unbinding later does not bring the replaced bot back. Without it, such a bind answers 409.",
                     "type": "boolean"
                   }
                 }
@@ -61514,7 +61808,7 @@
                     ]
                   },
                   "replaceForeignBot": {
-                    "description": "Confirms replacing an Agent Bot this instance does not own (or one that could not be read). Without it, such a bind answers 409.",
+                    "description": "Confirms replacing an Agent Bot this instance does not own, or one that could not be read. Unbinding later does not bring the replaced bot back. Without it, such a bind answers 409.",
                     "type": "boolean"
                   }
                 }
@@ -61628,11 +61922,11 @@
             }
           },
           "409": {
-            "description": "Conflict — a duplicate or a state conflict.",
+            "description": "The inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read. The error names the field `replaceForeignBot`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflict — a duplicate or a state conflict.",
+                  "description": "The inbox is answered by an Agent Bot this instance does not own, or the attached bot could not be read. The error names the field `replaceForeignBot`.",
                   "type": "object",
                   "required": [
                     "error"
@@ -61680,11 +61974,11 @@
             }
           },
           "502": {
-            "description": "Bad gateway — an upstream dependency failed.",
+            "description": "Chatwoot was unreachable.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad gateway — an upstream dependency failed.",
+                  "description": "Chatwoot was unreachable.",
                   "type": "object",
                   "required": [
                     "error"
@@ -61713,7 +62007,7 @@
           "Channels"
         ],
         "summary": "Remove inbox mirror",
-        "description": "Remove the local mirror of an inbox that was deleted in Chatwoot. Only allowed once Chatwoot answers that the inbox is gone: 409 while it still exists there (delete it in Chatwoot first), 502 when that could not be confirmed. Past conversations are kept and stop naming an inbox; past usage and log lines are kept and keep naming the removed one.",
+        "description": "Removes the local mirror of an inbox that was deleted in Chatwoot, once Chatwoot answers that it is gone. Past conversations are kept and stop naming an inbox, while past usage and log lines keep naming the removed one.",
         "parameters": [
           {
             "name": "id",
@@ -61842,11 +62136,11 @@
             }
           },
           "409": {
-            "description": "Conflict — a duplicate or a state conflict.",
+            "description": "The inbox still exists in Chatwoot, so delete it there first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflict — a duplicate or a state conflict.",
+                  "description": "The inbox still exists in Chatwoot, so delete it there first.",
                   "type": "object",
                   "required": [
                     "error"
@@ -61868,11 +62162,11 @@
             }
           },
           "502": {
-            "description": "Bad gateway — an upstream dependency failed.",
+            "description": "Chatwoot could not confirm that the inbox is gone.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad gateway — an upstream dependency failed.",
+                  "description": "Chatwoot could not confirm that the inbox is gone.",
                   "type": "object",
                   "required": [
                     "error"
@@ -61903,7 +62197,7 @@
           "Channels"
         ],
         "summary": "Set the voice agent of an inbox",
-        "description": "Set or clear (`agentId: null`) which voice agent answers the inbox's WhatsApp calls, and write it to the fazer.ai Chatwoot: the inbox's call audio goes to this deployment, and only an enabled voice agent in production takes the calls (otherwise they ring the human agents). Independent of the agent that answers the inbox's messages. 422 for an inbox that is not WhatsApp or an agent that is not a voice agent; 502 when Chatwoot could not be written (the binding is kept, and saving the agent writes it again).",
+        "description": "Sets or clears which voice agent answers the inbox's WhatsApp calls, apart from the agent that answers its messages, and writes it to the fazer.ai Chatwoot so the call audio comes to this deployment. Only an enabled voice agent in production takes the calls, and otherwise they ring the human agents.",
         "parameters": [
           {
             "name": "id",
@@ -62088,11 +62382,11 @@
             }
           },
           "422": {
-            "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+            "description": "The inbox is not WhatsApp, the agent is not a voice agent, or the request is not valid.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "description": "The inbox is not WhatsApp, the agent is not a voice agent, or the request is not valid.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62114,11 +62408,11 @@
             }
           },
           "502": {
-            "description": "Bad gateway — an upstream dependency failed.",
+            "description": "Chatwoot could not be written. The binding is kept, and saving the agent writes it again.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad gateway — an upstream dependency failed.",
+                  "description": "Chatwoot could not be written. The binding is kept, and saving the agent writes it again.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62149,7 +62443,7 @@
           "Channels"
         ],
         "summary": "Add an observer to an inbox",
-        "description": "Attach a MONITORING agent to the inbox as an observer: it receives every event of the inbox on its own Agent Bot and never answers, and the inbox keeps starting conversations open for whoever answers it. Lazily provisions the agent's bot and attaches it as an observer on Chatwoot (needs the fazer.ai Chatwoot with agent bot observers). 422 for an agent that is not in monitoring mode or that already answers the inbox; 502 when Chatwoot was unreachable or has no observer binding.",
+        "description": "Attaches a MONITORING agent to the inbox as an observer, which receives every event of the inbox on its own Agent Bot and never answers. The inbox keeps starting conversations open for whoever answers it. It needs the fazer.ai Chatwoot with Agent Bot observers.",
         "parameters": [
           {
             "name": "id",
@@ -62351,11 +62645,11 @@
             }
           },
           "422": {
-            "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+            "description": "The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Unprocessable — the input is syntactically valid but semantically rejected.",
+                  "description": "The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62377,11 +62671,11 @@
             }
           },
           "502": {
-            "description": "Bad gateway — an upstream dependency failed.",
+            "description": "Chatwoot was unreachable or has no observer binding.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Bad gateway — an upstream dependency failed.",
+                  "description": "Chatwoot was unreachable or has no observer binding.",
                   "type": "object",
                   "required": [
                     "error"

@@ -669,7 +669,7 @@ export const knowledgeController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Index pending knowledge-base documents",
-        "Queue ingestion + embedding for every not-yet-indexed (UNINDEXED) document in the base, e.g. after importing an agent that bundled its documents. Pass includeFailed=true to also re-queue FAILED documents (bulk recovery), and includeIndexed=true to re-embed the documents already indexed too (a base indexed before document titles went into the vectors gets them this way). If the tenant's embedding credential is unconfigured or its secret is not filled yet, nothing is queued and `blocked` explains why (the documents keep their status).",
+        "Queues ingestion and embedding for every UNINDEXED document in the base, as after importing an agent that bundled its documents, and the query adds FAILED or READY ones. Without a usable embedding credential nothing is queued, the documents keep their status and `blocked` says why.",
       ),
       response: errors(400, 401, 403, 404, 422),
       params: t.Object({
@@ -687,7 +687,7 @@ export const knowledgeController = new Elysia({
         includeIndexed: t.Optional(
           t.Boolean({
             description:
-              "Also re-embed READY documents: the whole base is indexed again, with each document's title in its vectors.",
+              "Also re-embed READY documents: the whole base is indexed again, with each document's title in its vectors, which a base indexed before titles went into the vectors needs.",
           }),
         ),
       }),

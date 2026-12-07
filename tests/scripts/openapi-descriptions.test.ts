@@ -1,0 +1,114 @@
+import { describe, expect, test } from "bun:test";
+import {
+  countSentences,
+  countWords,
+  descriptionProblems,
+  MAX_SENTENCES,
+  MAX_WORDS,
+  operationDescriptionProblems,
+} from "../../scripts/lib/openapi-descriptions";
+
+// The rule for an operation's description in the published spec: one to three sentences, at most 60
+// words, no issue, PR or file of this repository. The committed openapi.json follows it.
+
+describe("countSentences", () => {
+  test("counts the sentences of plain prose", () => {
+    expect(countSentences("Lists agents.")).toBe(1);
+    expect(countSentences("Lists agents. Newest first! Paged?")).toBe(3);
+    expect(countSentences("")).toBe(0);
+  });
+
+  test("an abbreviation, a decimal or a dot inside code does not end a sentence", () => {
+    expect(countSentences("Reads a key, e.g. the token. Then stops.")).toBe(2);
+    expect(countSentences("Retries after 1.5 seconds.")).toBe(1);
+    expect(
+      countSentences("Answers `{ ok: false }. Then.` when it fails. Done."),
+    ).toBe(2);
+  });
+});
+
+describe("countWords", () => {
+  test("a code span is one word", () => {
+    expect(countWords("Same as `GET /v1/agents/{id}/call-floor` here.")).toBe(
+      4,
+    );
+    expect(countWords("  ")).toBe(0);
+  });
+});
+
+describe("descriptionProblems", () => {
+  test("a short description passes", () => {
+    expect(
+      descriptionProblems(
+        "Returns a single agent by id. `effective.limits` is read-only.",
+      ),
+    ).toEqual([]);
+  });
+
+  test("more than three sentences fails", () => {
+    const problems = descriptionProblems("One. Two. Three. Four.");
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(`at most ${MAX_SENTENCES}`);
+  });
+
+  test("more than 60 words fails, and 60 passes", () => {
+    // The literal 60, not MAX_WORDS: the test pins the rule, so a change to the constant fails here.
+    expect(MAX_WORDS).toBe(60);
+    const sixty = `${Array(60).fill("word").join(" ")}.`;
+    expect(descriptionProblems(sixty)).toEqual([]);
+    const problems = descriptionProblems(`word ${sixty}`);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(`at most ${MAX_WORDS}`);
+  });
+
+  for (const [what, text] of [
+    ["an issue number", "Fixed in #697."],
+    ["an issue number in parentheses", "Kept for clients (#804)."],
+    ["an issue of another repository", "See fazer-ai/projects#697."],
+    ["a PR", "Added in PR 12."],
+    ["a repository path", "As described in docs/saas.md."],
+    ["a source path in code", "Set in `src/config.ts`."],
+    ["a source file", "The rule lives in openapi.ts now."],
+  ] as const)
+    test(`a description citing ${what} fails`, () => {
+      expect(descriptionProblems(text).join(" ")).toContain("cites");
+    });
+
+  test("a number, a hash in a URL fragment or a JSON media type is not a reference", () => {
+    expect(
+      descriptionProblems(
+        "Returns up to 100 items as application/json, linked from /docs#limits.",
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("operationDescriptionProblems", () => {
+  test("names each operation that breaks the rule, by method and path", () => {
+    const doc = {
+      paths: {
+        "/v1/a": {
+          get: { description: "Fine." },
+          post: { description: "One. Two. Three. Four." },
+          parameters: [{ description: "One. Two. Three. Four." }],
+        },
+        "/v1/b": {
+          delete: { summary: "No description" },
+          patch: { description: "One. Two. Three. Four." },
+          put: { description: "One. Two. Three. Four." },
+        },
+      },
+    };
+    const problems = operationDescriptionProblems(doc);
+    expect(problems.map((p) => `${p.method} ${p.path}`)).toEqual([
+      "POST /v1/a",
+      "PUT /v1/b",
+      "PATCH /v1/b",
+    ]);
+  });
+
+  test("the committed openapi.json follows the rule", async () => {
+    const doc = await Bun.file("openapi.json").json();
+    expect(operationDescriptionProblems(doc)).toEqual([]);
+  });
+});

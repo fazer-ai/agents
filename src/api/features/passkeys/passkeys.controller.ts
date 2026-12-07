@@ -249,15 +249,38 @@ export const passkeysController = new Elysia({
       requireAuth: true,
       body: t.Object({
         // NOTE: the current password, so no minimum, as on /auth/password.
-        password: t.Optional(t.String({ maxLength: 256 })),
-        googleCredential: t.Optional(t.String({ maxLength: 8192 })),
-        conditional: t.Optional(t.Boolean()),
+        password: t.Optional(
+          t.String({
+            maxLength: 256,
+            description:
+              "The account's current password, as proof. Not needed within 5 minutes of a password or Google sign-in, and checked when sent.",
+          }),
+        ),
+        googleCredential: t.Optional(
+          t.String({
+            maxLength: 8192,
+            description:
+              "A Google ID token for the account's own Google identity, as proof in place of the password.",
+          }),
+        ),
+        conditional: t.Optional(
+          t.Boolean({
+            description:
+              'Options for the browser\'s silent upgrade (`mediation: "conditional"`): user verification preferred, and the response may report neither presence nor verification.',
+          }),
+        ),
       }),
       detail: doc(
         "Start registering a passkey",
-        "Asks for the credential the account already has: the current password, or a Google ID token for the account's own Google identity (a session alone would let a stolen cookie plant a passkey that outlives a password change). Within 5 minutes of a password or Google sign-in the session itself is that proof and the body may carry none; a proof that is sent is still checked. 400 when the proof does not check out. Returns a single-use challenge (5 minutes) for `navigator.credentials.create`: discoverable credential, user verification required, the caller's existing passkeys excluded. `conditional: true` asks for options for the browser's silent upgrade (`mediation: \"conditional\"`): user verification preferred, and the response may report neither presence nor verification. On the strict credential rate limit, since it takes a password. Refused (403) with an API key.",
+        "Returns a single-use challenge, valid for 5 minutes, for `navigator.credentials.create`: a discoverable credential with user verification required, excluding the caller's existing passkeys. It asks for proof of the credential the account already has, because a session alone would let a stolen cookie plant a passkey that outlives a password change. It is on the strict credential rate limit.",
       ),
-      response: errors(400, 401, 403, 422, 503),
+      response: errors(
+        [400, "The password or Google proof does not check out."],
+        401,
+        [403, "Called with an API key."],
+        422,
+        503,
+      ),
     },
   )
   .post(

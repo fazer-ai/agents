@@ -118,6 +118,13 @@ for (const { line, checked } of await assertConnectionBudget()) {
   else logger.warn("Connection budget %s (DB unavailable?); continuing", line);
 }
 
+// NOTE: The openapi plugin builds its document once, on the first request for it, from route schemas
+// that Elysia rewrites in place as it compiles each route's validators (it adds
+// `additionalProperties`). Asking for it before the port is bound makes the served document the same
+// whatever traffic comes first: the one `openapi.json` commits, which the generator reads the same way.
+if (config.env !== "production")
+  await app.handle(new Request("http://localhost/api/docs/json"));
+
 let port = config.port;
 
 // NOTE: Everything that needs the bound server runs in the listen callback,

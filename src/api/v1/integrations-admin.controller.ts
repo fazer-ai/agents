@@ -439,7 +439,7 @@ export const integrationsAdminController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Test inbound reception",
-        `Runs a pasted sample notification (raw body, optional headers and query string) through this instance's inbound path and returns each stage: signature (header read, signed message, verdict in the receptor's reason vocabulary), mapping, the lookup tool when the instance has one, correlation, and what would be recorded. \`dryRun\` (default true) writes nothing; false delivers the event as a real notification would. Never returns the secret. At most ${TEST_RECEPTION_PER_MINUTE} a minute per workspace.`,
+        "Runs a pasted sample notification through this instance's inbound path and returns each stage: the signature check, the mapping, the lookup tool when the instance has one, the correlation and what would be recorded. The secret is never returned.",
       ),
       params: t.Object({
         id: t.String({
@@ -471,10 +471,16 @@ export const integrationsAdminController = new Elysia({
           }),
         ),
         dryRun: t.Optional(
-          t.Boolean({ description: "Default true: nothing is written." }),
+          t.Boolean({
+            description:
+              "Default true: nothing is written. False delivers the event as a real notification would.",
+          }),
         ),
       }),
-      response: errors(400, 401, 403, 404, 409, 422, 429),
+      response: errors(400, 401, 403, 404, 409, 422, [
+        429,
+        `More than ${TEST_RECEPTION_PER_MINUTE} tests a minute in the workspace, or the caller's global rate limit is spent.`,
+      ]),
     },
   )
   .delete(

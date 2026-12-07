@@ -11,6 +11,10 @@ import { passkeysController } from "@/api/features/passkeys/passkeys.controller"
 import { realtimeController } from "@/api/features/realtime/realtime.controller";
 import { updatesController } from "@/api/features/updates/updates.controller";
 import { servedSpecResponse } from "@/api/lib/openapi";
+import {
+  normalizeOpenApiDocument,
+  type OpenApiDoc,
+} from "@/api/lib/openapi-document";
 import { agentsController } from "@/api/v1/agents.controller";
 import { alertChannelsController } from "@/api/v1/alert-channels.controller";
 import { apiKeysController } from "@/api/v1/api-keys.controller";
@@ -65,14 +69,17 @@ const api = new Elysia()
   // Off, the client channel answers like a missing route, ahead of auth and the body (see the gate).
   // DEV-only: the OpenAPI document served at /docs/json goes through servedSpecResponse (the tenant
   // header declared, a file body as multipart only), the header prefilled for Scalar unless the
-  // request is `bun openapi:generate` reading the published copy. Any other response on that path,
-  // such as the rate limiter's 429, passes through untouched. Registered before the openapi
-  // plugin so this global hook also wraps the plugin's own spec route; a no-op outside dev or off
-  // the spec path.
+  // request is `bun openapi:generate` reading the published copy, and is published normalized, as
+  // openapi.json commits it. Any other response on that path, such as the rate limiter's 429, passes
+  // through untouched. Registered before the openapi plugin so this global hook also wraps the
+  // plugin's own spec route; a no-op outside dev or off the spec path.
   .onAfterHandle({ as: "global" }, ({ path, response, request }) => {
     // both spellings the plugin answers, `/docs/json` and `/docs/json/`
     if (config.env === "production" || !/\/docs\/json\/?$/.test(path)) return;
-    return servedSpecResponse(response, request);
+    const served = servedSpecResponse(response, request);
+    if (served === undefined) return;
+    // the published document, the same one openapi.json commits (src/api/lib/openapi-document.ts)
+    return normalizeOpenApiDocument(served as OpenApiDoc);
   })
   // API docs (Scalar), DEV ONLY (enabled:false in prod skips the routes + spec entirely). Mounted
   // on the API instance so the OpenAPI spec is generated ONLY from the API route schemas (enums,

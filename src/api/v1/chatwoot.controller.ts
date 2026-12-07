@@ -98,7 +98,7 @@ export const chatwootController = new Elysia({
     detail: {
       ...doc(
         "Chatwoot bot webhook",
-        "Public Agent Bot webhook receiver; authenticated by the opaque per-instance route token plus the HMAC signature header (verified in-handler after tenant resolution), not by a session cookie or bearer. Records the delivery durably, then acks (<5s) and processes asynchronously; a delivery that could not be recorded is a 503, for the sender to retry. An unknown token and a bad signature collapse into the same 401, so a probe cannot tell which routes are live.",
+        "Public Agent Bot webhook receiver, authenticated by the route token and the HMAC signature header, never by a session or a bearer. It records the delivery, acks within 5 seconds and processes it asynchronously.",
       ),
       security: [],
       responses: {
@@ -121,8 +121,14 @@ export const chatwootController = new Elysia({
           }),
         ),
         400: errorResponse(400),
-        401: errorResponse(401),
-        503: errorResponse(503),
+        401: errorResponse(
+          401,
+          "The token is unknown or the signature is bad, which answer alike so a probe cannot tell which routes are live.",
+        ),
+        503: errorResponse(
+          503,
+          "The delivery could not be recorded, so the sender should retry.",
+        ),
       },
     },
     params: t.Object({

@@ -480,7 +480,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get agent",
-        "Returns a single agent by id. `agent.settings` is the bag as stored, which is what a PATCH sends back. `effective.limits` is what the runtime enforces: the stored execution limits with every absent or `null` field read as its default (`maxToolCalls` 10, `maxHistoryTokens` null = no ceiling, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60, `maxProactivePerDay` 10; a stored `0` on the last two means no limit). It is read-only: do not send it back.",
+        "Returns one agent, with `agent.settings` as stored, which a PATCH sends back. `effective.limits`, read-only, is what the runtime enforces, an absent or `null` field read as its default: `maxToolCalls` 10, `maxHistoryTokens` none, `retrySilence` true, `allowJsonReply` false, `maxTurnsPerHour` 60 and `maxProactivePerDay` 10. A stored `0` on the last two means no limit.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -508,7 +508,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get guardrail health",
-        "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and the error it carried. A check counted here judged nothing: the screening let the message through by default (`onFailure: pass`), or held it and asked for a hand-over under `onFailure: hold`. It does not follow that the turn went out unscreened: the other direction may still have screened it, and a split output analysis can carry an error from one half and a violation from the other.",
+        "Counts the guardrail analyses that could not run for this agent in the recent window, with the most recent one and its error. A check counted here judged nothing, but the other direction may still have screened the turn, and a split output analysis can carry an error from one half and a violation from the other.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -535,7 +535,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get agent configuration health",
-        'The configuration warnings the agent editor shows, computed server-side over the SAVED agent: a feature switched on with no credential, a credential referenced but never filled, a credential the vault no longer holds, two settings that cancel each other out, and text past the cap its reader keeps. Each issue carries a `severity` — `blocking` (the agent does not answer, or answers without a protection whose switch reads "on"), `degraded` (it answers, and a feature that is on does not run) or `advisory` (nothing is off; the operator has a choice to make) — plus the same sentence the console shows, in the language of Accept-Language. `unchecked` names the live readings this call did not take (Chatwoot, guardrail health), because both of those fail as an empty result that reads exactly like a clean one — an empty `unchecked` is what makes a clean answer trustworthy. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`, where `healthy` is true when no blocking and no degraded issue is live.',
+        "The configuration warnings the agent editor shows, for the saved agent. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence, `healthy` means no blocking or degraded issue, and a clean answer counts only with an empty `unchecked` (live readings not taken).",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -560,7 +560,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get the agent's full-detail usage",
-        "What this agent keeps of its turns' full detail (`settings.observability.fullDetailRetentionDays`, every tool result and the audited system prompt whole, beside the log lines cut at 2,000 characters) and what that is using now. `retentionDays` is the setting (null = off), `effectiveDays` the days a line written now is kept (the setting, capped by `FLOWLOG_RETENTION_DAYS`), `lines` the log lines whose full text is still kept, and `bytes` what the distinct texts they point to take on disk, compressed. A text identical across lines is stored once, and one shared with another agent counts for both. Read the texts themselves on `GET /api/v1/conversations/:id` (`trail[].fullOutput`).",
+        "What this agent keeps of its turns' full detail, and the disk it uses. `retentionDays` is the setting (null = off), `effectiveDays` the days a new line is kept (capped by `FLOWLOG_RETENTION_DAYS`), `lines` the lines whose full text is kept and `bytes` the compressed size of their distinct texts, a text shared with another agent counted for both.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -585,7 +585,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Estimate the agent's call floor",
-        'An ESTIMATE, in tokens, of what every model call of the saved agent sends before the first line of history: its instructions, what the runtime appends to them (the knowledge-base grounding rules, the MCP server block) and each granted tool\'s schema, largest first. A heuristic count that can run low against what a provider bills. What only a conversation supplies (contact attributes, appointments, other-inbox context, per-turn notices) is not in it, so it is a floor, not the size of a call. An agent that observes with the decisions engine never sends this prompt and answers `{ engine: "decisions" }` with no numbers. Shape: `{ engine: "llm", instructions, instructionsAdded, instructionsAddedBy{ grounding, mcp }, tools[{ name, category, estimatedTokens }], total }`.',
+        'An estimate, in tokens, of what every model call of the saved agent sends before any history: `{ engine: "llm", instructions, instructionsAdded, instructionsAddedBy, tools[], total }`, tools largest first, each with `name`, `category` and `estimatedTokens`. It is a floor, since a conversation adds more. An agent on the decisions engine answers `{ engine: "decisions" }`.',
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -611,7 +611,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Estimate the call floor of an unsaved tool set",
-        "The same estimate as `GET /v1/agents/{id}/call-floor`, measured with the given grants (and settings, when sent) in place of the saved ones, so an editor can show what saving them would send. Nothing is written. The grants are validated as `PUT /v1/agents/{id}/tool-selections` validates them; a grant pointing at something this tenant does not have counts as absent, as it would at runtime.",
+        "The same estimate as `GET /v1/agents/{id}/call-floor`, with the given grants and settings in place of the saved ones, so an editor can show what saving them would send. Nothing is written. The grants are validated as `PUT /v1/agents/{id}/tool-selections` does, and one pointing at something the tenant lacks counts as absent.",
       ),
       response: errors(400, 401, 403, 404, 422),
       requireRole: "TENANT_ADMIN",
@@ -672,7 +672,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Check and sync the agent's calls",
-        "Over the SAVED agent: resolves the key of the voice provider `settings.calls.provider` names (ElevenLabs Agents, the only one today; for it the audio replies' ElevenLabs key also serves), checks it can run that provider's agents, and creates or updates the agent that carries this agent's WhatsApp calls on the customer's account there, writing its id to `settings.calls.providerAgentId`. Answers `{ ok: true, providerAgentId }`, or `{ ok: false, problem, detail }` with problem one of `disabled`, `no_credential`, `credential_unusable`, `invalid_key`, `missing_permission` (a text-to-speech-only key), `unreachable`, `sync_failed`. Every call runs the same sync as it opens; this is what the console runs after a save, so a bad key shows on the screen rather than on the first call.",
+        "Checks the key of the voice provider `settings.calls.provider` names, and creates or updates the provider agent that carries this agent's WhatsApp calls, writing its id to `settings.calls.providerAgentId`. It answers `{ ok: true, providerAgentId }` or `{ ok: false, problem, detail }`, with `problem` one of `disabled`, `no_credential`, `credential_unusable`, `invalid_key`, `missing_permission`, `unreachable` or `sync_failed`.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -732,7 +732,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "List inboxes that answer out of hours",
-        'The agent\'s bound inboxes whose Chatwoot inbox-level out-of-office reply is configured (working hours enabled AND a message set), read live from Chatwoot. Chatwoot\'s schedule is keyed on the day of the week alone, so it cannot express the dated closures this product\'s business hours can: the two calendars disagree on holidays by construction. An inbox on an unreachable Chatwoot account is omitted rather than reported, so an empty list means "nothing found", not "nothing to find".',
+        "The agent's bound inboxes whose Chatwoot out-of-office reply is configured (working hours on and a message set), read live from Chatwoot, whose weekly schedule cannot express this product's dated closures. An inbox on an unreachable Chatwoot account is left out, so an empty list means nothing was found, not that there is nothing to find.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

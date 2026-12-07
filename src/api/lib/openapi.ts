@@ -50,11 +50,26 @@ const STATUS_DESCRIPTION: Record<number, string> = {
   // turn entry points, whose failure names the turn it ended.
   500: "Internal error — the request failed on the server.",
   502: "Bad gateway — an upstream dependency failed.",
+  503: "Service unavailable: a dependency is down, or the request ran out of time.",
+  504: "Gateway timeout: an upstream dependency did not answer in time.",
 };
+
+// A route's own description of a status adds to the shared one and never replaces it: a status has
+// causes every route shares (the role and tenant gates, the rate limiter, an upstream failure), so a
+// route names the causes it adds, and a reader still sees that others exist.
+export function errorDescription(status: number, routeCauses?: string): string {
+  const shared = STATUS_DESCRIPTION[status] ?? "Error.";
+  return routeCauses
+    ? `${shared} Causes on this route include: ${routeCauses}`
+    : shared;
+}
 
 // The per-status error body shared by `errors(...)` and `errorResponse(...)`, so the two
 // builders can never drift apart in the published spec.
-function errorSchema(status: number): typeof ErrorResponse {
+function errorSchema(
+  status: number,
+  description?: string,
+): typeof ErrorResponse {
   return t.Object(
     {
       error: t.String(),
@@ -66,24 +81,31 @@ function errorSchema(status: number): typeof ErrorResponse {
         }),
       ),
     },
-    { description: STATUS_DESCRIPTION[status] ?? "Error." },
+    { description: errorDescription(status, description) },
   );
 }
 
-// Build the `response` status map for the error codes a route can actually return. Each status reuses
-// the standard error body with a status-appropriate description.
-//
-// CRITICAL: the `const` type parameter makes the return type a map of LITERAL numeric keys
-// (`{ 400: …; 404: … }`), NOT `Record<number, …>`. A `Record<number>` index signature would tell
-// the Eden treaty client that EVERY status (including 200) is the error body, collapsing the success
-// `data` type to `{ error: string }` across the whole client. With literal keys, only the declared
-// error statuses are constrained and the 2xx success type is still inferred from the handler return.
-export function errors<const S extends readonly number[]>(
+// The `response` status map for the error codes a route can return, each with the standard error
+// body. The `const` type parameter keeps LITERAL numeric keys: a `Record<number, …>` would tell the
+// Eden treaty client that every status, 200 included, is the error body. A status can come as
+// `[status, description]` when the route's reason for it is worth saying, because what a route
+// refuses and why belongs to the response, not to the route's description.
+type ErrorStatus = number | readonly [number, string];
+type StatusOf<E> = E extends readonly [infer N extends number, string] ? N : E;
+
+export function errors<const S extends readonly ErrorStatus[]>(
   ...statuses: S
-): { [K in S[number]]: typeof ErrorResponse } {
-  const out = {} as { [K in S[number]]: typeof ErrorResponse };
-  for (const code of statuses) {
-    (out as Record<number, typeof ErrorResponse>)[code] = errorSchema(code);
+): { [K in StatusOf<S[number]> & number]: typeof ErrorResponse } {
+  const out = {} as {
+    [K in StatusOf<S[number]> & number]: typeof ErrorResponse;
+  };
+  for (const entry of statuses) {
+    const [code, description] =
+      typeof entry === "number" ? [entry, undefined] : entry;
+    (out as Record<number, typeof ErrorResponse>)[code] = errorSchema(
+      code,
+      description,
+    );
   }
   return out;
 }
@@ -132,8 +154,11 @@ export function htmlResponse(description: string): ResponseDoc {
 // error statuses inside `detail.responses` (the openapi plugin replaces `responses` wholesale when
 // a `response` schema is present, so mixing `response: errors(...)` with a `detail` 200 drops the
 // 200). Reuses `errorSchema` so the published spec stays byte-uniform with `errors(...)`.
-export function errorResponse(status: number): ResponseDoc {
-  const schema = errorSchema(status);
+export function errorResponse(
+  status: number,
+  description?: string,
+): ResponseDoc {
+  const schema = errorSchema(status, description);
   return {
     description: schema.description ?? "Error.",
     content: { "application/json": { schema } },
@@ -163,7 +188,7 @@ export const SESSION_ONLY: DocumentDecoration = {
 export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
 
 const TENANT_HEADER_DESCRIPTION =
-  "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant: it sends this where the operation takes its tenant from the request, and an operation that names its target in the path, query or body takes it from there, with no need for this header. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it.";
+  "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant and sends it where the operation takes its tenant from the request. A person in more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key ignores it.";
 
 const OPENAPI_OPERATION_METHODS = new Set([
   "get",

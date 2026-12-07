@@ -300,9 +300,19 @@ export const adminController = new Elysia({
       }),
       detail: doc(
         "Update user role",
-        "Change the role a user holds in a tenant. A tenant administrator re-roles members of their own tenant; the fleet names the tenant (or the user's only one). Demoting a fleet administrator is explicit (`demoteFleet`): a person with memberships keeps them and names no tenant, a person with none must name the tenant they join. Refuses (409) to demote the last administrator of a scope.",
+        "Changes the role a user holds in a tenant. A tenant administrator re-roles members of their own tenant, and a fleet administrator names the tenant, or takes the fleet role away with `demoteFleet`.",
       ),
-      response: errors(400, 401, 403, 404, 409, 422),
+      response: errors(
+        400,
+        401,
+        403,
+        404,
+        [
+          409,
+          "The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
+        ],
+        422,
+      ),
     },
   )
   // Remove a user: from the caller's tenant for a tenant admin, the whole account for the fleet. Step-up (`confirmStepUp`): the
@@ -383,7 +393,7 @@ export const adminController = new Elysia({
       detail: {
         ...doc(
           "Preview adding a super admin",
-          "Say what adding this email as a super admin would do right now: `promote` (an account exists), `invite` (no account; a fleet invitation would be minted), `verify` (an account exists, but public signup is open and it has no Google identity, so it gets the invitation and must accept it signed in) or `already` (the person is already a super admin). Exact, case-insensitive match. A preview only; the write decides again.",
+          "Says what adding this email as a super admin would do now, matched exactly and ignoring case: `promote` (an account exists), `invite` (no account, so a fleet invitation would be minted), `verify` (the account gets the invitation and accepts it signed in, because public signup is open and it has no Google identity) or `already`. The write decides again.",
         ),
         ...NO_TENANT_SELECTOR,
       },
@@ -450,12 +460,21 @@ export const adminController = new Elysia({
       detail: {
         ...doc(
           "Add a super admin",
-          "Make a person a fleet super admin. An email that already has an account is promoted immediately and keeps its tenant memberships (`result: promoted`), unless public signup is open and the account has no Google identity, since then nothing proved the address is its owner's; that account, and an email with no account, get a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link). Requires a signed-in SUPER_ADMIN session and its password; refuses an API key. Returns 409 when the person is already a super admin.",
+          "Makes a person a fleet super admin. An account is promoted and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
         ),
         ...SESSION_ONLY,
         ...NO_TENANT_SELECTOR,
       },
-      response: errors(400, 401, 403, 409, 422),
+      response: errors(
+        400,
+        401,
+        [
+          403,
+          "The caller is signed in but not as a SUPER_ADMIN session (an API key or a lower role), or the step-up password is wrong.",
+        ],
+        [409, "The person is already a super admin."],
+        422,
+      ),
     },
   )
   // Invite a user into a tenant. A SUPER_ADMIN targets one explicitly via body.tenantId (400 if

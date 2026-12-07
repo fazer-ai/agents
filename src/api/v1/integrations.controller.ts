@@ -59,9 +59,62 @@ export const integrationsController = new Elysia({
     detail: {
       ...doc(
         "Generic inbound webhook",
-        "Public inbound receptor for integrations (n8n-style webhook node); authenticated by the opaque per-instance route token plus the per-instance auth strategy (e.g. HMAC or static header, verified in-handler after tenant resolution), not by a session cookie or bearer. Acks fast (<5s) and dispatches asynchronously; an unknown token and failed auth collapse into the same 401, so a probe cannot tell which routes are live. A GENERIC integration takes `{event_id, conversation_ref, text (at most 4000 characters, line breaks kept), status?}`: `conversation_ref` is the value an HTTP tool of the agent sent as `{{conversation_ref}}`, `event_id` is the idempotency key, and the agent passes `text` on to the customer of that conversation (or leaves a private note when a person holds it). HMAC_SHA256 signs the raw body as hex in `x-webhook-signature` (optionally `sha256=`-prefixed) unless the instance names another signed message: a template over the body, request headers, query-string parameters of this URL and the parts of a `key=value` signature header (the shape Mercado Pago and Stripe sign).",
+        "Public receptor for an integration's events, authenticated by the route token and the instance's strategy (an HMAC signature, a static header, or the token alone for an Asaas instance set to `NONE`). It acks within 5 seconds and dispatches asynchronously. An unknown token and a failed authentication answer the same 401, so a probe cannot tell which routes are live.",
       ),
       security: [],
+      requestBody: {
+        required: true,
+        description:
+          "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels as hex, optionally prefixed `sha256=`, in the instance's signature header, `x-webhook-signature` by default. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+        content: {
+          "application/json": {
+            schema: {
+              anyOf: [
+                {
+                  type: "object",
+                  title: "GENERIC event",
+                  required: ["event_id", "conversation_ref", "text"],
+                  properties: {
+                    event_id: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: 512,
+                      description:
+                        "The idempotency key of the event, with no NUL character or unpaired surrogate.",
+                    },
+                    conversation_ref: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: 512,
+                      description:
+                        "The value an HTTP tool of the agent sent as `{{conversation_ref}}`, with no NUL character or unpaired surrogate.",
+                    },
+                    text: {
+                      type: "string",
+                      maxLength: 4000,
+                      pattern: "\\S",
+                      description:
+                        "What the agent passes on to the customer of that conversation, line breaks kept, or leaves as a private note when a person holds it. Not blank.",
+                    },
+                    status: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: 64,
+                      description:
+                        "The sender's status for the event, kept with it.",
+                    },
+                  },
+                },
+                {
+                  title: "Provider notification",
+                  description:
+                    "A provider's own payload, read by that integration's mapper, or a notification of any JSON shape that a fetch-back instance uses to read the record back.",
+                },
+              ],
+            },
+          },
+        },
+      },
       responses: {
         200: jsonResponse(
           "Returned once the caller is authenticated; `outcome` says what happened to the delivery.",

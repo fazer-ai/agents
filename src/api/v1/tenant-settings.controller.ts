@@ -228,7 +228,7 @@ export const tenantSettingsController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Get spend-ceiling usage",
-        "Dollars spent this calendar month per traffic source, as the usage ledger priced the calls, against the configured ceiling, with the figure's health (when it was last refreshed, whether the poll is failing) and the calls no price covered, by model. Returned for both sources whether or not a ceiling is set, so the number is available to whoever has to pick one.",
+        "Dollars spent this calendar month per traffic source, as the usage ledger priced the calls, against the ceiling, with when the figure was refreshed, whether the poll is failing and the unpriced calls by model. Both sources answer with or without a ceiling, so whoever picks one sees the number.",
       ),
       response: errors(401, 403, 404),
     },
@@ -309,7 +309,7 @@ export const tenantSettingsController = new Elysia({
     {
       detail: doc(
         "Get the proactive breaker",
-        "The account-wide breaker for proactive messages: its mode (`auto`, `fixed` or `off`), the limit in force and, for the automatic one, the peak it came from; the proactive messages counted toward it now; and whether it is tripped, since when and at what count. Readable by every member of the account, since the console shows a banner on every page while it is tripped.",
+        "The account-wide breaker for proactive messages: its mode (`auto`, `fixed` or `off`), the limit in force and the peak an automatic one came from, the messages counted now and whether it is tripped, since when and at what count. Every member can read it, because the console shows a banner on every page while it is tripped.",
       ),
       response: errors(401, 403, 404),
     },

@@ -107,7 +107,9 @@ import type { AuthContext } from "@/modules/contact-auth/check";
 import {
   mediaRefusedThrough,
   recordMediaRefusal,
+  recordWatcherMediaRefusal,
   refusedCovers,
+  watcherMediaRefusedThrough,
 } from "@/modules/contact-auth/media-refusal";
 import {
   observerArmPermit,
@@ -5824,18 +5826,27 @@ async function processDelivery(
       observing && n.message?.id != null
         ? `${mediaAdmissionKey(params.tenantId, params.instanceId, n.message.id)}:watcher:${rt.agentId}`
         : null;
-    // A message the conversation's mark already refuses is not read by a yes given since, and its
-    // gate is not asked again.
+    // A message the conversation's mark already refuses, or this watcher's own refusal (kept while
+    // the readership was in dispute), is not read by a yes given since, and its gate is not asked again.
     const refused =
-      mirror.conversationRowId !== null &&
-      refusedCovers(
-        await mediaRefusedThrough(
-          params.tenantId,
-          mirror.conversationRowId,
-          base,
-        ),
-        n.message?.id,
-      );
+      (observing &&
+        refusedCovers(
+          watcherMediaRefusedThrough(
+            params.tenantId,
+            mirror.conversationRowId,
+            rt.agentId,
+          ),
+          n.message?.id,
+        )) ||
+      (mirror.conversationRowId !== null &&
+        refusedCovers(
+          await mediaRefusedThrough(
+            params.tenantId,
+            mirror.conversationRowId,
+            base,
+          ),
+          n.message?.id,
+        ));
     // The endpoint's answer is what is reused; the conditions are asked again, since a label
     // removed since then takes the conversation out of scope.
     const lateAdmitted =
@@ -5881,9 +5892,10 @@ async function processDelivery(
       mediaAwaitsGate = true;
     } else if (observing && !lateAdmitted && !watcherPermit) {
       // Whether this refusal is only the coverage check's doubt: the responder's sibling is still
-      // unseen and its own route would elect the responder. Then it declines for this watcher alone.
-      // Otherwise the reader's gate keeps the conversation's media from every provider, as a
-      // responder's does: the mark, which no other route reads past (docs/contact-auth.md).
+      // unseen and its own route would elect another agent. Then it is kept for this watcher alone,
+      // which a late update of the same message reads past no more than the mark. Otherwise the
+      // reader's gate keeps the conversation's media from every provider, as a responder's does: the
+      // mark, which no other route reads past (docs/contact-auth.md).
       const contested =
         responderRt !== null &&
         !responderCovers &&
@@ -5895,7 +5907,14 @@ async function processDelivery(
           (r) => r !== null && r.agentId !== rt.agentId,
           () => false,
         ));
-      if (!contested)
+      if (contested)
+        recordWatcherMediaRefusal(
+          params.tenantId,
+          mirror.conversationRowId,
+          rt.agentId,
+          n.message?.id,
+        );
+      else
         await recordMediaRefusal(
           params.tenantId,
           mirror.conversationRowId,

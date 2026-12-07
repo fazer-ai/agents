@@ -263,7 +263,7 @@ that does not run unless a later allow re-arms it (see "Asked once per arm").
   skipped and the refusal is written on the conversation's mark (Media waits for the gate), as a
   responder's refusal is: the reader is the only agent that reads the conversation's media, so its
   refusal is the conversation's. Not while the responder's delivery of the same message has not
-  landed and the responder's route would elect the responder: there the refusal is the watcher's own. An allowed message is remembered per watcher, so Chatwoot's late
+  landed and the responder's route would elect another agent: there the refusal is kept for that watcher and the message only, in this process (lost on a restart, like the endpoint refusals the observer gate keeps), so the responder decides under its own gate and Chatwoot's late update of the same audio is still not read by that watcher on a later allow. An allowed message is remembered per watcher, so Chatwoot's late
   update of the same audio does not ask the endpoint again. A pass that asks for itself under a
   watcher (an agent flipped to monitoring while its gate waited) asks the whole gate the way the arm
   does, with the arm's asking, so a concurrent arm and pass share one request.

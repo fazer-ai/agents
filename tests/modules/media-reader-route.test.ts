@@ -2201,6 +2201,68 @@ describe.skipIf(!dbUp)(
       expect(providers).toEqual({ stt: 1, vision: 1 });
     });
 
+    // The watcher refuses while the readership is in dispute, the responder is then unbound and the
+    // watcher's gate comes to allow: the late update of the same voice note is still not read by it.
+    test("a watcher's refusal kept during a dispute holds for the late update of that message", async () => {
+      const row = inboxRow.get(INBOX_PICKY_WATCHER) as bigint;
+      const watcher = agentOf.get(PICKY_WATCHER_BOT) as bigint;
+      const before = await suDb.inbox.findUniqueOrThrow({
+        where: { id: row },
+        select: { agentId: true },
+      });
+      const settings = await suDb.agent.findUniqueOrThrow({
+        where: { id: watcher },
+        select: { settings: true },
+      });
+      await suDb.inbox.update({
+        where: { id: row },
+        data: { responderBoundAt: new Date() },
+      });
+      try {
+        const emittedAt = new Date();
+        const messageId = await deliver({
+          convId: 70,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PICKY_WATCHER_BOT,
+          emittedAt,
+        });
+        expect((await mirrorOf(70)).mediaRefusedThroughMessageId).toBeNull();
+        await suDb.inbox.update({
+          where: { id: row },
+          data: { agentId: null, responderBoundAt: null },
+        });
+        await suDb.agent.update({
+          where: { id: watcher },
+          data: {
+            settings: {
+              ...(settings.settings as Record<string, unknown>),
+              contactAuth: { enabled: false },
+            },
+          },
+        });
+        providers.stt = 0;
+        providers.vision = 0;
+        await deliver({
+          convId: 70,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PICKY_WATCHER_BOT,
+          messageId,
+          event: "message_updated",
+          emittedAt,
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+      } finally {
+        await suDb.agent.update({
+          where: { id: watcher },
+          data: { settings: settings.settings ?? {} },
+        });
+        await suDb.inbox.update({
+          where: { id: row },
+          data: { agentId: before.agentId, responderBoundAt: null },
+        });
+      }
+    });
+
     // A production responder bound a moment ago whose delivery has not landed yet: the observer's
     // route elects the observer, whose gate refuses. That refusal is the watcher's own and marks
     // nothing, so the responder, which received the message, reads it under its own gate.

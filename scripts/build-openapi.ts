@@ -30,11 +30,13 @@ const DOCS_JSON_PATH = "/api/docs/json";
 
 async function generate(): Promise<string> {
   const { default: app } = await import("@/app");
+  const { OPENAPI_PUBLISH_HEADER } = await import("@/api/lib/openapi");
   return new Promise((resolve, reject) => {
     app.listen(0, async (server) => {
       try {
         const res = await fetch(
           `http://localhost:${server.port}${DOCS_JSON_PATH}`,
+          { headers: { [OPENAPI_PUBLISH_HEADER]: "1" } },
         );
         if (res.status !== 200) {
           throw new Error(

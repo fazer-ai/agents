@@ -10,7 +10,12 @@ import {
 import { type AuthUser, authPlugin } from "@/api/lib/auth";
 import { translate } from "@/api/lib/i18n";
 import logger from "@/api/lib/logger";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  doc,
+  errors,
+  NO_TENANT_SELECTOR,
+  SESSION_ONLY,
+} from "@/api/lib/openapi";
 import { requireSession } from "@/api/lib/step-up";
 import config from "@/config";
 import {
@@ -213,10 +218,14 @@ export const passkeysController = new Elysia({
     },
     {
       requireAuth: true,
-      detail: doc(
-        "List my passkeys",
-        "Name, provider (from the authenticator's AAGUID, or the browser and OS it was created from), created and last used. Refused (403) with an API key.",
-      ),
+      detail: {
+        ...doc(
+          "List my passkeys",
+          "Name, provider (from the authenticator's AAGUID, or the browser and OS it was created from), created and last used. Refused (403) with an API key.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403, 503),
     },
   )
@@ -270,10 +279,14 @@ export const passkeysController = new Elysia({
           }),
         ),
       }),
-      detail: doc(
-        "Start registering a passkey",
-        "Returns a single-use challenge, valid for 5 minutes, for `navigator.credentials.create`: a discoverable credential with user verification required, excluding the caller's existing passkeys. It asks for proof of the credential the account already has, because a session alone would let a stolen cookie plant a passkey that outlives a password change. It is on the strict credential rate limit.",
-      ),
+      detail: {
+        ...doc(
+          "Start registering a passkey",
+          "Returns a single-use challenge, valid for 5 minutes, for `navigator.credentials.create`: a discoverable credential with user verification required, excluding the caller's existing passkeys. It asks for proof of the credential the account already has, because a session alone would let a stolen cookie plant a passkey that outlives a password change. It is on the strict credential rate limit.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(
         [400, "The password or Google proof does not check out."],
         401,
@@ -317,10 +330,14 @@ export const passkeysController = new Elysia({
         response: Credential,
         name: t.Optional(t.String({ maxLength: PASSKEY_NAME_MAX_LENGTH })),
       }),
-      detail: doc(
-        "Register a passkey",
-        "Spends the challenge whether or not the passkey is accepted. 400 when the challenge is unknown, spent, expired or someone else's, or the device's answer does not verify. Refused (403) with an API key.",
-      ),
+      detail: {
+        ...doc(
+          "Register a passkey",
+          "Spends the challenge whether or not the passkey is accepted. 400 when the challenge is unknown, spent, expired or someone else's, or the device's answer does not verify. Refused (403) with an API key.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(400, 401, 403, 422, 503),
     },
   )
@@ -334,10 +351,14 @@ export const passkeysController = new Elysia({
     },
     {
       requireAuth: true,
-      detail: doc(
-        "Should the console offer a passkey now",
-        "True within 5 minutes of a password sign-in, for an account with no passkey that has not declined the offer in the last 30 days nor 3 times in all. `expiresAt` is when that window closes, after which registering asks for the password again.",
-      ),
+      detail: {
+        ...doc(
+          "Should the console offer a passkey now",
+          "True within 5 minutes of a password sign-in, for an account with no passkey that has not declined the offer in the last 30 days nor 3 times in all. `expiresAt` is when that window closes, after which registering asks for the password again.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403, 503),
     },
   )
@@ -351,10 +372,14 @@ export const passkeysController = new Elysia({
     },
     {
       requireAuth: true,
-      detail: doc(
-        "Decline the passkey offer",
-        'Records "not now" on the account: the offer stays away for 30 days, and after the third time for good. Settings → Security still adds a passkey.',
-      ),
+      detail: {
+        ...doc(
+          "Decline the passkey offer",
+          'Records "not now" on the account: the offer stays away for 30 days, and after the third time for good. Settings → Security still adds a passkey.',
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403, 503),
     },
   )
@@ -380,10 +405,14 @@ export const passkeysController = new Elysia({
           t.Null(),
         ]),
       }),
-      detail: doc(
-        "Rename one of my passkeys",
-        "An empty or null name clears it, and the list falls back to the provider and date. 404 for a passkey that is not the caller's.",
-      ),
+      detail: {
+        ...doc(
+          "Rename one of my passkeys",
+          "An empty or null name clears it, and the list falls back to the provider and date. 404 for a passkey that is not the caller's.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403, 404, 422, 503),
     },
   )
@@ -406,10 +435,14 @@ export const passkeysController = new Elysia({
     {
       requireAuth: true,
       params: PasskeyIdParams,
-      detail: doc(
-        "Remove one of my passkeys",
-        "404 for a passkey that is not the caller's. 409 when it is the last passkey of an account with no password and no usable Google sign-in (no Google identity, or Google sign-in turned off on this install). Sessions the passkey opened are not ended: changing the password does that.",
-      ),
+      detail: {
+        ...doc(
+          "Remove one of my passkeys",
+          "404 for a passkey that is not the caller's. 409 when it is the last passkey of an account with no password and no usable Google sign-in (no Google identity, or Google sign-in turned off on this install). Sessions the passkey opened are not ended: changing the password does that.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403, 404, 409, 422, 503),
     },
   );

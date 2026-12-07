@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { Elysia, t } from "elysia";
 import type { UserRole } from "@/../generated/prisma/client";
-import { doc, errors, OAuthErrorResponse } from "@/api/lib/openapi";
+import {
+  doc,
+  errors,
+  NO_TENANT_SELECTOR,
+  OAuthErrorResponse,
+  SESSION_ONLY,
+} from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
 import { requireSession } from "@/api/lib/step-up";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
@@ -285,10 +291,13 @@ export const mcpOAuthController = new Elysia({
       });
     },
     {
-      detail: doc(
-        "Authorization endpoint",
-        "OAuth 2.1 authorization endpoint, opened by a browser behind the app session: an anonymous visitor signs in first and comes back here. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
-      ),
+      detail: {
+        ...doc(
+          "Authorization endpoint",
+          "OAuth 2.1 authorization endpoint, opened by a browser behind the app session: an anonymous visitor signs in first and comes back here. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
+        ),
+        ...SESSION_ONLY,
+      },
       // NOTE: every success path here is a redirect (login, consent, or the client callback), so the
       // 302 is the operation's real contract and belongs in the spec — `errors()` alone would
       // document only the rejections. Body is empty; the destination travels in `Location`.
@@ -399,10 +408,14 @@ export const mcpOAuthController = new Elysia({
       };
     },
     {
-      detail: doc(
-        "Consent screen data",
-        "Returns the details of a pending authorization (client, redirect destination, scopes, tenant, account) for the SPA consent screen, plus a one-time CSRF token. 404 if the request is unknown, expired, already consumed, or owned by a different user.",
-      ),
+      detail: {
+        ...doc(
+          "Consent screen data",
+          "Returns the details of a pending authorization (client, redirect destination, scopes, tenant, account) for the SPA consent screen, plus a one-time CSRF token. 404 if the request is unknown, expired, already consumed, or owned by a different user.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       requireAuth: true,
       response: errors(401, 403, 404),
       params: t.Object({
@@ -508,10 +521,14 @@ export const mcpOAuthController = new Elysia({
       return decided;
     },
     {
-      detail: doc(
-        "Record a consent decision",
-        "Approves or denies a pending authorization. Verifies the CSRF token and single-use-consumes the request; on approve, mints the authorization code from the stored record and remembers the approval (revocable). Returns { redirect } for the SPA to navigate to.",
-      ),
+      detail: {
+        ...doc(
+          "Record a consent decision",
+          "Approves or denies a pending authorization. Verifies the CSRF token and single-use-consumes the request; on approve, mints the authorization code from the stored record and remembers the approval (revocable). Returns { redirect } for the SPA to navigate to.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       requireAuth: true,
       response: errors(400, 401, 403, 404, 409, 422),
       params: t.Object({

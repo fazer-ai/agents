@@ -1,6 +1,6 @@
 import { Elysia } from "elysia";
 import { authPlugin } from "@/api/lib/auth";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { getUpdates } from "@/modules/updates/service";
 
 // Operator-facing announcements + the "new version available" check, proxied and cached from the
@@ -11,6 +11,8 @@ export const updatesController = new Elysia({
   prefix: "/updates",
   tags: ["System"],
 })
+  // The instance's version: the tenant header picks nothing here.
+  .guard({ detail: NO_TENANT_SELECTOR })
   .use(authPlugin)
   .get("/", () => getUpdates(), {
     requireAuth: true,

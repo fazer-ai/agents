@@ -8,7 +8,12 @@ import {
 } from "@/api/features/invitations/invitation.service";
 import { type AuthUser, authPlugin } from "@/api/lib/auth";
 import { translate } from "@/api/lib/i18n";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  doc,
+  errors,
+  NO_TENANT_SELECTOR,
+  SESSION_ONLY,
+} from "@/api/lib/openapi";
 import { parseQueryCount, parseQueryId } from "@/api/lib/query-filters";
 import {
   confirmStepUp,
@@ -92,10 +97,10 @@ export const adminController = new Elysia({
     },
     {
       requireRole: "SUPER_ADMIN",
-      detail: doc(
-        "List all tenants",
-        "Return every tenant with its user count.",
-      ),
+      detail: {
+        ...doc("List all tenants", "Return every tenant with its user count."),
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403),
     },
   )
@@ -118,7 +123,7 @@ export const adminController = new Elysia({
       }),
       detail: doc(
         "Admin stats",
-        "Return user and admin counts for the resolved tenant scope.",
+        "Return user and admin counts for the resolved tenant scope. A SUPER_ADMIN or fleet key picks the tenant with the tenantId query parameter, and without it the counts are fleet-wide: x-tenant-id does not narrow them.",
       ),
       response: errors(400, 401, 403),
     },
@@ -174,7 +179,7 @@ export const adminController = new Elysia({
       }),
       detail: doc(
         "List users",
-        "Return a paginated, optionally filtered list of users.",
+        "Return a paginated, optionally filtered list of users. A SUPER_ADMIN or fleet key picks the tenant with the tenantId query parameter, and without it the list is fleet-wide: x-tenant-id does not narrow it.",
       ),
       response: errors(400, 401, 403),
     },
@@ -385,10 +390,13 @@ export const adminController = new Elysia({
           description: "Email of the person to make a super admin.",
         }),
       }),
-      detail: doc(
-        "Preview adding a super admin",
-        "Says what adding this email as a super admin would do now, matched exactly and ignoring case: `promote` (an account exists), `invite` (no account, so a fleet invitation would be minted), `verify` (the account gets the invitation and accepts it signed in, because public signup is open and it has no Google identity) or `already`. The write decides again.",
-      ),
+      detail: {
+        ...doc(
+          "Preview adding a super admin",
+          "Says what adding this email as a super admin would do now, matched exactly and ignoring case: `promote` (an account exists), `invite` (no account, so a fleet invitation would be minted), `verify` (the account gets the invitation and accepts it signed in, because public signup is open and it has no Google identity) or `already`. The write decides again.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(400, 401, 403, 422),
     },
   )
@@ -449,10 +457,14 @@ export const adminController = new Elysia({
           t.String({ minLength: 1, description: STEP_UP_PASSWORD_DESCRIPTION }),
         ),
       }),
-      detail: doc(
-        "Add a super admin",
-        "Makes a person a fleet super admin. An account is promoted and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
-      ),
+      detail: {
+        ...doc(
+          "Add a super admin",
+          "Makes a person a fleet super admin. An account is promoted and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(
         400,
         401,

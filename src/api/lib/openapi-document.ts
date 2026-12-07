@@ -7,8 +7,8 @@
 // We expose the API base as an editable OpenAPI server variable — Swagger UI renders `baseUrl` as a
 // free-text input so a reader can point "Try it out" at their own instance — defaulting to the local
 // dev URL. This replaces the generated `${PUBLIC_URL}/api` entry (machine-specific, so it would also
-// break the drift check). The `x-tenant-id` header that injectTenantHeaderParam (src/api/index.ts)
-// adds is kept: it is the SUPER_ADMIN tenant selector, useful to a self-hosting operator.
+// break the drift check). The `x-tenant-id` header comes declared by declareTenantHeader
+// (src/api/lib/openapi.ts), optional and with no value in the published copy.
 const API_SERVER = {
   url: "{baseUrl}",
   description: "Your self-hosted fazer.ai agents instance",

@@ -104,6 +104,10 @@ const INBOX_HELD_WATCHER = 2013;
 const OFF_RESPONDER_BOT = 223;
 const HOLDING_WATCHER_BOT = 224;
 const FREE_WATCHER_BOT = 225;
+// A production responder bound after the message was emitted, beside an observer that got it.
+const INBOX_LATE_BIND = 2014;
+const LATE_RESPONDER_BOT = 226;
+const LATE_WATCHER_BOT = 227;
 const GROUPS_ONLY = {
   contactAuth: {
     enabled: true,
@@ -483,6 +487,13 @@ describe.skipIf(!dbUp)(
       const freeWatcher = await mk(FREE_WATCHER_BOT, "monitoring");
       const heldWatcherInbox = await inbox(INBOX_HELD_WATCHER, offResponder);
       inboxRow.set(INBOX_HELD_WATCHER, heldWatcherInbox.id);
+      const lateResponder = await mk(LATE_RESPONDER_BOT, "production");
+      const lateWatcher = await mk(LATE_WATCHER_BOT, "monitoring");
+      const lateBindInbox = await inbox(INBOX_LATE_BIND, lateResponder);
+      await suDb.inbox.update({
+        where: { id: lateBindInbox.id },
+        data: { responderBoundAt: new Date() },
+      });
       await suDb.inboxObserver.create({
         data: {
           tenantId,
@@ -507,6 +518,7 @@ describe.skipIf(!dbUp)(
         [redirectInbox.id, redirectWatcher],
         [heldWatcherInbox.id, holdingWatcher],
         [heldWatcherInbox.id, freeWatcher],
+        [lateBindInbox.id, lateWatcher],
       ] as const) {
         await suDb.inboxObserver.create({
           data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
@@ -1200,6 +1212,55 @@ describe.skipIf(!dbUp)(
         base: electionDown,
       }).catch(() => undefined);
       expect((await mirrorOf(28)).mediaRefusedThroughMessageId).not.toBeNull();
+    });
+    // A responder bound after the message was emitted never received it: the observer that did is
+    // not elected away in its favor, and reads.
+    test("a responder bound after the emission does not take the reading from the observer", async () => {
+      await deliver({
+        convId: 29,
+        chatwootInboxId: INBOX_LATE_BIND,
+        bot: LATE_WATCHER_BOT,
+        emittedAt: new Date(Date.now() - 3_600_000),
+      });
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(29))
+        expect(l.agentId).toBe(agentOf.get(LATE_WATCHER_BOT) as bigint);
+    });
+
+    // On an activated test conversation, a delivery naming a person as the holder is read with that
+    // holder, even while the stored row still shows nobody: the test responder does not answer, so the
+    // observer reads.
+    test("an observer's delivery naming a person as holder reads an activated test conversation", async () => {
+      await deliver({
+        convId: 30,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 30 },
+        data: {
+          testActivatedAt: new Date(),
+          assigneeType: null,
+          assigneeId: null,
+          status: "pending",
+        },
+      });
+      await deliver({
+        convId: 30,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        human: true,
+        emittedAt: new Date(Date.now() - 3_600_000),
+      });
+      const row = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 30 },
+        select: { assigneeType: true },
+      });
+      expect(row.assigneeType).toBeNull();
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+      for (const l of await readingLines(30))
+        expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
     });
   },
 );

@@ -60,7 +60,21 @@ export async function mediaReaderFor(
   tenantId: bigint,
   inboxId: bigint,
   base: PrismaClient,
-  at: { chatwootConversationId: number | null },
+  at: {
+    chatwootConversationId: number | null;
+    // What a live delivery knows of its own event, which the stored row cannot say: whether the
+    // inbox's own agent received this message (bound after its emission, it never did), and who holds
+    // the conversation as the delivery settled it (payload and row). Absent for a caller with no
+    // delivery (recovery, a turn's fill), which reads the stored row.
+    live?: {
+      boundCovers: boolean;
+      holder: {
+        assigneeType: string | null;
+        status: string | null;
+        assigneeId: number | null;
+      };
+    };
+  },
 ): Promise<MediaReader | null> {
   const found = await runScopedOn(base, sysCtx(tenantId), async (db) => {
     const inbox = await db.inbox.findUnique({
@@ -134,7 +148,7 @@ export async function mediaReaderFor(
   const testAnswers = async (b: NonNullable<typeof bound>) =>
     conv !== null &&
     shouldBotHandle(
-      {
+      at.live?.holder ?? {
         assigneeType: conv.assigneeType,
         status: conv.status,
         assigneeId: conv.assigneeId,
@@ -162,6 +176,7 @@ export async function mediaReaderFor(
           settings: bound.settings,
           answers:
             hasRoute(bound.id) &&
+            (at.live?.boundCovers ?? true) &&
             (bound.mode !== "test" ||
               !bound.enabled ||
               (await testAnswers(bound))),

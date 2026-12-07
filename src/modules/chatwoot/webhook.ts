@@ -5695,6 +5695,16 @@ async function processDelivery(
     if (rt === null) return Promise.resolve(null);
     readerMemo ??= mediaReaderFor(params.tenantId, rt.inboxId, base, {
       chatwootConversationId: n.conversationId,
+      live: {
+        // The inbox's own agent got this message: on its own route always, on a watcher's only
+        // where the coverage check says so.
+        boundCovers: observer === null || responderCovers,
+        holder: {
+          assigneeType: effectiveAssigneeType,
+          status: effectiveStatus,
+          assigneeId: effectiveAssigneeId,
+        },
+      },
     });
     return readerMemo;
   };

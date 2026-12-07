@@ -20,6 +20,7 @@ import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { inboxWatchers } from "@/modules/chatwoot/watchers";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { recordWatcherMediaRefusal } from "@/modules/contact-auth/media-refusal";
 import { clearContactAuthState } from "@/modules/contact-auth/state";
 import { fillMissingAudio } from "@/modules/debounce/handler";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -755,6 +756,33 @@ describe.skipIf(!dbUp)(
       });
       for (const l of await readingLines(4))
         expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+    });
+
+    // A refusal the reader recorded for itself keeps an attendant's media unread too, as the
+    // conversation's mark does.
+    test("an attendant's media the reader refused for itself is not read", async () => {
+      await deliver({
+        convId: 71,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      const conv = await mirrorOf(71);
+      recordWatcherMediaRefusal(
+        tenantId,
+        conv.id,
+        agentOf.get(TEST_WATCHER_BOT) as bigint,
+        9_999_999,
+      );
+      providers.stt = 0;
+      providers.vision = 0;
+      await deliver({
+        convId: 71,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        attendant: true,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
     });
 
     // A replay owed only to memory on the test responder's route reads nothing where it does not
@@ -2199,6 +2227,32 @@ describe.skipIf(!dbUp)(
         agentOf.get(TEST_WATCHER_BOT) as bigint,
       ]);
       expect(providers).toEqual({ stt: 1, vision: 1 });
+    });
+
+    // An update of a voice note older than the binding is still emitted to the responder bound since:
+    // the observer's refusal of it marks nothing, and stays the watcher's own.
+    test("an observer's refusal of a late update of a message older than the binding marks nothing", async () => {
+      const row = inboxRow.get(INBOX_PICKY_WATCHER) as bigint;
+      await suDb.inbox.update({
+        where: { id: row },
+        data: { responderBoundAt: new Date() },
+      });
+      try {
+        await deliver({
+          convId: 72,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PICKY_WATCHER_BOT,
+          event: "message_updated",
+          emittedAt: new Date(Date.now() - 3_600_000),
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        expect((await mirrorOf(72)).mediaRefusedThroughMessageId).toBeNull();
+      } finally {
+        await suDb.inbox.update({
+          where: { id: row },
+          data: { responderBoundAt: null },
+        });
+      }
     });
 
     // The watcher refuses while the readership is in dispute, the responder is then unbound and the

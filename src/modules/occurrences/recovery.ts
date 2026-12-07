@@ -12,6 +12,7 @@ import { usableRow } from "@/modules/chatwoot/transcript";
 import {
   mediaRefusedThrough,
   refusedCovers,
+  watcherMediaRefusedThrough,
 } from "@/modules/contact-auth/media-refusal";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import type { FlowContext } from "@/modules/flowlog/service";
@@ -168,7 +169,8 @@ export async function recoverReadingMedia(args: {
     base,
   };
   // Asked before every paid call: the account's ceiling, the round's time, and the contact
-  // authorization's refusal mark (docs/contact-auth.md, "Media waits for the gate").
+  // authorization's refusal marks (docs/contact-auth.md, "Media waits for the gate"): the
+  // conversation's, and the one this agent left as a watcher.
   const allowed = async (messageId: number): Promise<boolean> => {
     if (args.signal.aborted) return false;
     const ceiling = await spendCeilingVerdict({
@@ -182,7 +184,14 @@ export async function recoverReadingMedia(args: {
       t.conversationId,
       base,
     ).catch(() => Number.POSITIVE_INFINITY);
-    return !refusedCovers(refused, messageId);
+    const watched = watcherMediaRefusedThrough(
+      t.tenantId,
+      t.conversationId,
+      agent.agentId,
+    );
+    return (
+      !refusedCovers(refused, messageId) && !refusedCovers(watched, messageId)
+    );
   };
   // Newest first: once a message no longer fits the budget, no older one does.
   for (const row of owed) {

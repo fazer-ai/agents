@@ -1953,8 +1953,16 @@ async function mediaAdmitted(
       return false;
     }
     // NOTE: A message of ours (an attendant's reply) is not the contact's to authorize: only the
-    // conversation's mark keeps it unread.
-    if (owner.admission === "mark") return true;
+    // conversation's mark and a refusal the reader itself recorded keep it unread.
+    if (owner.admission === "mark") {
+      return (
+        owner.agentId === null ||
+        !refusedCovers(
+          watcherMediaRefusedThrough(tenantId, convDbId, owner.agentId),
+          messageId,
+        )
+      );
+    }
     const agentId = ctx.inbox?.agentId;
     if (!ctx.inbox || !agentId) return true;
     const cfg = readContactAuthConfig(ctx.settings);
@@ -2160,9 +2168,25 @@ export async function runEagerMedia(
       return admittedMemo;
     }
     if (!admittedMemo || owner.conversationId === null) return admittedMemo;
-    return !refusedCovers(
-      await mediaRefusedThrough(tenantId, owner.conversationId, base),
-      n.message?.id,
+    if (
+      refusedCovers(
+        await mediaRefusedThrough(tenantId, owner.conversationId, base),
+        n.message?.id,
+      )
+    )
+      return false;
+    // The reader's own refusal, the other mark an attendant's message answers to.
+    return !(
+      owner.admission === "mark" &&
+      owner.agentId !== null &&
+      refusedCovers(
+        watcherMediaRefusedThrough(
+          tenantId,
+          owner.conversationId,
+          owner.agentId,
+        ),
+        n.message?.id,
+      )
     );
   };
   if (audio && !n.message.transcribedText) {
@@ -5895,13 +5919,17 @@ async function processDelivery(
       // unseen and its own route would elect another agent. Then it is kept for this watcher alone,
       // which a late update of the same message reads past no more than the mark. Otherwise the
       // reader's gate keeps the conversation's media from every provider, as a responder's does: the
-      // mark, which no other route reads past (docs/contact-auth.md).
+      // mark, which no other route reads past (docs/contact-auth.md). The conversation's activity
+      // dates a new message only: an update of an older one may be emitted after the binding.
       const contested =
         responderRt !== null &&
         !responderCovers &&
-        !emittedBeforeBinding(
-          responderRt.responderBoundAt ?? null,
-          n.lastActivityAt == null ? null : new Date(n.lastActivityAt * 1000),
+        !(
+          isNewIncoming &&
+          emittedBeforeBinding(
+            responderRt.responderBoundAt ?? null,
+            n.lastActivityAt == null ? null : new Date(n.lastActivityAt * 1000),
+          )
         ) &&
         (await electReader(rt.inboxId, true).then(
           (r) => r !== null && r.agentId !== rt.agentId,

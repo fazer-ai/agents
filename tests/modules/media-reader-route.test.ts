@@ -1861,6 +1861,55 @@ describe.skipIf(!dbUp)(
       }
     });
 
+    // The same, with the watcher still inside its attach window: no election names anyone, so
+    // nothing contests the watcher's refusal, and it marks the conversation.
+    test("an attaching observer's refusal beside a switched-off responder marks the conversation", async () => {
+      const row = inboxRow.get(INBOX_PICKY_WATCHER) as bigint;
+      const responder = agentOf.get(PLAIN_PROD_BOT) as bigint;
+      const watcher = agentOf.get(PICKY_WATCHER_BOT) as bigint;
+      const attached = await suDb.inboxObserver.findFirstOrThrow({
+        where: { inboxId: row, agentId: watcher },
+        select: { id: true, attachedAt: true },
+      });
+      await suDb.inbox.update({
+        where: { id: row },
+        data: { responderBoundAt: new Date() },
+      });
+      await suDb.agent.update({
+        where: { id: responder },
+        data: { enabled: false },
+      });
+      await suDb.inboxObserver.update({
+        where: { id: attached.id },
+        data: { attachedAt: null },
+      });
+      try {
+        await deliver({
+          convId: 69,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PICKY_WATCHER_BOT,
+          emittedAt: new Date(),
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        expect(
+          (await mirrorOf(69)).mediaRefusedThroughMessageId,
+        ).not.toBeNull();
+      } finally {
+        await suDb.inboxObserver.update({
+          where: { id: attached.id },
+          data: { attachedAt: attached.attachedAt },
+        });
+        await suDb.agent.update({
+          where: { id: responder },
+          data: { enabled: true },
+        });
+        await suDb.inbox.update({
+          where: { id: row },
+          data: { responderBoundAt: null },
+        });
+      }
+    });
+
     // A message emitted well before the responder was bound never reached it: nothing is in transit,
     // the observer is the reader, and its refusal marks the conversation.
     test("an observer's refusal of a message emitted before the binding marks the conversation", async () => {

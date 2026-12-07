@@ -5892,7 +5892,7 @@ async function processDelivery(
           n.lastActivityAt == null ? null : new Date(n.lastActivityAt * 1000),
         ) &&
         (await electReader(rt.inboxId, true).then(
-          (r) => r?.agentId !== rt.agentId,
+          (r) => r !== null && r.agentId !== rt.agentId,
           () => false,
         ));
       if (!contested)

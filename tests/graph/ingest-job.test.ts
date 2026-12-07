@@ -1604,6 +1604,42 @@ describe.skipIf(!dbUp)("the ingestion job defers to a turn in flight", () => {
     expect(await f.fallbackLeft()).toBe(1);
   });
 
+  test("a thread that cannot be read is asked once per scan, and keeps every waiting fallback", async () => {
+    const f = await fallbackFixture(12622, 852);
+    await f.arm(10 * 60_000);
+    await armIngest({
+      tenantId,
+      instanceId,
+      conversationId: 991,
+      contactInboxId: 12622,
+      graphThreadId: f.graphThreadId,
+      messageId: 853,
+      text: "outra mensagem que só a reserva guarda",
+      role: "customer",
+      agentId: 1n,
+      compactionEnabled: false,
+      fallbackAfterMs: 10 * 60_000,
+      base: appDb,
+    });
+    let reads = 0;
+    const down = new MemorySaver();
+    down.getTuple = async () => {
+      reads += 1;
+      throw new Error("injected: checkpoint unreadable");
+    };
+    await retireCoveredFallbacks(tenantId, f.graphThreadId, appDb, down);
+    expect(reads).toBe(1);
+    expect(
+      await suDb.schedulerJob.count({
+        where: {
+          tenantId,
+          kind: "INGEST_FALLBACK",
+          dedupeKey: { startsWith: ingestFallbackKeyPrefix(f.graphThreadId) },
+        },
+      }),
+    ).toBe(2);
+  });
+
   // The owner's statement on the ledger, which outlives the dedup window: a delivery that stated it
   // appends the message and settled, which it does only once the append is queued.
   async function ownerStatedAppend(conversationId: number, messageId: number) {

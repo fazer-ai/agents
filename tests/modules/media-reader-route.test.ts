@@ -839,6 +839,39 @@ describe.skipIf(!dbUp)(
         expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
     });
 
+    // A live attendant reply is read by the reader its own payload implies: the mirror still says the
+    // test bot holds the activated conversation (message events do not move it), the payload names a
+    // person, so the observer reads it.
+    test("an attendant's reply is read by the reader its payload's holder implies", async () => {
+      await deliver({
+        convId: 85,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 85 },
+        data: {
+          testActivatedAt: new Date(),
+          status: "pending",
+          assigneeType: "AgentBot",
+          assigneeId: TESTER_BOT,
+        },
+      });
+      providers.stt = 0;
+      providers.vision = 0;
+      await deliver({
+        convId: 85,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        attendant: true,
+      });
+      const lines = await readingLines(85);
+      expect(lines.length).toBeGreaterThan(0);
+      for (const l of lines)
+        expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+    });
+
     // A refusal the reader recorded for itself keeps an attendant's media unread too, as the
     // conversation's mark does.
     test("an attendant's media the reader refused for itself is not read", async () => {
@@ -2390,9 +2423,7 @@ describe.skipIf(!dbUp)(
           dispensed > 0 || (mark.lastHandledMessageId ?? 0) >= messageId,
         ).toBe(true);
         await runFallback(messageId, saver);
-        expect(
-          (await threadCopies(saver, 61, messageId)).length,
-        ).toBeLessThanOrEqual(1);
+        expect(await threadCopies(saver, 61, messageId)).toHaveLength(1);
       });
     });
 
@@ -2467,9 +2498,9 @@ describe.skipIf(!dbUp)(
     );
 
     // A responder whose route kept nothing for a message a person holds, switched on before the
-    // observer's delivery runs: the election now names it, but a person's conversation runs no turn,
-    // so the observer's append lands at once.
-    test("a reader whose route kept nothing does not cost the observer's append", async () => {
+    // observer's delivery runs: its own delivery said it did not remember (it read nothing), so the
+    // election leaves it out for this message and the observer reads and appends what it read.
+    test("a reader whose route kept nothing does not cost the observer's reading", async () => {
       const prod = agentOf.get(PROD_BOT) as bigint;
       await suDb.agent.update({
         where: { id: prod },
@@ -2501,7 +2532,10 @@ describe.skipIf(!dbUp)(
         checkpointer: saver,
         ledger: true,
       });
-      expect(await appendsOf(messageId)).toHaveLength(1);
+      const appends = await appendsOf(messageId);
+      expect(appends).toHaveLength(1);
+      expect(appends[0]?.text).toContain(TRANSCRIPT);
+      expect(providers).toEqual({ stt: 1, vision: 1 });
     });
 
     // A watcher still inside its attach window is already delivered to: beside an activated test

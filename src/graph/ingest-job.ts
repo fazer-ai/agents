@@ -640,18 +640,27 @@ export async function retireCoveredFallbacks(
       { id: bigint; payload: unknown; payloadSecret: string | null }[]
     >(pendingFallbacksSql(tenantId, graphThreadId)),
   );
-  let channel: readonly BaseMessage[] | null = null;
+  // Read once per scan: a thread that cannot be read is not asked again for every fallback.
+  let channel: readonly BaseMessage[] | "unreadable" | null = null;
   const threadHoldsWhole = async (messageId: number): Promise<boolean> => {
     if (channel === null) {
-      const graph = buildThreadStateGraph(
-        checkpointer ?? (await getCheckpointer()),
-      );
-      channel =
-        (
-          (await graph.getState({ configurable: { thread_id: graphThreadId } }))
-            .values as { messages?: BaseMessage[] } | undefined
-        )?.messages ?? [];
+      try {
+        const graph = buildThreadStateGraph(
+          checkpointer ?? (await getCheckpointer()),
+        );
+        channel =
+          (
+            (
+              await graph.getState({
+                configurable: { thread_id: graphThreadId },
+              })
+            ).values as { messages?: BaseMessage[] } | undefined
+          )?.messages ?? [];
+      } catch {
+        channel = "unreadable";
+      }
     }
+    if (channel === "unreadable") return false;
     const held = heldParts(channel, messageId);
     return held.mentioned && held.pending.length === 0;
   };
@@ -661,7 +670,7 @@ export async function retireCoveredFallbacks(
       (await fallbackCovered(tenantId, p, base)) ||
       (p.role === "customer" &&
         typeof p.messageId === "number" &&
-        (await threadHoldsWhole(p.messageId).catch(() => false)));
+        (await threadHoldsWhole(p.messageId)));
     if (!covered) continue;
     // NOTE: only the body that was checked: a later arm refreshes the row in place (a transcription
     // update, another event), and the ledger answered about the event read above. Each arm encrypts

@@ -2328,6 +2328,11 @@ export async function runEagerMedia(
   }
 }
 
+// What a live delivery knows of who holds the conversation, as `mediaReaderFor` takes it.
+type ReaderLiveEvidence = NonNullable<
+  NonNullable<Parameters<typeof mediaReaderFor>[3]>["live"]
+>;
+
 // An attendant's message is read like any other (docs/stt.md, "Who reads a message's media"): once,
 // by the inbox's reader and with its speech-to-text and vision settings, on whichever route delivers
 // it (the routes share one reading through the in-flight share and the annotation store). Held only by
@@ -2343,6 +2348,8 @@ export async function readAttendantMedia(args: {
   chatwootInboxId: number | null;
   conversationRowId: bigint | null;
   deliveryRowId: bigint | null;
+  // A live delivery's evidence of who holds the conversation; without it, the stored row decides.
+  live?: ReaderLiveEvidence;
   base: PrismaClient;
   sleep?: (ms: number) => Promise<void>;
   deps?: RuntimeDeps;
@@ -2389,6 +2396,7 @@ export async function readAttendantMedia(args: {
     }
     reader = await mediaReaderFor(args.tenantId, inboxId, args.base, {
       chatwootConversationId: n.conversationId,
+      ...(args.live === undefined ? {} : { live: args.live }),
     });
   } catch (err) {
     logger.warn(
@@ -5770,33 +5778,41 @@ async function processDelivery(
   // delivery: each caller degrades (a reading reads nothing, a refusal marks). Asked of a watcher's
   // message without media too: a reader's refusal marks the conversation, as a responder's gate does.
   let readerMemo: ReturnType<typeof mediaReaderFor> | null = null;
+  // What only this delivery knows of who holds the conversation, for every election it asks.
+  const liveEvidence = (boundCovers: boolean): ReaderLiveEvidence => ({
+    boundCovers,
+    status: effectiveStatus,
+    payload: {
+      stated: assigneeKnown,
+      assigneeType: n.assigneeType ?? null,
+      assigneeId: n.assigneeId ?? null,
+    },
+    mirror: {
+      assigneeType: mirror.assigneeType,
+      assigneeId: mirror.assigneeId,
+    },
+  });
   const electReader = (
     inboxId: bigint,
     boundCovers: boolean,
   ): ReturnType<typeof mediaReaderFor> =>
     mediaReaderFor(params.tenantId, inboxId, base, {
       chatwootConversationId: n.conversationId,
-      live: {
-        boundCovers,
-        status: effectiveStatus,
-        payload: {
-          stated: assigneeKnown,
-          assigneeType: n.assigneeType ?? null,
-          assigneeId: n.assigneeId ?? null,
-        },
-        mirror: {
-          assigneeType: mirror.assigneeType,
-          assigneeId: mirror.assigneeId,
-        },
-      },
+      live: liveEvidence(boundCovers),
     });
+  // A responder that remembers continuously whose own delivery of this message said it does not
+  // (switched off when it ran) read nothing: switched on since, it is still not this message's reader.
+  const responderSkippedMedia =
+    siblingRemembers === false &&
+    responderRt !== null &&
+    ingestsContinuously(responderRt.mode);
   const reader = (): ReturnType<typeof mediaReaderFor> => {
     if (rt === null) return Promise.resolve(null);
     // The inbox's own agent got this message: on its own route always, on a watcher's only where
-    // the coverage check says so.
+    // the coverage check says so and its delivery did not skip the media.
     readerMemo ??= electReader(
       rt.inboxId,
-      observer === null || responderCovers,
+      observer === null || (responderCovers && !responderSkippedMedia),
     );
     return readerMemo;
   };
@@ -7028,6 +7044,10 @@ async function processDelivery(
       chatwootInboxId: rt?.chatwootInboxId ?? n.inboxId ?? null,
       conversationRowId: mirror.conversationRowId,
       deliveryRowId: params.deliveryRowId,
+      // The election with what this delivery knows of the holder; recovery has only the stored row.
+      ...(rt === null
+        ? {}
+        : { live: liveEvidence(observer === null || responderCovers) }),
       base,
       sleep: params.deps?.sleep,
       deps: params.deps,

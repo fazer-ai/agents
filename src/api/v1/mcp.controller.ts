@@ -4,6 +4,7 @@ import {
   ErrorResponse,
   errors,
   jsonResponse,
+  NO_TENANT_SELECTOR,
   type ResponseDoc,
 } from "@/api/lib/openapi";
 import config from "@/config";
@@ -67,7 +68,10 @@ export const mcpController = new Elysia({
           "MCP transport endpoint",
           "Model Context Protocol transport, authenticated by its own OAuth Bearer token (not the app cookie); a missing or invalid token returns 401 with the RFC 9728 resource-metadata pointer so a client can discover the auth server.",
         ),
-        security: [],
+        // A Bearer token (an MCP OAuth access token or an API key), never the cookie. The tenant
+        // comes from the token, or from the `tenant` argument of a tool for a fleet key.
+        security: [{ bearerToken: [] }],
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(401),
     },

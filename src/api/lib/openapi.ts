@@ -139,3 +139,124 @@ export function errorResponse(status: number): ResponseDoc {
     content: { "application/json": { schema } },
   };
 }
+
+// The `x-tenant-id` header picks the tenant a request runs in. It lives in no route schema (a
+// header schema would make Elysia drop every other header from the context), so the spec declares
+// it from here: on every authenticated operation, unless the operation opts out with
+// `NO_TENANT_SELECTOR` because the header changes nothing there (instance-wide routes, a transport
+// with its own token). The opt-out is a vendor key on `detail`, which `declareTenantHeader` reads
+// and removes, so it never reaches a published document.
+export const TENANT_SELECTOR_KEY = "x-tenant-selector";
+export const NO_TENANT_SELECTOR = {
+  [TENANT_SELECTOR_KEY]: false,
+} as unknown as DocumentDecoration;
+
+// The routes that refuse an API key (`requireSession`, src/api/lib/step-up.ts) say so in the spec,
+// instead of inheriting the global bearer-or-cookie default.
+export const SESSION_ONLY: DocumentDecoration = {
+  security: [{ sessionCookie: [] }],
+};
+
+// Sent by `bun openapi:generate` (scripts/build-openapi.ts) to read the document as it is
+// published, without the development prefill of the tenant header.
+export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
+
+const TENANT_HEADER_DESCRIPTION =
+  "Tenant this request runs in, by id. Honored for a fleet API key, a SUPER_ADMIN session and a session of a person in more than one tenant. A tenant API key is pinned to its own tenant and ignores it.";
+
+const OPENAPI_OPERATION_METHODS = new Set([
+  "get",
+  "post",
+  "put",
+  "patch",
+  "delete",
+  "options",
+  "head",
+  "trace",
+]);
+
+type SpecParameter = { name?: string; in?: string };
+type SpecOperation = {
+  security?: unknown[];
+  parameters?: SpecParameter[];
+  [TENANT_SELECTOR_KEY]?: unknown;
+};
+type SpecDocument = {
+  security?: unknown[];
+  paths?: Record<string, Record<string, unknown>>;
+};
+
+// Returns a copy of the generated document with `x-tenant-id` declared where it applies: optional,
+// with no value, for the published spec. With `prefill` (the spec the development server shows in
+// Scalar) it is marked required with the value "1", only so Scalar sends it by default; auth still
+// decides whether it is honored. A copy, because the openapi plugin caches the document it returns.
+export function declareTenantHeader<T>(
+  spec: T,
+  { prefill }: { prefill: boolean },
+): T {
+  const doc = structuredClone(spec) as SpecDocument;
+  for (const item of Object.values(doc.paths ?? {})) {
+    for (const [method, raw] of Object.entries(item)) {
+      if (raw === null || typeof raw !== "object") continue;
+      const op = raw as SpecOperation;
+      const optedOut = op[TENANT_SELECTOR_KEY] === false;
+      // removed from every entry, the WebSocket routes' `ws` included, before the method check
+      delete op[TENANT_SELECTOR_KEY];
+      if (!OPENAPI_OPERATION_METHODS.has(method)) continue;
+      const security = op.security ?? doc.security ?? [];
+      if (optedOut || security.length === 0) continue;
+      op.parameters ??= [];
+      if (
+        op.parameters.some(
+          (p) => p?.name === "x-tenant-id" && p?.in === "header",
+        )
+      ) {
+        continue;
+      }
+      op.parameters.push(
+        prefill
+          ? {
+              name: "x-tenant-id",
+              in: "header",
+              required: true,
+              description: `${TENANT_HEADER_DESCRIPTION} Prefilled in this development spec so Scalar sends it.`,
+              schema: { type: "string", default: "1" },
+              example: "1",
+            }
+          : {
+              name: "x-tenant-id",
+              in: "header",
+              required: false,
+              description: TENANT_HEADER_DESCRIPTION,
+              schema: { type: "string" },
+            },
+      );
+    }
+  }
+  return doc as T;
+}
+
+// The plugin lists JSON, urlencoded and multipart for every object body, but a file
+// (`format: "binary"`, a `t.File`) travels only as multipart/form-data. A client that picks the first
+// listed type (JSON) would send an upload that cannot work, so a body that carries a file publishes
+// multipart alone. Documentation only: the route still parses what it parsed before, and answers a
+// body without the file with the same schema refusal.
+export function fileBodiesAsMultipart(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(fileBodiesAsMultipart);
+  if (node === null || typeof node !== "object") return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    out[key] = fileBodiesAsMultipart(value);
+  }
+  const content = (
+    out.requestBody as { content?: Record<string, unknown> } | undefined
+  )?.content;
+  const multipart = content?.["multipart/form-data"];
+  if (multipart && JSON.stringify(multipart).includes('"binary"')) {
+    out.requestBody = {
+      ...(out.requestBody as Record<string, unknown>),
+      content: { "multipart/form-data": multipart },
+    };
+  }
+  return out;
+}

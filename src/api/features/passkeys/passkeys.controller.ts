@@ -10,7 +10,7 @@ import {
 import { type AuthUser, authPlugin } from "@/api/lib/auth";
 import { translate } from "@/api/lib/i18n";
 import logger from "@/api/lib/logger";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { requireSession } from "@/api/lib/step-up";
 import config from "@/config";
 import {
@@ -127,6 +127,8 @@ export const passkeysController = new Elysia({
   prefix: "/auth/passkeys",
   tags: ["Auth"],
 })
+  // The tenant header changes nothing on these instance-wide routes.
+  .guard({ detail: NO_TENANT_SELECTOR })
   .use(authPlugin)
   // NOTE: with PASSKEYS_ENABLED off every route answers what a route that does not exist answers,
   // before the body is parsed or the schema runs. Asked per request rather than at mount, so tests and

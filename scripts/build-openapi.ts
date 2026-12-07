@@ -22,8 +22,8 @@ const DOCS_JSON_PATH = "/api/docs/json";
 // We expose the API base as an editable OpenAPI server variable — Swagger UI renders `baseUrl` as a
 // free-text input so a reader can point "Try it out" at their own instance — defaulting to the local
 // dev URL. This replaces the generated `${PUBLIC_URL}/api` entry (machine-specific, so it would also
-// break the drift check). The `x-tenant-id` header that injectTenantHeaderParam (src/api/index.ts)
-// adds is kept: it is the SUPER_ADMIN tenant selector, useful to a self-hosting operator.
+// break the drift check). The `x-tenant-id` header comes declared by declareTenantHeader
+// (src/api/lib/openapi.ts), optional and with no value: the request below asks for the published copy.
 const API_SERVER = {
   url: "{baseUrl}",
   description: "Your self-hosted fazer.ai agents instance",
@@ -143,9 +143,12 @@ function normalizeBodylessResponses(node: unknown): unknown {
   return out;
 }
 
-function normalize(doc: OpenApiDoc): OpenApiDoc {
-  const cleaned = normalizeBodylessResponses(
-    stripNonOpenApiKeys(doc),
+function normalize(
+  doc: OpenApiDoc,
+  fileBodiesAsMultipart: (node: unknown) => unknown,
+): OpenApiDoc {
+  const cleaned = fileBodiesAsMultipart(
+    normalizeBodylessResponses(stripNonOpenApiKeys(doc)),
   ) as OpenApiDoc;
   if (cleaned.paths && typeof cleaned.paths === "object") {
     cleaned.paths = stripTrailingSlashes(
@@ -159,18 +162,25 @@ function normalize(doc: OpenApiDoc): OpenApiDoc {
 
 async function generate(): Promise<string> {
   const { default: app } = await import("@/app");
+  const { fileBodiesAsMultipart, OPENAPI_PUBLISH_HEADER } = await import(
+    "@/api/lib/openapi"
+  );
   return new Promise((resolve, reject) => {
     app.listen(0, async (server) => {
       try {
         const res = await fetch(
           `http://localhost:${server.port}${DOCS_JSON_PATH}`,
+          { headers: { [OPENAPI_PUBLISH_HEADER]: "1" } },
         );
         if (res.status !== 200) {
           throw new Error(
             `GET ${DOCS_JSON_PATH} returned ${res.status} (expected 200). The openapi plugin is dev-only; is NODE_ENV=production?`,
           );
         }
-        const doc = normalize((await res.json()) as OpenApiDoc);
+        const doc = normalize(
+          (await res.json()) as OpenApiDoc,
+          fileBodiesAsMultipart,
+        );
         resolve(`${JSON.stringify(doc, null, 2)}\n`);
       } catch (error) {
         reject(error);

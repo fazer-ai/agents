@@ -15,7 +15,7 @@ import {
 import { registerAndRecheck } from "@/api/features/realtime/socket-session";
 import { authPlugin } from "@/api/lib/auth";
 import logger from "@/api/lib/logger";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { originPlugin } from "@/api/lib/origin";
 import { realtimeConfig, WS_CLOSE } from "@/api/lib/realtime";
 import { roleAtLeast } from "@/lib/tenancy";
@@ -65,6 +65,8 @@ export const realtimeController = new Elysia({
   prefix: "/realtime",
   tags: ["System"],
 })
+  // The tenant header changes nothing on these instance-wide routes.
+  .guard({ detail: NO_TENANT_SELECTOR })
   .use(authPlugin)
   .use(originPlugin)
   .resolve(async ({ getAuthUser }) => ({ user: await getAuthUser() }))

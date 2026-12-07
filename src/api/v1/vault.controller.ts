@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
@@ -234,10 +234,13 @@ export const vaultController = new Elysia({
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Test a typed secret value",
-        "Runs the SSRF-guarded credential probe against a value supplied in the request, without persisting it; the secret is never echoed back.",
-      ),
+      detail: {
+        ...doc(
+          "Test a typed secret value",
+          "Runs the SSRF-guarded credential probe against a value supplied in the request, without persisting it; the secret is never echoed back.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       body: t.Object({
         kind: t.String({
           description: "Credential kind that selects how the probe is built.",

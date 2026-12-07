@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
@@ -187,10 +187,13 @@ export const codeToolsController = new Elysia({
     }),
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Test a code tool",
-        "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive, whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
-      ),
+      detail: {
+        ...doc(
+          "Test a code tool",
+          "Runs the supplied (unsaved) body once in the sandbox with the given arguments and returns the exact text the agent would receive, whether it failed, the raw outcome (value, error, limit) and the static syntax warnings. Adds no capability over saving the tool and calling it: the same sandbox, limits and clock apply.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(400, 401, 403, 404, 422),
       body: t.Object({
         definition: t.Object({

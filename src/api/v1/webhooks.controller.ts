@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import {
   parseQueryCount,
   parseQueryId,
@@ -82,10 +82,13 @@ export const webhooksController = new Elysia({
     }),
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "List outbound events",
-        "Returns the closed set of outbound webhook event names, flat in `events` and grouped by family in `families`; a subscription can hold an event name or a family wildcard (`document.*`), which also receives events added to that family later.",
-      ),
+      detail: {
+        ...doc(
+          "List outbound events",
+          "Returns the closed set of outbound webhook event names, flat in `events` and grouped by family in `families`; a subscription can hold an event name or a family wildcard (`document.*`), which also receives events added to that family later.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403),
     },
   )

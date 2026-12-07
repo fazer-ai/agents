@@ -1,7 +1,12 @@
 import { Elysia, t } from "elysia";
 import type { UserRole } from "@/../generated/prisma/client";
 import { authPlugin } from "@/api/lib/auth";
-import { doc, errors, jsonResponse } from "@/api/lib/openapi";
+import {
+  doc,
+  errors,
+  jsonResponse,
+  NO_TENANT_SELECTOR,
+} from "@/api/lib/openapi";
 import { ForbiddenError } from "@/lib/errors";
 import type { TenantContext } from "@/lib/tenancy";
 import {
@@ -51,6 +56,8 @@ export const brandingController = new Elysia({
   prefix: "/v1/branding",
   tags: ["Settings"],
 })
+  // The tenant header changes nothing on these instance-wide routes.
+  .guard({ detail: NO_TENANT_SELECTOR })
   .use(authPlugin)
   // Public: the resolved global identity (colors + which asset variants exist + cache version).
   // no-store: this config changes on every branding edit and the client re-fetches after each

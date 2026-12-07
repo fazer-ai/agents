@@ -8,7 +8,12 @@ import {
 } from "@/api/features/invitations/invitation.service";
 import { type AuthUser, authPlugin } from "@/api/lib/auth";
 import { translate } from "@/api/lib/i18n";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  doc,
+  errors,
+  NO_TENANT_SELECTOR,
+  SESSION_ONLY,
+} from "@/api/lib/openapi";
 import { parseQueryCount, parseQueryId } from "@/api/lib/query-filters";
 import {
   confirmStepUp,
@@ -81,6 +86,8 @@ export const adminController = new Elysia({
   prefix: "/admin",
   tags: ["Admin"],
 })
+  // The tenant header changes nothing on these instance-wide routes.
+  .guard({ detail: NO_TENANT_SELECTOR })
   .use(authPlugin)
   .guard({ requireAdmin: true })
   // Full tenant list (Tenants tab) — SUPER_ADMIN only.
@@ -439,10 +446,13 @@ export const adminController = new Elysia({
           t.String({ minLength: 1, description: STEP_UP_PASSWORD_DESCRIPTION }),
         ),
       }),
-      detail: doc(
-        "Add a super admin",
-        "Make a person a fleet super admin. An email that already has an account is promoted immediately and keeps its tenant memberships (`result: promoted`), unless public signup is open and the account has no Google identity, since then nothing proved the address is its owner's; that account, and an email with no account, get a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link). Requires a signed-in SUPER_ADMIN session and its password; refuses an API key. Returns 409 when the person is already a super admin.",
-      ),
+      detail: {
+        ...doc(
+          "Add a super admin",
+          "Make a person a fleet super admin. An email that already has an account is promoted immediately and keeps its tenant memberships (`result: promoted`), unless public signup is open and the account has no Google identity, since then nothing proved the address is its owner's; that account, and an email with no account, get a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link). Requires a signed-in SUPER_ADMIN session and its password; refuses an API key. Returns 409 when the person is already a super admin.",
+        ),
+        ...SESSION_ONLY,
+      },
       response: errors(400, 401, 403, 409, 422),
     },
   )

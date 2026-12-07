@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
@@ -47,10 +47,13 @@ export const alertChannelsController = new Elysia({
     }),
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "List flow stages and alert events",
-        "Returns the closed execution-flow stage vocabulary and the alert events an alert channel can leave out.",
-      ),
+      detail: {
+        ...doc(
+          "List flow stages and alert events",
+          "Returns the closed execution-flow stage vocabulary and the alert events an alert channel can leave out.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403),
     },
   )

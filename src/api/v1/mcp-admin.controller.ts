@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { parseQueryId } from "@/api/lib/query-filters";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
@@ -43,6 +43,8 @@ export const mcpAdminController = new Elysia({
   prefix: "/v1/mcp/admin",
   tags: ["MCP"],
 })
+  // The tenant header changes nothing on these instance-wide routes.
+  .guard({ detail: NO_TENANT_SELECTOR })
   .use(tenancyPlugin)
   .get(
     "/connection",

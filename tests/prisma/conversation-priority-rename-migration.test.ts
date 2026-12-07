@@ -29,6 +29,7 @@ if (suUrl) {
 const suDb = su as Client;
 
 let tenantId = 0n;
+let orphanTenantId = 0n;
 const ids: Record<string, bigint> = {};
 
 async function tool(name: string, label = name): Promise<bigint> {
@@ -65,11 +66,11 @@ const SETTINGS = {
   },
 };
 
-async function agent(name: string): Promise<bigint> {
+async function agent(name: string, tenant = tenantId): Promise<bigint> {
   const r = await suDb.query(
     `INSERT INTO "agents" (tenant_id, name, system_prompt, model_config, settings, created_at, updated_at)
      VALUES ($1, $2, 'p', '{}'::jsonb, $3::jsonb, NOW(), NOW()) RETURNING id`,
-    [String(tenantId), name, JSON.stringify(SETTINGS)],
+    [String(tenant), name, JSON.stringify(SETTINGS)],
   );
   return BigInt(r.rows[0].id);
 }
@@ -90,6 +91,13 @@ describe.skipIf(!dbUp)(
         ["PRIOMIG", `priomig-${process.pid}`],
       );
       tenantId = BigInt(t.rows[0].id);
+      // A tenant whose custom tool was deleted before the upgrade, with a rule still naming it.
+      const o = await suDb.query(
+        "INSERT INTO tenants (name, slug, created_at, updated_at) VALUES ($1, $2, NOW(), NOW()) RETURNING id",
+        ["PRIOMIG-O", `priomig-o-${process.pid}`],
+      );
+      orphanTenantId = BigInt(o.rows[0].id);
+      ids.orphan = await agent("orphan", orphanTenantId);
       // A legacy spelling the model sees as the native name, and a legacy spelling of `_2` in the way.
       ids.legacy = await tool("Set_Conversation_Priority", "Priority hook");
       ids.taken = await tool("Set_Conversation_Priority_2");
@@ -103,6 +111,12 @@ describe.skipIf(!dbUp)(
     });
 
     afterAll(async () => {
+      await suDb.query('DELETE FROM "agents" WHERE tenant_id = $1', [
+        String(orphanTenantId),
+      ]);
+      await suDb.query("DELETE FROM tenants WHERE id = $1", [
+        String(orphanTenantId),
+      ]);
       await suDb.query('DELETE FROM "audit_logs" WHERE tenant_id = $1', [
         String(tenantId),
       ]);
@@ -151,6 +165,15 @@ describe.skipIf(!dbUp)(
         "set_conversation_priority_3",
       ]);
       expect(s.guardrails).toEqual(SETTINGS.guardrails);
+      expect(s.toolGuidance).toEqual(SETTINGS.toolGuidance);
+    });
+
+    test("a rule naming a tool its tenant no longer has moves to a free suffix, so the block still reads", async () => {
+      const s = await settingsOf(ids.orphan as bigint);
+      expect(s.monitoring.decisions.rules.map((r) => r.action.tool)).toEqual([
+        "lookup_order",
+        "set_conversation_priority_2",
+      ]);
       expect(s.toolGuidance).toEqual(SETTINGS.toolGuidance);
     });
 

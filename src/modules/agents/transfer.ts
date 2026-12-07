@@ -3267,7 +3267,10 @@ function renameNativeToolKeys(
     }
     if (touched) out = { ...out, [key]: entries };
   }
-  return renameDecisionActionTools(out, stored);
+  return renameGroundingSourceTools(
+    renameDecisionActionTools(out, stored),
+    stored,
+  );
 }
 
 // A decisions rule names a custom tool by the name the model calls it (normalizeToolName): a tool
@@ -3316,6 +3319,45 @@ export function renameDecisionActionTools(
     monitoring: {
       ...(mon as Record<string, unknown>),
       decisions: { ...(block as Record<string, unknown>), rules: next },
+    },
+  };
+}
+
+// A grounding source names a tool by the name the model calls it, like a decisions rule: a tool the
+// import stored under another name keeps counting as evidence only if its entry follows it.
+export function renameGroundingSourceTools(
+  bag: Record<string, unknown>,
+  stored: ReadonlyMap<string, string>,
+): Record<string, unknown> {
+  const g = bag.guardrails;
+  if (!g || typeof g !== "object" || Array.isArray(g) || stored.size === 0)
+    return bag;
+  const fg = (g as Record<string, unknown>).factualGrounding;
+  if (!fg || typeof fg !== "object" || Array.isArray(fg)) return bag;
+  const sources = (fg as Record<string, unknown>).sourceTools;
+  if (!Array.isArray(sources)) return bag;
+  const byModelName = new Map(
+    [...stored].map(([from, to]) => [
+      normalizeToolName(from),
+      normalizeToolName(to),
+    ]),
+  );
+  let touched = false;
+  const next = sources.map((name) => {
+    const to = typeof name === "string" ? byModelName.get(name) : undefined;
+    if (to === undefined || to === name) return name;
+    touched = true;
+    return to;
+  });
+  if (!touched) return bag;
+  return {
+    ...bag,
+    guardrails: {
+      ...(g as Record<string, unknown>),
+      factualGrounding: {
+        ...(fg as Record<string, unknown>),
+        sourceTools: next,
+      },
     },
   };
 }

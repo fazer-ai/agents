@@ -231,6 +231,54 @@ BEGIN
   END LOOP;
 END $$;
 
+-- A rule that still names the tool after the loop above calls a tool its tenant no longer has (deleted
+-- or renamed before this upgrade). It used to report `not_granted` alone; under the now reserved name
+-- the reader would refuse the whole block. It moves to the first `_N` free in its tenant, which keeps
+-- it unavailable and lets the other rules run.
+DO $$
+DECLARE
+  ag RECORD;
+  candidate TEXT;
+  n INTEGER;
+  old_name CONSTANT TEXT := 'set_conversation_priority';
+BEGIN
+  FOR ag IN
+    SELECT id, tenant_id FROM "agents"
+    WHERE jsonb_typeof(settings #> ARRAY['monitoring', 'decisions', 'rules']) = 'array'
+      AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(settings #> ARRAY['monitoring', 'decisions', 'rules']) AS x(rule)
+        WHERE rule #>> ARRAY['action', 'tool'] = old_name
+      )
+    ORDER BY id
+  LOOP
+    n := 2;
+    LOOP
+      candidate := old_name || '_' || n;
+      EXIT WHEN NOT EXISTS (
+        SELECT 1 FROM "tool_definitions" WHERE tenant_id = ag.tenant_id AND pg_temp.console_tool_name(name) = candidate
+      ) AND NOT EXISTS (
+        SELECT 1 FROM "code_tool_definitions" WHERE tenant_id = ag.tenant_id AND pg_temp.console_tool_name(name) = candidate
+      );
+      n := n + 1;
+    END LOOP;
+    UPDATE "agents"
+    SET settings = jsonb_set(
+          settings,
+          ARRAY['monitoring', 'decisions', 'rules'],
+          (
+            SELECT jsonb_agg(
+                     CASE WHEN rule #>> ARRAY['action', 'tool'] = old_name
+                          THEN jsonb_set(rule, ARRAY['action', 'tool'], to_jsonb(candidate))
+                          ELSE rule END
+                     ORDER BY ord)
+            FROM jsonb_array_elements(settings #> ARRAY['monitoring', 'decisions', 'rules']) WITH ORDINALITY AS e(rule, ord)
+          )
+        ),
+        updated_at = NOW()
+    WHERE id = ag.id;
+  END LOOP;
+END $$;
+
 ALTER TABLE "agent_tool_selections" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "agents" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "audit_logs" FORCE ROW LEVEL SECURITY;

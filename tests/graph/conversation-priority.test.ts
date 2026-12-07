@@ -4,6 +4,7 @@ import type { ConversationPriorityValue } from "@/graph/tools/catalog";
 import { buildNativeTools } from "@/graph/tools/native";
 import { BEHAVIOR_PATCH_SHAPE } from "@/modules/agents/settings-schema";
 import { readAllowedPriorities } from "@/modules/agents/tool-guidance";
+import { renameGroundingSourceTools } from "@/modules/agents/transfer";
 import {
   type ChatwootClient,
   createChatwootClient,
@@ -155,5 +156,26 @@ describe("ChatwootClient.togglePriority", () => {
         body: { priority: null },
       },
     ]);
+  });
+});
+
+describe("an imported bundle whose tool is stored under another name", () => {
+  test("its grounding source follows the stored name", () => {
+    const bag = {
+      guardrails: {
+        factualGrounding: {
+          sourceTools: ["set_conversation_priority", "lookup", 7],
+        },
+      },
+    };
+    const out = renameGroundingSourceTools(
+      bag,
+      new Map([["set_conversation_priority", "set_conversation_priority_2"]]),
+    );
+    expect(
+      (out.guardrails as { factualGrounding: { sourceTools: unknown[] } })
+        .factualGrounding.sourceTools,
+    ).toEqual(["set_conversation_priority_2", "lookup", 7]);
+    expect(renameGroundingSourceTools(bag, new Map())).toBe(bag);
   });
 });

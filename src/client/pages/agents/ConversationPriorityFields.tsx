@@ -129,9 +129,14 @@ export function ConversationPriorityFields({
                 onChange={(e) =>
                   setConversationPriority({
                     ...conversationPriority,
-                    allowed: e.target.checked
-                      ? [...conversationPriority.allowed, value]
-                      : conversationPriority.allowed.filter((v) => v !== value),
+                    // Kept in catalog order, so unticking and reticking is not a hidden edit.
+                    allowed: serializeAllowedPriorities(
+                      e.target.checked
+                        ? [...conversationPriority.allowed, value]
+                        : conversationPriority.allowed.filter(
+                            (v) => v !== value,
+                          ),
+                    ),
                   })
                 }
               />

@@ -66,7 +66,7 @@ export const mcpController = new Elysia({
       detail: {
         ...doc(
           "MCP transport endpoint",
-          "Model Context Protocol transport, authenticated by its own OAuth Bearer token (not the app cookie); a missing or invalid token returns 401 with the RFC 9728 resource-metadata pointer so a client can discover the auth server.",
+          "Model Context Protocol transport, authenticated by its own OAuth Bearer token (not the app cookie); a missing or invalid token returns 401 with the RFC 9728 resource-metadata pointer so a client can discover the auth server. The tenant comes from the token, and a fleet API key picks it per call in the `tenant` argument of a tool, not with `x-tenant-id`.",
         ),
         // A Bearer token (an MCP OAuth access token or an API key), never the cookie. The tenant
         // comes from the token, or from the `tenant` argument of a tool for a fleet key.

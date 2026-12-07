@@ -117,7 +117,7 @@ const api = new Elysia()
               scheme: "bearer",
               bearerFormat: "JWT",
               description:
-                "Bearer token for the API / MCP transport: an MCP OAuth access token, or an API key (`fazerai_…`) created at /api-keys — per-tenant, or fleet-scoped (SUPER_ADMIN; selects a tenant per request with `X-Tenant-Id`).",
+                "Bearer token for the API / MCP transport: an MCP OAuth access token, or an API key (`fazerai_…`) created at /api-keys, per-tenant or fleet-scoped (SUPER_ADMIN). On the REST API a fleet key selects a tenant per request with `x-tenant-id`. On the MCP transport the header is not read: a tool that acts on one tenant takes it in its `tenant` argument.",
             },
           },
         },

@@ -269,7 +269,10 @@ import {
   renderInboundMessage,
 } from "./render";
 import { isRepeatedMessageUpdate, recordOnSuccess } from "./repeated-update";
-import { responderCoversMessage } from "./responder-coverage";
+import {
+  emittedBeforeBinding,
+  responderCoversMessage,
+} from "./responder-coverage";
 import {
   awaitRouteTokenRefresh,
   readRouteTokenCache,
@@ -5867,6 +5870,10 @@ async function processDelivery(
       const contested =
         responderRt !== null &&
         !responderCovers &&
+        !emittedBeforeBinding(
+          responderRt.responderBoundAt ?? null,
+          n.lastActivityAt == null ? null : new Date(n.lastActivityAt * 1000),
+        ) &&
         (await electReader(rt.inboxId, true).then(
           (r) => r?.agentId !== rt.agentId,
           () => false,
@@ -6664,8 +6671,10 @@ async function processDelivery(
   }
   // The media's reader owns the message's memory, so a watcher beside it leaves the append to this
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
-  // this route writes the message to the thread itself, with what it read. A command is the
-  // operator's, and an unreadable watcher list errs toward the line over the loss.
+  // this route writes the message to the thread itself, with what it read. Only an elected reader,
+  // not the no-reader fallback, since no watcher left anything to it then. A command is the
+  // operator's, an unreadable watcher list errs toward the line over the loss, and an unreadable
+  // election fails the delivery before it settles, for the sweep to repeat.
   const readerConsumed =
     consumed &&
     !handedToObserver &&
@@ -6678,7 +6687,7 @@ async function processDelivery(
     (await inboxWatchers(params.tenantId, rt.inboxId, base).then(
       (w) => w === null || w.length > 0,
     )) &&
-    (await isReader().catch(() => false));
+    (await reader())?.agentId === rt.agentId;
   // NOTE: The eager media pass for a consumed message newly handed to the observer: a test agent's
   // consuming gate ran neither pass, so the ingestion would remember an audio as a marker. The
   // memory-only replay enters the same way (it suppresses the turn, where a test agent's pass lives).

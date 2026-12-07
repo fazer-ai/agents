@@ -1781,6 +1781,89 @@ describe.skipIf(!dbUp)(
       }
     });
 
+    // A message emitted well before the responder was bound never reached it: nothing is in transit,
+    // the observer is the reader, and its refusal marks the conversation.
+    test("an observer's refusal of a message emitted before the binding marks the conversation", async () => {
+      const row = inboxRow.get(INBOX_PICKY_WATCHER) as bigint;
+      await suDb.inbox.update({
+        where: { id: row },
+        data: { responderBoundAt: new Date() },
+      });
+      try {
+        await deliver({
+          convId: 60,
+          chatwootInboxId: INBOX_PICKY_WATCHER,
+          bot: PICKY_WATCHER_BOT,
+          emittedAt: new Date(Date.now() - 3_600_000),
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        expect(
+          (await mirrorOf(60)).mediaRefusedThroughMessageId,
+        ).not.toBeNull();
+      } finally {
+        await suDb.inbox.update({
+          where: { id: row },
+          data: { responderBoundAt: null },
+        });
+      }
+    });
+
+    // The append duty of a consumed message rests on the election: one that cannot be read fails the
+    // delivery before it settles, so the sweep repeats it instead of the memory losing the message.
+    test("a consumed message whose election cannot be read leaves the delivery open", async () => {
+      await activate(61, INBOX_TEST, TEST_WATCHER_BOT);
+      const electionDown = appDb.$extends({
+        query: {
+          inbox: {
+            async findUnique({ args, query }) {
+              if (
+                (args.select as { observers?: unknown } | undefined)
+                  ?.observers !== undefined
+              )
+                throw new Error("injected: election unreadable");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await closedHours(TESTER_BOT, async () => {
+        const messageId = await deliver({
+          convId: 61,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+        });
+        await expect(
+          deliver({
+            convId: 61,
+            chatwootInboxId: INBOX_TEST,
+            bot: TESTER_BOT,
+            messageId,
+            base: electionDown,
+          }),
+        ).rejects.toThrow("election unreadable");
+        const last = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: { tenantId },
+          orderBy: { id: "desc" },
+          select: { status: true },
+        });
+        expect(last.status).toBe("PROCESSING");
+      });
+    });
+
+    // A test conversation not activated and held by the observer's bot has no reader: that delivery
+    // runs as the responder's, whose gate consumes it, and nobody deferred an append to it, so it
+    // reads and remembers nothing.
+    test("a consumption with no elected reader appends nothing", async () => {
+      const messageId = await deliver({
+        convId: 62,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        heldByBot: TEST_WATCHER_BOT,
+      });
+      expect(await appendsOf(messageId)).toEqual([]);
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+    });
+
     // With no watcher beside it, nothing stood down for the turn: the gate's consumption leaves the
     // memory as a test agent always has.
     test("a test responder with no watcher keeps a consumed message out of the memory", async () => {

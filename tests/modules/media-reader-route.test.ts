@@ -6,11 +6,14 @@ import {
   expect,
   test,
 } from "bun:test";
+import type { BaseMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
+import { contactInboxThreadId } from "@/graph/checkpointer";
+import { fallbackHandler } from "@/graph/ingest-job";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
@@ -181,6 +184,8 @@ async function deliver(p: {
   // The ledger facts the receiver stamps on the row (conversation, message, route), which the
   // settlement matches by.
   ledger?: boolean;
+  // A thread memory shared across deliveries (the turn's input and the appends land in it).
+  checkpointer?: MemorySaver;
   // Words the voice note already carries (read on an earlier pass).
   transcribed?: string;
   // The payload's status, where it differs from the one its assignee implies.
@@ -285,7 +290,7 @@ async function deliver(p: {
       makeClient: stubClient() as never,
       makeModel: () =>
         new FakeListChatModel({ responses: ["Recebido."] }) as never,
-      checkpointer: new MemorySaver(),
+      checkpointer: p.checkpointer ?? new MemorySaver(),
       persistUsage: async () => {},
       sttFetch,
       visionFetch,
@@ -293,6 +298,71 @@ async function deliver(p: {
     },
   });
   return messageId;
+}
+
+// The watcher's delayed append armed for one message, run now against `saver`, as the scheduler
+// runs it when it comes due. False when none was armed.
+async function runFallback(messageId: number, saver: MemorySaver) {
+  const row = await suDb.schedulerJob.findFirst({
+    where: {
+      tenantId,
+      kind: "INGEST_FALLBACK",
+      dedupeKey: { endsWith: `:${messageId}` },
+    },
+    select: {
+      id: true,
+      kind: true,
+      payload: true,
+      payloadSecret: true,
+      dedupeKey: true,
+    },
+  });
+  if (row === null) return false;
+  // Claimed, as the scheduler claims a due row: the append runs only under a live claim.
+  const claimed = await suDb.schedulerJob.update({
+    where: { id: row.id },
+    data: { status: "CLAIMED", claimSeq: { increment: 1 } },
+    select: { claimSeq: true },
+  });
+  await fallbackHandler(
+    {
+      id: row.id,
+      tenantId,
+      kind: row.kind,
+      payload: row.payload as Record<string, unknown>,
+      payloadSecret: row.payloadSecret,
+      dedupeKey: row.dedupeKey,
+      attempts: 0,
+      claimSeq: claimed.claimSeq,
+    },
+    appDb,
+    saver,
+  );
+  return true;
+}
+
+// The thread's human messages that name one customer message, by its turn input or an append.
+async function threadCopies(
+  saver: MemorySaver,
+  convId: number,
+  messageId: number,
+) {
+  const saved = await saver.get({
+    configurable: {
+      thread_id: contactInboxThreadId(tenantId, instanceId, 195_000 + convId),
+    },
+  });
+  const messages =
+    (saved?.channel_values as { messages?: BaseMessage[] } | undefined)
+      ?.messages ?? [];
+  return messages
+    .filter(
+      (m) =>
+        m.getType() === "human" &&
+        (String(m.id) === `ingest:${messageId}` ||
+          String(m.id) === `turn:${messageId}`),
+    )
+    .map((m) => String(m.content));
 }
 
 async function readingLines(convId: number) {
@@ -1819,9 +1889,9 @@ describe.skipIf(!dbUp)(
     });
 
     // A consumed message whose election cannot be read takes the same road as any consumption: the
-    // responder's route appends it with the media unread (no provider), keeps it out of every later
-    // reply, sends nothing and settles.
-    test("a consumed message whose election cannot be read is remembered unread and settles", async () => {
+    // responder's route appends nothing, keeps the message out of every later reply, sends nothing and
+    // settles. The watcher's delayed append is what holds it, unread, when it comes due.
+    test("a consumed message whose election cannot be read is held by the watcher's fallback", async () => {
       await activate(61, INBOX_TEST, TEST_WATCHER_BOT);
       const electionDown = appDb.$extends({
         query: {
@@ -1837,11 +1907,14 @@ describe.skipIf(!dbUp)(
           },
         },
       }) as unknown as PrismaClient;
+      const saver = new MemorySaver();
       await closedHours(TESTER_BOT, async () => {
         const messageId = await deliver({
           convId: 61,
           chatwootInboxId: INBOX_TEST,
           bot: TEST_WATCHER_BOT,
+          checkpointer: saver,
+          ledger: true,
         });
         providers.stt = 0;
         providers.vision = 0;
@@ -1852,14 +1925,10 @@ describe.skipIf(!dbUp)(
           messageId,
           base: electionDown,
           ledger: true,
+          checkpointer: saver,
         });
         expect(providers).toEqual({ stt: 0, vision: 0 });
-        const appends = await appendsOf(messageId);
-        expect(appends.map((a) => a.agentId)).toEqual([
-          agentOf.get(TESTER_BOT) as bigint,
-        ]);
-        expect(appends[0]?.text).not.toContain(TRANSCRIPT);
-        expect(appends[0]?.text).toMatch(/áudio/);
+        expect(await appendsOf(messageId)).toEqual([]);
         const last = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
           where: { tenantId },
           orderBy: { id: "desc" },
@@ -1877,7 +1946,115 @@ describe.skipIf(!dbUp)(
         expect(
           dispensed > 0 || (mark.lastHandledMessageId ?? 0) >= messageId,
         ).toBe(true);
+        expect(await runFallback(messageId, saver)).toBe(true);
+        const copies = await threadCopies(saver, 61, messageId);
+        expect(copies).toHaveLength(1);
+        expect(copies[0]).toMatch(/áudio/);
       });
+    });
+
+    // The turn path, in both orders: the observer's append waits as a fallback, the reader's turn
+    // writes the message with what it read, and the fallback, when it comes due, finds the message
+    // held and writes nothing: one copy, with the words.
+    test.each(["observer first", "responder first"] as const)(
+      "beside a reading turn the message is remembered once, with its words (%s)",
+      async (order) => {
+        const convId = order === "observer first" ? 63 : 64;
+        await activate(convId, INBOX_TEST, TEST_WATCHER_BOT);
+        const saver = new MemorySaver();
+        let messageId: number | undefined;
+        for (const bot of order === "observer first"
+          ? [TEST_WATCHER_BOT, TESTER_BOT]
+          : [TESTER_BOT, TEST_WATCHER_BOT])
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_TEST,
+            bot,
+            messageId,
+            checkpointer: saver,
+            ledger: true,
+          });
+        expect(await runFallback(messageId as number, saver)).toBe(true);
+        const copies = await threadCopies(saver, convId, messageId as number);
+        expect(copies).toHaveLength(1);
+        expect(copies[0]).toContain(TRANSCRIPT);
+      },
+    );
+
+    // A responder whose route kept nothing for a message a person holds, switched on before the
+    // observer's delivery runs: the election now names it, and the observer's append still lands,
+    // since no turn will write the message.
+    test("a reader whose route kept nothing does not cost the observer's append", async () => {
+      const prod = agentOf.get(PROD_BOT) as bigint;
+      await suDb.agent.update({
+        where: { id: prod },
+        data: { enabled: false },
+      });
+      const saver = new MemorySaver();
+      let messageId = 0;
+      try {
+        messageId = await deliver({
+          convId: 65,
+          chatwootInboxId: INBOX_PROD,
+          bot: PROD_BOT,
+          human: true,
+          checkpointer: saver,
+          ledger: true,
+        });
+      } finally {
+        await suDb.agent.update({
+          where: { id: prod },
+          data: { enabled: true },
+        });
+      }
+      await deliver({
+        convId: 65,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_WATCHER_BOT,
+        messageId,
+        human: true,
+        checkpointer: saver,
+        ledger: true,
+      });
+      const immediate = (await appendsOf(messageId)).length;
+      const delayed = await runFallback(messageId, saver);
+      expect(immediate > 0 || delayed).toBe(true);
+      if (delayed)
+        expect(await threadCopies(saver, 65, messageId)).toHaveLength(1);
+    });
+
+    // A watcher still inside its attach window is already delivered to: beside an activated test
+    // responder whose gate consumes the message, the responder's route still writes it with what it
+    // read.
+    test("a consumed message beside a watcher still attaching is remembered with what it read", async () => {
+      const row = inboxRow.get(INBOX_TEST) as bigint;
+      const watcher = agentOf.get(TEST_WATCHER_BOT) as bigint;
+      await activate(66, INBOX_TEST, TEST_WATCHER_BOT);
+      const attached = await suDb.inboxObserver.findFirstOrThrow({
+        where: { inboxId: row, agentId: watcher },
+        select: { id: true, attachedAt: true },
+      });
+      await suDb.inboxObserver.update({
+        where: { id: attached.id },
+        data: { attachedAt: null },
+      });
+      try {
+        await closedHours(TESTER_BOT, async () => {
+          const messageId = await deliver({
+            convId: 66,
+            chatwootInboxId: INBOX_TEST,
+            bot: TESTER_BOT,
+          });
+          const appends = await appendsOf(messageId);
+          expect(appends).toHaveLength(1);
+          expect(appends[0]?.text).toContain(TRANSCRIPT);
+        });
+      } finally {
+        await suDb.inboxObserver.update({
+          where: { id: attached.id },
+          data: { attachedAt: attached.attachedAt },
+        });
+      }
     });
 
     // A test conversation not activated and held by the observer's bot has no reader: that delivery

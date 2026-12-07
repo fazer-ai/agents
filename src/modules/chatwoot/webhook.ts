@@ -2422,6 +2422,23 @@ type IngestOutcome = "queued" | "nothing" | "no-thread" | "failed";
 // `consumed` incoming here was silenced by a gate. A failed enqueue comes back as "failed" rather
 // than thrown, and the caller throws on it where the message has no other chance, leaving the row
 // PROCESSING for the sweep. See docs/graph.md, "Continuous ingestion".
+// Whether any switched-on watcher is attached to the inbox, a pending attach included (Chatwoot
+// already delivers to it). An unreadable answer is yes: the line over the loss.
+async function inboxHasWatcher(
+  tenantId: bigint,
+  inboxId: bigint,
+  base: PrismaClient,
+): Promise<boolean> {
+  return runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.inboxObserver.count({
+      where: { inboxId, agent: { enabled: true } },
+    }),
+  ).then(
+    (n) => n > 0,
+    () => true,
+  );
+}
+
 async function ingestUnhandledMessage(args: {
   tenantId: bigint;
   instanceId: bigint;
@@ -6712,9 +6729,8 @@ async function processDelivery(
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
   // this route writes the message to the thread itself, with what it read. Only an elected reader,
   // not the no-reader fallback, since no watcher left anything to it then. A command is the
-  // operator's, and an unreadable watcher list or election errs toward the line over the loss: the
-  // append goes in with the media unread (no provider), and the consumption settles as any other.
-  let readerElectionFailed = false;
+  // operator's. A watcher still inside its attach window counts. An unreadable election appends
+  // nothing here: the watcher's fallback holds the message, and the consumption settles as any other.
   const readerConsumed =
     consumed &&
     !handedToObserver &&
@@ -6724,15 +6740,10 @@ async function processDelivery(
     rt !== null &&
     !(rt.enabled && ingestsContinuously(rt.mode)) &&
     (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&
-    (await inboxWatchers(params.tenantId, rt.inboxId, base).then(
-      (w) => w === null || w.length > 0,
-    )) &&
+    (await inboxHasWatcher(params.tenantId, rt.inboxId, base)) &&
     (await reader().then(
       (r) => r?.agentId === rt.agentId,
-      () => {
-        readerElectionFailed = true;
-        return true;
-      },
+      () => false,
     ));
   // NOTE: The eager media pass for a consumed message newly handed to the observer: a test agent's
   // consuming gate ran neither pass, so the ingestion would remember an audio as a marker. The
@@ -6742,7 +6753,7 @@ async function processDelivery(
     rt !== null &&
     !(rt.enabled && ingestsContinuously(rt.mode)) &&
     ((handedToObserver && consumed) ||
-      (readerConsumed && !mediaAwaitsGate && !readerElectionFailed) ||
+      (readerConsumed && !mediaAwaitsGate) ||
       params.owesMemoryOnly === true) &&
     (await readsHere())
   ) {
@@ -6953,9 +6964,10 @@ async function processDelivery(
   let ingested: IngestOutcome = "nothing";
   // The media's reader owns the message's memory: beside a responder that does not remember but whose
   // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
-  // to the thread with what it read, and this route's append would add the same message unread. Only a
-  // new customer message: an attendant's reply and a late update run no turn.
-  const responderTurnReads =
+  // with what it read. This route's append then waits as a fallback (`OWNER_APPEND_FALLBACK_MS`) that
+  // skips a message the thread already holds: a wrong guess costs a delay or a duplicate, never the
+  // message. Only a new customer message: an attendant's reply and a late update run no turn.
+  const leftToReaderTurn =
     observer !== null &&
     responderRt !== null &&
     isNewIncoming &&
@@ -6966,7 +6978,7 @@ async function processDelivery(
       (r) => r?.agentId === responderRt.agentId,
       () => false,
     ));
-  if (responderTurnReads && claimedRemembers === null) {
+  if (leftToReaderTurn && claimedRemembers === null) {
     await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateMany({
         where: { id: params.deliveryRowId, routeRemembers: null },
@@ -6987,7 +6999,6 @@ async function processDelivery(
   // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
   const routeIngests =
     rt !== null &&
-    !responderTurnReads &&
     (routeRemembers ||
       handedToObserver ||
       stoodDownUnread ||
@@ -7008,7 +7019,8 @@ async function processDelivery(
     claimedRemembers !== true &&
     !responderRemembers &&
     !responderCommand &&
-    !ownerCovers
+    !ownerCovers &&
+    !leftToReaderTurn
   ) {
     await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateMany({
@@ -7026,6 +7038,11 @@ async function processDelivery(
       );
     });
   }
+  // The route whose settled append retires this one's fallback: the reader's when its turn reads the
+  // message, else the memory owner's.
+  const fallbackOwnerBot = leftToReaderTurn
+    ? responderBotId
+    : (coveringOwner?.botId ?? null);
   // NOTE: For the type checker: the narrowing from `routeIngests` does not survive the const.
   if (rt !== null && routeIngests && !responderRemembers && !responderCommand) {
     // Whose memory the append is filed under, which decides whose compaction settings summarise
@@ -7080,14 +7097,14 @@ async function processDelivery(
       // owner's append retires once it lands: an owner switched off, gone, or failing between the
       // deliveries leaves it remembered rather than lost, and the delivery settles only once the
       // message is queued, as every observer's does.
-      ...(coveringOwner !== null
+      ...(fallbackOwnerBot !== null
         ? {
             fallbackAfterMs: OWNER_APPEND_FALLBACK_MS,
             ...(params.agentBotId === null
               ? {}
               : {
                   fallbackRoutes: {
-                    owner: coveringOwner.botId,
+                    owner: fallbackOwnerBot,
                     watcher: params.agentBotId,
                   },
                 }),

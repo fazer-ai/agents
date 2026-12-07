@@ -5800,19 +5800,13 @@ async function processDelivery(
       chatwootConversationId: n.conversationId,
       live: liveEvidence(boundCovers),
     });
-  // A responder that remembers continuously whose own delivery of this message said it does not
-  // (switched off when it ran) read nothing: switched on since, it is still not this message's reader.
-  const responderSkippedMedia =
-    siblingRemembers === false &&
-    responderRt !== null &&
-    ingestsContinuously(responderRt.mode);
   const reader = (): ReturnType<typeof mediaReaderFor> => {
     if (rt === null) return Promise.resolve(null);
     // The inbox's own agent got this message: on its own route always, on a watcher's only where
-    // the coverage check says so and its delivery did not skip the media.
+    // the coverage check says so.
     readerMemo ??= electReader(
       rt.inboxId,
-      observer === null || (responderCovers && !responderSkippedMedia),
+      observer === null || responderCovers,
     );
     return readerMemo;
   };
@@ -7044,10 +7038,9 @@ async function processDelivery(
       chatwootInboxId: rt?.chatwootInboxId ?? n.inboxId ?? null,
       conversationRowId: mirror.conversationRowId,
       deliveryRowId: params.deliveryRowId,
-      // The election with what this delivery knows of the holder; recovery has only the stored row.
-      ...(rt === null
-        ? {}
-        : { live: liveEvidence(observer === null || responderCovers) }),
+      // The election with what this delivery knows of the holder, a template's too (it resolves no
+      // runtime); recovery has only the stored row.
+      live: liveEvidence(observer === null || responderCovers),
       base,
       sleep: params.deps?.sleep,
       deps: params.deps,

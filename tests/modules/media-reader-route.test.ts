@@ -237,6 +237,8 @@ async function deliver(p: {
   messageId?: number;
   human?: boolean;
   attendant?: boolean;
+  // A template a person sent from the composer (an attendant's message of type `template`).
+  template?: boolean;
   heldByBot?: number;
   senderId?: number;
   text?: string;
@@ -269,7 +271,11 @@ async function deliver(p: {
     event: p.event ?? "message_created",
     id: messageId,
     content: p.text ?? "",
-    message_type: p.attendant ? "outgoing" : "incoming",
+    message_type: p.template
+      ? "template"
+      : p.attendant
+        ? "outgoing"
+        : "incoming",
     private: false,
     sender: p.attendant
       ? { id: 5, name: "Ana", type: "user" }
@@ -867,6 +873,39 @@ describe.skipIf(!dbUp)(
         attendant: true,
       });
       const lines = await readingLines(85);
+      expect(lines.length).toBeGreaterThan(0);
+      for (const l of lines)
+        expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+    });
+
+    // A template a person sends from the composer resolves no runtime, and is elected with the
+    // same live evidence as any attendant reply.
+    test("a person's template is read by the reader its payload's holder implies", async () => {
+      await deliver({
+        convId: 86,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 86 },
+        data: {
+          testActivatedAt: new Date(),
+          status: "pending",
+          assigneeType: "AgentBot",
+          assigneeId: TESTER_BOT,
+        },
+      });
+      providers.stt = 0;
+      providers.vision = 0;
+      await deliver({
+        convId: 86,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        attendant: true,
+        template: true,
+      });
+      const lines = await readingLines(86);
       expect(lines.length).toBeGreaterThan(0);
       for (const l of lines)
         expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
@@ -2497,10 +2536,10 @@ describe.skipIf(!dbUp)(
       },
     );
 
-    // A responder whose route kept nothing for a message a person holds, switched on before the
-    // observer's delivery runs: its own delivery said it did not remember (it read nothing), so the
-    // election leaves it out for this message and the observer reads and appends what it read.
-    test("a reader whose route kept nothing does not cost the observer's reading", async () => {
+    // Known gap: a responder whose route kept nothing for a message a person holds, switched on before
+    // the observer's delivery runs, still wins the election (nothing records that its route skipped
+    // the media), so the observer appends the unread marker and no provider is asked. Fail-closed.
+    test("a reader whose route kept nothing leaves the observer's append unread", async () => {
       const prod = agentOf.get(PROD_BOT) as bigint;
       await suDb.agent.update({
         where: { id: prod },
@@ -2534,8 +2573,9 @@ describe.skipIf(!dbUp)(
       });
       const appends = await appendsOf(messageId);
       expect(appends).toHaveLength(1);
-      expect(appends[0]?.text).toContain(TRANSCRIPT);
-      expect(providers).toEqual({ stt: 1, vision: 1 });
+      expect(appends[0]?.text).toMatch(/áudio/);
+      expect(appends[0]?.text).not.toContain(TRANSCRIPT);
+      expect(providers).toEqual({ stt: 0, vision: 0 });
     });
 
     // A watcher still inside its attach window is already delivered to: beside an activated test

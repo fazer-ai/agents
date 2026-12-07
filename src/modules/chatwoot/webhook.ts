@@ -6158,6 +6158,27 @@ async function processDelivery(
       );
     }
   };
+  // Best-effort and not thrown: the delivery's work is the ingestion. A dispensal that fails only
+  // leaves the exposure of a flush answering the silenced message; the row still owes the memory.
+  // Without a mirrored row or an id there is nothing to dispense.
+  const dispenseConsumed = async (): Promise<void> => {
+    const conversationDbId = mirror.conversationRowId;
+    const messageId = n.message?.id;
+    if (!isNewIncoming || conversationDbId === null || messageId == null)
+      return;
+    await dispenseMessagesFromReply({
+      tenantId: params.tenantId,
+      conversationDbId,
+      messageIds: [messageId],
+      base,
+    }).catch((err) => {
+      logger.warn(
+        "chatwoot: could not record that a gate refused a reply to this message (conv=%s): %s; a later burst may answer it",
+        convLabel,
+        errMsg(err),
+      );
+    });
+  };
   // Hoisted so the ingestion pass can tell a gate-silenced incoming (consumed) from an answered
   // one; false on every path that never runs the gate.
   let consumed = false;
@@ -6202,21 +6223,13 @@ async function processDelivery(
       },
       readsMedia: () => isReader(true),
     });
-    // NOTE: Consumed after the pass waited for the gate: memory reads the media only on its yes.
-    if (consumed && mediaAwaitsGate) {
-      await runEagerMedia(params.tenantId, params.instanceId, n, base, {
-        conversationId: mirror.conversationRowId,
-        agentId: rt?.agentId ?? null,
-        inboxId: rt?.inboxId ?? null,
-        chatwootInboxId: rt?.chatwootInboxId ?? null,
-        deliveryRowId: params.deliveryRowId,
-        sleep: params.deps?.sleep,
-        deps: params.deps,
-        arriving,
-        admission: admissionFromGate(),
-        watcherPermit: (agentId, settings) =>
-          observerMayObserve({ agentId }, settings),
-      });
+    // What decides a consumed message is written at once, before any read: the dispensal (the flush
+    // that runs when the gate opens coalesces from the watermark, and `dispensed` takes this message
+    // out of that burst) and the memory-only duty a replay reads, also after a crash in the reads below.
+    if (consumed) {
+      await dispenseConsumed();
+      if (isNewIncoming && !owesMemoryOnlyRecorded)
+        await recordOwesMemoryOnly();
     }
     if (!consumed) {
       // NOTE: Eager media, so the debounce re-fetch and the direct path get text. Idempotent: for a
@@ -6807,12 +6820,30 @@ async function processDelivery(
   // NOTE: Again for a gate's consumption, decided only now and still before the election and the arm
   // that can fail (`recordOwesMemoryOnly`).
   if (settlesHere && !owesMemoryOnlyRecorded) await recordOwesMemoryOnly();
+  // Consumed after the pass waited for the gate: memory reads the media only on its yes. After the
+  // writes that decide the message (the dispensal, the memory-only duty), which no read may delay.
+  if (consumed && mediaAwaitsGate) {
+    await runEagerMedia(params.tenantId, params.instanceId, n, base, {
+      conversationId: mirror.conversationRowId,
+      agentId: rt?.agentId ?? null,
+      inboxId: rt?.inboxId ?? null,
+      chatwootInboxId: rt?.chatwootInboxId ?? null,
+      deliveryRowId: params.deliveryRowId,
+      sleep: params.deps?.sleep,
+      deps: params.deps,
+      arriving,
+      admission: admissionFromGate(),
+      watcherPermit: (agentId, settings) =>
+        observerMayObserve({ agentId }, settings),
+    });
+  }
   // The media's reader owns the message's memory, so a watcher beside it leaves the append to this
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
   // this route writes the message to the thread itself, with what it read. Only an elected reader,
   // not the no-reader fallback, since no watcher left anything to it then. A command is the
-  // operator's. A watcher still inside its attach window counts. An unreadable election appends the
-  // message with its media unread (no provider): a watcher that queued its fallback then skips it.
+  // operator's. A watcher still inside its attach window counts. An unreadable election queues the
+  // message with its media unread (no provider) as a delayed fallback that states nothing, so the
+  // reader's route still writes what it read, and the fallback then finds the message held.
   let readerElectionFailed = false;
   const readerConsumed =
     consumed &&
@@ -6947,32 +6978,6 @@ async function processDelivery(
     (routeRemembers || readerConsumed || params.owesMemoryOnly === true);
   if (settlesHere && !settleAwaitsIngest) {
     await markHandledAndSettle({ onWatermarkFailure: "settle" });
-  } else if (settlesHere && consumed) {
-    // A recusa de resposta sai agora, só a linha espera: na metade do PORTÃO a conversa segue do
-    // bot, e o flush que roda quando o portão abre coalesce a partir da marca; o `dispensed` é o que
-    // tira esta mensagem daquela rajada. Não vale para `!act`: atrás de uma pessoa nenhum flush roda.
-    // A linha continua não terminal, então a memória segue devida e visível. Sem linha do espelho ou
-    // sem id não há o que dispensar (as guardas de `markHandledAndSettle`).
-    const dispensaConv = mirror.conversationRowId;
-    const dispensaMsg = n.message?.id;
-    await (dispensaConv === null || dispensaMsg == null
-      ? Promise.resolve()
-      : dispenseMessagesFromReply({
-          tenantId: params.tenantId,
-          conversationDbId: dispensaConv,
-          messageIds: [dispensaMsg],
-          base,
-        })
-    ).catch((err) => {
-      // NOTE: Best-effort e não lançado: o trabalho da entrega é a ingestão. Uma dispensa que falha só
-      // devolve a exposição de o flush responder a mensagem calada; a linha não terminal segue cobrando a
-      // memória.
-      logger.warn(
-        "chatwoot: could not record that a gate refused a reply to this message (conv=%s): %s; a later burst may answer it",
-        convLabel,
-        errMsg(err),
-      );
-    });
   }
 
   // A person answered the customer: end the agent's attendance by moving the conversation to the
@@ -7103,6 +7108,9 @@ async function processDelivery(
       // enqueueing against a switch just turned off would declare success over it; the row stays
       // recoverable until the agent is back.
       (rt.enabled && params.owesMemoryOnly === true));
+  // An unread copy appended because the election could not be read is a fallback, not the append
+  // the reader stands down for: it states nothing, so the reader's route still writes what it read.
+  const unreadFallback = readerConsumed && readerElectionFailed;
   // NOTE: The record follows the hand-over: a claim that recorded `false` and then handed the message
   // to a watcher must say `true`, or the observer beside it, trusting the record, appends a duplicate.
   // An observer's route states null at the claim and says `true` here only when it is about to
@@ -7115,7 +7123,8 @@ async function processDelivery(
     !responderRemembers &&
     !responderCommand &&
     !ownerCovers &&
-    !leftToReaderTurn
+    !leftToReaderTurn &&
+    !unreadFallback
   ) {
     await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateMany({
@@ -7204,7 +7213,9 @@ async function processDelivery(
                   },
                 }),
           }
-        : {}),
+        : unreadFallback
+          ? { fallbackAfterMs: OWNER_APPEND_FALLBACK_MS }
+          : {}),
       retryArm:
         observing ||
         handedToObserver ||

@@ -129,8 +129,11 @@ let instanceId = 0n;
 const agentOf = new Map<number, bigint>();
 const providers = { stt: 0, vision: 0 };
 
+// Asked at every provider call, for a test that checks what was already durable by then.
+let onProvider: (() => Promise<void>) | null = null;
 const sttFetch = (async () => {
   providers.stt += 1;
+  await onProvider?.();
   return new Response(JSON.stringify({ text: TRANSCRIPT }), {
     status: 200,
     headers: { "content-type": "application/json" },
@@ -361,6 +364,22 @@ async function deliver(p: {
     },
   });
   return messageId;
+}
+
+// The delayed appends (fallbacks) armed for one message, with the agent and the words of each.
+async function fallbacksOf(messageId: number) {
+  const rows = await suDb.schedulerJob.findMany({
+    where: {
+      tenantId,
+      kind: "INGEST_FALLBACK",
+      dedupeKey: { endsWith: `:${messageId}` },
+    },
+    select: { payload: true, payloadSecret: true },
+  });
+  return rows.map((r) => ({
+    agentId: BigInt(String((r.payload as { agentId?: unknown }).agentId)),
+    text: r.payloadSecret === null ? "" : decryptJson<string>(r.payloadSecret),
+  }));
 }
 
 // The watcher's delayed append armed for one message, run now against `saver`, as the scheduler
@@ -2031,6 +2050,103 @@ describe.skipIf(!dbUp)(
       },
     );
 
+    // The dispensal decides the message's fate, so it is durable before the reading starts: a
+    // crash in the reading leaves no burst that answers a message the gate silenced.
+    test("a message the reader's gate consumes is dispensed before its media is read", async () => {
+      await activate(82, INBOX_TEST, TEST_WATCHER_BOT);
+      const dispensedAtRead: number[] = [];
+      onProvider = async () => {
+        const conv = await mirrorOf(82);
+        dispensedAtRead.push(
+          await suDb.messageReplyClaim.count({
+            where: { conversationId: conv.id, reason: "DISPENSED" },
+          }),
+        );
+      };
+      try {
+        await closedHours(TESTER_BOT, () =>
+          deliver({ convId: 82, chatwootInboxId: INBOX_TEST, bot: TESTER_BOT }),
+        );
+      } finally {
+        onProvider = null;
+      }
+      expect(dispensedAtRead).toEqual([1]);
+    });
+
+    // The read after the gate (does the agent observe now) can fail and leave the delivery for the
+    // sweep: by then the dispensal and the memory-only duty are already on record, so the replay and
+    // the next burst both leave the message unanswered.
+    test("a consumed message keeps its dispensal and its memory-only duty when a later read fails", async () => {
+      await activate(84, INBOX_TEST, TEST_WATCHER_BOT);
+      const observesDown = appDb.$extends({
+        query: {
+          agent: {
+            async findUnique({ args, query }) {
+              const select = args.select as Record<string, unknown> | undefined;
+              if (
+                select?.enabled === true &&
+                select?.mode === true &&
+                Object.keys(select).length === 2
+              )
+                throw new Error("injected: observes unreadable");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await closedHours(TESTER_BOT, () =>
+        deliver({
+          convId: 84,
+          chatwootInboxId: INBOX_TEST,
+          bot: TESTER_BOT,
+          base: observesDown,
+        }).catch(() => undefined),
+      );
+      const conv = await mirrorOf(84);
+      expect(
+        await suDb.messageReplyClaim.count({
+          where: { conversationId: conv.id, reason: "DISPENSED" },
+        }),
+      ).toBe(1);
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: { startsWith: `mrr-${process.pid}-84-` },
+        },
+        orderBy: { id: "desc" },
+        select: { owesMemoryOnly: true, status: true },
+      });
+      expect(row.status).not.toBe("PROCESSED");
+      expect(row.owesMemoryOnly).toBe(true);
+    });
+
+    // An unread copy made because the election could not be read is a fallback: it states nothing,
+    // so the elected reader's own route still appends what it read.
+    test("an unread fallback on a consuming route does not make the reader stand down", async () => {
+      const messageId = await deliver({
+        convId: 83,
+        chatwootInboxId: INBOX_TEST,
+        bot: TESTER_BOT,
+        base: electionDownBase(),
+        ledger: true,
+      });
+      providers.stt = 0;
+      providers.vision = 0;
+      await deliver({
+        convId: 83,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        messageId,
+        ledger: true,
+      });
+      const appends = await appendsOf(messageId);
+      expect(appends.map((a) => a.agentId)).toEqual([
+        agentOf.get(TEST_WATCHER_BOT) as bigint,
+      ]);
+      expect(appends[0]?.text).toContain(TRANSCRIPT);
+      expect(providers).toEqual({ stt: 1, vision: 1 });
+    });
+
     // A consumed message with no media is not the reader's: the observer appends it, and the
     // responder's route files no copy of its own.
     test("a consumed text message stays the observer's append", async () => {
@@ -2250,12 +2366,12 @@ describe.skipIf(!dbUp)(
           checkpointer: saver,
         });
         expect(providers).toEqual({ stt: 0, vision: 0 });
-        const appends = await appendsOf(messageId);
-        expect(appends.map((a) => a.agentId)).toEqual([
-          agentOf.get(TESTER_BOT) as bigint,
-        ]);
-        expect(appends[0]?.text).toMatch(/áudio/);
-        expect(appends[0]?.text).not.toContain(TRANSCRIPT);
+        // The unread copy is the fallback both routes armed, the later arm's words.
+        expect(await appendsOf(messageId)).toEqual([]);
+        const fallbacks = await fallbacksOf(messageId);
+        expect(fallbacks).toHaveLength(1);
+        expect(fallbacks[0]?.text).toMatch(/áudio/);
+        expect(fallbacks[0]?.text).not.toContain(TRANSCRIPT);
         const last = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
           where: { tenantId },
           orderBy: { id: "desc" },
@@ -2309,18 +2425,16 @@ describe.skipIf(!dbUp)(
           ledger: true,
         });
         expect(providers).toEqual({ stt: 0, vision: 0 });
-        const appends = await appendsOf(messageId);
-        expect(appends).toHaveLength(1);
-        expect(appends[0]?.text).toMatch(/áudio/);
-        expect(
-          await suDb.schedulerJob.count({
-            where: {
-              tenantId,
-              kind: "INGEST_FALLBACK",
-              dedupeKey: { endsWith: `:${messageId}` },
-            },
-          }),
-        ).toBe(0);
+        // A fallback that states nothing, written when it comes due with no reader having appended.
+        expect(await appendsOf(messageId)).toEqual([]);
+        const fallbacks = await fallbacksOf(messageId);
+        expect(fallbacks.map((f) => f.agentId)).toEqual([
+          agentOf.get(TESTER_BOT) as bigint,
+        ]);
+        expect(fallbacks[0]?.text).toMatch(/áudio/);
+        const saver = new MemorySaver();
+        await runFallback(messageId, saver);
+        expect(await threadCopies(saver, 67, messageId)).toHaveLength(1);
       });
     });
 

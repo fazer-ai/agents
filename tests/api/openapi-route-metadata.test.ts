@@ -1,0 +1,388 @@
+import { describe, expect, test } from "bun:test";
+import {
+  declareTenantHeader,
+  fileBodiesAsMultipart,
+  NO_TENANT_SELECTOR,
+  OPENAPI_PUBLISH_HEADER,
+  servedSpecResponse,
+  TENANT_SELECTOR_KEY,
+} from "@/api/lib/openapi";
+import { setupPrismaMock } from "@/tests/utils/prisma-mock";
+
+// What the spec says about who can call an operation and how: the session-only routes, the tenant
+// header, and the media type of a file upload. Each claim is checked against the routes themselves,
+// so a new route that refuses an API key, ignores the tenant, or takes a file cannot be published
+// with the wrong metadata.
+setupPrismaMock();
+const app = (await import("@/app")).default;
+
+type Operation = {
+  security?: unknown[];
+  parameters?: { name?: string; in?: string; required?: boolean }[];
+  requestBody?: { content?: Record<string, unknown> };
+};
+type Spec = {
+  security?: unknown[];
+  paths: Record<string, Record<string, Operation>>;
+};
+
+async function spec(published: boolean): Promise<Spec> {
+  const res = await app.handle(
+    new Request("http://localhost/api/docs/json", {
+      headers: published ? { [OPENAPI_PUBLISH_HEADER]: "1" } : {},
+    }),
+  );
+  expect(res.status).toBe(200);
+  return (await res.json()) as Spec;
+}
+
+const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+
+// Each REST route with its handler and the operation the spec publishes for it.
+async function routesWithOperations(): Promise<
+  { label: string; source: string; op: Operation; security: unknown[] }[]
+> {
+  const doc = await spec(true);
+  const out = [];
+  for (const route of app.routes) {
+    if (!HTTP_METHODS.has(route.method) || !route.path.startsWith("/api/"))
+      continue;
+    // The served document keeps a group index route's trailing slash (`/v1/agents/`); the
+    // published copy drops it (scripts/build-openapi.ts), so the label uses the published spelling.
+    const served = route.path.slice(4).replace(/:([A-Za-z0-9_]+)/g, "{$1}");
+    const path =
+      served !== "/" && served.endsWith("/") ? served.slice(0, -1) : served;
+    const method = route.method.toLowerCase();
+    const op = doc.paths[served]?.[method] ?? doc.paths[path]?.[method];
+    if (!op) continue;
+    out.push({
+      label: `${route.method} ${path}`,
+      // NOTE: the handler's own text, read only to find which routes call `requireSession` or
+      // go through `sessionOf`, the passkeys helper that calls it.
+      source: String(route.handler),
+      op,
+      security: op.security ?? doc.security ?? [],
+    });
+  }
+  return out;
+}
+
+// A schema node with `format: "binary"`, the shape a `t.File` takes.
+const hasBinary = (node: unknown): boolean =>
+  Array.isArray(node)
+    ? node.some(hasBinary)
+    : node !== null && typeof node === "object"
+      ? (node as Record<string, unknown>).format === "binary" ||
+        Object.values(node).some(hasBinary)
+      : false;
+
+const hasTenantHeader = (op: Operation) =>
+  (op.parameters ?? []).some(
+    (p) => p.name === "x-tenant-id" && p.in === "header",
+  );
+
+describe("the published OpenAPI document", () => {
+  test("a route that refuses an API key declares only the session", async () => {
+    const routes = await routesWithOperations();
+    const sessionOnly = routes.filter(
+      (r) =>
+        r.source.includes("requireSession(") || r.source.includes("sessionOf("),
+    );
+    expect(sessionOnly.length).toBeGreaterThan(0);
+    expect(
+      sessionOnly
+        .filter(
+          (r) =>
+            JSON.stringify(r.security) !==
+            JSON.stringify([{ sessionCookie: [] }]),
+        )
+        .map((r) => r.label),
+    ).toEqual([]);
+    for (const label of [
+      "POST /v1/api-keys",
+      "POST /v1/api-keys/fleet",
+      "POST /admin/super-admins",
+      "GET /auth/passkeys",
+    ])
+      expect(sessionOnly.map((r) => r.label)).toContain(label);
+  });
+
+  // The header picks the tenant of a fleet key or SUPER_ADMIN session and the membership (and role)
+  // of a person in several tenants. It is left off only where it picks no tenant: the caller's own
+  // account, the creation of a tenant, a SUPER_ADMIN route on the instance itself, and an operation
+  // that authenticates by other means.
+  const NO_TENANT = new Set([
+    "GET /v1/mcp/me/connections",
+    "DELETE /v1/mcp/me/connections/{clientId}",
+    "POST /v1/tenants",
+    "DELETE /v1/tenants/{id}",
+    "PATCH /auth/password",
+    "GET /auth/passkeys",
+    "POST /auth/passkeys/register/options",
+    "POST /auth/passkeys/register",
+    "GET /auth/passkeys/offer",
+    "POST /auth/passkeys/offer/dismiss",
+    "PATCH /auth/passkeys/{passkeyId}",
+    "DELETE /auth/passkeys/{passkeyId}",
+    "POST /realtime/notify-me",
+    "GET /updates",
+    "PATCH /v1/branding",
+    "PUT /v1/branding/asset/{kind}/{variant}",
+    "DELETE /v1/branding/asset/{kind}/{variant}",
+    "GET /admin/tenants",
+    "GET /admin/super-admins/preview",
+    "POST /admin/super-admins",
+    "GET /v1/mcp/admin/connection",
+    "GET /v1/mcp/admin/clients",
+    "POST /v1/mcp/admin/clients",
+    "PATCH /v1/mcp/admin/clients/{clientId}",
+    "DELETE /v1/mcp/admin/clients/{clientId}",
+    "GET /v1/mcp/admin/tokens",
+    "DELETE /v1/mcp/admin/tokens/{jti}",
+    "GET /v1/mcp/admin/approvals",
+    "DELETE /v1/mcp/admin/approvals/{id}",
+    "POST /v1/mcp",
+    "GET /v1/meta",
+    "GET /v1/conversations/chatwoot-link",
+    "GET /v1/api-keys/fleet",
+    "POST /v1/api-keys/fleet",
+    "DELETE /v1/api-keys/fleet/{id}",
+    "GET /v1/mcp/oauth/consent/{req}",
+    "POST /v1/mcp/oauth/consent/{req}",
+    "GET /v1/instance-health",
+    "GET /v1/instance-health/database",
+    "GET /v1/instance-health/channels",
+    "POST /v1/instance-health/channels",
+    "PATCH /v1/instance-health/channels/{id}",
+    "DELETE /v1/instance-health/channels/{id}",
+    "POST /v1/instance-health/channels/{id}/test",
+    "GET /v1/instance-health/thresholds",
+    "PUT /v1/instance-health/thresholds/{signal}",
+    "DELETE /v1/instance-health/thresholds/{signal}",
+  ]);
+  const withoutTenant = (label: string) =>
+    NO_TENANT.has(label) || label.includes(" /d/");
+
+  test("the tenant header is declared exactly where it picks the tenant", async () => {
+    const routes = await routesWithOperations();
+    const authenticated = routes.filter((r) => r.security.length > 0);
+    expect(
+      routes
+        .filter((r) => hasTenantHeader(r.op))
+        .filter((r) => r.security.length === 0 || withoutTenant(r.label))
+        .map((r) => r.label),
+    ).toEqual([]);
+    expect(
+      authenticated
+        .filter((r) => !hasTenantHeader(r.op) && !withoutTenant(r.label))
+        .map((r) => r.label),
+    ).toEqual([]);
+    // every listed exception is a real authenticated operation, so a renamed route cannot hide
+    const labels = authenticated.map((r) => r.label);
+    expect([...NO_TENANT].filter((l) => !labels.includes(l))).toEqual([]);
+    // a person in two tenants reaches the second one's record only through the header
+    for (const label of [
+      "GET /v1/tenants/{id}",
+      "PATCH /v1/tenants/{id}",
+      "GET /v1/agents",
+      "POST /admin/invitations",
+      "PATCH /auth/me",
+      "GET /v1/mcp/me/info",
+    ])
+      expect(
+        hasTenantHeader(routes.find((r) => r.label === label)?.op ?? {}),
+      ).toBe(true);
+  });
+
+  test("both spellings of the spec URL carry the same metadata", async () => {
+    const at = async (url: string) =>
+      (
+        await app.handle(
+          new Request(url, { headers: { [OPENAPI_PUBLISH_HEADER]: "1" } }),
+        )
+      ).text();
+    const plain = await at("http://localhost/api/docs/json");
+    expect(await at("http://localhost/api/docs/json/")).toBe(plain);
+    expect(plain).not.toContain(TENANT_SELECTOR_KEY);
+  });
+
+  test("the tenant header is optional, with no value, and the opt-out key never leaks", async () => {
+    const doc = await spec(true);
+    const text = JSON.stringify(doc);
+    expect(text).not.toContain(TENANT_SELECTOR_KEY);
+    for (const [path, item] of Object.entries(doc.paths))
+      for (const [method, op] of Object.entries(item))
+        for (const p of op.parameters ?? [])
+          if (p.name === "x-tenant-id")
+            expect({ at: `${method} ${path}`, ...p }).toEqual({
+              at: `${method} ${path}`,
+              name: "x-tenant-id",
+              in: "header",
+              required: false,
+              description: expect.stringContaining("fleet API key"),
+              schema: { type: "string" },
+            } as never);
+  });
+
+  test("the development spec prefills the tenant header for Scalar", async () => {
+    const paths = (await spec(false)).paths;
+    const op = (paths["/v1/agents/"] ?? paths["/v1/agents"])?.get;
+    expect(op).toBeDefined();
+    const header = (op?.parameters ?? []).find(
+      (p) => p.name === "x-tenant-id",
+    ) as Record<string, unknown> | undefined;
+    expect(header).toMatchObject({
+      required: true,
+      schema: { default: "1" },
+      example: "1",
+    });
+  });
+
+  // Both documents: the one Scalar shows in development and the published one.
+  test("a file upload is published as multipart/form-data only", async () => {
+    for (const published of [true, false]) {
+      const doc = await spec(published);
+      const uploads = Object.entries(doc.paths).flatMap(([path, item]) =>
+        Object.entries(item)
+          .filter(([, op]) =>
+            Object.values(op.requestBody?.content ?? {}).some(hasBinary),
+          )
+          .map(([method, op]) => ({
+            label: `${method.toUpperCase()} ${path}`,
+            types: Object.keys(op.requestBody?.content ?? {}),
+          })),
+      );
+      expect(uploads.map((u) => u.label)).toContain(
+        "POST /v1/tenant-settings/company/logo",
+      );
+      expect(
+        uploads.filter((u) => u.types.join() !== "multipart/form-data"),
+      ).toEqual([]);
+      const multipart = doc.paths["/v1/tenant-settings/company/logo"]?.post
+        ?.requestBody?.content?.["multipart/form-data"] as
+        | { schema: { properties: { file: Record<string, unknown> } } }
+        | undefined;
+      const file = multipart?.schema.properties.file ?? {};
+      expect(file).toMatchObject({ type: "string", format: "binary" });
+      expect("default" in file).toBe(false);
+    }
+  });
+
+  // Bug it catches: the MCP transport published as unauthenticated, so a reader sends no token.
+  test("the MCP transport takes a Bearer token and not the cookie", async () => {
+    const doc = await spec(true);
+    const op = (doc.paths["/v1/mcp/"] ?? doc.paths["/v1/mcp"])?.post;
+    expect(op?.security).toEqual([{ bearerToken: [] }]);
+    expect(hasTenantHeader(op as Operation)).toBe(false);
+  });
+});
+
+describe("declareTenantHeader", () => {
+  const generated = () => ({
+    security: [{ bearerToken: [] }],
+    paths: {
+      "/a": {
+        get: {},
+        post: { ...(NO_TENANT_SELECTOR as object) },
+        put: { security: [] },
+        patch: { parameters: [{ name: "x-tenant-id", in: "header" }] },
+      },
+      "/w": { ws: { ...(NO_TENANT_SELECTOR as object) } },
+    },
+  });
+
+  test("declares it on authenticated operations that did not opt out, and leaves the input alone", () => {
+    const input = generated();
+    const out = declareTenantHeader(input, { prefill: false });
+    const names = (op: { parameters?: { name: string }[] }) =>
+      (op.parameters ?? []).map((p) => p.name);
+    expect(names(out.paths["/a"].get as never)).toEqual(["x-tenant-id"]);
+    expect(names(out.paths["/a"].post as never)).toEqual([]);
+    expect(names(out.paths["/a"].put as never)).toEqual([]);
+    expect(names(out.paths["/a"].patch as never)).toEqual(["x-tenant-id"]);
+    expect(JSON.stringify(out)).not.toContain(TENANT_SELECTOR_KEY);
+    expect(input).toEqual(generated());
+  });
+});
+
+describe("fileBodiesAsMultipart", () => {
+  test("a body with a file keeps only multipart, any other body is left as it is", () => {
+    const body = (schema: object) => ({
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": { schema },
+          "application/x-www-form-urlencoded": { schema },
+          "multipart/form-data": { schema },
+        },
+      },
+    });
+    const file = {
+      type: "object",
+      properties: { file: { type: "string", format: "binary" } },
+    };
+    // a property named "binary" and an enum value "binary" are not files
+    const plain = {
+      type: "object",
+      properties: {
+        binary: { type: "string" },
+        kind: { type: "string", enum: ["binary", "text"] },
+      },
+    };
+    const out = fileBodiesAsMultipart({
+      paths: { "/up": { post: body(file) }, "/json": { post: body(plain) } },
+    }) as {
+      paths: Record<
+        string,
+        {
+          post: {
+            requestBody: {
+              required: boolean;
+              content: Record<string, unknown>;
+            };
+          };
+        }
+      >;
+    };
+    expect(out.paths["/up"]?.post.requestBody).toEqual({
+      required: true,
+      content: { "multipart/form-data": { schema: file } },
+    });
+    expect(out.paths["/json"]?.post).toEqual(body(plain));
+  });
+});
+
+describe("servedSpecResponse", () => {
+  const request = new Request("http://localhost/api/docs/json");
+
+  test("a Response on the spec path, such as the rate limiter's 429, passes through untouched", () => {
+    const refusal = new Response(
+      JSON.stringify({ error: "Rate limit exceeded." }),
+      {
+        status: 429,
+        headers: { "retry-after": "60", "content-type": "application/json" },
+      },
+    );
+    expect(servedSpecResponse(refusal, request)).toBeUndefined();
+    expect(refusal.status).toBe(429);
+    expect(refusal.headers.get("retry-after")).toBe("60");
+  });
+
+  test("a body that is not an OpenAPI document passes through untouched", () => {
+    expect(servedSpecResponse({ error: "boom" }, request)).toBeUndefined();
+    expect(servedSpecResponse("text", request)).toBeUndefined();
+  });
+
+  test("the generated document is transformed", () => {
+    const spec = {
+      openapi: "3.0.3",
+      paths: { "/a": { get: { security: [{ bearerToken: [] }] } } },
+    };
+    const out = servedSpecResponse(spec, request) as {
+      paths: { "/a": { get: { parameters?: { name: string }[] } } };
+    };
+    expect(out.paths["/a"].get.parameters?.map((p) => p.name)).toEqual([
+      "x-tenant-id",
+    ]);
+  });
+});

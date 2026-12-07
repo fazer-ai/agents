@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { Elysia, t } from "elysia";
 import type { UserRole } from "@/../generated/prisma/client";
-import { doc, errors, OAuthErrorResponse } from "@/api/lib/openapi";
+import {
+  doc,
+  errors,
+  NO_TENANT_SELECTOR,
+  OAuthErrorResponse,
+  SESSION_ONLY,
+} from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
 import { requireSession } from "@/api/lib/step-up";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
@@ -285,10 +291,13 @@ export const mcpOAuthController = new Elysia({
       });
     },
     {
-      detail: doc(
-        "Authorization endpoint",
-        "OAuth 2.1 authorization endpoint, behind the app session. An anonymous visitor is 302-redirected to the login screen with this URL as the return destination (it is opened by a browser, so an API 401 would dead-end the flow); the client and redirect_uri are only validated after that, on the authenticated pass, so an anonymous request carrying a bogus client_id also lands on the login screen rather than a 400. Once authenticated, for the scopes the principal may hold and a redirect_uri in the client's exact allowlist, it either redirects to the consent screen (default) or, when the client is first-party or a sufficient prior approval exists, mints a single-use code and 302-redirects back with code + state + iss. An invalid client/redirect is rejected with 400 and is never redirected TO THE SUPPLIED redirect_uri, which is what prevents open redirects — the only pre-authentication redirect is the local /login one.",
-      ),
+      detail: {
+        ...doc(
+          "Authorization endpoint",
+          "OAuth 2.1 authorization endpoint, behind the app session. An anonymous visitor is 302-redirected to the login screen with this URL as the return destination (it is opened by a browser, so an API 401 would dead-end the flow); the client and redirect_uri are only validated after that, on the authenticated pass, so an anonymous request carrying a bogus client_id also lands on the login screen rather than a 400. Once authenticated, for the scopes the principal may hold and a redirect_uri in the client's exact allowlist, it either redirects to the consent screen (default) or, when the client is first-party or a sufficient prior approval exists, mints a single-use code and 302-redirects back with code + state + iss. An invalid client/redirect is rejected with 400 and is never redirected TO THE SUPPLIED redirect_uri, which is what prevents open redirects — the only pre-authentication redirect is the local /login one.",
+        ),
+        ...SESSION_ONLY,
+      },
       // NOTE: every success path here is a redirect (login, consent, or the client callback), so the
       // 302 is the operation's real contract and belongs in the spec — `errors()` alone would
       // document only the rejections. Body is empty; the destination travels in `Location`.
@@ -392,10 +401,14 @@ export const mcpOAuthController = new Elysia({
       };
     },
     {
-      detail: doc(
-        "Consent screen data",
-        "Returns the details of a pending authorization (client, redirect destination, scopes, tenant, account) for the SPA consent screen, plus a one-time CSRF token. 404 if the request is unknown, expired, already consumed, or owned by a different user.",
-      ),
+      detail: {
+        ...doc(
+          "Consent screen data",
+          "Returns the details of a pending authorization (client, redirect destination, scopes, tenant, account) for the SPA consent screen, plus a one-time CSRF token. 404 if the request is unknown, expired, already consumed, or owned by a different user.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       requireAuth: true,
       response: errors(401, 403, 404),
       params: t.Object({
@@ -501,10 +514,14 @@ export const mcpOAuthController = new Elysia({
       return decided;
     },
     {
-      detail: doc(
-        "Record a consent decision",
-        "Approves or denies a pending authorization. Verifies the CSRF token and single-use-consumes the request; on approve, mints the authorization code from the stored record and remembers the approval (revocable). Returns { redirect } for the SPA to navigate to.",
-      ),
+      detail: {
+        ...doc(
+          "Record a consent decision",
+          "Approves or denies a pending authorization. Verifies the CSRF token and single-use-consumes the request; on approve, mints the authorization code from the stored record and remembers the approval (revocable). Returns { redirect } for the SPA to navigate to.",
+        ),
+        ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
+      },
       requireAuth: true,
       response: errors(400, 401, 403, 404, 409, 422),
       params: t.Object({

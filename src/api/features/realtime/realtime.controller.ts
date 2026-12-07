@@ -15,7 +15,7 @@ import {
 import { registerAndRecheck } from "@/api/features/realtime/socket-session";
 import { authPlugin } from "@/api/lib/auth";
 import logger from "@/api/lib/logger";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { originPlugin } from "@/api/lib/origin";
 import { realtimeConfig, WS_CLOSE } from "@/api/lib/realtime";
 import { roleAtLeast } from "@/lib/tenancy";
@@ -81,10 +81,13 @@ export const realtimeController = new Elysia({
     },
     {
       requireAuth: true,
-      detail: doc(
-        "Notify me",
-        "Push a ping to the caller's open WebSocket connections.",
-      ),
+      detail: {
+        ...doc(
+          "Notify me",
+          "Push a ping to the caller's open WebSocket connections.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401),
     },
   )

@@ -1,6 +1,6 @@
 import { Elysia, t } from "elysia";
 import type { UserRole } from "@/../generated/prisma/client";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import { ForbiddenError } from "@/lib/errors";
@@ -50,10 +50,13 @@ export const mcpMeController = new Elysia({
     },
     {
       requireAuth: true,
-      detail: doc(
-        "List my MCP connections",
-        "Returns the apps the logged-in user has connected via OAuth (client name, granted scopes, trust/provenance flags, live-token count), newest first. Strictly scoped to the caller.",
-      ),
+      detail: {
+        ...doc(
+          "List my MCP connections",
+          "Returns the apps the logged-in user has connected via OAuth (client name, granted scopes, trust/provenance flags, live-token count), newest first. Strictly scoped to the caller.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       response: errors(401, 403),
     },
   )
@@ -66,10 +69,13 @@ export const mcpMeController = new Elysia({
     },
     {
       requireAuth: true,
-      detail: doc(
-        "Disconnect an MCP app",
-        "Disconnects an app for the logged-in user: forgets the remembered approval and revokes the user's live access + refresh tokens for that client (existing sessions die immediately). Idempotent and scoped to the caller; another user's connection is unaffected.",
-      ),
+      detail: {
+        ...doc(
+          "Disconnect an MCP app",
+          "Disconnects an app for the logged-in user: forgets the remembered approval and revokes the user's live access + refresh tokens for that client (existing sessions die immediately). Idempotent and scoped to the caller; another user's connection is unaffected.",
+        ),
+        ...NO_TENANT_SELECTOR,
+      },
       params: t.Object({
         clientId: t.String({
           minLength: 1,

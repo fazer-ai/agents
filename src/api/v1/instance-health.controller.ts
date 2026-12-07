@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import metricsPrisma from "@/api/lib/prisma-metrics";
 import { tRanged } from "@/api/lib/ranged";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
@@ -58,6 +58,8 @@ export const instanceHealthController = new Elysia({
   tags: ["Instance health"],
 })
   .use(tenancyPlugin)
+  // A SUPER_ADMIN reads and tunes the instance itself: no tenant to pick.
+  .guard({ detail: NO_TENANT_SELECTOR })
   .get(
     "/",
     async ({ tenantContext }) => {

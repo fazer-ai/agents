@@ -1,6 +1,6 @@
 import { Elysia, t } from "elysia";
 import { createInvite } from "@/api/features/invitations/invitation.service";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import {
   badQueryParam,
   parseQueryCount,
@@ -137,6 +137,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         "Returns the identity of the instance serving this request.",
       ),
       tags: ["Tenants"],
+      ...NO_TENANT_SELECTOR,
     },
     response: errors(401),
   })
@@ -260,6 +261,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           "Permanently delete a tenant and all its data (cascade). SUPER_ADMIN only; requires re-typing the tenant name and, for a session, the current password (a Bearer API key needs no password).",
         ),
         tags: ["Tenants"],
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 403, 404, 422),
     },
@@ -322,6 +324,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           "Provisions a new tenant and, when adminEmail is given, issues the first TENANT_ADMIN invite and returns its accept link.",
         ),
         tags: ["Tenants"],
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 403, 409, 422),
     },
@@ -462,6 +465,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           "Resolves a Chatwoot conversation (account, display id, optional inbox) to this platform's conversation id and its tenant, among the tenants the caller can open. Empty when none of them has it; more than one entry only when the account id is ambiguous and no inbox was given.",
         ),
         tags: ["Conversations"],
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 404, 422),
     },

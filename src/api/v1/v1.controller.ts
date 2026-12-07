@@ -261,6 +261,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           "Permanently delete a tenant and all its data (cascade). SUPER_ADMIN only; requires re-typing the tenant name and, for a session, the current password (a Bearer API key needs no password).",
         ),
         tags: ["Tenants"],
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 403, 404, 422),
     },

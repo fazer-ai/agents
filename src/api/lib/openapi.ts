@@ -301,3 +301,23 @@ export function servedDocument<T>(
 ): T {
   return fileBodiesAsMultipart(declareTenantHeader(spec, { prefill })) as T;
 }
+
+// What the dev-only spec hook returns for a response on the spec path: the transformed document when
+// the response is the generated OpenAPI document, and undefined (the response passes through
+// untouched) for anything else that ends there, such as the rate limiter's 429 Response, which
+// carries Retry-After and cannot be cloned.
+export function servedSpecResponse(
+  response: unknown,
+  request: Request,
+): unknown {
+  if (
+    response === null ||
+    typeof response !== "object" ||
+    response instanceof Response ||
+    !("openapi" in response)
+  )
+    return undefined;
+  return servedDocument(response, {
+    prefill: !request.headers.has(OPENAPI_PUBLISH_HEADER),
+  });
+}

@@ -4,6 +4,7 @@ import {
   fileBodiesAsMultipart,
   NO_TENANT_SELECTOR,
   OPENAPI_PUBLISH_HEADER,
+  servedSpecResponse,
   TENANT_SELECTOR_KEY,
 } from "@/api/lib/openapi";
 import { setupPrismaMock } from "@/tests/utils/prisma-mock";
@@ -114,6 +115,7 @@ describe("the published OpenAPI document", () => {
     "GET /v1/mcp/me/connections",
     "DELETE /v1/mcp/me/connections/{clientId}",
     "POST /v1/tenants",
+    "DELETE /v1/tenants/{id}",
     "PATCH /auth/password",
     "GET /auth/passkeys",
     "POST /auth/passkeys/register/options",
@@ -347,5 +349,40 @@ describe("fileBodiesAsMultipart", () => {
       content: { "multipart/form-data": { schema: file } },
     });
     expect(out.paths["/json"]?.post).toEqual(body(plain));
+  });
+});
+
+describe("servedSpecResponse", () => {
+  const request = new Request("http://localhost/api/docs/json");
+
+  test("a Response on the spec path, such as the rate limiter's 429, passes through untouched", () => {
+    const refusal = new Response(
+      JSON.stringify({ error: "Rate limit exceeded." }),
+      {
+        status: 429,
+        headers: { "retry-after": "60", "content-type": "application/json" },
+      },
+    );
+    expect(servedSpecResponse(refusal, request)).toBeUndefined();
+    expect(refusal.status).toBe(429);
+    expect(refusal.headers.get("retry-after")).toBe("60");
+  });
+
+  test("a body that is not an OpenAPI document passes through untouched", () => {
+    expect(servedSpecResponse({ error: "boom" }, request)).toBeUndefined();
+    expect(servedSpecResponse("text", request)).toBeUndefined();
+  });
+
+  test("the generated document is transformed", () => {
+    const spec = {
+      openapi: "3.0.3",
+      paths: { "/a": { get: { security: [{ bearerToken: [] }] } } },
+    };
+    const out = servedSpecResponse(spec, request) as {
+      paths: { "/a": { get: { parameters?: { name: string }[] } } };
+    };
+    expect(out.paths["/a"].get.parameters?.map((p) => p.name)).toEqual([
+      "x-tenant-id",
+    ]);
   });
 });

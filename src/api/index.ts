@@ -10,7 +10,7 @@ import { i18nController } from "@/api/features/i18n/i18n.controller";
 import { passkeysController } from "@/api/features/passkeys/passkeys.controller";
 import { realtimeController } from "@/api/features/realtime/realtime.controller";
 import { updatesController } from "@/api/features/updates/updates.controller";
-import { OPENAPI_PUBLISH_HEADER, servedDocument } from "@/api/lib/openapi";
+import { servedSpecResponse } from "@/api/lib/openapi";
 import { agentsController } from "@/api/v1/agents.controller";
 import { alertChannelsController } from "@/api/v1/alert-channels.controller";
 import { apiKeysController } from "@/api/v1/api-keys.controller";
@@ -63,17 +63,16 @@ FormatRegistry.Set("email", (value) => fullFormats.email.test(value));
 
 const api = new Elysia()
   // Off, the client channel answers like a missing route, ahead of auth and the body (see the gate).
-  // DEV-only: the OpenAPI document served at /docs/json goes through servedDocument (the tenant
+  // DEV-only: the OpenAPI document served at /docs/json goes through servedSpecResponse (the tenant
   // header declared, a file body as multipart only), the header prefilled for Scalar unless the
-  // request is `bun openapi:generate` reading the published copy. Registered before the openapi
+  // request is `bun openapi:generate` reading the published copy. Any other response on that path,
+  // such as the rate limiter's 429, passes through untouched. Registered before the openapi
   // plugin so this global hook also wraps the plugin's own spec route; a no-op outside dev or off
   // the spec path.
   .onAfterHandle({ as: "global" }, ({ path, response, request }) => {
     // both spellings the plugin answers, `/docs/json` and `/docs/json/`
     if (config.env === "production" || !/\/docs\/json\/?$/.test(path)) return;
-    return servedDocument(response, {
-      prefill: !request.headers.has(OPENAPI_PUBLISH_HEADER),
-    });
+    return servedSpecResponse(response, request);
   })
   // API docs (Scalar), DEV ONLY (enabled:false in prod skips the routes + spec entirely). Mounted
   // on the API instance so the OpenAPI spec is generated ONLY from the API route schemas (enums,

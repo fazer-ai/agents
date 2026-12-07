@@ -1968,10 +1968,14 @@ async function mediaAdmitted(
     const cfg = readContactAuthConfig(ctx.settings);
     if (!cfg.enabled) return true;
     if (owner.admission === "allowed") return true;
-    // NOTE: Chatwoot follows every voice note with a `message_updated`; the yes already given covers it.
+    // NOTE: Chatwoot follows every voice note with a `message_updated`; the yes this agent's gate already
+    // gave for the message covers it. A creation is a new question and always asks.
     if (
       messageId != null &&
-      mediaAlreadyAdmitted(mediaAdmissionKey(tenantId, instanceId, messageId))
+      n.event === "message_updated" &&
+      mediaAlreadyAdmitted(
+        mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
+      )
     ) {
       return true;
     }
@@ -2022,7 +2026,7 @@ async function mediaAdmitted(
       }
       if (messageId != null) {
         rememberMediaAdmission(
-          mediaAdmissionKey(tenantId, instanceId, messageId),
+          mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
         );
       }
       return true;
@@ -2080,7 +2084,7 @@ async function mediaAdmitted(
     }
     if (messageId != null) {
       rememberMediaAdmission(
-        mediaAdmissionKey(tenantId, instanceId, messageId),
+        mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
       );
     }
     return true;
@@ -4205,7 +4209,7 @@ async function maybeConsumeCommandOrGate(params: {
       params.onAuthVerdict?.(verdict.outcome === "allowed");
       if (verdict.outcome === "allowed" && n.message?.id != null) {
         rememberMediaAdmission(
-          mediaAdmissionKey(tenantId, instanceId, n.message.id),
+          mediaAdmissionKey(tenantId, instanceId, n.message.id, agentId),
         );
       }
       if (verdict.outcome !== "allowed") {
@@ -5903,7 +5907,7 @@ async function processDelivery(
     // already covers it, so the late update does not put the question to the endpoint again.
     const watcherAdmission =
       observing && n.message?.id != null
-        ? `${mediaAdmissionKey(params.tenantId, params.instanceId, n.message.id)}:watcher:${rt.agentId}`
+        ? `${mediaAdmissionKey(params.tenantId, params.instanceId, n.message.id, rt.agentId)}:watcher`
         : null;
     // A message the conversation's mark already refuses, or this watcher's own refusal (kept while
     // the readership was in dispute), is not read by a yes given since, and its gate is not asked again.

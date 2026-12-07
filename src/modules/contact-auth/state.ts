@@ -166,9 +166,10 @@ export async function singleFlight(
   return { verdict: await p, shared: false, askedAt };
 }
 
-// Messages whose media the gate let through, so the `message_updated` Chatwoot sends after a voice
-// note does not ask again. Per message, never a verdict for the next one. Losing an entry costs one
-// more ask; refusals live on the conversation instead, since forgetting one would read the file.
+// Messages whose media an agent's gate let through, so the `message_updated` Chatwoot sends after a
+// voice note does not ask that agent's gate again. Per message and per agent: a yes answers only the
+// gate that gave it, never another agent's and never the next message. Losing an entry costs one more
+// ask; refusals live on the conversation instead, since forgetting one would read the file.
 const MEDIA_ADMISSION_TTL_MS = 15 * 60_000;
 const mediaAdmitted = new Map<string, number>();
 
@@ -176,8 +177,9 @@ export function mediaAdmissionKey(
   tenantId: bigint,
   instanceId: bigint,
   messageId: number,
+  agentId: bigint,
 ): string {
-  return `${tenantId}:${instanceId}:${messageId}`;
+  return `${tenantId}:${instanceId}:${messageId}:${agentId}`;
 }
 
 export function rememberMediaAdmission(

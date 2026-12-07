@@ -21,7 +21,12 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { inboxWatchers } from "@/modules/chatwoot/watchers";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { recordWatcherMediaRefusal } from "@/modules/contact-auth/media-refusal";
-import { clearContactAuthState } from "@/modules/contact-auth/state";
+import {
+  clearContactAuthState,
+  mediaAdmissionKey,
+  mediaAlreadyAdmitted,
+  rememberMediaAdmission,
+} from "@/modules/contact-auth/state";
 import { fillMissingAudio } from "@/modules/debounce/handler";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -115,10 +120,21 @@ const LATE_WATCHER_BOT = 227;
 // A test responder with no observer.
 const INBOX_TEST_ALONE = 2015;
 const TESTER_ALONE_BOT = 228;
+const INBOX_PICKY_PROD = 2016;
+const PICKY_PROD_BOT = 229;
+const INBOX_TEST_OPEN = 2017;
+const OPEN_TESTER_BOT = 230;
+const OPEN_TEST_WATCHER_BOT = 231;
 const GROUPS_ONLY = {
   contactAuth: {
     enabled: true,
     rule: { kind: "conversation_type", type: "group" },
+  },
+};
+const INDIVIDUALS_ONLY = {
+  contactAuth: {
+    enabled: true,
+    rule: { kind: "conversation_type", type: "individual" },
   },
 };
 
@@ -669,6 +685,11 @@ describe.skipIf(!dbUp)(
       inboxRow.set(INBOX_HELD_WATCHER, heldWatcherInbox.id);
       const testerAlone = await mk(TESTER_ALONE_BOT, "test");
       await inbox(INBOX_TEST_ALONE, testerAlone);
+      const pickyProd = await mk(PICKY_PROD_BOT, "production", GROUPS_ONLY);
+      await inbox(INBOX_PICKY_PROD, pickyProd);
+      const openTester = await mk(OPEN_TESTER_BOT, "test", INDIVIDUALS_ONLY);
+      const openTestWatcher = await mk(OPEN_TEST_WATCHER_BOT, "monitoring");
+      const testOpenInbox = await inbox(INBOX_TEST_OPEN, openTester);
       const lateResponder = await mk(LATE_RESPONDER_BOT, "production");
       const lateWatcher = await mk(LATE_WATCHER_BOT, "monitoring");
       const lateBindInbox = await inbox(INBOX_LATE_BIND, lateResponder);
@@ -701,6 +722,7 @@ describe.skipIf(!dbUp)(
         [heldWatcherInbox.id, holdingWatcher],
         [heldWatcherInbox.id, freeWatcher],
         [lateBindInbox.id, lateWatcher],
+        [testOpenInbox.id, openTestWatcher],
       ] as const) {
         await suDb.inboxObserver.create({
           data: { tenantId, inboxId, agentId, attachedAt: new Date(0) },
@@ -2748,6 +2770,70 @@ describe.skipIf(!dbUp)(
           data: { agentId: before.agentId, responderBoundAt: null },
         });
       }
+    });
+
+    // A gate's yes belongs to the agent whose gate gave it, and answers only the late update of the
+    // same message. On a conversation a person holds, the responder is the reader and runs no turn,
+    // so its media pass asks its own gate, which refuses: another agent's yes for the message does
+    // not answer for it, and neither does its own on a creation.
+    test.each([
+      ["another agent's yes remembered", 87],
+      ["its own yes remembered", 88],
+      ["nothing remembered", 89],
+    ] as const)(
+      "a creation on a reader with no verdict of its own asks its gate, %s",
+      async (label, convId) => {
+        const messageId = convId * 1_000 + 1;
+        const remembered =
+          label === "another agent's yes remembered"
+            ? PLAIN_PROD_BOT
+            : label === "its own yes remembered"
+              ? PICKY_PROD_BOT
+              : null;
+        if (remembered !== null)
+          rememberMediaAdmission(
+            mediaAdmissionKey(
+              tenantId,
+              instanceId,
+              messageId,
+              agentOf.get(remembered) as bigint,
+            ),
+          );
+        await deliver({
+          convId,
+          messageId,
+          chatwootInboxId: INBOX_PICKY_PROD,
+          bot: PICKY_PROD_BOT,
+          human: true,
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        expect((await mirrorOf(convId)).mediaRefusedThroughMessageId).toBe(
+          BigInt(messageId),
+        );
+      },
+    );
+
+    // The test responder's turn asks its gate on a conversation not activated, where it is not the
+    // reader: the yes it gets is remembered for it alone, and no other agent's gate reads it.
+    test("a test responder's yes outside an activation answers for no other agent", async () => {
+      const messageId = 90_001;
+      await deliver({
+        convId: 90,
+        messageId,
+        chatwootInboxId: INBOX_TEST_OPEN,
+        bot: OPEN_TESTER_BOT,
+      });
+      const admitted = (bot: number) =>
+        mediaAlreadyAdmitted(
+          mediaAdmissionKey(
+            tenantId,
+            instanceId,
+            messageId,
+            agentOf.get(bot) as bigint,
+          ),
+        );
+      expect(admitted(OPEN_TESTER_BOT)).toBe(true);
+      expect(admitted(OPEN_TEST_WATCHER_BOT)).toBe(false);
     });
 
     // A production responder bound a moment ago whose delivery has not landed yet: the observer's

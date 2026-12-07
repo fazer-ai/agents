@@ -63,12 +63,13 @@ export async function mediaReaderFor(
   at: {
     chatwootConversationId: number | null;
     // What a live delivery knows of its own event, which the stored row cannot say: whether the
-    // inbox's own agent received this message (bound after its emission, it never did), and the
-    // payload's assignee beside the mirrored row's. The election resolves the two for each candidate,
-    // so every route of the event elects the same agent. Absent for a caller with no delivery
-    // (recovery, a turn's fill), which reads the stored row alone.
+    // inbox's own agent received this message (bound after its emission, it never did), the payload's
+    // assignee beside the mirrored row's, resolved for each candidate so every route elects the same
+    // agent, and the status the delivery settled (a later write to the row is another instant). Absent
+    // for a caller with no delivery (recovery, a turn's fill), which reads the stored row alone.
     live?: {
       boundCovers: boolean;
+      status: string | null;
       payload: {
         stated: boolean;
         assigneeType: string | null;
@@ -162,7 +163,7 @@ export async function mediaReaderFor(
             ...effectiveAssignee(at.live.payload, at.live.mirror, {
               ourAgentBotId: botOf(b.id),
             }),
-            status: conv.status,
+            status: at.live.status,
           }
         : {
             assigneeType: conv.assigneeType,

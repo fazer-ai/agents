@@ -799,6 +799,55 @@ describe.skipIf(!dbUp)(
       },
     );
 
+    // The election pairs the delivery's assignee with the delivery's own status: a handback that moves
+    // the stored row to pending after this delivery mirrored it does not hand the reading to a test
+    // responder whose own delivery saw the conversation open.
+    test("a status change landing after the mirror does not move the reading", async () => {
+      await deliver({
+        convId: 51,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 51 },
+        data: {
+          testActivatedAt: new Date(),
+          assigneeType: null,
+          assigneeId: null,
+          status: "open",
+        },
+      });
+      const handbackMidway = appDb.$extends({
+        query: {
+          conversation: {
+            async findUnique({ args, query }) {
+              const select = (args as { select?: Record<string, unknown> })
+                .select;
+              if (select?.testActivatedAt && select.contactId)
+                await suDb.conversation.updateMany({
+                  where: { tenantId, chatwootConversationId: 51 },
+                  data: { status: "pending" },
+                });
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      providers.stt = 0;
+      providers.vision = 0;
+      await deliver({
+        convId: 51,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        status: "open",
+        base: handbackMidway,
+      });
+      expect(providers.stt).toBe(1);
+      for (const l of await readingLines(51))
+        expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+    });
+
     // The test responder answers only a conversation it would take on its own route: one the row says
     // another bot holds, or one the row settled as open, is the observer's to read.
     test.each([

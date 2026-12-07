@@ -4,6 +4,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import type { BaseMessage } from "@langchain/core/messages";
@@ -21,6 +22,7 @@ import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { inboxWatchers } from "@/modules/chatwoot/watchers";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { recordWatcherMediaRefusal } from "@/modules/contact-auth/media-refusal";
+import * as contactAuthService from "@/modules/contact-auth/service";
 import {
   clearContactAuthState,
   mediaAdmissionKey,
@@ -276,6 +278,9 @@ async function deliver(p: {
   status?: "pending" | "open";
   // A degraded payload with no `meta`, which says nothing about the assignee.
   noMeta?: boolean;
+  // A recovery's handling of a late voice note it could not read, and what its reading made of it.
+  lateMediaUndecided?: "hold" | "mark";
+  onLateMediaReading?: (reading: string) => void;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -374,6 +379,12 @@ async function deliver(p: {
     normalized: n,
     base: p.base ?? appDb,
     ...(p.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
+    ...(p.lateMediaUndecided
+      ? {
+          lateMediaUndecided: p.lateMediaUndecided,
+          onLateMediaReading: p.onLateMediaReading,
+        }
+      : {}),
     deps: {
       makeClient: stubClient() as never,
       makeModel: () =>
@@ -2895,6 +2906,34 @@ describe.skipIf(!dbUp)(
           select: { status: true, routeRemembers: true },
         }),
       ).toEqual({ status: "PROCESSED", routeRemembers: null });
+    });
+
+    // A watcher reader whose gate cannot be read at all, on a recovery's replay: no answer, so the note
+    // goes back for the next attempt, with nothing sent to a provider and no refusal written.
+    test("a replay whose watcher gate cannot be read leaves the note undecided and unmarked", async () => {
+      const gate = spyOn(
+        contactAuthService,
+        "authorizeContact",
+      ).mockRejectedValue(new Error("injected: gate unreadable"));
+      const readings: string[] = [];
+      try {
+        await deliver({
+          convId: 93,
+          messageId: 93_001,
+          chatwootInboxId: INBOX_PICKY_READER,
+          bot: PICKY_READER_BOT,
+          human: true,
+          ledger: true,
+          event: "message_updated",
+          lateMediaUndecided: "hold",
+          onLateMediaReading: (r) => readings.push(r),
+        });
+      } finally {
+        gate.mockRestore();
+      }
+      expect(readings).toEqual(["undecided"]);
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(93)).mediaRefusedThroughMessageId).toBeNull();
     });
 
     // A production responder bound a moment ago whose delivery has not landed yet: the observer's

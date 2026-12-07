@@ -1104,8 +1104,11 @@ export async function receiveChatwootWebhook(
   // stay out of the ledger. Encrypted like every other sensitive value at rest. A control command is
   // stored too: the recovery never replays one (`/reset` may already have deleted, ./recover-delivery.ts),
   // so a command no attempt has reached yet is run from its body by the drain, not refused there.
-  const turnBearing = isRecoverableStrand(facts);
-  const recoverable = turnBearing && controlCommand(normalized) === null;
+  const strand = isRecoverableStrand(facts);
+  const recoverable = strand && controlCommand(normalized) === null;
+  // An update still waiting for its voice note is a strand the recovery rebuilds, but it never runs a
+  // turn, so it waits in the metadata lane and not behind the model turns.
+  const turnBearing = strand && !hasPendingInboundMediaUpdate(normalized);
   let recorded: Awaited<ReturnType<typeof recordDeliveryOnAck>>;
   try {
     recorded = await recordDeliveryOnAck(
@@ -1225,6 +1228,23 @@ export class TurnOwedToRecovery extends Error {
 // armed, and the line that says so (the sweep's own, `stranded`, at `info` since a recovery is
 // coming). The write retries a full pool. Losing the CAS means something else took the row; failing
 // the write leaves it where it was, to the next drain or the sweep. True when this call handed it over.
+// A recovery's replay whose voice note could not be read, back to DEAD from this attempt's own claim.
+// A restore of the verdict the sweep already announced, so it writes no line of its own.
+async function returnUndecidedReplay(
+  tenantId: bigint,
+  deliveryRowId: bigint,
+  claimedAt: Date,
+  base: PrismaClient,
+): Promise<boolean> {
+  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.updateMany({
+      where: { id: deliveryRowId, status: "PROCESSING", claimedAt },
+      data: { status: "DEAD" },
+    }),
+  );
+  return count === 1;
+}
+
 export async function handToRecovery(
   base: PrismaClient,
   row: {
@@ -5906,6 +5926,8 @@ async function processDelivery(
     string,
     Promise<{ askedAt: number } | null>
   >();
+  // The watchers whose gate could not be read at all, which is no answer: a recovery retries the note.
+  const watcherGateUnreadable = new Set<string>();
   const observerMayObserve = (
     watcher: { agentId: bigint },
     settings: unknown,
@@ -5915,19 +5937,22 @@ async function processDelivery(
     const key = String(watcher.agentId);
     let verdict = observeVerdicts.get(key);
     if (!verdict) {
-      verdict = observerArmPermit({
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        conversationId: n.conversationId,
-        agentId: watcher.agentId,
-        settings,
-        base,
-        fetchImpl: params.deps?.contactAuthFetch,
-        message:
-          n.message?.id != null
-            ? { id: n.message.id, text: n.message.content ?? null }
-            : null,
-      });
+      verdict = observerArmPermit(
+        {
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId: n.conversationId,
+          agentId: watcher.agentId,
+          settings,
+          base,
+          fetchImpl: params.deps?.contactAuthFetch,
+          message:
+            n.message?.id != null
+              ? { id: n.message.id, text: n.message.content ?? null }
+              : null,
+        },
+        { onUnreadable: () => watcherGateUnreadable.add(key) },
+      );
       observeVerdicts.set(key, verdict);
     }
     return verdict;
@@ -6057,8 +6082,14 @@ async function processDelivery(
           (r) => r !== null && r.agentId !== rt.agentId,
           () => false,
         ));
-      onAudio("refused");
-      if (contested)
+      // A recovery does not take a gate it could not read for a refusal: the note goes back for the
+      // next attempt, with nothing sent to a provider and no mark written.
+      const gateUnread =
+        rereadTimedOut && watcherGateUnreadable.has(String(rt.agentId));
+      onAudio(gateUnread ? "undecided" : "refused");
+      if (gateUnread) {
+        // NOTE: Nothing recorded: the next attempt asks the gate again.
+      } else if (contested)
         recordWatcherMediaRefusal(
           params.tenantId,
           mirror.conversationRowId,
@@ -6110,6 +6141,9 @@ async function processDelivery(
       onAudio("undecided");
     }
   }
+  // An election that could not be read leaves the note unread with nobody having decided it.
+  if (hasLateMedia && lateReading === null && readerUnreadable)
+    lateReading = "undecided";
   if (lateReading !== null) params.onLateMediaReading?.(lateReading);
 
   // NOTE: A new customer message makes a pending inactivity follow-up moot, so it is cancelled
@@ -7133,6 +7167,10 @@ async function processDelivery(
   // produced the words since. Read from the top, the retry and failure guard below would stand down
   // on the very delivery that paid for the transcription.
   const carriesTranscription = inboundTranscriptionOnUpdate(n) !== null;
+  // A recovery's last attempt that still could not read the note folds in its marker, under the same
+  // retry and failure guard as the words.
+  const unreadLateAudio =
+    lateReading === "undecided" && params.lateMediaUndecided === "mark";
   let ingested: IngestOutcome = "nothing";
   // The media's reader owns the message's memory: beside a responder that does not remember but whose
   // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
@@ -7306,13 +7344,13 @@ async function processDelivery(
         observing ||
         handedToObserver ||
         carriesTranscription ||
+        unreadLateAudio ||
         // NOTE: The append is the last chance here too: no turn will cover it.
         stoodDownUnread ||
         readerConsumed ||
         foldRedeliveryIn,
       completesOnly: foldRedeliveryIn && foldOnlyCompletes,
-      unreadLateAudio:
-        lateReading === "undecided" && params.lateMediaUndecided === "mark",
+      unreadLateAudio,
       sleep: params.deps?.sleep,
       base,
     });
@@ -7438,7 +7476,7 @@ async function processDelivery(
       `chatwoot: a redelivery stood down before its model (conv=${convLabel}) and the ingestion of what it carries could not be armed; leaving the delivery for the sweep`,
     );
   }
-  if (carriesTranscription && ingested === "failed") {
+  if ((carriesTranscription || unreadLateAudio) && ingested === "failed") {
     throw new Error(
       `chatwoot: the late transcription could not be armed for ingestion (conv=${convLabel}); leaving the delivery for the sweep`,
     );
@@ -7625,6 +7663,22 @@ async function processDelivery(
         base,
       });
     }
+  }
+
+  // NOTE: A recovery's attempt whose reading decided nothing goes back to DEAD from this claim, never
+  // through PROCESSED: a death between that close and the recovery's put-back would leave a row
+  // nothing revisits, with the note unread.
+  if (holdLateMedia) {
+    if (
+      await returnUndecidedReplay(
+        params.tenantId,
+        params.deliveryRowId,
+        claimedAt,
+        base,
+      )
+    )
+      params.onReplayReturned?.();
+    return "processed";
   }
 
   // tx2: mark processed. NOTE: a crash between tx1 and tx2 strands the row in PROCESSING; the stranded

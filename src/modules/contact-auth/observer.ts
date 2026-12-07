@@ -181,6 +181,8 @@ export function observerRuleVerdict(
 // refusal needs no such step, the tick asks them again. A tick already running is not stopped.
 export async function observerArmPermit(
   p: ObserverRuleParams,
+  // Told when the gate could not be read at all, which the null below does not say apart from a no.
+  opts?: { onUnreadable?: () => void },
 ): Promise<ObserverPermit | null> {
   // When the endpoint question was asked, the same for every caller of one flight; this call's own
   // time only for a verdict no endpoint question stands behind.
@@ -203,6 +205,7 @@ export async function observerArmPermit(
     }
     return { askedAt, ...(endpointAsked ? { endpointAsked: true } : {}) };
   }
+  if (verdict === "unreadable") opts?.onUnreadable?.();
   // A gate that could not be read on one that asks an endpoint is taken as the endpoint's no: the
   // tick will not ask it, so an earlier allow's observation would otherwise run on a verdict nobody
   // could confirm.

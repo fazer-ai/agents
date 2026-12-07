@@ -249,6 +249,48 @@ describe.skipIf(!dbUp)("the Chatwoot ack is durable (issue #1121)", () => {
     });
   });
 
+  // An update bringing a voice note nobody has read is a strand the recovery rebuilds, and it never
+  // runs a turn: its lane is the metadata lane, so model turns filling theirs do not hold it back.
+  test("an update with an unread voice note is recoverable and waits in the metadata lane", async () => {
+    warmCache();
+    const body = JSON.stringify({
+      event: "message_updated",
+      id: 5008,
+      content: "",
+      message_type: "incoming",
+      private: false,
+      attachments: [
+        {
+          id: 95008,
+          file_type: "audio",
+          data_url: "https://chat.durable.example/audio.ogg",
+        },
+      ],
+      conversation: {
+        id: 508,
+        inbox_id: 7,
+        status: "open",
+        meta: { assignee_type: null, assignee: null },
+      },
+    });
+    const r = await receiveChatwootWebhook({
+      routeToken,
+      rawBody: body,
+      getHeader: signedHeaders(body, "durable-late-audio"),
+      nowSeconds: NOW,
+      base: appDb,
+    });
+    expect(r.recoverable).toBe(true);
+    expect(r.turnBearing).toBe(false);
+    const row = (await rowOf("durable-late-audio"))[0];
+    expect(row?.inboundMessageId).toBe(5008);
+    expect(row?.payload).toBeNull();
+    await suDb.chatwootWebhookDelivery.updateMany({
+      where: { deliveryId: "durable-late-audio" },
+      data: { status: "PROCESSED" },
+    });
+  });
+
   test("a write that fails is not acked: Chatwoot keeps the event and retries", async () => {
     warmCache();
     const body = messageBody(5002, 502);

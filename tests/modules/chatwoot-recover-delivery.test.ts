@@ -44,6 +44,7 @@ import {
   returnUnconfirmedReplay,
 } from "@/modules/chatwoot/delivery-sweep";
 import * as humanTakeoverModule from "@/modules/chatwoot/human-takeover";
+import * as mediaReaderModule from "@/modules/chatwoot/media-reader";
 import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import * as reconcileModule from "@/modules/chatwoot/reconcile";
 import {
@@ -3190,6 +3191,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     attempts?: number;
     // A provider timeout this process already holds for the note, from the live reading.
     timedOutBefore?: boolean;
+    // The database the replay writes through, for a write that has to fail.
+    base?: PrismaClient;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3285,26 +3288,28 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         updateAttachmentMeta: async () => ({}),
       });
       let sttCalls = 0;
-      const outcome = await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: rowId,
-        base: appDb,
-        deps: {
-          ...depsWith(stub),
-          sttFetch: (async () => {
-            sttCalls += 1;
-            return over.stt === "fails"
-              ? new Response("upstream down", { status: 503 })
-              : new Response(
-                  JSON.stringify({ text: "quero trocar o horário" }),
-                  {
-                    status: 200,
-                    headers: { "content-type": "application/json" },
-                  },
-                );
-          }) as unknown as typeof fetch,
-        },
-      });
+      const { result: outcome, seen } = await statusesOf(rowId, () =>
+        recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: rowId,
+          base: over.base ?? appDb,
+          deps: {
+            ...depsWith(stub),
+            sttFetch: (async () => {
+              sttCalls += 1;
+              return over.stt === "fails"
+                ? new Response("upstream down", { status: 503 })
+                : new Response(
+                    JSON.stringify({ text: "quero trocar o horário" }),
+                    {
+                      status: 200,
+                      headers: { "content-type": "application/json" },
+                    },
+                  );
+            }) as unknown as typeof fetch,
+          },
+        }).catch((e: unknown) => e),
+      );
       const armed = (
         await suDb.schedulerJob.findMany({
           where: { tenantId, kind: "INGEST_MESSAGE" },
@@ -3330,6 +3335,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       });
       return {
         outcome,
+        statuses: seen.map((x) => x.status),
         sttCalls,
         sent: stub.sent,
         armed,
@@ -3407,9 +3413,58 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.outcome).toBe("unreachable");
     expect(r.sttCalls).toBeGreaterThan(0);
     expect(r.armed).toEqual([]);
+    // Back to DEAD from the claim, never through PROCESSED, which nothing revisits.
+    expect(r.statuses).toEqual(["PROCESSING", "DEAD"]);
     expect(r.row.status).toBe("DEAD");
     expect(r.row.attempts).toBe(1);
     expect(r.row.routeRemembers).toBeNull();
+    expect(r.memoryLines).toEqual([]);
+  });
+
+  // An election that cannot be read decides nothing either: nobody read the note, and the row goes
+  // back for the next attempt instead of closing as if the route had chosen to fold nothing.
+  test("a replay that cannot tell who reads the note goes back for another attempt", async () => {
+    const election = spyOn(
+      mediaReaderModule,
+      "mediaReaderFor",
+    ).mockRejectedValue(new Error("injected: election unreadable"));
+    try {
+      const r = await recoverUnreadNote({ convId: 7807 });
+      expect(r.outcome).toBe("unreachable");
+      expect(r.sttCalls).toBe(0);
+      expect(r.armed).toEqual([]);
+      expect(r.row.status).toBe("DEAD");
+      expect(r.row.routeRemembers).toBeNull();
+    } finally {
+      election.mockRestore();
+    }
+  });
+
+  // The marker of the last attempt that cannot be queued is not a recovery: the failure stays visible
+  // and the row stays on the loss list, with no line saying the note was remembered as unread.
+  test("the last attempt whose marker cannot be queued does not close the row", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7808,
+      stt: "fails",
+      attempts: 2,
+      base: appDb.$extends({
+        query: {
+          schedulerJob: {
+            async $allOperations({ args, query }) {
+              const shape = JSON.stringify(args, (_k, v) =>
+                typeof v === "bigint" ? String(v) : v,
+              );
+              if (shape.includes("INGEST_MESSAGE"))
+                throw new Error("injected: scheduler unavailable");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient,
+    });
+    expect(r.outcome).toBeInstanceOf(Error);
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("DEAD");
     expect(r.memoryLines).toEqual([]);
   });
 

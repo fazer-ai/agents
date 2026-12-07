@@ -116,6 +116,9 @@ const CENSUS: Record<string, string> = {
     "ALREADY ANNOUNCED: ./delivery-sweep.ts record, when this row was first declared DEAD",
   // The same restore, made by the delivery path for a replay whose send could not be confirmed. Its
   // line, the `unconfirmed` decision, is written by `writeUnconfirmedLine` just before the write.
+  // The same restore, for a replay whose late voice note could not be read: the next attempt reads it.
+  "src/modules/chatwoot/webhook.ts:returnUndecidedReplay":
+    "ALREADY ANNOUNCED: ./delivery-sweep.ts record, when this row was first declared DEAD",
   "src/modules/chatwoot/delivery-sweep.ts:returnUnconfirmedReplay":
     "ANNOUNCES ELSEWHERE: ./delivery-sweep.ts writeUnconfirmedLine, before the write (#1933)",
   // The two scheduler writes that announce ELSEWHERE. Both are CAS writes in the
@@ -136,6 +139,7 @@ const ANNOUNCES_ELSEWHERE = new Set([
   // question this asks is whether the write reaches an operator, and this one's already did.
   "src/modules/chatwoot/recover-delivery.ts:putRowBack",
   "src/modules/chatwoot/delivery-sweep.ts:returnUnconfirmedReplay",
+  "src/modules/chatwoot/webhook.ts:returnUndecidedReplay",
   "src/modules/chatwoot/delivery-sweep.ts:finishDead",
   "src/modules/chatwoot/reconcile-sweep.ts:handOver",
 ]);

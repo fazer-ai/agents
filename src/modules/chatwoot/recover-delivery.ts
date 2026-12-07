@@ -1449,6 +1449,19 @@ async function runRecovery(params: {
     // pairing, so a row without one is a row no webhook reached, often the one an earlier attempt
     // created: whether the row exists says nothing, and the delivery goes back to DEAD.
     (replayPosts && turnOutcome === null && ingestOutcome === "no-thread");
+  // The delivery path already put the row back to DEAD for an undecided reading: the attempt stays
+  // spent, and the next one reads the note again.
+  if (lateReading === "undecided" && lateMediaUndecided === "hold") {
+    logger.warn(
+      "chatwoot recovery: %s (conversation %d) could not read the voice note the update brought; row %s, the next attempt reads it again",
+      row.deliveryId,
+      conversationId,
+      returned
+        ? "back on DEAD"
+        : "NOT put back, the sweep will report it stranded again",
+    );
+    return "unreachable";
+  }
   if (turnThrew || turnUnsettled || memoryUnsettled) {
     if (turnUnconfirmed) {
       if (!returned) {
@@ -1495,13 +1508,11 @@ async function runRecovery(params: {
       "chatwoot recovery: the turn %s on %s (conversation %d), so the loss is NOT closed; row put back to DEAD: %s",
       turnThrew
         ? "threw"
-        : memoryUnsettled && lateReading === "undecided"
-          ? "could not read the voice note the update brought, and the next attempt reads it again"
-          : memoryUnsettled
-            ? ingestOutcome === "no-thread"
-              ? "never ran and the message has no stored pairing to be remembered under"
-              : "never ran and no route ingested the message either"
-            : `came back "${turnOutcome}"`,
+        : memoryUnsettled
+          ? ingestOutcome === "no-thread"
+            ? "never ran and the message has no stored pairing to be remembered under"
+            : "never ran and no route ingested the message either"
+          : `came back "${turnOutcome}"`,
       row.deliveryId,
       conversationId,
       put === "restored"

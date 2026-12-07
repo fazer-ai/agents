@@ -161,6 +161,24 @@ function stubClient() {
   return async () => client;
 }
 
+// A base whose reader election cannot be read: the inbox read that loads the watchers throws.
+function electionDownBase(): PrismaClient {
+  return appDb.$extends({
+    query: {
+      inbox: {
+        async findUnique({ args, query }) {
+          if (
+            (args.select as { observers?: unknown } | undefined)?.observers !==
+            undefined
+          )
+            throw new Error("injected: election unreadable");
+          return query(args);
+        },
+      },
+    },
+  }) as unknown as PrismaClient;
+}
+
 let seq = 0;
 let stamp = Math.floor(Date.now() / 1000);
 // One message with a voice note and a PDF, delivered on `bot`'s route. A customer's by default,
@@ -1319,9 +1337,10 @@ describe.skipIf(!dbUp)(
         ),
       ).rejects.toThrow("sibling read is down");
     });
-    // A late voice note on a test responder's route waits for the strict election: an activation
-    // the sibling read could not answer fails the delivery instead of leaving the note unread.
-    test("a late voice note whose episode cannot be read fails the test responder's delivery", async () => {
+    // A late voice note on a test responder's route asks the strict election: an activation the
+    // sibling read could not answer reads nothing, hands the note to nobody else, and does not fail
+    // the delivery.
+    test("a late voice note whose episode cannot be read is read by nobody, and the delivery ends", async () => {
       await deliver({
         convId: 18,
         chatwootInboxId: INBOX_REDIRECT,
@@ -1348,7 +1367,7 @@ describe.skipIf(!dbUp)(
         bot: REDIRECT_TESTER_BOT,
         event: "message_updated",
         base: siblingDown,
-      }).catch(() => {});
+      });
       expect(providers).toEqual({ stt: 0, vision: 0 });
       const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
         where: {
@@ -1358,7 +1377,7 @@ describe.skipIf(!dbUp)(
         },
         select: { status: true },
       });
-      expect(row.status).not.toBe("PROCESSED");
+      expect(row.status).toBe("PROCESSED");
     });
     // The memory owner is elected from the same routed watchers as the reader.
     test("a watcher with no route owns no memory: the inbox's watchers list only routed ones", async () => {
@@ -1635,6 +1654,76 @@ describe.skipIf(!dbUp)(
       });
       expect(row.status).toBe("PROCESSED");
     });
+    // A person holds the conversation, so the delivery owes only the append. An election that cannot
+    // be read reads nothing and fails nothing: the duty is on the row, and the replay remembers the
+    // message without answering it.
+    test("an unreadable election on a person's conversation leaves the memory-only duty for the replay", async () => {
+      const messageId = await deliver({
+        convId: 73,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        human: true,
+        base: electionDownBase(),
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: { startsWith: `mrr-${process.pid}-73-` },
+        },
+        orderBy: { id: "desc" },
+        select: { owesMemoryOnly: true },
+      });
+      expect(row.owesMemoryOnly).toBe(true);
+      await suDb.schedulerJob.deleteMany({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: { endsWith: `:${messageId}` },
+        },
+      });
+      await deliver({
+        convId: 73,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        messageId,
+        owesMemoryOnly: true,
+      });
+      expect(await appendsOf(messageId)).toHaveLength(1);
+      expect(
+        await suDb.messageReplyClaim.count({
+          where: { messageId, reason: { not: "DISPENSED" } },
+        }),
+      ).toBe(0);
+    });
+
+    // Each route that asks the election finishes its delivery when it cannot be read: the bot's own
+    // conversation and an observer's route beside a test responder.
+    test.each([
+      ["the responder's route", 74, INBOX_PROD, PROD_BOT],
+      ["an observer's route", 75, INBOX_TEST, TEST_WATCHER_BOT],
+    ] as const)(
+      "an unreadable election does not fail the delivery on %s",
+      async (_route, convId, chatwootInboxId, bot) => {
+        await deliver({
+          convId,
+          chatwootInboxId,
+          bot,
+          base: electionDownBase(),
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: {
+            tenantId,
+            deliveryId: { startsWith: `mrr-${process.pid}-${convId}-` },
+          },
+          orderBy: { id: "desc" },
+          select: { status: true },
+        });
+        expect(row.status).not.toBe("PENDING");
+      },
+    );
+
     // The gate's refusal is kept when the election cannot be read: unknown is not "another route
     // reads", so the mark is written, fail-closed.
     test("a gate refusal is marked when the reader election cannot be read", async () => {

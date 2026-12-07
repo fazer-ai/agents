@@ -5733,8 +5733,8 @@ async function processDelivery(
   // Who reads this message's media (docs/stt.md, "Who reads a message's media"): each route asks only
   // whether its own agent is the inbox's reader now. A route that is not reads nothing, waits for
   // nobody and decides nothing about the media. Inside its attach window an observer has no confirmed
-  // row yet, so it reads only where the inbox has no reader at all. Unreadable fails the delivery, for
-  // the sweep to repeat, rather than leave the media unread on every route. Asked of a watcher's
+  // row yet, so it reads only where the inbox has no reader at all. Unreadable never fails the
+  // delivery: each caller degrades (a reading reads nothing, a refusal marks). Asked of a watcher's
   // message without media too: a reader's refusal marks the conversation, as a responder's gate does.
   let readerMemo: ReturnType<typeof mediaReaderFor> | null = null;
   const electReader = (
@@ -5767,9 +5767,12 @@ async function processDelivery(
     );
     return readerMemo;
   };
-  const isReader = async (): Promise<boolean> => {
+  // An election that cannot be read answers `unreadable`: no for a reading (the marker stays and a
+  // watcher's fallback covers the memory), yes for a refusal (fail-closed). It never throws.
+  const isReader = async (unreadable = false): Promise<boolean> => {
     if (rt === null) return false;
-    const r = await reader();
+    const r = await reader().catch(() => undefined);
+    if (r === undefined) return unreadable;
     // With no reader anywhere, the responder's own route reads what it handles, and an observer
     // only inside its attach window: past it, "no row" is also a detached observer's state.
     return r === null
@@ -5779,14 +5782,17 @@ async function processDelivery(
   // Production analyzes every new incoming message, and a late attachment on message_updated
   // without arming debounce or a second turn. Test mode keeps its cost fence and analyzes a late
   // attachment only where its agent is the elected reader, which asks the activated EPISODE strictly:
-  // an activation that cannot be read fails the delivery rather than leaving the note unheard.
+  // an activation that cannot be read leaves the note unread, with its marker, as any reading does.
   const activatedTestLateMedia =
     hasLateMedia &&
     rt?.enabled === true &&
     rt.mode === "test" &&
     act &&
     n.conversationId !== null &&
-    (await reader())?.agentId === rt.agentId;
+    (await reader().then(
+      (r) => r?.agentId === rt.agentId,
+      () => false,
+    ));
   const readsHere = async (): Promise<boolean> =>
     rt !== null &&
     (observing ||
@@ -6145,7 +6151,7 @@ async function processDelivery(
       onAuthVerdict: (allowed) => {
         gate.verdict = allowed ? "allowed" : "refused";
       },
-      readsMedia: isReader,
+      readsMedia: () => isReader(true),
     });
     // NOTE: Consumed after the pass waited for the gate: memory reads the media only on its yes.
     if (consumed && mediaAwaitsGate) {

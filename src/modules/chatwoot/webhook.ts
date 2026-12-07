@@ -6712,9 +6712,9 @@ async function processDelivery(
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
   // this route writes the message to the thread itself, with what it read. Only an elected reader,
   // not the no-reader fallback, since no watcher left anything to it then. A command is the
-  // operator's, an unreadable watcher list errs toward the line over the loss, and an unreadable
-  // election fails the delivery before it settles: the sweep replays it as the memory-only pass the
-  // ledger already records above, so it is remembered and never answered.
+  // operator's, and an unreadable watcher list or election errs toward the line over the loss: the
+  // append goes in with the media unread (no provider), and the consumption settles as any other.
+  let readerElectionFailed = false;
   const readerConsumed =
     consumed &&
     !handedToObserver &&
@@ -6727,7 +6727,13 @@ async function processDelivery(
     (await inboxWatchers(params.tenantId, rt.inboxId, base).then(
       (w) => w === null || w.length > 0,
     )) &&
-    (await reader())?.agentId === rt.agentId;
+    (await reader().then(
+      (r) => r?.agentId === rt.agentId,
+      () => {
+        readerElectionFailed = true;
+        return true;
+      },
+    ));
   // NOTE: The eager media pass for a consumed message newly handed to the observer: a test agent's
   // consuming gate ran neither pass, so the ingestion would remember an audio as a marker. The
   // memory-only replay enters the same way (it suppresses the turn, where a test agent's pass lives).
@@ -6736,7 +6742,7 @@ async function processDelivery(
     rt !== null &&
     !(rt.enabled && ingestsContinuously(rt.mode)) &&
     ((handedToObserver && consumed) ||
-      (readerConsumed && !mediaAwaitsGate) ||
+      (readerConsumed && !mediaAwaitsGate && !readerElectionFailed) ||
       params.owesMemoryOnly === true) &&
     (await readsHere())
   ) {

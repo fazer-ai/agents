@@ -15,7 +15,6 @@ import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
-import { recoverStrandedDelivery } from "@/modules/chatwoot/recover-delivery";
 import { inboxWatchers } from "@/modules/chatwoot/watchers";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import { clearContactAuthState } from "@/modules/contact-auth/state";
@@ -179,6 +178,9 @@ async function deliver(p: {
   owesMemoryOnly?: boolean;
   base?: PrismaClient;
   sleep?: (ms: number) => Promise<void>;
+  // The ledger facts the receiver stamps on the row (conversation, message, route), which the
+  // settlement matches by.
+  ledger?: boolean;
   // Words the voice note already carries (read on an earlier pass).
   transcribed?: string;
   // The payload's status, where it differs from the one its assignee implies.
@@ -261,6 +263,13 @@ async function deliver(p: {
       event: p.event ?? "message_created",
       status: "PENDING",
       ...(p.at === undefined ? {} : { receivedAt: p.at }),
+      ...(p.ledger
+        ? {
+            conversationId: p.convId,
+            inboundMessageId: messageId,
+            routeAgentBotId: p.bot,
+          }
+        : {}),
     },
     select: { id: true },
   });
@@ -1809,10 +1818,10 @@ describe.skipIf(!dbUp)(
       }
     });
 
-    // The append duty of a consumed message is recorded before the election runs: one that cannot
-    // be read fails the delivery, and the sweep's replay, with the election back and the hours open
-    // since, writes the message to the memory with what it read and answers nothing.
-    test("a consumed message whose election cannot be read is remembered by the sweep, unanswered", async () => {
+    // A consumed message whose election cannot be read takes the same road as any consumption: the
+    // responder's route appends it with the media unread (no provider), keeps it out of every later
+    // reply, sends nothing and settles.
+    test("a consumed message whose election cannot be read is remembered unread and settles", async () => {
       await activate(61, INBOX_TEST, TEST_WATCHER_BOT);
       const electionDown = appDb.$extends({
         query: {
@@ -1828,115 +1837,47 @@ describe.skipIf(!dbUp)(
           },
         },
       }) as unknown as PrismaClient;
-      let messageId = 0;
       await closedHours(TESTER_BOT, async () => {
-        messageId = await deliver({
+        const messageId = await deliver({
           convId: 61,
           chatwootInboxId: INBOX_TEST,
           bot: TEST_WATCHER_BOT,
         });
-        await expect(
-          deliver({
-            convId: 61,
-            chatwootInboxId: INBOX_TEST,
-            bot: TESTER_BOT,
-            messageId,
-            base: electionDown,
-          }),
-        ).rejects.toThrow("election unreadable");
+        providers.stt = 0;
+        providers.vision = 0;
+        await deliver({
+          convId: 61,
+          chatwootInboxId: INBOX_TEST,
+          bot: TESTER_BOT,
+          messageId,
+          base: electionDown,
+          ledger: true,
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        const appends = await appendsOf(messageId);
+        expect(appends.map((a) => a.agentId)).toEqual([
+          agentOf.get(TESTER_BOT) as bigint,
+        ]);
+        expect(appends[0]?.text).not.toContain(TRANSCRIPT);
+        expect(appends[0]?.text).toMatch(/áudio/);
+        const last = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: { tenantId },
+          orderBy: { id: "desc" },
+          select: { status: true },
+        });
+        expect(last.status).toBe("PROCESSED");
+        const conv = await mirrorOf(61);
+        const dispensed = await suDb.messageReplyClaim.count({
+          where: { conversationId: conv.id, messageId, reason: "DISPENSED" },
+        });
+        const mark = await suDb.conversation.findUniqueOrThrow({
+          where: { id: conv.id },
+          select: { lastHandledMessageId: true },
+        });
+        expect(
+          dispensed > 0 || (mark.lastHandledMessageId ?? 0) >= messageId,
+        ).toBe(true);
       });
-      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
-        where: { tenantId },
-        orderBy: { id: "desc" },
-        select: { id: true, status: true, owesMemoryOnly: true },
-      });
-      expect(row.status).toBe("PROCESSING");
-      expect(row.owesMemoryOnly).toBe(true);
-      expect(await appendsOf(messageId)).toEqual([]);
-      // The sweep's view of the strand: the ledger facts the receiver stamps, and the row given up.
-      await suDb.chatwootWebhookDelivery.update({
-        where: { id: row.id },
-        data: {
-          status: "DEAD",
-          conversationId: 61,
-          inboundMessageId: messageId,
-          routeAgentBotId: TESTER_BOT,
-          routeObserved: false,
-        },
-      });
-      const sent: string[] = [];
-      const at = Math.floor(Date.now() / 1000);
-      const client = {
-        getConversation: async (id: number) => ({
-          id,
-          status: "pending",
-          inbox_id: INBOX_TEST,
-          last_activity_at: at,
-          timestamp: at,
-          contact_inbox: { id: 195_061 },
-          meta: { assignee: null, sender: { id: 761, name: "Cliente" } },
-        }),
-        getMessages: async () => ({
-          payload: [
-            {
-              id: messageId,
-              content: "",
-              message_type: 0,
-              private: false,
-              inbox_id: INBOX_TEST,
-              conversation_id: 61,
-              created_at: at,
-              sender: { id: 761, name: "Cliente", type: "contact" },
-              attachments: [
-                {
-                  id: messageId * 10 + 1,
-                  file_type: "audio",
-                  data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
-                },
-                {
-                  id: messageId * 10 + 2,
-                  file_type: "file",
-                  data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
-                },
-              ],
-            },
-          ],
-        }),
-        downloadAttachment: async (url: string) => ({
-          bytes: new ArrayBuffer(64),
-          contentType: url.endsWith(".ogg") ? "audio/ogg" : "application/pdf",
-        }),
-        updateAttachmentMeta: async () => ({}),
-        sendMessage: async (_c: number, text: string) => {
-          sent.push(text);
-          return {};
-        },
-        sendPrivateNote: async () => ({}),
-        toggleStatus: async () => ({}),
-        toggleTyping: async () => ({}),
-        listLabels: async () => [],
-        listCustomAttributeDefinitions: async () => [],
-        kanbanTaskForConversation: async () => null,
-      } as unknown as ChatwootClient;
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: row.id,
-        base: appDb,
-        deps: {
-          makeClient: (async () => client) as never,
-          makeModel: () =>
-            new FakeListChatModel({ responses: ["Respondi."] }) as never,
-          checkpointer: new MemorySaver(),
-          persistUsage: async () => {},
-          sttFetch,
-          visionFetch,
-          sleep: async () => {},
-        },
-      });
-      expect(sent).toEqual([]);
-      const appends = await appendsOf(messageId);
-      expect(appends).toHaveLength(1);
-      expect(appends[0]?.text).toContain(TRANSCRIPT);
     });
 
     // A test conversation not activated and held by the observer's bot has no reader: that delivery

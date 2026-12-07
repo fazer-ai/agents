@@ -6729,8 +6729,9 @@ async function processDelivery(
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
   // this route writes the message to the thread itself, with what it read. Only an elected reader,
   // not the no-reader fallback, since no watcher left anything to it then. A command is the
-  // operator's. A watcher still inside its attach window counts. An unreadable election appends
-  // nothing here: the watcher's fallback holds the message, and the consumption settles as any other.
+  // operator's. A watcher still inside its attach window counts. An unreadable election appends the
+  // message with its media unread (no provider): a watcher that queued its fallback then skips it.
+  let readerElectionFailed = false;
   const readerConsumed =
     consumed &&
     !handedToObserver &&
@@ -6743,7 +6744,10 @@ async function processDelivery(
     (await inboxHasWatcher(params.tenantId, rt.inboxId, base)) &&
     (await reader().then(
       (r) => r?.agentId === rt.agentId,
-      () => false,
+      () => {
+        readerElectionFailed = true;
+        return true;
+      },
     ));
   // NOTE: The eager media pass for a consumed message newly handed to the observer: a test agent's
   // consuming gate ran neither pass, so the ingestion would remember an audio as a marker. The
@@ -6753,7 +6757,7 @@ async function processDelivery(
     rt !== null &&
     !(rt.enabled && ingestsContinuously(rt.mode)) &&
     ((handedToObserver && consumed) ||
-      (readerConsumed && !mediaAwaitsGate) ||
+      (readerConsumed && !mediaAwaitsGate && !readerElectionFailed) ||
       params.owesMemoryOnly === true) &&
     (await readsHere())
   ) {
@@ -6966,12 +6970,21 @@ async function processDelivery(
   // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
   // with what it read. This route's append then waits as a fallback (`OWNER_APPEND_FALLBACK_MS`) that
   // skips a message the thread already holds: a wrong guess costs a delay or a duplicate, never the
-  // message. Only a new customer message: an attendant's reply and a late update run no turn.
+  // message. Only a new customer message, held by the responder's side (a person's conversation runs
+  // no turn): an attendant's reply and a late update run none either.
   const leftToReaderTurn =
     observer !== null &&
     responderRt !== null &&
     isNewIncoming &&
     responderCovers &&
+    shouldBotHandle(
+      {
+        assigneeType: effectiveAssigneeType,
+        status: effectiveStatus,
+        assigneeId: effectiveAssigneeId,
+      },
+      { ourAgentBotId: responderBotId },
+    ) &&
     !responderRemembers &&
     (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&
     (await reader().then(

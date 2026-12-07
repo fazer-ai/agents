@@ -1891,7 +1891,7 @@ describe.skipIf(!dbUp)(
     // A consumed message whose election cannot be read takes the same road as any consumption: the
     // responder's route appends nothing, keeps the message out of every later reply, sends nothing and
     // settles. The watcher's delayed append is what holds it, unread, when it comes due.
-    test("a consumed message whose election cannot be read is held by the watcher's fallback", async () => {
+    test("a consumed message whose election cannot be read is remembered unread, once", async () => {
       await activate(61, INBOX_TEST, TEST_WATCHER_BOT);
       const electionDown = appDb.$extends({
         query: {
@@ -1928,7 +1928,12 @@ describe.skipIf(!dbUp)(
           checkpointer: saver,
         });
         expect(providers).toEqual({ stt: 0, vision: 0 });
-        expect(await appendsOf(messageId)).toEqual([]);
+        const appends = await appendsOf(messageId);
+        expect(appends.map((a) => a.agentId)).toEqual([
+          agentOf.get(TESTER_BOT) as bigint,
+        ]);
+        expect(appends[0]?.text).toMatch(/áudio/);
+        expect(appends[0]?.text).not.toContain(TRANSCRIPT);
         const last = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
           where: { tenantId },
           orderBy: { id: "desc" },
@@ -1946,10 +1951,54 @@ describe.skipIf(!dbUp)(
         expect(
           dispensed > 0 || (mark.lastHandledMessageId ?? 0) >= messageId,
         ).toBe(true);
-        expect(await runFallback(messageId, saver)).toBe(true);
-        const copies = await threadCopies(saver, 61, messageId);
-        expect(copies).toHaveLength(1);
-        expect(copies[0]).toMatch(/áudio/);
+        await runFallback(messageId, saver);
+        expect(
+          (await threadCopies(saver, 61, messageId)).length,
+        ).toBeLessThanOrEqual(1);
+      });
+    });
+
+    // A watcher attached after the emission never received the message, so no fallback of its waits
+    // for it: an unreadable election on the consuming route still remembers it, unread.
+    test("a consumed message no watcher received is remembered unread when the election fails", async () => {
+      await activate(67, INBOX_TEST, TEST_WATCHER_BOT);
+      const electionDown = appDb.$extends({
+        query: {
+          inbox: {
+            async findUnique({ args, query }) {
+              if (
+                (args.select as { observers?: unknown } | undefined)
+                  ?.observers !== undefined
+              )
+                throw new Error("injected: election unreadable");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await closedHours(TESTER_BOT, async () => {
+        providers.stt = 0;
+        providers.vision = 0;
+        const messageId = await deliver({
+          convId: 67,
+          chatwootInboxId: INBOX_TEST,
+          bot: TESTER_BOT,
+          base: electionDown,
+          ledger: true,
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        const appends = await appendsOf(messageId);
+        expect(appends).toHaveLength(1);
+        expect(appends[0]?.text).toMatch(/áudio/);
+        expect(
+          await suDb.schedulerJob.count({
+            where: {
+              tenantId,
+              kind: "INGEST_FALLBACK",
+              dedupeKey: { endsWith: `:${messageId}` },
+            },
+          }),
+        ).toBe(0);
       });
     });
 
@@ -1982,8 +2031,8 @@ describe.skipIf(!dbUp)(
     );
 
     // A responder whose route kept nothing for a message a person holds, switched on before the
-    // observer's delivery runs: the election now names it, and the observer's append still lands,
-    // since no turn will write the message.
+    // observer's delivery runs: the election now names it, but a person's conversation runs no turn,
+    // so the observer's append lands at once.
     test("a reader whose route kept nothing does not cost the observer's append", async () => {
       const prod = agentOf.get(PROD_BOT) as bigint;
       await suDb.agent.update({
@@ -2016,11 +2065,7 @@ describe.skipIf(!dbUp)(
         checkpointer: saver,
         ledger: true,
       });
-      const immediate = (await appendsOf(messageId)).length;
-      const delayed = await runFallback(messageId, saver);
-      expect(immediate > 0 || delayed).toBe(true);
-      if (delayed)
-        expect(await threadCopies(saver, 65, messageId)).toHaveLength(1);
+      expect(await appendsOf(messageId)).toHaveLength(1);
     });
 
     // A watcher still inside its attach window is already delivered to: beside an activated test

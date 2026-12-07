@@ -254,6 +254,8 @@ const FLOWLOG_READERS: Record<string, number> = {
   // NOTE: The `human_reply_recovery_gone` line, the only durable record that a colleague's reply will not be
   // recovered.
   "tests/modules/chatwoot-recover-human-reply.test.ts": 1,
+  // NOTE: The stt/vision lines of one conversation, by the agent that read, and its contact gate lines.
+  "tests/modules/media-reader-route.test.ts": 2,
   "tests/modules/memory-compaction.test.ts": 3,
   "tests/modules/memory-dead-letter.test.ts": 1,
   "tests/modules/observe-decisions.test.ts": 1,

@@ -1,3 +1,4 @@
+import type { BaseMessage } from "@langchain/core/messages";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
@@ -12,8 +13,11 @@ import {
   enqueueJob,
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
+import { getCheckpointer } from "./checkpointer";
 import { type IngestRole, ingestMessageIntoThread } from "./ingest";
+import { heldParts } from "./ingest-dedup";
 import type { LatePart } from "./markers";
+import { buildThreadStateGraph } from "./thread-state";
 
 function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
@@ -622,26 +626,52 @@ async function dueOlderFallbacks(
 
 // The barrier's half of the same question (./ingest-drain.ts): a fallback still waiting whose message
 // some route already stated it appends is deleted rather than counted as owed, so a redundant one
-// does not hold compaction open until it comes due.
+// does not hold compaction open until it comes due. So is a customer message the thread already holds
+// whole (a reader's turn took it as input, with every part read): the fallback would write nothing.
+// One the thread holds only in part is kept for the part it may bring. An unreadable thread keeps it.
 export async function retireCoveredFallbacks(
   tenantId: bigint,
   graphThreadId: string,
   base: PrismaClient,
+  checkpointer?: BaseCheckpointSaver,
 ): Promise<void> {
   const waiting = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.$queryRaw<
       { id: bigint; payload: unknown; payloadSecret: string | null }[]
     >(pendingFallbacksSql(tenantId, graphThreadId)),
   );
+  // Read once per scan: a thread that cannot be read is not asked again for every fallback.
+  let channel: readonly BaseMessage[] | "unreadable" | null = null;
+  const threadHoldsWhole = async (messageId: number): Promise<boolean> => {
+    if (channel === null) {
+      try {
+        const graph = buildThreadStateGraph(
+          checkpointer ?? (await getCheckpointer()),
+        );
+        channel =
+          (
+            (
+              await graph.getState({
+                configurable: { thread_id: graphThreadId },
+              })
+            ).values as { messages?: BaseMessage[] } | undefined
+          )?.messages ?? [];
+      } catch {
+        channel = "unreadable";
+      }
+    }
+    if (channel === "unreadable") return false;
+    const held = heldParts(channel, messageId);
+    return held.mentioned && held.pending.length === 0;
+  };
   for (const row of waiting) {
-    if (
-      !(await fallbackCovered(
-        tenantId,
-        (row.payload ?? {}) as Record<string, unknown>,
-        base,
-      ))
-    )
-      continue;
+    const p = (row.payload ?? {}) as Record<string, unknown>;
+    const covered =
+      (await fallbackCovered(tenantId, p, base)) ||
+      (p.role === "customer" &&
+        typeof p.messageId === "number" &&
+        (await threadHoldsWhole(p.messageId)));
+    if (!covered) continue;
     // NOTE: only the body that was checked: a later arm refreshes the row in place (a transcription
     // update, another event), and the ledger answered about the event read above. Each arm encrypts
     // anew, so the ciphertext names the version.

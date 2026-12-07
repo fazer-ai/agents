@@ -236,6 +236,19 @@ async function account(over: Partial<OccurrencesConfig> = {}) {
     });
   const rnd = await agent(kr, "RND");
   await agent(ko, "Other");
+  // Its bot on the instance: an agent with no route reads nobody's media (docs/stt.md).
+  await suDb.chatwootAgentBot.create({
+    data: {
+      tenantId: t.id,
+      chatwootInstanceId: inst.id,
+      agentId: rnd.id,
+      chatwootAgentBotId: 70 + seq,
+      accessToken: encryptJson("BOT"),
+      webhookSecret: encryptJson("S"),
+      webhookRouteTokenHash: `occ-route-${seq}-${process.pid}`,
+      name: `RND ${seq}`,
+    },
+  });
   const inbox = await suDb.inbox.create({
     data: {
       tenantId: t.id,

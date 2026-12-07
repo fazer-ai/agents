@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { BaseMessage } from "@langchain/core/messages";
+import { type BaseMessage, HumanMessage } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph-checkpoint";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
@@ -18,7 +18,12 @@ import {
   ingestKeyPrefix,
   retireCoveredFallbacks,
 } from "@/graph/ingest-job";
-import { stampedSentAt } from "@/graph/markers";
+import {
+  messageIdsStamp,
+  pendingPartsStamp,
+  stampedSentAt,
+} from "@/graph/markers";
+import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import {
   currentPoolClass,
   type PoolClass,
@@ -1552,6 +1557,87 @@ describe.skipIf(!dbUp)("the ingestion job defers to a turn in flight", () => {
     );
     expect(await f.synced()).toEqual([832]);
     expect(await f.fallbackLeft()).toBe(0);
+  });
+
+  // A reader's turn that took the message as its input, whole or still waiting on a part.
+  async function turnHeld(
+    graphThreadId: string,
+    messageId: number,
+    pending: ("audio" | "files")[] = [],
+  ) {
+    const graph = buildThreadStateGraph(await getCheckpointer());
+    await graph.updateState(
+      { configurable: { thread_id: graphThreadId } },
+      {
+        messages: [
+          new HumanMessage({
+            content: "a mensagem que o turno leu",
+            additional_kwargs: {
+              ...messageIdsStamp([messageId]),
+              ...pendingPartsStamp({ [messageId]: pending }),
+            },
+          }),
+        ],
+      },
+      THREAD_STATE_NODE,
+    );
+  }
+
+  test("a waiting fallback for a message a turn already took whole does not hold the barrier", async () => {
+    const f = await fallbackFixture(12620, 850);
+    await f.arm(10 * 60_000);
+    await turnHeld(f.graphThreadId, 850);
+    expect(await drainPendingIngest(tenantId, f.graphThreadId, appDb)).toBe(
+      "drained",
+    );
+    expect(await f.fallbackLeft()).toBe(0);
+    expect(await f.synced()).toEqual([]);
+  });
+
+  test("a waiting fallback for a message a turn took without its words still holds the barrier", async () => {
+    const f = await fallbackFixture(12621, 851);
+    await f.arm(10 * 60_000);
+    await turnHeld(f.graphThreadId, 851, ["audio"]);
+    expect(await drainPendingIngest(tenantId, f.graphThreadId, appDb)).toBe(
+      "incomplete",
+    );
+    expect(await f.fallbackLeft()).toBe(1);
+  });
+
+  test("a thread that cannot be read is asked once per scan, and keeps every waiting fallback", async () => {
+    const f = await fallbackFixture(12622, 852);
+    await f.arm(10 * 60_000);
+    await armIngest({
+      tenantId,
+      instanceId,
+      conversationId: 991,
+      contactInboxId: 12622,
+      graphThreadId: f.graphThreadId,
+      messageId: 853,
+      text: "outra mensagem que só a reserva guarda",
+      role: "customer",
+      agentId: 1n,
+      compactionEnabled: false,
+      fallbackAfterMs: 10 * 60_000,
+      base: appDb,
+    });
+    let reads = 0;
+    const down = new MemorySaver();
+    down.getTuple = async () => {
+      reads += 1;
+      throw new Error("injected: checkpoint unreadable");
+    };
+    await retireCoveredFallbacks(tenantId, f.graphThreadId, appDb, down);
+    expect(reads).toBe(1);
+    expect(
+      await suDb.schedulerJob.count({
+        where: {
+          tenantId,
+          kind: "INGEST_FALLBACK",
+          dedupeKey: { startsWith: ingestFallbackKeyPrefix(f.graphThreadId) },
+        },
+      }),
+    ).toBe(2);
   });
 
   // The owner's statement on the ledger, which outlives the dedup window: a delivery that stated it

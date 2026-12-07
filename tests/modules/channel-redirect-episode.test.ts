@@ -475,4 +475,20 @@ describe.skipIf(!dbUp)("episodeTestActivatedAt", () => {
       await clearEntries();
     }
   });
+
+  // A caller that would hand the conversation to another agent on "not activated" asks strictly.
+  test("a strict ask whose sibling read fails throws instead of answering not activated", async () => {
+    const failing = appDb.$extends({
+      query: {
+        conversation: {
+          async findFirst() {
+            throw new Error("sibling read is down");
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    await expect(
+      askFromWidget(null, { base: failing, strict: true }),
+    ).rejects.toThrow("sibling read is down");
+  });
 });

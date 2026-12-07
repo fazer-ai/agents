@@ -49,6 +49,7 @@ import {
   type GateCloseDetail,
 } from "@/modules/chatwoot/gate-close";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
+import { turnReadsMedia } from "@/modules/chatwoot/media-reader";
 import {
   buildQuoteResolver,
   type ChatwootMessageRow,
@@ -693,6 +694,16 @@ export async function fillMissingVisuals(args: {
     (m) => recusadaAte === null || m.id > recusadaAte,
   );
   if (abriveis.length === 0) return false;
+  if (
+    !(await turnReadsMedia(
+      args.tenantId,
+      args.fill.inboxDbId,
+      args.conversationId,
+      args.fill.agentId,
+      args.base,
+    ))
+  )
+    return false;
 
   // UMA MENSAGEM DE CADA VEZ, e os anexos DENTRO de cada uma em paralelo (é o que
   // `extractMessageVisuals` faz). O paralelo que importa é o de arquivos da mesma mensagem, que é
@@ -826,6 +837,16 @@ export async function fillMissingAudio(args: {
           !transcriptionOpen(args.tenantId, args.instanceId, m.id))),
   );
   if (alvos.length === 0) return false;
+  if (
+    !(await turnReadsMedia(
+      args.tenantId,
+      args.fill.inboxDbId,
+      args.conversationId,
+      args.fill.agentId,
+      args.base,
+    ))
+  )
+    return false;
   let attempted = false;
   for (const m of alvos) {
     if (args.fill.signal?.aborted) break;

@@ -572,6 +572,11 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
 
   test("a memory-only replay asks the gate before reading, since no turn asked it", async () => {
     await seedConversation(8813, INBOX_TEST);
+    // Activated, so the test agent answers the conversation and is the media's reader.
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: 8813 },
+      data: { testActivatedAt: new Date() },
+    });
     authAnswers.push(false);
     await deliver({
       convId: 8813,

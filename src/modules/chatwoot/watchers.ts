@@ -22,8 +22,10 @@ export type InboxWatcher = {
   attachedAt: Date | null;
 };
 
-// The switched-on watchers of an inbox, Chatwoot-confirmed, in agent order: every route reads the
-// same list, so the first one is the same memory owner on all of them. Null when unreadable; callers
+// The switched-on watchers of an inbox, Chatwoot-confirmed and with a bot on the inbox's instance (a
+// watcher whose bot is gone receives nothing), in the order they were attached: every
+// route reads the same list, so the first one is the same memory owner on all of them, and the same
+// agent that reads the media (`mediaReaderFor`). Null when unreadable; callers
 // then keep the route's own agent, as a lone watcher does.
 export async function inboxWatchers(
   tenantId: bigint,
@@ -31,17 +33,31 @@ export async function inboxWatchers(
   base: PrismaClient,
 ): Promise<InboxWatcher[] | null> {
   try {
-    const rows = await runScopedOn(base, sysCtx(tenantId), (db) =>
-      db.inboxObserver.findMany({
-        where: { inboxId, attachedAt: { not: null }, agent: { enabled: true } },
+    const rows = await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const inbox = await db.inbox.findUnique({
+        where: { id: inboxId },
+        select: { chatwootInstanceId: true },
+      });
+      if (inbox === null) return [];
+      return db.inboxObserver.findMany({
+        where: {
+          inboxId,
+          attachedAt: { not: null },
+          agent: {
+            enabled: true,
+            chatwootBots: {
+              some: { chatwootInstanceId: inbox.chatwootInstanceId },
+            },
+          },
+        },
         select: {
           agentId: true,
           attachedAt: true,
           agent: { select: { settings: true } },
         },
-        orderBy: { agentId: "asc" },
-      }),
-    );
+        orderBy: { id: "asc" },
+      });
+    });
     return rows.map((r) => ({
       agentId: r.agentId,
       settings: r.agent.settings,

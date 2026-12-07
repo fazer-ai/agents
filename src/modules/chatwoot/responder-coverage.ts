@@ -16,6 +16,20 @@ function sysCtx(tenantId: bigint): TenantContext {
 // without NTP); inside it the ledger is asked, one extra read only in the window that matters.
 const BINDING_CLOCK_SKEW_MS = 5 * 60_000;
 
+// Whether the source emitted the message clearly before the responder was bound, by the same margin
+// the coverage check trusts the other way: such a message never reached the responder, so no sibling
+// is in transit.
+export function emittedBeforeBinding(
+  responderBoundAt: Date | null,
+  emittedAt: Date | null,
+): boolean {
+  return (
+    responderBoundAt !== null &&
+    emittedAt !== null &&
+    emittedAt.getTime() <= responderBoundAt.getTime() - BINDING_CLOCK_SKEW_MS
+  );
+}
+
 // Does the responder actually have a delivery of this message? An observer beside a responder does
 // not fold the message into memory because the responder's delivery does (`responderRemembers`), but
 // Chatwoot picks recipients from the bindings standing when it EMITS the event, so a responder bound

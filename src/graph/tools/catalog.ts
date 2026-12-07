@@ -8,6 +8,7 @@ export const NATIVE_TOOL_NAMES = [
   "private_note",
   "set_custom_attribute",
   "set_labels",
+  "set_conversation_priority",
   "resolve_conversation",
   "kanban_move_card",
   "update_kanban_task",
@@ -58,6 +59,7 @@ export const NATIVE_TOOL_CATEGORY: Record<NativeToolName, NativeToolCategory> =
     private_note: "conversation",
     set_custom_attribute: "conversation",
     set_labels: "conversation",
+    set_conversation_priority: "conversation",
     resolve_conversation: "conversation",
     kanban_move_card: "conversation",
     update_kanban_task: "conversation",
@@ -91,6 +93,23 @@ export const UTILITY_NATIVE_TOOL_NAMES = NATIVE_TOOL_NAMES.filter(
 export const CONVERSATION_NATIVE_TOOL_NAMES = NATIVE_TOOL_NAMES.filter(
   (n) => NATIVE_TOOL_CATEGORY[n] === "conversation",
 );
+
+// What `set_conversation_priority` takes: Chatwoot's conversation priorities, and `none`, which
+// clears it. Also the entries of `settings.setConversationPriority.allowed`.
+export const CONVERSATION_PRIORITY_VALUES = [
+  "urgent",
+  "high",
+  "medium",
+  "low",
+  "none",
+] as const;
+export type ConversationPriorityValue =
+  (typeof CONVERSATION_PRIORITY_VALUES)[number];
+// What that tool reports per call: the priority asked for and whether the allowed list let it through.
+export type PriorityCallReporter = (call: {
+  priority: ConversationPriorityValue;
+  outcome: "set" | "refused";
+}) => void;
 
 // The tool that opens the customer's case in another inbox.
 export const OPEN_CASE_TOOL_NAME = "open_case_in_inbox";

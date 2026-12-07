@@ -109,6 +109,7 @@ export function makeConfig(
     allowedLabels: [],
     outsideAllowedLabels: "refuse",
     labelRemoval: "any",
+    allowedPriorities: [],
     writableAttributes: [],
     toolPreconditions: {},
     httpToolContext: {},

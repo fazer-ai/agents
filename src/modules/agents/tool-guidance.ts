@@ -1,4 +1,9 @@
-import { NATIVE_TOOL_NAMES, type NativeToolName } from "@/graph/tools/catalog";
+import {
+  CONVERSATION_PRIORITY_VALUES,
+  type ConversationPriorityValue,
+  NATIVE_TOOL_NAMES,
+  type NativeToolName,
+} from "@/graph/tools/catalog";
 import { readToolInstructions } from "@/modules/handoff/settings";
 
 const NATIVE_SET = new Set<string>(NATIVE_TOOL_NAMES);
@@ -88,6 +93,22 @@ function readLabelList(
     if (out.length === PROTECTED_LABELS_MAX) break;
   }
   return out;
+}
+
+// The priorities `set_conversation_priority` may set, from `settings.setConversationPriority.allowed`,
+// in catalog order. Empty or absent: no list, every priority. An entry outside the catalog is dropped,
+// so a list made only of typos reads as no list at all rather than a tool that refuses everything.
+export function readAllowedPriorities(
+  settings: unknown,
+): ConversationPriorityValue[] {
+  const block =
+    settings && typeof settings === "object"
+      ? (settings as Record<string, unknown>).setConversationPriority
+      : undefined;
+  if (!block || typeof block !== "object" || Array.isArray(block)) return [];
+  const raw = (block as Record<string, unknown>).allowed;
+  if (!Array.isArray(raw)) return [];
+  return CONVERSATION_PRIORITY_VALUES.filter((v) => raw.includes(v));
 }
 
 // The attributes `set_custom_attribute` may write, as `{ scope, key }`: a key means one field per

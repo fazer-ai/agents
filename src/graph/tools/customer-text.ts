@@ -38,6 +38,7 @@ export const TOOL_ARG_AUDIENCE: Record<string, Record<string, ArgAudience>> = {
     clear: "internal",
   },
   set_labels: { add: "internal", remove: "internal", scope: "internal" },
+  set_conversation_priority: { priority: "internal" },
   resolve_conversation: {},
   kanban_move_card: { targetStep: "internal" },
   update_kanban_task: {

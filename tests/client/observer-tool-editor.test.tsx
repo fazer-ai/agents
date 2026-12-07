@@ -105,6 +105,7 @@ function Editor({
                 attributeInstructions: null,
                 labelInstructions: null,
                 updateKanbanInstructions: null,
+                priorityInstructions: null,
               }}
               catalog={catalog as never}
               grants={grants as never}
@@ -142,6 +143,8 @@ function Editor({
               setSendImage={noop}
               resolveConversation={{ assignLabels: [] }}
               setResolveConversation={noop}
+              conversationPriority={{ instructions: "", allowed: [] }}
+              setConversationPriority={noop}
               setCustomAttributeInstructions={noop}
               labelInstructions=""
               protectedLabels=""
@@ -361,12 +364,15 @@ function renderToolsTab(
               setSendImage={noop}
               resolveConversation={{ assignLabels: [] }}
               setResolveConversation={noop}
+              conversationPriority={{ instructions: "", allowed: [] }}
+              setConversationPriority={noop}
               refusals={{
                 handoffInstructions: null,
                 kanbanInstructions: null,
                 attributeInstructions: null,
                 labelInstructions: null,
                 updateKanbanInstructions: null,
+                priorityInstructions: null,
               }}
               setCustomAttributeInstructions={noop}
               labelInstructions=""

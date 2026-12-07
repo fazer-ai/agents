@@ -2133,6 +2133,18 @@
     "conversationNotesHelp": "Notas e mensagens que o agente deixa na conversa do Chatwoot para a sua equipe. O cliente nunca as vê, e o agente não as lê de volta nos turnos seguintes.",
     "conversationNotesToolsUsed": "Ferramentas usadas em cada turno",
     "conversationNotesToolsUsedHelp": "Uma mensagem por turno que usou alguma ferramenta, só com os nomes delas. O que cada ferramenta recebeu e devolveu fica de fora, porque pode trazer dados do cliente; a página de Logs mostra isso.",
+    "conversationPriority": {
+      "allowed": "Prioridades que pode definir",
+      "allowedHint": "Opcional. Sem nenhuma marcada, pode definir qualquer uma. Outro valor é recusado e o agente fica sabendo quais pode usar.",
+      "high": "Alta",
+      "instructions": "Orientação de uso",
+      "instructionsHint": "Opcional. Quando o agente deve subir ou limpar a prioridade da conversa.",
+      "instructionsPlaceholder": "ex.: Marque como urgente logo antes de transferir um caso clínico ou uma emergência.",
+      "low": "Baixa",
+      "medium": "Média",
+      "none": "Nenhuma (limpar)",
+      "urgent": "Urgente"
+    },
     "credential": "Chave de API",
     "crossInboxCase": {
       "attributeKey": "Atributo do número do caso",
@@ -4382,6 +4394,10 @@
     "send_image": {
       "desc": "Entrega uma imagem ao cliente a partir da URL dela, restrita aos hosts que você liberar.",
       "label": "Enviar imagem"
+    },
+    "set_conversation_priority": {
+      "desc": "Marca a conversa como urgente, alta, média ou baixa (ou limpa a prioridade), para a equipe ordenar e filtrar a fila por prioridade.",
+      "label": "Definir prioridade da conversa"
     },
     "set_custom_attribute": {
       "desc": "Define um atributo personalizado na conversa, no contato ou no card do kanban (ex.: estágio do lead, qualificação).",

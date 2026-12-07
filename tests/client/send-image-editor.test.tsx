@@ -298,6 +298,8 @@ function renderCard(opts: {
     setSendImage: noop,
     resolveConversation: { assignLabels: [] },
     setResolveConversation: noop,
+    conversationPriority: { instructions: "", allowed: [] },
+    setConversationPriority: noop,
     setCustomAttributeInstructions: noop,
     labelInstructions: "",
     protectedLabels: "",

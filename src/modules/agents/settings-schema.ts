@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { isValidHttpUrl } from "@/client/lib/validation";
 import { MODEL_PROVIDERS } from "@/graph/model-config";
-import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
+import {
+  CONVERSATION_PRIORITY_VALUES,
+  NATIVE_TOOL_NAMES,
+} from "@/graph/tools/catalog";
 import { inRange, type NumberRange } from "@/lib/number-range";
 import {
   CALL_RANGES,
@@ -1463,6 +1466,14 @@ const setLabels = z
     "per-agent configuration for the set_labels native tool that is not a note (the note lives in toolGuidance.set_labels)",
   );
 
+// The `set_conversation_priority` fence: the priorities it may set.
+const setConversationPriority = z.looseObject({
+  allowed: z
+    .array(z.enum(CONVERSATION_PRIORITY_VALUES))
+    .describe("the only values set_conversation_priority may set; empty = any")
+    .optional(),
+});
+
 // The `set_custom_attribute` fence: the attributes it may write. The VALUE rules come from the
 // account's Chatwoot definitions, not from here.
 const setCustomAttribute = z
@@ -1618,6 +1629,7 @@ export const BEHAVIOR_PATCH_SHAPE = {
   toolGuidance: toolGuidance.optional(),
   setLabels: setLabels.optional(),
   setCustomAttribute: setCustomAttribute.optional(),
+  setConversationPriority: setConversationPriority.optional(),
   toolPreconditions: toolPreconditions.optional(),
   choiceCheck: choiceCheck.optional(),
   monitoring: monitoring.optional(),

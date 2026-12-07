@@ -291,6 +291,8 @@ function renderContactAuth(
       setSendImage: noop,
       resolveConversation: { assignLabels: [] },
       setResolveConversation: noop,
+      conversationPriority: { instructions: "", allowed: [] },
+      setConversationPriority: noop,
       attributeContext: { conversation: [], contact: [], task: [] },
       contactFields: { context: [], writable: [] },
       setContactFields: () => {},
@@ -479,6 +481,7 @@ function renderPinned(
           attributeInstructions: null,
           labelInstructions: null,
           updateKanbanInstructions: null,
+          priorityInstructions: null,
         }}
         catalog={CATALOG as never}
         // No explicit NATIVE row ⇒ every native tool is granted, handoff_to_human included, which is
@@ -523,6 +526,8 @@ function renderPinned(
         setSendImage={noop}
         resolveConversation={{ assignLabels: [] }}
         setResolveConversation={noop}
+        conversationPriority={{ instructions: "", allowed: [] }}
+        setConversationPriority={noop}
         setCustomAttributeInstructions={noop}
         labelInstructions=""
         protectedLabels=""

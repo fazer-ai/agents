@@ -5,6 +5,7 @@ import {
   Calculator,
   CheckCircle2,
   Clock,
+  Flag,
   FolderInput,
   Image as ImageIcon,
   LayoutGrid,
@@ -27,6 +28,7 @@ export const NATIVE_TOOL_ICONS: Record<string, LucideIcon> = {
   private_note: StickyNote,
   set_custom_attribute: Tag,
   set_labels: Tags,
+  set_conversation_priority: Flag,
   resolve_conversation: CheckCircle2,
   kanban_move_card: LayoutGrid,
   update_kanban_task: SquarePen,
@@ -84,6 +86,18 @@ export function nativeToolMeta(name: string, t: TFunction): NativeToolMeta {
         description: t(
           "nativeTools.set_labels.desc",
           "Set which labels (tags) the conversation carries, adding and removing in one write (vip, urgent, lead…).",
+        ),
+      };
+    case "set_conversation_priority":
+      return {
+        icon,
+        label: t(
+          "nativeTools.set_conversation_priority.label",
+          "Set conversation priority",
+        ),
+        description: t(
+          "nativeTools.set_conversation_priority.desc",
+          "Mark the conversation urgent, high, medium or low (or clear it), so the team can sort and filter its queue by priority.",
         ),
       };
     case "resolve_conversation":

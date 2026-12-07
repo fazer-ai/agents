@@ -6,7 +6,11 @@ import type { ToolRunnableConfig } from "@langchain/core/tools";
 // tell "ran" from "refused" (the decisions engine's log line, docs/decisions.md) cannot read it off
 // the result. It asks for it per call instead: a reporter on the call's own config, which reaches
 // the handler with that call and no other, even when two calls share one label write.
-export type FenceName = "protected_label" | "allowed_labels" | "precondition";
+export type FenceName =
+  | "protected_label"
+  | "allowed_labels"
+  | "allowed_priorities"
+  | "precondition";
 
 export interface FenceReport {
   fence: FenceName;

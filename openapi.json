@@ -4352,7 +4352,7 @@
           "Admin"
         ],
         "summary": "Add a super admin",
-        "description": "Makes a person a fleet super admin. An account is promoted at once and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
+        "description": "Makes a person a fleet super admin. An account is promoted and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8242,7 +8242,7 @@
     "/v1/conversations/{id}/decisions-test": {
       "post": {
         "summary": "Test a decisions agent on a conversation",
-        "description": "Runs the agent's saved questions and rules on this conversation as a tick would, with one paid classification call the usage ledger records. It returns the answers, the rules that would fire (`outcome: decided`), those held back and near misses, or why it did not run (`outcome: failed` or `skipped`). No rule action runs, and the conversation and trigger state stay untouched.",
+        "description": "Runs the agent's saved questions and rules on this conversation as a tick would, with one paid classification call. It returns the answers, the rules that would fire (`outcome: decided`), those held back and near misses, or why it did not run (`outcome: failed` or `skipped`). No rule action runs, and the conversation and trigger state stay untouched.",
         "tags": [
           "Conversations"
         ],
@@ -8729,7 +8729,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -8928,7 +8928,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -9068,11 +9068,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9153,7 +9153,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -9293,11 +9293,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9325,7 +9325,7 @@
     "/v1/metrics/costs": {
       "get": {
         "summary": "Cost metrics",
-        "description": "Returns the tenant's LLM cost from its usage ledger: total, series, per model, unpriced calls and the Langfuse link when configured. Points are local days up to 92 days, Monday-first weeks up to 730 and months past that (`grain`), dated by their first local day, and with no `since` a series starts at the first record.",
+        "description": "Returns the tenant's LLM cost: total, series, per model, unpriced calls and the Langfuse link when configured. Points are local days up to 92 days, Monday-first weeks up to 730 and months past that (`grain`), dated by their first local day, and with no `since` a series starts at the first record.",
         "tags": [
           "Dashboard"
         ],
@@ -9378,7 +9378,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -9518,11 +9518,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The requested window did not fit in the time limit: reading its figures took longer than METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock. The answer names the field `since`, and a shorter window or a retry can succeed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The requested window did not fit in the time limit: reading its figures took longer than METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock. The answer names the field `since`, and a shorter window or a retry can succeed.",
                   "type": "object",
                   "required": [
                     "error"
@@ -11288,7 +11288,7 @@
           "Agents"
         ],
         "summary": "Get agent configuration health",
-        "description": "The configuration warnings the agent editor shows, computed over the saved agent. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the Accept-Language, `healthy` is true when no blocking or degraded issue is live, and only an empty `unchecked` (the live readings not taken) makes a clean answer trustworthy.",
+        "description": "The configuration warnings the agent editor shows, for the saved agent. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence, `healthy` means no blocking or degraded issue, and a clean answer counts only with an empty `unchecked` (live readings not taken).",
         "parameters": [
           {
             "name": "id",
@@ -11564,7 +11564,7 @@
           "Agents"
         ],
         "summary": "Estimate the agent's call floor",
-        "description": "An estimate, in tokens, of what every model call of the saved agent sends before the first line of history, as `{ engine: \"llm\", instructions, instructionsAdded, instructionsAddedBy { grounding, mcp }, tools[{ name, category, estimatedTokens }], total }`, tools largest first. It is a floor, since what a conversation supplies is not in it. An agent on the decisions engine answers `{ engine: \"decisions\" }` with no numbers.",
+        "description": "An estimate, in tokens, of what every model call of the saved agent sends before any history: `{ engine: \"llm\", instructions, instructionsAdded, instructionsAddedBy, tools[], total }`, tools largest first, each with `name`, `category` and `estimatedTokens`. It is a floor, since a conversation adds more. An agent on the decisions engine answers `{ engine: \"decisions\" }`.",
         "parameters": [
           {
             "name": "id",
@@ -39210,11 +39210,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39308,7 +39308,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -39483,11 +39483,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39568,7 +39568,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -39743,11 +39743,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39828,7 +39828,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -39994,11 +39994,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40079,7 +40079,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -40245,11 +40245,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40330,7 +40330,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -40496,11 +40496,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40581,7 +40581,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -40747,11 +40747,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40832,7 +40832,7 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+              "description": "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
               "type": "string"
             }
           },
@@ -40998,11 +40998,11 @@
             }
           },
           "503": {
-            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -56433,7 +56433,7 @@
           "MCP"
         ],
         "summary": "Authorization endpoint",
-        "description": "OAuth 2.1 authorization endpoint, behind the app session and opened by a browser, so an anonymous visitor goes to the login screen and comes back here, before the client is validated. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
+        "description": "OAuth 2.1 authorization endpoint, opened by a browser behind the app session: an anonymous visitor signs in first and comes back here. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
         "parameters": [
           {
             "name": "client_id",

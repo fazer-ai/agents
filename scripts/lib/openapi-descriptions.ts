@@ -18,14 +18,16 @@ const METHODS = [
   "trace",
 ] as const;
 
-// An inline code span counts as one word and never ends a sentence: `GET /v1/agents/{id}` or
-// `{ ok: false }` is one thing the reader looks up, whatever is inside it.
+// An inline code span never ends a sentence: a `.` inside `{ ok: false }` or a path is not a full
+// stop.
 function withoutCode(text: string): string {
   return text.replace(/`[^`]*`/g, "CODE");
 }
 
+// Words are what whitespace separates, inside code spans too: `{ ok: false }` is three, as a reader
+// counts it.
 export function countWords(text: string): number {
-  const words = withoutCode(text).trim().split(/\s+/);
+  const words = text.trim().split(/\s+/);
   return words[0] === "" ? 0 : words.length;
 }
 
@@ -41,7 +43,12 @@ export function countSentences(text: string): number {
 
 // A reference to the project's own history: an issue or PR number or link, or a path into one of
 // the repository's source directories.
-// The path pattern stands in for the tracked files only when there are none to compare with.
+// A path into one of the source directories to a source or documentation file (`docs/x.md`,
+// `src/y.ts`) is a reference whether or not the checkout tracks it, since the public repository
+// lacks files the private one has. Any other path there stands in for the tracked files only when
+// there are none to compare with: `docs/invoice.pdf` can be an example of a caller's own file.
+const SOURCE_DIRS =
+  "(?:src|docs|scripts|tests|prisma|tooling|workers|generated|public)";
 const REFERENCES: readonly {
   pattern: RegExp;
   what: string;
@@ -59,8 +66,13 @@ const REFERENCES: readonly {
     what: "an issue or PR link",
   },
   {
-    pattern:
-      /(?:^|[\s(`])(?:src|docs|scripts|tests|prisma|tooling|workers|generated|public)\/[\w./-]+/,
+    pattern: new RegExp(
+      `(?:^|[\\s(\`])${SOURCE_DIRS}/[\\w./-]*\\.(?:mdx?|tsx?|[cm]?js|json|prisma|sql|ya?ml|sh|css|html|toml)\\b`,
+    ),
+    what: "a repository path",
+  },
+  {
+    pattern: new RegExp(`(?:^|[\\s(\`])${SOURCE_DIRS}/[\\w./-]+`),
     what: "a repository path",
     onlyWithoutFiles: true,
   },
@@ -165,23 +177,30 @@ export function gitRepoSlug(run: GitRun = runGit): string | null {
 export const NO_DESCRIPTION =
   "no description: say what the route does in at least one sentence";
 
+// A parameter or response description is held to the word limit and the reference rule, not to the
+// sentence limit: the sentence limit is what pushes detail out of a route description into these.
 export function descriptionProblems(
   description: string,
   files?: RepoFiles,
+  { sentenceLimit = true }: { sentenceLimit?: boolean } = {},
 ): string[] {
-  if (description.trim() === "") return [NO_DESCRIPTION];
+  if (description.trim() === "") return sentenceLimit ? [NO_DESCRIPTION] : [];
   const problems: string[] = [];
   const sentences = countSentences(description);
-  if (sentences > MAX_SENTENCES)
+  if (sentenceLimit && sentences > MAX_SENTENCES)
     problems.push(
       `${sentences} sentences (at most ${MAX_SENTENCES}): move what belongs to a parameter, field, response or error to its own description`,
     );
   const words = countWords(description);
   if (words > MAX_WORDS) problems.push(`${words} words (at most ${MAX_WORDS})`);
-  const cited = REFERENCES.filter(
-    ({ pattern, onlyWithoutFiles }) =>
-      !(files && onlyWithoutFiles) && pattern.test(description),
-  ).map(({ what }) => what);
+  const cited = [
+    ...new Set(
+      REFERENCES.filter(
+        ({ pattern, onlyWithoutFiles }) =>
+          !(files && onlyWithoutFiles) && pattern.test(description),
+      ).map(({ what }) => what),
+    ),
+  ];
   if (files && citesRepoFile(description, files))
     cited.push("a repository file");
   for (const what of cited)
@@ -194,6 +213,8 @@ export function descriptionProblems(
 export interface DescriptionProblem {
   method: string;
   path: string;
+  // The parameter or response the problems are about, absent for the route's own description.
+  where?: string;
   problems: string[];
 }
 
@@ -217,7 +238,44 @@ export function operationDescriptionProblems(
           : [NO_DESCRIPTION];
       if (problems.length > 0)
         out.push({ method: method.toUpperCase(), path, problems });
+      for (const [where, text] of partDescriptions(operation)) {
+        const partProblems = descriptionProblems(text, files, {
+          sentenceLimit: false,
+        });
+        if (partProblems.length > 0)
+          out.push({
+            method: method.toUpperCase(),
+            path,
+            where,
+            problems: partProblems,
+          });
+      }
     }
   }
+  return out;
+}
+
+// The descriptions of an operation's parameters and responses, each with what it describes.
+function partDescriptions(operation: object): [string, string][] {
+  const { parameters, responses } = operation as {
+    parameters?: unknown;
+    responses?: unknown;
+  };
+  const out: [string, string][] = [];
+  if (Array.isArray(parameters))
+    for (const parameter of parameters) {
+      const { name, description } = (parameter ?? {}) as {
+        name?: unknown;
+        description?: unknown;
+      };
+      if (typeof description === "string")
+        out.push([`parameter ${String(name)}`, description]);
+    }
+  if (responses && typeof responses === "object")
+    for (const [status, response] of Object.entries(responses)) {
+      const { description } = (response ?? {}) as { description?: unknown };
+      if (typeof description === "string")
+        out.push([`response ${status}`, description]);
+    }
   return out;
 }

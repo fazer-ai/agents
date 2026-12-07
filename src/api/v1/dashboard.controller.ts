@@ -53,7 +53,13 @@ export const GRAIN_NOTE =
 // so a window too large to fit is a documented answer of each route that computes one.
 export const METRICS_TIMEOUT = [
   503,
-  "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
+  "The figures could not be read within METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock, and the answer names the field `since`. A retry can succeed, as can a shorter window where the route takes one.",
+] as const;
+
+// The same 503 for a route whose window the caller picks with `since`: what failed is that window.
+export const WINDOW_TIMEOUT = [
+  503,
+  "The requested window did not fit in the time limit: reading its figures took longer than METRICS_TIMEOUT_MS, counted from the request's arrival or on a lock. The answer names the field `since`, and a shorter window or a retry can succeed.",
 ] as const;
 
 const INSTANT =
@@ -74,7 +80,7 @@ export const dashboardFilterQuery = {
       [t.Literal("inbox"), t.Literal("playground"), t.Literal("client")],
       {
         description:
-          "Usage segment for ledger figures: inbox (real traffic), playground, or client (a host application's users, through the client channel); omit for all. Conversation figures are real traffic regardless.",
+          "Usage segment for the model-call figures: inbox (real traffic), playground, or client (a host application's users, through the client channel); omit for all. Conversation figures are real traffic regardless.",
       },
     ),
   ),
@@ -87,7 +93,7 @@ export const dashboardFilterQuery = {
   agentId: t.Optional(
     t.String({
       description:
-        "Only this agent: its ledger rows, and the conversations whose inbox is bound to it or that it ran on.",
+        "Only this agent: its model calls, and the conversations whose inbox is bound to it or that it ran on.",
     }),
   ),
   inboxId: t.Optional(

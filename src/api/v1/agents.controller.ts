@@ -535,7 +535,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get agent configuration health",
-        "The configuration warnings the agent editor shows, computed over the saved agent. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence in the Accept-Language, `healthy` is true when no blocking or degraded issue is live, and only an empty `unchecked` (the live readings not taken) makes a clean answer trustworthy.",
+        "The configuration warnings the agent editor shows, for the saved agent. Shape: `{ agentId, agentName, healthy, counts, issues[], unchecked[] }`. Each issue has a `severity` (`blocking`, `degraded` or `advisory`) and the console's sentence, `healthy` means no blocking or degraded issue, and a clean answer counts only with an empty `unchecked` (live readings not taken).",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",
@@ -585,7 +585,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Estimate the agent's call floor",
-        'An estimate, in tokens, of what every model call of the saved agent sends before the first line of history, as `{ engine: "llm", instructions, instructionsAdded, instructionsAddedBy { grounding, mcp }, tools[{ name, category, estimatedTokens }], total }`, tools largest first. It is a floor, since what a conversation supplies is not in it. An agent on the decisions engine answers `{ engine: "decisions" }` with no numbers.',
+        'An estimate, in tokens, of what every model call of the saved agent sends before any history: `{ engine: "llm", instructions, instructionsAdded, instructionsAddedBy, tools[], total }`, tools largest first, each with `name`, `category` and `estimatedTokens`. It is a floor, since a conversation adds more. An agent on the decisions engine answers `{ engine: "decisions" }`.',
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

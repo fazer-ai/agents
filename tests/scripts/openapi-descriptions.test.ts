@@ -47,9 +47,9 @@ describe("countSentences", () => {
 });
 
 describe("countWords", () => {
-  test("a code span is one word", () => {
+  test("words are pieces between spaces, code included", () => {
     expect(countWords("Same as `GET /v1/agents/{id}/call-floor` here.")).toBe(
-      4,
+      5,
     );
     expect(countWords("  ")).toBe(0);
   });
@@ -133,6 +133,17 @@ describe("descriptionProblems", () => {
       );
     });
 
+  for (const text of [
+    "As described in docs/saas.md.",
+    "Detalhes em `docs/saas.md`.",
+    "Set in src/missing.ts.",
+  ])
+    test(`a documentation or source path fails even against the tracked files: ${text}`, () => {
+      expect(descriptionProblems(text, FILES).join(" ")).toContain(
+        "a repository path",
+      );
+    });
+
   test("a file name the repository does not track is not a reference", () => {
     expect(
       descriptionProblems("Upload a file such as notes.md.", FILES),
@@ -191,6 +202,38 @@ describe("operationDescriptionProblems", () => {
     ]);
     expect(problems.find((p) => p.method === "DELETE")?.problems).toEqual([
       NO_DESCRIPTION,
+    ]);
+  });
+
+  test("a parameter or response description is held to the word limit and the references, not the sentences", () => {
+    const long = Array.from({ length: 61 }, () => "word").join(" ");
+    const doc = {
+      paths: {
+        "/v1/a": {
+          get: {
+            description: "Fine.",
+            parameters: [
+              { name: "since", description: "One. Two. Three. Four." },
+              { name: "until", description: long },
+              { name: "tz" },
+            ],
+            responses: {
+              "200": { description: "" },
+              "503": { description: "Explained in docs/metrics.md." },
+            },
+          },
+        },
+      },
+    };
+    const problems = operationDescriptionProblems(doc, FILES);
+    expect(problems.map((p) => [p.where, p.problems])).toEqual([
+      ["parameter until", ["61 words (at most 60)"]],
+      [
+        "response 503",
+        [
+          "cites a repository path, which means nothing to a reader of the reference",
+        ],
+      ],
     ]);
   });
 

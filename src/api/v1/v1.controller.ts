@@ -17,6 +17,7 @@ import {
   GRAIN_NOTE,
   METRICS_TIMEOUT,
   parseDashboardFilter,
+  WINDOW_TIMEOUT,
 } from "@/api/v1/dashboard.controller";
 import config from "@/config";
 import { requireDbId } from "@/lib/db-id";
@@ -760,7 +761,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Test a decisions agent on a conversation",
-          "Runs the agent's saved questions and rules on this conversation as a tick would, with one paid classification call the usage ledger records. It returns the answers, the rules that would fire (`outcome: decided`), those held back and near misses, or why it did not run (`outcome: failed` or `skipped`). No rule action runs, and the conversation and trigger state stay untouched.",
+          "Runs the agent's saved questions and rules on this conversation as a tick would, with one paid classification call. It returns the answers, the rules that would fire (`outcome: decided`), those held back and near misses, or why it did not run (`outcome: failed` or `skipped`). No rule action runs, and the conversation and trigger state stay untouched.",
         ),
         tags: ["Conversations"],
       },
@@ -890,10 +891,10 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       detail: {
         ...doc(
           "Cost metrics",
-          `Returns the tenant's LLM cost from its usage ledger: total, series, per model, unpriced calls and the Langfuse link when configured. ${GRAIN_NOTE}`,
+          `Returns the tenant's LLM cost: total, series, per model, unpriced calls and the Langfuse link when configured. ${GRAIN_NOTE}`,
         ),
         tags: ["Dashboard"],
       },
-      response: errors(400, 401, 404, 422, METRICS_TIMEOUT),
+      response: errors(400, 401, 404, 422, WINDOW_TIMEOUT),
     },
   );

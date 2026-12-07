@@ -287,7 +287,7 @@ export const mcpOAuthController = new Elysia({
     {
       detail: doc(
         "Authorization endpoint",
-        "OAuth 2.1 authorization endpoint, behind the app session and opened by a browser, so an anonymous visitor goes to the login screen and comes back here, before the client is validated. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
+        "OAuth 2.1 authorization endpoint, opened by a browser behind the app session: an anonymous visitor signs in first and comes back here. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
       ),
       // NOTE: every success path here is a redirect (login, consent, or the client callback), so the
       // 302 is the operation's real contract and belongs in the spec — `errors()` alone would

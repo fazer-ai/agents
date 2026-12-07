@@ -10,6 +10,10 @@ import { i18nController } from "@/api/features/i18n/i18n.controller";
 import { passkeysController } from "@/api/features/passkeys/passkeys.controller";
 import { realtimeController } from "@/api/features/realtime/realtime.controller";
 import { updatesController } from "@/api/features/updates/updates.controller";
+import {
+  normalizeOpenApiDocument,
+  type OpenApiDoc,
+} from "@/api/lib/openapi-document";
 import { agentsController } from "@/api/v1/agents.controller";
 import { alertChannelsController } from "@/api/v1/alert-channels.controller";
 import { apiKeysController } from "@/api/v1/api-keys.controller";
@@ -118,11 +122,13 @@ function injectTenantHeaderParam(spec: unknown): void {
 const api = new Elysia()
   // Off, the client channel answers like a missing route, ahead of auth and the body (see the gate).
   // DEV-only: post-process the OpenAPI document served at /docs/json to prefill x-tenant-id (see
-  // injectTenantHeaderParam). Registered before the openapi plugin so this global hook also wraps the
+  // injectTenantHeaderParam) and publish it normalized, as openapi.json commits it. Registered before the openapi plugin so this global hook also wraps the
   // plugin's own spec route; a no-op outside dev or off the spec path.
   .onAfterHandle({ as: "global" }, ({ path, response }) => {
     if (config.env === "production" || !path.endsWith("/docs/json")) return;
     injectTenantHeaderParam(response);
+    // the published document, the same one openapi.json commits (src/api/lib/openapi-document.ts)
+    return normalizeOpenApiDocument(response as OpenApiDoc);
   })
   // API docs (Scalar), DEV ONLY (enabled:false in prod skips the routes + spec entirely). Mounted
   // on the API instance so the OpenAPI spec is generated ONLY from the API route schemas (enums,

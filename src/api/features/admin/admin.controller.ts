@@ -451,7 +451,7 @@ export const adminController = new Elysia({
       }),
       detail: doc(
         "Add a super admin",
-        "Makes a person a fleet super admin. An account is promoted at once and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
+        "Makes a person a fleet super admin. An account is promoted and keeps its memberships (`result: promoted`). An email with no account gets a single-use fleet invitation valid for 24 hours (`result: invited`, with the accept link), and so does an account with no Google identity while public signup is open, since nothing proved the address is its owner's.",
       ),
       response: errors(
         400,

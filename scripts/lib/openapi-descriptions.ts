@@ -41,7 +41,12 @@ export function countSentences(text: string): number {
 
 // A reference to the project's own history: an issue or PR number or link, or a path into one of
 // the repository's source directories.
-const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
+// The path pattern stands in for the tracked files only when there are none to compare with.
+const REFERENCES: readonly {
+  pattern: RegExp;
+  what: string;
+  onlyWithoutFiles?: boolean;
+}[] = [
   { pattern: /(?:^|[\s(`[])#\d+\b/, what: "an issue or PR number" },
   { pattern: /\b[\w-]+\/[\w-]+#\d+\b/, what: "an issue or PR of a repository" },
   { pattern: /\bPR\s*#?\d+\b/, what: "a PR" },
@@ -53,6 +58,7 @@ const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
     pattern:
       /(?:^|[\s(`])(?:src|docs|scripts|tests|prisma|tooling|workers|generated|public)\/[\w./-]+/,
     what: "a repository path",
+    onlyWithoutFiles: true,
   },
 ];
 
@@ -81,19 +87,51 @@ export function repoFiles(tracked: Iterable<string>): RepoFiles {
   return { paths, names, dirs };
 }
 
-function citesRepoFile(description: string, files: RepoFiles): boolean {
-  for (const raw of description.split(/\s+/)) {
+// The candidates a description can name a file by: each word, the destination of a Markdown link,
+// and the path inside a repository URL (`/blob/<ref>/...`, `/src/branch/<ref>/...`, `/tree/<ref>/...`).
+function fileCandidates(description: string): string[] {
+  const out: string[] = [];
+  const words = description.split(/\s+/);
+  for (const link of description.matchAll(/\]\(([^)\s]+)\)/g))
+    if (link[1]) words.push(link[1]);
+  for (const raw of words) {
     const token = raw
       .replace(/^[(`["'<]+/, "")
       .replace(/[)`\]"'>,;:!?.]+$/, "")
       .replace(/^\.\//, "");
     if (token === "") continue;
+    out.push(token);
+    const inRepo = token.match(
+      /\/(?:blob|tree|raw|src\/(?:branch|commit|tag))\/[^/]+\/(.+)$/,
+    );
+    if (inRepo?.[1]) out.push(inRepo[1].replace(/[#?].*$/, ""));
+  }
+  return out;
+}
+
+function citesRepoFile(description: string, files: RepoFiles): boolean {
+  for (const token of fileCandidates(description)) {
     if (files.names.has(token)) return true;
     if (/[./]/.test(token) && files.paths.has(token)) return true;
     if (token.includes("/") && files.dirs.has(token.replace(/\/$/, "")))
       return true;
   }
   return false;
+}
+
+// The files git tracks in the working directory, or null when there is no git to ask (a source
+// archive, an image without it): the file check is then off, and the other checks still run.
+export function gitTrackedFiles(
+  run: (cmd: string[]) => { exitCode: number; stdout: Buffer } = (cmd) =>
+    Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" }),
+): string[] | null {
+  try {
+    const ls = run(["git", "ls-files"]);
+    if (ls.exitCode !== 0) return null;
+    return ls.stdout.toString().split("\n").filter(Boolean);
+  } catch {
+    return null;
+  }
 }
 
 export const NO_DESCRIPTION =
@@ -112,8 +150,9 @@ export function descriptionProblems(
     );
   const words = countWords(description);
   if (words > MAX_WORDS) problems.push(`${words} words (at most ${MAX_WORDS})`);
-  const cited = REFERENCES.filter(({ pattern }) =>
-    pattern.test(description),
+  const cited = REFERENCES.filter(
+    ({ pattern, onlyWithoutFiles }) =>
+      !(files && onlyWithoutFiles) && pattern.test(description),
   ).map(({ what }) => what);
   if (files && citesRepoFile(description, files))
     cited.push("a repository file");

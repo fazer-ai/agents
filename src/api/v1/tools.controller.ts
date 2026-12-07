@@ -325,7 +325,10 @@ export const toolsController = new Elysia({
           502,
           "The provider could not be reached, or its response broke off after it answered, in which case the request may have had effects.",
         ],
-        [504, "The provider did not answer within the runtime's timeout."],
+        [
+          504,
+          "The provider did not finish its response within the runtime's timeout, which covers the whole response, so a request that changes state may have been applied. Check before retrying it.",
+        ],
       ),
       body: t.Object({
         definition: t.Object({

@@ -669,7 +669,7 @@ export const knowledgeController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "Index pending knowledge-base documents",
-        "Queues ingestion and embedding for every UNINDEXED document in the base, as after importing an agent that bundled its documents, and the query adds FAILED or READY ones. Without a usable embedding credential nothing is queued, the documents keep their status and `blocked` says why.",
+        "Queues ingestion and embedding for every UNINDEXED document in the base, as after importing an agent that bundled its documents, and the query adds FAILED or READY ones. With a missing, pending or empty embedding credential nothing is queued and `blocked` says why, while a filled but invalid key shows only when the queued documents fail.",
       ),
       response: errors(400, 401, 403, 404, 422),
       params: t.Object({

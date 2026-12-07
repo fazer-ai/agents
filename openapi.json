@@ -20599,11 +20599,11 @@
             }
           },
           "504": {
-            "description": "Gateway timeout: an upstream dependency did not answer in time. Causes on this route include: The provider did not answer within the runtime's timeout.",
+            "description": "Gateway timeout: an upstream dependency did not answer in time. Causes on this route include: The provider did not finish its response within the runtime's timeout, which covers the whole response, so a request that changes state may have been applied. Check before retrying it.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Gateway timeout: an upstream dependency did not answer in time. Causes on this route include: The provider did not answer within the runtime's timeout.",
+                  "description": "Gateway timeout: an upstream dependency did not answer in time. Causes on this route include: The provider did not finish its response within the runtime's timeout, which covers the whole response, so a request that changes state may have been applied. Check before retrying it.",
                   "type": "object",
                   "required": [
                     "error"
@@ -49870,7 +49870,7 @@
           "Resources"
         ],
         "summary": "Index pending knowledge-base documents",
-        "description": "Queues ingestion and embedding for every UNINDEXED document in the base, as after importing an agent that bundled its documents, and the query adds FAILED or READY ones. Without a usable embedding credential nothing is queued, the documents keep their status and `blocked` says why.",
+        "description": "Queues ingestion and embedding for every UNINDEXED document in the base, as after importing an agent that bundled its documents, and the query adds FAILED or READY ones. With a missing, pending or empty embedding credential nothing is queued and `blocked` says why, while a filled but invalid key shows only when the queued documents fail.",
         "parameters": [
           {
             "name": "id",

@@ -3,6 +3,7 @@ import {
   countSentences,
   countWords,
   descriptionProblems,
+  gitTrackedFiles,
   MAX_SENTENCES,
   MAX_WORDS,
   NO_DESCRIPTION,
@@ -23,15 +24,6 @@ const FILES = repoFiles([
   "Dockerfile",
   "NOTICE",
 ]);
-
-// Every tracked file of this checkout, as `bun openapi:check` reads them.
-function trackedFiles(): string[] {
-  const ls = Bun.spawnSync(["git", "ls-files"], { stdout: "pipe" });
-  return ls.stdout.toString().split("\n").filter(Boolean);
-}
-
-// The rule for an operation's description in the published spec: one to three sentences, at most 60
-// words, no issue, PR or file of this repository. The committed openapi.json follows it.
 
 describe("countSentences", () => {
   test("counts the sentences of plain prose", () => {
@@ -113,6 +105,15 @@ describe("descriptionProblems", () => {
     ["a tracked directory", "Everything under public/ is served."],
     ["the Dockerfile", "Built by the Dockerfile."],
     ["a tracked file in code", "Set in `bunfig.toml`."],
+    ["a Markdown link to a tracked file", "See [the manifest](package.json)."],
+    [
+      "a repository URL to a tracked file",
+      "See https://github.com/o/r/blob/main/guide/setup.md for the steps.",
+    ],
+    [
+      "a Forgejo URL to a tracked file",
+      "See https://git.fazer.ai/o/r/src/branch/main/app/config.ts.",
+    ],
   ] as const)
     test(`a description citing ${what} fails against the tracked files`, () => {
       expect(descriptionProblems(text, FILES).join(" ")).toContain(
@@ -128,6 +129,9 @@ describe("descriptionProblems", () => {
       [],
     );
     expect(descriptionProblems("Read the NOTICE first.", FILES)).toEqual([]);
+    expect(
+      descriptionProblems("Send an example such as docs/invoice.pdf.", FILES),
+    ).toEqual([]);
   });
 
   test("an empty or blank description fails", () => {
@@ -175,7 +179,22 @@ describe("operationDescriptionProblems", () => {
   test("the committed openapi.json follows the rule", async () => {
     const doc = await Bun.file("openapi.json").json();
     expect(
-      operationDescriptionProblems(doc, repoFiles(trackedFiles())),
+      operationDescriptionProblems(doc, repoFiles(gitTrackedFiles() ?? [])),
     ).toEqual([]);
+  });
+});
+
+describe("gitTrackedFiles", () => {
+  test("lists the tracked files in a checkout", () => {
+    expect(gitTrackedFiles()).toContain("package.json");
+  });
+
+  test("answers null, without throwing, where git cannot run or fails", () => {
+    const missing = () => {
+      throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" });
+    };
+    expect(gitTrackedFiles(missing)).toBeNull();
+    const notACheckout = () => ({ exitCode: 128, stdout: Buffer.from("") });
+    expect(gitTrackedFiles(notACheckout)).toBeNull();
   });
 });

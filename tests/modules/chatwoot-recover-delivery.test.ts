@@ -13,7 +13,7 @@ import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { encryptJson } from "@/api/lib/crypto";
+import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import config from "@/config";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
@@ -34,6 +34,7 @@ import * as tenancy from "@/lib/tenancy";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
+import { stashMediaAnnotation } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
 import * as deliverySweepModule from "@/modules/chatwoot/delivery-sweep";
@@ -3178,6 +3179,257 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect((await ledger(rowId)).status).toBe("PROCESSED");
     },
   );
+
+  // An update that brought a voice note nobody read yet, stranded before its reading: the row names
+  // the message, and the replay reads the note with no turn. What memory gets follows the reading,
+  // as it does live; one that decides nothing is held until the attempts are spent.
+  async function recoverUnreadNote(over: {
+    convId: number;
+    stt?: "words" | "fails" | "off";
+    gate?: Record<string, unknown>;
+    attempts?: number;
+    // A provider timeout this process already holds for the note, from the live reading.
+    timedOutBefore?: boolean;
+  }) {
+    const convId = over.convId;
+    const messageId = over.convId + 500;
+    if (over.timedOutBefore)
+      stashMediaAnnotation(
+        { tenantId, instanceId, messageId },
+        { transcriptionTimedOut: true },
+      );
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: convId,
+        status: "open",
+        assigneeType: "User",
+        assigneeId: 9,
+        inboxId: inboxDbId,
+        threadId: threadOf(convId),
+        lastEventAt: new Date((SENT_AT - 600) * 1000),
+        contactInboxId: 71_000 + convId,
+      },
+      select: { id: true },
+    });
+    const rowId = await seedDeadDelivery({
+      conversationId: convId,
+      inboundMessageId: messageId,
+      event: "message_updated",
+      routeAgentBotId: AGENT_BOT_ID,
+      receivedAgoMs: 20 * 60 * 1000,
+      attempts: over.attempts ?? 0,
+    });
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentDbId },
+      select: { settings: true },
+    });
+    const cred = await suDb.vaultEntry.create({
+      data: {
+        tenantId,
+        name: `stt-${process.pid}-${convId}`,
+        secret: encryptJson("stt-key"),
+        kind: "generic",
+      },
+      select: { id: true },
+    });
+    await suDb.agent.update({
+      where: { id: agentDbId },
+      data: {
+        settings: {
+          ...(before.settings as Record<string, unknown>),
+          ...(over.gate ?? {}),
+          ...(over.stt === "off"
+            ? {}
+            : {
+                stt: {
+                  enabled: true,
+                  provider: "openai",
+                  credentialRef: `vault:${cred.id}`,
+                },
+              }),
+        },
+      },
+    });
+    try {
+      const stub = stubChatwoot({
+        conv: { status: "open", assigneeType: "User", assigneeId: 9 },
+        page: {
+          payload: [
+            {
+              id: messageId,
+              content: "",
+              message_type: 0,
+              private: false,
+              inbox_id: CHATWOOT_INBOX_ID,
+              created_at: SENT_AT,
+              sender: { id: 77, name: "Cliente", type: "contact" },
+              attachments: [
+                {
+                  id: 5000 + messageId,
+                  file_type: "audio",
+                  data_url: "https://chat.recover.example/audio.ogg",
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const client = await stub.makeClient(tenantId as never);
+      Object.assign(client, {
+        downloadAttachment: async () => ({
+          bytes: new ArrayBuffer(64),
+          contentType: "audio/ogg",
+        }),
+        updateAttachmentMeta: async () => ({}),
+      });
+      let sttCalls = 0;
+      const outcome = await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: rowId,
+        base: appDb,
+        deps: {
+          ...depsWith(stub),
+          sttFetch: (async () => {
+            sttCalls += 1;
+            return over.stt === "fails"
+              ? new Response("upstream down", { status: 503 })
+              : new Response(
+                  JSON.stringify({ text: "quero trocar o horário" }),
+                  {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  },
+                );
+          }) as unknown as typeof fetch,
+        },
+      });
+      const armed = (
+        await suDb.schedulerJob.findMany({
+          where: { tenantId, kind: "INGEST_MESSAGE" },
+          select: { payload: true, payloadSecret: true },
+        })
+      )
+        .filter((j) =>
+          JSON.stringify(j.payload).includes(`"messageId":${messageId}`),
+        )
+        .map((j) => decryptJson<string>(j.payloadSecret as string));
+      const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+        where: { id: rowId },
+        select: { status: true, attempts: true, routeRemembers: true },
+      });
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: convId },
+        select: { id: true, mediaRefusedThroughMessageId: true },
+      });
+      const memoryLines = await flowLogRows(suDb, {
+        orderBy: { id: "asc" },
+        where: { tenantId, conversationId: conv.id, stage: "memory" },
+        select: { level: true, detail: true },
+      });
+      return {
+        outcome,
+        sttCalls,
+        sent: stub.sent,
+        armed,
+        row,
+        refusedThrough: conv.mediaRefusedThroughMessageId,
+        messageId,
+        memoryLines: memoryLines.map((l) => ({
+          level: l.level,
+          reason: (l.detail as { reason?: string } | null)?.reason ?? null,
+        })),
+      };
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentDbId },
+        data: { settings: before.settings as never },
+      });
+      await suDb.vaultEntry.delete({ where: { id: cred.id } });
+    }
+  }
+
+  test("a stranded update whose voice note was never read is read and remembered", async () => {
+    const r = await recoverUnreadNote({ convId: 7801 });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(1);
+    expect(r.sent).toEqual([]);
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("quero trocar o horário");
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.routeRemembers).toBe(true);
+  });
+
+  // The live reading timed out, which this process remembers: the recovery's attempt is a fresh
+  // budget and sends the note again rather than taking the stashed timeout as its answer.
+  test("a stranded update whose live reading timed out is read again", async () => {
+    const r = await recoverUnreadNote({ convId: 7806, timedOutBefore: true });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(1);
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("quero trocar o horário");
+  });
+
+  // As the live refusal of a late update: the mark, nothing in memory, and the row says the route
+  // put nothing there.
+  test("a stranded update whose voice note the gate refuses keeps only the refusal", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7802,
+      gate: {
+        contactAuth: {
+          enabled: true,
+          rule: { kind: "conversation_type", type: "group" },
+        },
+      },
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(0);
+    expect(r.armed).toEqual([]);
+    expect(r.refusedThrough).toBe(BigInt(r.messageId));
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.routeRemembers).toBe(false);
+  });
+
+  test("a stranded update on an agent with no transcription closes as the live update does", async () => {
+    const r = await recoverUnreadNote({ convId: 7803, stt: "off" });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(0);
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.routeRemembers).toBe(false);
+  });
+
+  // A provider that cannot answer decides nothing: no provisional marker, and the row goes back for
+  // the next attempt with the route's answer still open.
+  test("a reading that cannot finish goes back for another attempt with nothing in memory", async () => {
+    const r = await recoverUnreadNote({ convId: 7804, stt: "fails" });
+    expect(r.outcome).toBe("unreachable");
+    expect(r.sttCalls).toBeGreaterThan(0);
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("DEAD");
+    expect(r.row.attempts).toBe(1);
+    expect(r.row.routeRemembers).toBeNull();
+    expect(r.memoryLines).toEqual([]);
+  });
+
+  // The last attempt that still cannot read folds in the unread-audio marker, as a creation whose
+  // transcription fails is, and says so where an operator reads.
+  test("the last attempt that cannot read remembers the note as unread and says so", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7805,
+      stt: "fails",
+      attempts: 2,
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("mensagem de áudio não audível");
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.routeRemembers).toBe(true);
+    expect(r.memoryLines).toEqual([
+      { level: "error", reason: "media_recovery_undecidable" },
+    ]);
+  });
 
   // The sweep arms this replay for an observer's transcription on an inbox with no responder of
   // ours, because a stranded row cannot tell "owed nothing" from a failed arm. So the replay settles

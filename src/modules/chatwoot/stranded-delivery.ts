@@ -164,7 +164,7 @@ export function classifyStrandedDelivery(
 
 // Whether this row could have owed a customer an answer, from the two columns every build writes the
 // same way: `message_created` on its own, and `message_updated` only when it also names an inbound
-// message (the transcription that was the message's only readable form). Safe to widen because an
+// message (the transcription that was the message's only readable form, or the voice note still to read). Safe to widen because an
 // older build writes `inboundMessageId` only for `isNewIncomingMessage`, which requires
 // `message_created`, so its `message_updated` rows carry null and close benign.
 function bearsTurn(

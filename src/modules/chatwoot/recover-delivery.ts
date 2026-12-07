@@ -55,7 +55,11 @@ import {
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
 import { buildRecoveryPayload } from "./recover-payload";
-import { processChatwootDelivery } from "./webhook";
+import {
+  type AudioReading,
+  hasPendingInboundMediaUpdate,
+  processChatwootDelivery,
+} from "./webhook";
 
 // How many recoveries one stranded row may ever get, counted by the ledger's `attempts`, which the
 // claim in `processChatwootDelivery` writes. THREE is policy, not tuning. A bound exists because a
@@ -1152,11 +1156,21 @@ async function runRecovery(params: {
   // nothing else, so a rebuild that comes out as anything else (a missing `message_type` normalizes
   // to "other") is a REST response that lost something, and handing it on would run no turn yet close
   // the loss. Either shape the ledger can name, asked as the classifier asks it: a creation must
-  // rebuild as a new incoming message, a transcription strand must still carry its words.
+  // rebuild as a new incoming message, a transcription strand must still carry its words or the
+  // voice note nobody read, which the replay then reads.
   // `unreachable`: the account answered with something unusable, which the next attempt may not.
-  const rebuiltInbound = isNewIncomingMessage(normalized)
-    ? true
-    : inboundTranscriptionOnUpdate(normalized) !== null;
+  const rebuiltInbound =
+    isNewIncomingMessage(normalized) ||
+    inboundTranscriptionOnUpdate(normalized) !== null ||
+    hasPendingInboundMediaUpdate(normalized);
+  // The replay reads that note, and a reading that decides nothing is held until the last attempt,
+  // which folds in the unread-audio marker instead.
+  const lateMediaUndecided = !hasPendingInboundMediaUpdate(normalized)
+    ? undefined
+    : row.attempts + 1 >= MAX_RECOVERY_ATTEMPTS
+      ? ("mark" as const)
+      : ("hold" as const);
+  let lateReading = null as AudioReading | null;
   if (!rebuiltInbound) {
     logger.warn(
       "chatwoot recovery: %s rebuilt as a %s message with nothing to replay, not the %s it was; the REST read is degraded",
@@ -1330,6 +1344,14 @@ async function runRecovery(params: {
       onIngest: (o) => {
         ingestOutcome = o;
       },
+      ...(lateMediaUndecided === undefined
+        ? {}
+        : {
+            lateMediaUndecided,
+            onLateMediaReading: (r: AudioReading) => {
+              lateReading = r;
+            },
+          }),
       onDirectTurn: (r) => {
         // NOTE: A turn can throw after a send it could not confirm (a transfer's closing line on the
         // failure path), and then a retry would answer twice if that send landed.
@@ -1473,11 +1495,13 @@ async function runRecovery(params: {
       "chatwoot recovery: the turn %s on %s (conversation %d), so the loss is NOT closed; row put back to DEAD: %s",
       turnThrew
         ? "threw"
-        : memoryUnsettled
-          ? ingestOutcome === "no-thread"
-            ? "never ran and the message has no stored pairing to be remembered under"
-            : "never ran and no route ingested the message either"
-          : `came back "${turnOutcome}"`,
+        : memoryUnsettled && lateReading === "undecided"
+          ? "could not read the voice note the update brought, and the next attempt reads it again"
+          : memoryUnsettled
+            ? ingestOutcome === "no-thread"
+              ? "never ran and the message has no stored pairing to be remembered under"
+              : "never ran and no route ingested the message either"
+            : `came back "${turnOutcome}"`,
       row.deliveryId,
       conversationId,
       put === "restored"
@@ -1550,6 +1574,32 @@ async function runRecovery(params: {
       "chatwoot recovery: %s was recovered but its closing line could not be written; the loss reported for conversation %d has nothing closing it",
       row.deliveryId,
       conversationId,
+    );
+  }
+  // NOTE: Every attempt failed to read the voice note, so memory holds the unread-audio marker in its
+  // place. Durable and at `error`, where an operator reads: the words are gone for the agent, and only
+  // a person reading the conversation (or the customer resending) brings them back.
+  if (lateReading === "undecided" && lateMediaUndecided === "mark") {
+    await writeFlowEvent(
+      {
+        tenantId: params.tenantId,
+        turnId: crypto.randomUUID(),
+        source: "inbox",
+        conversationId: conversationRowId,
+        agentId,
+        base,
+      },
+      {
+        stage: "memory",
+        level: "error",
+        status: "error",
+        detail: {
+          reason: "media_recovery_undecidable",
+          deliveryId: row.deliveryId,
+          messageId,
+          attempts: MAX_RECOVERY_ATTEMPTS,
+        },
+      },
     );
   }
   return "recovered";

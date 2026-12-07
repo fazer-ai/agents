@@ -1,7 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { MemorySaver } from "@langchain/langgraph-checkpoint";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
+import { contactInboxThreadId } from "@/graph/checkpointer";
+import {
+  armIngest,
+  fallbackHandler,
+  ingestFallbackKey,
+} from "@/graph/ingest-job";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { LEDGER_READ_HORIZON_MS } from "@/modules/chatwoot/ledger-retention";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
@@ -10,6 +17,7 @@ import {
   processChatwootDelivery,
   recordAndProcessChatwootDelivery,
 } from "@/modules/chatwoot/webhook";
+import { claimDueTrafficJobs } from "@/modules/scheduler/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
@@ -748,8 +756,10 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
     expect(await armedFor(6111)).toHaveLength(1);
   });
 
-  test("an update with nothing analysed leaves the ledger's message column null", async () => {
-    const n = lateAudio(6009, { transcribed: false });
+  // The update may be the only event that carries the note: a process death after the ack and before
+  // the reading must leave a row the sweep reads as owed, so the message is named before the 200.
+  test("an update bringing a voice note nobody read names its message on the ledger at receipt", async () => {
+    const n = lateAudio(6015, { transcribed: false });
     if (!n) throw new Error("unreachable: the fixture is a valid event");
     const deliveryId = `late-media-ledger-${process.pid}-${crypto.randomUUID()}`;
 
@@ -779,14 +789,103 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       where: { tenantId, deliveryId },
       select: { inboundMessageId: true },
     });
-    expect(row?.inboundMessageId).toBeNull();
+    expect(row?.inboundMessageId).toBe(6015);
   });
 
-  // NOTE: WHEN THE WORDS ARE OURS, NOT THE WIRE'S. `ledgerFactsOf` runs before the eager pass and reads the
-  // payload: on the update that brings an audio nobody has transcribed yet it writes no message id,
-  // correctly (there were no words). The pass then pays a provider for them and stashes them on the
-  // event, and from that instant this delivery owes an append that only the row could name. So the row
-  // learns it there, and these are the two rules that fill has.
+  // The route closed the update with nothing in memory (no transcription here), so its row cannot say
+  // it remembered: a watcher's fallback for the same update, which reads that row, still appends.
+  test("an update its route closed without words does not retire a watcher's fallback", async () => {
+    const messageId = 6016;
+    const n = lateAudio(messageId, { transcribed: false });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+    const deliveryId = `late-media-ledger-${process.pid}-${crypto.randomUUID()}`;
+    await recordAndProcessChatwootDelivery({
+      tenantId,
+      instanceId,
+      deliveryId,
+      agentBotId: AGENT_BOT_ID,
+      normalized: n,
+      base: appDb,
+      deps: {
+        makeClient: (async () =>
+          ({
+            downloadAttachment: async () => {
+              throw new Error("the audio must not be downloaded");
+            },
+            sendMessage: async () => ({}),
+            sendPrivateNote: async () => ({}),
+          }) as unknown as ChatwootClient) as never,
+        makeModel: () => {
+          throw new Error("a late-media update must not run a turn");
+        },
+      },
+    });
+    expect(
+      await suDb.chatwootWebhookDelivery.findFirst({
+        where: { tenantId, deliveryId },
+        select: { status: true, routeRemembers: true },
+      }),
+    ).toEqual({ status: "PROCESSED", routeRemembers: false });
+
+    const watcherBot = 9_079;
+    const contactInboxId = 70_000 + CONV_ID;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    await armIngest({
+      tenantId,
+      instanceId,
+      conversationId: CONV_ID,
+      contactInboxId,
+      graphThreadId,
+      messageId,
+      text: "o que o vigia leu",
+      role: "customer",
+      agentId,
+      compactionEnabled: false,
+      fallbackAfterMs: 10 * 60_000,
+      event: "message_updated",
+      routes: { owner: AGENT_BOT_ID, watcher: watcherBot },
+      base: appDb,
+    });
+    await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `${deliveryId}-watcher`,
+        event: "message_updated",
+        conversationId: CONV_ID,
+        inboundMessageId: messageId,
+        routeAgentBotId: watcherBot,
+        routeRemembers: false,
+        status: "PROCESSED",
+      },
+    });
+    const job = (
+      await claimDueTrafficJobs(
+        50,
+        appDb,
+        new Date(Date.now() + 11 * 60_000),
+        tenantId,
+      )
+    ).find((j) => j.dedupeKey === ingestFallbackKey(graphThreadId, messageId));
+    if (!job) throw new Error("the fallback was not claimed once due");
+    const saver = new MemorySaver();
+    expect((await fallbackHandler(job, appDb, saver)).outcome).toBe("done");
+    const held = await saver.get({
+      configurable: { thread_id: graphThreadId },
+    });
+    expect(JSON.stringify(held?.channel_values ?? null)).toContain(
+      "o que o vigia leu",
+    );
+  });
+
+  // NOTE: WHEN THE WORDS ARE OURS, NOT THE WIRE'S. The insert names an update still waiting to be read, but
+  // a row an older build wrote names nothing. The pass pays a provider for the words and stashes them on the event, and from that instant
+  // this delivery owes an append that only the row could name. So the row learns it there, and these are
+  // the two rules that fill has.
   test("the ledger learns a message whose words the eager pass produced", async () => {
     const rowId = await newDeliveryRow();
     const n = lateAudio(6011, { transcribed: true });

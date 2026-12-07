@@ -97,6 +97,9 @@ export interface TranscribeInboundParams {
   signal?: AbortSignal;
   // Bounds the download's retries only (`AttachmentDownloadOptions.retryUntil`), never the provider.
   downloadRetryUntil?: number;
+  // Sends the note again when all this process holds is a provider timeout: a recovery's attempt
+  // carries a fresh budget, and the stashed timeout would otherwise answer for it.
+  rereadTimedOut?: boolean;
 }
 
 // Downloads, transcribes, and writes the transcription back to Chatwoot. Returns the transcription
@@ -118,7 +121,22 @@ export async function transcribeInboundAudio(
     params.instanceId,
     params.messageId,
   );
-  if (audioSettled(stashed)) return stashed?.transcribedText ?? null;
+  const rereading =
+    params.rereadTimedOut === true &&
+    stashed?.transcriptionTimedOut === true &&
+    !stashed.transcribedText &&
+    !stashed.transcriptionEmpty;
+  if (audioSettled(stashed) && !rereading)
+    return stashed?.transcribedText ?? null;
+  if (rereading)
+    stashMediaAnnotation(
+      {
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        messageId: params.messageId,
+      },
+      { transcriptionTimedOut: false },
+    );
   return shareAbortableInFlight(
     `stt:${params.tenantId}:${params.instanceId}:${params.messageId}:${params.attachmentId}`,
     (signal) => transcribeOnce({ ...params, signal }),

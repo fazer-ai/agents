@@ -2836,6 +2836,67 @@ describe.skipIf(!dbUp)(
       expect(admitted(OPEN_TEST_WATCHER_BOT)).toBe(false);
     });
 
+    // The late update of a voice note the reader's gate refuses: the refusal's mark and nothing in
+    // memory, and the update's row says the route put nothing there, so no fallback reads it as an append.
+    test("a refused late update closes stating that its route remembered nothing", async () => {
+      const messageId = 91_001;
+      await deliver({
+        convId: 91,
+        messageId,
+        chatwootInboxId: INBOX_PICKY_PROD,
+        bot: PICKY_PROD_BOT,
+        human: true,
+        ledger: true,
+      });
+      await deliver({
+        convId: 91,
+        messageId,
+        chatwootInboxId: INBOX_PICKY_PROD,
+        bot: PICKY_PROD_BOT,
+        human: true,
+        ledger: true,
+        event: "message_updated",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(91)).mediaRefusedThroughMessageId).toBe(
+        BigInt(messageId),
+      );
+      expect(
+        await suDb.chatwootWebhookDelivery.findFirst({
+          where: { tenantId, conversationId: 91, event: "message_updated" },
+          select: { status: true, routeRemembers: true },
+        }),
+      ).toEqual({ status: "PROCESSED", routeRemembers: false });
+    });
+
+    // A reading that could not finish (the provider failed) decides nothing, so the update's row goes
+    // back to stating nothing rather than claiming the route chose to put nothing in memory.
+    test("a late update whose reading fails leaves its route's answer open", async () => {
+      onProvider = async () => {
+        throw new Error("provider down");
+      };
+      try {
+        await deliver({
+          convId: 92,
+          messageId: 92_001,
+          chatwootInboxId: INBOX_PROD,
+          bot: PROD_BOT,
+          human: true,
+          ledger: true,
+          event: "message_updated",
+        });
+      } finally {
+        onProvider = null;
+      }
+      expect(providers.stt).toBeGreaterThan(0);
+      expect(
+        await suDb.chatwootWebhookDelivery.findFirst({
+          where: { tenantId, conversationId: 92, event: "message_updated" },
+          select: { status: true, routeRemembers: true },
+        }),
+      ).toEqual({ status: "PROCESSED", routeRemembers: null });
+    });
+
     // A production responder bound a moment ago whose delivery has not landed yet: the observer's
     // route elects the observer, whose gate refuses. That refusal is the watcher's own and marks
     // nothing, so the responder, which received the message, reads it under its own gate.

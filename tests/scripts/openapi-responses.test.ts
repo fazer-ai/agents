@@ -38,13 +38,39 @@ describe("operationsWithoutSuccess", () => {
     expect(operationsWithoutSuccess(spec)).toEqual([]);
   });
 
-  test("a redirect is the success of an operation that only redirects", () => {
+  test("the OAuth authorization endpoint, by name, has its 302 as the success", () => {
     const spec = {
       paths: {
-        "/r": { get: { responses: { "302": ok, "400": error } } },
+        "/v1/mcp/oauth/authorize": {
+          get: { responses: { "302": ok, "400": error } },
+        },
       },
     };
     expect(operationsWithoutSuccess(spec)).toEqual([]);
+  });
+
+  test("a redirect anywhere else is not a success", () => {
+    const spec = {
+      paths: {
+        "/r": { get: { responses: { "302": ok, "400": error } } },
+        "/v1/mcp/oauth/authorize": { post: { responses: { "302": ok } } },
+      },
+    };
+    expect(operationsWithoutSuccess(spec)).toEqual([
+      { method: "GET", path: "/r" },
+      { method: "POST", path: "/v1/mcp/oauth/authorize" },
+    ]);
+  });
+
+  test("the authorization endpoint without its 302 is reported, a 200 does not stand in", () => {
+    const spec = {
+      paths: {
+        "/v1/mcp/oauth/authorize": { get: { responses: { "200": ok } } },
+      },
+    };
+    expect(operationsWithoutSuccess(spec)).toEqual([
+      { method: "GET", path: "/v1/mcp/oauth/authorize" },
+    ]);
   });
 
   test("the default response, a 1xx or an error alone is not a success", () => {
@@ -90,7 +116,7 @@ describe("missingSuccessReport", () => {
     });
     expect(report).toBe(
       [
-        "Error: 2 operation(s) published without a 2xx response (the success status with its body schema, 204 without a body, or the redirect of an operation that only redirects):",
+        "Error: 2 operation(s) published without a 2xx response (the success status with its body schema, or 204 without a body. The OAuth authorization endpoint, which only redirects, declares its 302 instead):",
         "  GET /a",
         "  DELETE /b/{id}",
       ].join("\n"),

@@ -10,7 +10,7 @@ import type { BaseMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "@/../generated/prisma/client";
+import { type Prisma, PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { fallbackHandler } from "@/graph/ingest-job";
@@ -172,6 +172,25 @@ function electionDownBase(): PrismaClient {
             undefined
           )
             throw new Error("injected: election unreadable");
+          return query(args);
+        },
+      },
+    },
+  }) as unknown as PrismaClient;
+}
+
+// A base whose conversation refusal mark cannot be read: the one-column read of it throws.
+function markDownBase(): PrismaClient {
+  return appDb.$extends({
+    query: {
+      conversation: {
+        async findUnique({ args, query }) {
+          const select = args.select as Record<string, unknown> | undefined;
+          if (
+            select?.mediaRefusedThroughMessageId !== undefined &&
+            Object.keys(select).length === 1
+          )
+            throw new Error("injected: mark unreadable");
           return query(args);
         },
       },
@@ -1700,27 +1719,12 @@ describe.skipIf(!dbUp)(
     // A refusal mark that cannot be read refuses the pass, and the delivery that owes memory only
     // still has that duty on its row and finishes.
     test("an unreadable refusal mark on a person's conversation refuses the reading and keeps the duty", async () => {
-      const markDown = appDb.$extends({
-        query: {
-          conversation: {
-            async findUnique({ args, query }) {
-              const select = args.select as Record<string, unknown> | undefined;
-              if (
-                select?.mediaRefusedThroughMessageId !== undefined &&
-                Object.keys(select).length === 1
-              )
-                throw new Error("injected: mark unreadable");
-              return query(args);
-            },
-          },
-        },
-      }) as unknown as PrismaClient;
       await deliver({
         convId: 76,
         chatwootInboxId: INBOX_PROD,
         bot: PROD_BOT,
         human: true,
-        base: markDown,
+        base: markDownBase(),
       });
       expect(providers).toEqual({ stt: 0, vision: 0 });
       const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
@@ -1745,6 +1749,54 @@ describe.skipIf(!dbUp)(
       });
       expect(providers).toEqual({ stt: 0, vision: 0 });
       expect((await mirrorOf(77)).mediaRefusedThroughMessageId).not.toBeNull();
+    });
+
+    // An unreadable mark is not a known refusal: the watcher's gate is still asked and its no is
+    // kept, and nothing goes to a provider whatever it answers.
+    test("a watcher's refusal is kept when the refusal mark cannot be read", async () => {
+      // The observer reader's gate takes groups only, whatever an earlier test left on it.
+      const reader = agentOf.get(PICKY_READER_BOT) as bigint;
+      const { settings } = await suDb.agent.findUniqueOrThrow({
+        where: { id: reader },
+        select: { settings: true },
+      });
+      await suDb.agent.update({
+        where: { id: reader },
+        data: {
+          settings: {
+            ...(settings as Record<string, unknown>),
+            ...GROUPS_ONLY,
+          },
+        },
+      });
+      try {
+        await deliver({
+          convId: 78,
+          chatwootInboxId: INBOX_PICKY_READER,
+          bot: PICKY_READER_BOT,
+          human: true,
+          base: markDownBase(),
+        });
+        expect(providers).toEqual({ stt: 0, vision: 0 });
+        expect(
+          (await mirrorOf(78)).mediaRefusedThroughMessageId,
+        ).not.toBeNull();
+      } finally {
+        await suDb.agent.update({
+          where: { id: reader },
+          data: { settings: settings as Prisma.InputJsonValue },
+        });
+      }
+    });
+
+    test("a watcher's yes reads nothing when the refusal mark cannot be read", async () => {
+      await deliver({
+        convId: 79,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        base: markDownBase(),
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
     });
 
     // Each route that asks the election finishes its delivery when it cannot be read: the bot's own

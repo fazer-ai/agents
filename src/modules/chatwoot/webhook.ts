@@ -5891,6 +5891,9 @@ async function processDelivery(
         : null;
     // A message the conversation's mark already refuses, or this watcher's own refusal (kept while
     // the readership was in dispute), is not read by a yes given since, and its gate is not asked again.
+    // An unreadable mark is not a refusal: the gate is still asked, so a no is kept, and nothing goes
+    // to a provider whatever it answers (fail-closed).
+    let markUnreadable = false;
     const refused =
       (observing &&
         refusedCovers(
@@ -5903,12 +5906,14 @@ async function processDelivery(
         )) ||
       (mirror.conversationRowId !== null &&
         refusedCovers(
-          // An unreadable mark refuses this pass: fail-closed, and the delivery goes on.
           await mediaRefusedThrough(
             params.tenantId,
             mirror.conversationRowId,
             base,
-          ).catch(() => Number.POSITIVE_INFINITY),
+          ).catch(() => {
+            markUnreadable = true;
+            return null;
+          }),
           n.message?.id,
         ));
     // The endpoint's answer is what is reused; the conditions are asked again, since a label
@@ -6014,7 +6019,11 @@ async function processDelivery(
         arriving,
         // NOTE: A watcher's gate just answered: the pass's own ask would put the same question again
         // (to the endpoint too), and leave a second line.
-        admission: observing ? "allowed" : "unverified",
+        admission: markUnreadable
+          ? "refused"
+          : observing
+            ? "allowed"
+            : "unverified",
       });
     }
   }

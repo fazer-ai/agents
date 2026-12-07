@@ -176,6 +176,10 @@ async function deliver(p: {
   base?: PrismaClient;
   // Words the voice note already carries (read on an earlier pass).
   transcribed?: string;
+  // The payload's status, where it differs from the one its assignee implies.
+  status?: "pending" | "open";
+  // A degraded payload with no `meta`, which says nothing about the assignee.
+  noMeta?: boolean;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -213,29 +217,31 @@ async function deliver(p: {
     conversation: {
       id: p.convId,
       inbox_id: p.chatwootInboxId,
-      status: p.human || p.attendant ? "open" : "pending",
+      status: p.status ?? (p.human || p.attendant ? "open" : "pending"),
       group_type: "individual",
       labels: [],
       contact_inbox: { id: 195_000 + p.convId },
-      meta: {
-        assignee:
-          p.heldByBot !== undefined
-            ? { id: p.heldByBot, name: "bot" }
-            : p.human || p.attendant
-              ? { id: 5, name: "Ana" }
-              : null,
-        assignee_type:
-          p.heldByBot !== undefined
-            ? "AgentBot"
-            : p.human || p.attendant
-              ? "User"
-              : undefined,
-        sender: {
-          id: p.senderId ?? 700 + p.convId,
-          name: "Cliente",
-          identifier: `mrr-${p.convId}`,
-        },
-      },
+      meta: p.noMeta
+        ? undefined
+        : {
+            assignee:
+              p.heldByBot !== undefined
+                ? { id: p.heldByBot, name: "bot" }
+                : p.human || p.attendant
+                  ? { id: 5, name: "Ana" }
+                  : null,
+            assignee_type:
+              p.heldByBot !== undefined
+                ? "AgentBot"
+                : p.human || p.attendant
+                  ? "User"
+                  : undefined,
+            sender: {
+              id: p.senderId ?? 700 + p.convId,
+              name: "Cliente",
+              identifier: `mrr-${p.convId}`,
+            },
+          },
       channel: "Channel::Api",
       last_activity_at: eventStamp,
       updated_at: eventStamp,
@@ -750,6 +756,104 @@ describe.skipIf(!dbUp)(
       },
     );
 
+    // Each route resolves the holder for the candidate as the candidate's own route does: the stored
+    // row still names the test bot, a late voice note's payload names a person, and the test responder
+    // takes the person's assignment, so on both routes the observer is the reader.
+    test.each(["observer first", "responder first"] as const)(
+      "a late voice note a person holds is read by the observer on every route (%s)",
+      async (order) => {
+        const convId = order === "observer first" ? 43 : 44;
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+          text: "oi",
+        });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: {
+            testActivatedAt: new Date(),
+            assigneeType: "AgentBot",
+            assigneeId: TESTER_BOT,
+            status: "pending",
+          },
+        });
+        providers.stt = 0;
+        providers.vision = 0;
+        let messageId: number | undefined;
+        for (const bot of order === "observer first"
+          ? [TEST_WATCHER_BOT, TESTER_BOT]
+          : [TESTER_BOT, TEST_WATCHER_BOT])
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_TEST,
+            bot,
+            messageId,
+            human: true,
+            status: "pending",
+            event: "message_updated",
+          });
+        expect(providers.stt).toBe(1);
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+      },
+    );
+
+    // The test responder answers only a conversation it would take on its own route: one the row says
+    // another bot holds, or one the row settled as open, is the observer's to read.
+    test.each([
+      ["another bot holds it", "observer first"],
+      ["another bot holds it", "responder first"],
+      ["it is open", "observer first"],
+      ["it is open", "responder first"],
+    ] as const)(
+      "inside an activated conversation the observer reads when %s (%s)",
+      async (kind, order) => {
+        const convId =
+          (kind === "another bot holds it" ? 45 : 47) +
+          (order === "responder first" ? 1 : 0);
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+          text: "oi",
+        });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data:
+            kind === "another bot holds it"
+              ? {
+                  testActivatedAt: new Date(),
+                  assigneeType: "AgentBot",
+                  assigneeId: 99_999,
+                  status: "pending",
+                }
+              : {
+                  testActivatedAt: new Date(),
+                  assigneeType: null,
+                  assigneeId: null,
+                  status: "open",
+                },
+        });
+        providers.stt = 0;
+        providers.vision = 0;
+        let messageId: number | undefined;
+        for (const bot of order === "observer first"
+          ? [TEST_WATCHER_BOT, TESTER_BOT]
+          : [TESTER_BOT, TEST_WATCHER_BOT])
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_TEST,
+            bot,
+            messageId,
+            ...(kind === "it is open" ? { status: "open" as const } : {}),
+          });
+        expect(providers.stt).toBe(1);
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(TEST_WATCHER_BOT) as bigint);
+      },
+    );
+
     // Only a new customer message is the test responder's turn's to write: an attendant's reply and a
     // late transcript run no turn, so the observer's route still appends them.
     test.each(["attendant reply", "late transcript"] as const)(
@@ -1120,10 +1224,17 @@ describe.skipIf(!dbUp)(
 
     // The delivery's own holder decides which watcher is held, as it decides which path the route
     // takes: a stored row that has not caught up does not leave the media unread.
-    test.each(["payload holds", "payload releases"] as const)(
-      "a held watcher is the one the delivery says holds the conversation (%s)",
-      async (kind) => {
-        const convId = kind === "payload holds" ? 35 : 36;
+    test.each([
+      ["payload holds", "held first"],
+      ["payload releases", "held first"],
+      ["payload holds", "free first"],
+      ["payload releases", "free first"],
+    ] as const)(
+      "a held watcher is the one the delivery says holds the conversation (%s, %s)",
+      async (kind, order) => {
+        const convId =
+          (kind === "payload holds" ? 35 : 36) +
+          (order === "free first" ? 6 : 0);
         await deliver({
           convId,
           chatwootInboxId: INBOX_HELD_WATCHER,
@@ -1144,7 +1255,9 @@ describe.skipIf(!dbUp)(
         providers.stt = 0;
         providers.vision = 0;
         let messageId: number | undefined;
-        for (const bot of [HOLDING_WATCHER_BOT, FREE_WATCHER_BOT])
+        for (const bot of order === "held first"
+          ? [HOLDING_WATCHER_BOT, FREE_WATCHER_BOT]
+          : [FREE_WATCHER_BOT, HOLDING_WATCHER_BOT])
           messageId = await deliver({
             convId,
             chatwootInboxId: INBOX_HELD_WATCHER,
@@ -1159,6 +1272,45 @@ describe.skipIf(!dbUp)(
           kind === "payload holds" ? FREE_WATCHER_BOT : HOLDING_WATCHER_BOT;
         for (const l of await readingLines(convId))
           expect(l.agentId).toBe(agentOf.get(expected) as bigint);
+      },
+    );
+
+    // A payload that says nothing about the assignee is routed by the row: the watcher the row names is
+    // held, and the next one reads.
+    test.each(["held first", "free first"] as const)(
+      "a payload silent on the assignee holds the watcher the row names (%s)",
+      async (order) => {
+        const convId = order === "held first" ? 49 : 50;
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_HELD_WATCHER,
+          bot: FREE_WATCHER_BOT,
+          text: "oi",
+        });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: {
+            assigneeType: "AgentBot",
+            assigneeId: HOLDING_WATCHER_BOT,
+            status: "pending",
+          },
+        });
+        providers.stt = 0;
+        providers.vision = 0;
+        let messageId: number | undefined;
+        for (const bot of order === "held first"
+          ? [HOLDING_WATCHER_BOT, FREE_WATCHER_BOT]
+          : [FREE_WATCHER_BOT, HOLDING_WATCHER_BOT])
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_HELD_WATCHER,
+            bot,
+            messageId,
+            noMeta: true,
+          });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(FREE_WATCHER_BOT) as bigint);
       },
     );
 

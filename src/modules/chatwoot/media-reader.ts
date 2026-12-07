@@ -2,7 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { episodeTestActivatedAt } from "@/modules/channel-redirect/episode";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
-import { shouldBotHandle } from "./normalize";
+import { effectiveAssignee, shouldBotHandle } from "./normalize";
 
 // WHO READS A MESSAGE'S MEDIA, and pays for it (docs/stt.md, "Who reads a message's media"). The
 // reading belongs to the message, not to the agent that consumes it: a voice note or a file is read
@@ -63,16 +63,18 @@ export async function mediaReaderFor(
   at: {
     chatwootConversationId: number | null;
     // What a live delivery knows of its own event, which the stored row cannot say: whether the
-    // inbox's own agent received this message (bound after its emission, it never did), and who holds
-    // the conversation as the delivery settled it (payload and row). Absent for a caller with no
-    // delivery (recovery, a turn's fill), which reads the stored row.
+    // inbox's own agent received this message (bound after its emission, it never did), and the
+    // payload's assignee beside the mirrored row's. The election resolves the two for each candidate,
+    // so every route of the event elects the same agent. Absent for a caller with no delivery
+    // (recovery, a turn's fill), which reads the stored row alone.
     live?: {
       boundCovers: boolean;
-      holder: {
+      payload: {
+        stated: boolean;
         assigneeType: string | null;
-        status: string | null;
         assigneeId: number | null;
       };
+      mirror: { assigneeType: string | null; assigneeId: number | null };
     };
   },
 ): Promise<MediaReader | null> {
@@ -138,38 +140,56 @@ export async function mediaReaderFor(
     bots.find((b) => b.agentId === agentId)?.chatwootAgentBotId ?? null;
   const hasRoute = (agentId: bigint) => botOf(agentId) !== null;
   // Beside a bound responder, a watcher whose bot holds the conversation is delivered down the
-  // responder's path, not as a watcher, so it reads nothing there. Held by the delivery's own holder
-  // when there is one, the witness that chose that path.
-  const holder = at.live?.holder ?? conv;
+  // responder's path, not as a watcher, so it reads nothing there. Held by the witness that routes the
+  // delivery (`observerRuntimeForRoute`): the payload when it names an assignee, else the mirror.
+  const routing = at.live
+    ? at.live.payload.stated
+      ? at.live.payload
+      : at.live.mirror
+    : conv;
   const heldAsResponder = (agentId: bigint) =>
     inbox.agentId !== null &&
-    holder?.assigneeType === "AgentBot" &&
-    holder.assigneeId != null &&
-    holder.assigneeId === botOf(agentId);
-  // A test agent answers a conversation its bot holds, inside an episode /teste activated.
-  const testAnswers = async (b: NonNullable<typeof bound>) =>
-    conv !== null &&
-    shouldBotHandle(
-      at.live?.holder ?? {
-        assigneeType: conv.assigneeType,
-        status: conv.status,
-        assigneeId: conv.assigneeId,
-      },
-      { ourAgentBotId: botOf(b.id) },
-    ) &&
-    (await episodeTestActivatedAt({
-      tenantId,
-      instanceId: inbox.chatwootInstanceId,
-      cfg: readChannelRedirectConfig(b.settings),
-      agentMode: b.mode,
-      conv: {
-        testActivatedAt: conv.testActivatedAt,
-        contactId: conv.contactId,
-        chatwootInboxId: inbox.chatwootInboxId,
-      },
-      base,
-      strict: true,
-    })) !== null;
+    routing?.assigneeType === "AgentBot" &&
+    routing.assigneeId != null &&
+    routing.assigneeId === botOf(agentId);
+  // A test agent answers a conversation its bot holds, inside an episode /teste activated. Live, the
+  // holder is resolved as the candidate's own route resolves it (`effectiveAssignee` with its bot).
+  const holderFor = (b: NonNullable<typeof bound>) =>
+    conv === null
+      ? null
+      : at.live
+        ? {
+            ...effectiveAssignee(at.live.payload, at.live.mirror, {
+              ourAgentBotId: botOf(b.id),
+            }),
+            status: conv.status,
+          }
+        : {
+            assigneeType: conv.assigneeType,
+            status: conv.status,
+            assigneeId: conv.assigneeId,
+          };
+  const testAnswers = async (b: NonNullable<typeof bound>) => {
+    const holder = holderFor(b);
+    return (
+      conv !== null &&
+      holder !== null &&
+      shouldBotHandle(holder, { ourAgentBotId: botOf(b.id) }) &&
+      (await episodeTestActivatedAt({
+        tenantId,
+        instanceId: inbox.chatwootInstanceId,
+        cfg: readChannelRedirectConfig(b.settings),
+        agentMode: b.mode,
+        conv: {
+          testActivatedAt: conv.testActivatedAt,
+          contactId: conv.contactId,
+          chatwootInboxId: inbox.chatwootInboxId,
+        },
+        base,
+        strict: true,
+      })) !== null
+    );
+  };
   const reader = pickMediaReader({
     bound: bound
       ? {

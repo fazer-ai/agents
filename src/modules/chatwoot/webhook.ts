@@ -5699,10 +5699,14 @@ async function processDelivery(
         // The inbox's own agent got this message: on its own route always, on a watcher's only
         // where the coverage check says so.
         boundCovers: observer === null || responderCovers,
-        holder: {
-          assigneeType: effectiveAssigneeType,
-          status: effectiveStatus,
-          assigneeId: effectiveAssigneeId,
+        payload: {
+          stated: assigneeKnown,
+          assigneeType: n.assigneeType ?? null,
+          assigneeId: n.assigneeId ?? null,
+        },
+        mirror: {
+          assigneeType: mirror.assigneeType,
+          assigneeId: mirror.assigneeId,
         },
       },
     });

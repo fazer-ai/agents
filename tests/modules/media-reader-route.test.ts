@@ -1697,6 +1697,56 @@ describe.skipIf(!dbUp)(
       ).toBe(0);
     });
 
+    // A refusal mark that cannot be read refuses the pass, and the delivery that owes memory only
+    // still has that duty on its row and finishes.
+    test("an unreadable refusal mark on a person's conversation refuses the reading and keeps the duty", async () => {
+      const markDown = appDb.$extends({
+        query: {
+          conversation: {
+            async findUnique({ args, query }) {
+              const select = args.select as Record<string, unknown> | undefined;
+              if (
+                select?.mediaRefusedThroughMessageId !== undefined &&
+                Object.keys(select).length === 1
+              )
+                throw new Error("injected: mark unreadable");
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await deliver({
+        convId: 76,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        human: true,
+        base: markDown,
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: { startsWith: `mrr-${process.pid}-76-` },
+        },
+        orderBy: { id: "desc" },
+        select: { owesMemoryOnly: true },
+      });
+      expect(row.owesMemoryOnly).toBe(true);
+    });
+
+    // A watcher whose election cannot be read still asks its gate: its refusal is kept, fail-closed,
+    // and nothing goes to a provider.
+    test("a watcher's refusal is kept when the election cannot be read", async () => {
+      await deliver({
+        convId: 77,
+        chatwootInboxId: INBOX_PICKY_WATCHER,
+        bot: PICKY_WATCHER_BOT,
+        base: electionDownBase(),
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(77)).mediaRefusedThroughMessageId).not.toBeNull();
+    });
+
     // Each route that asks the election finishes its delivery when it cannot be read: the bot's own
     // conversation and an observer's route beside a test responder.
     test.each([

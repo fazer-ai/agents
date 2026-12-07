@@ -5730,6 +5730,33 @@ async function processDelivery(
     });
   }
 
+  // What a pass that will not answer owes, written once it is known and BEFORE anything fallible
+  // runs (the election, the refusal mark, the media pass, the gate, the arm): the column is read only
+  // on passes that failed, so a write after one of them would be null exactly when it matters, and
+  // the replay would rebuild ownership later, find the bot back, and answer. Both facts at the one
+  // instant both are true, with the scope `markHandledAndSettle` settles with. Best-effort and
+  // idempotent: a missed write reads null, as before.
+  const recordOwesMemoryOnly = () =>
+    runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId },
+        data: {
+          owesMemoryOnly: true,
+          settleScopedToThisDelivery: settleScopedHere,
+        },
+      }),
+    ).catch((err) => {
+      logger.warn(
+        "chatwoot: could not record that this delivery owes memory only (conv=%s): %s; a replay of it may answer a message nobody is waiting on",
+        n.conversationId === null ? "?" : String(n.conversationId),
+        errMsg(err),
+      );
+    });
+  // A new message nobody on this route answers (a person or another bot holds it, no command): no
+  // gate runs, so nothing can consume it and nothing hands it to an observer, and the duty is known now.
+  if (isNewIncoming && !act && !commandActive && !observing)
+    await recordOwesMemoryOnly();
+
   // Who reads this message's media (docs/stt.md, "Who reads a message's media"): each route asks only
   // whether its own agent is the inbox's reader now. A route that is not reads nothing, waits for
   // nobody and decides nothing about the media. Inside its attach window an observer has no confirmed
@@ -5769,10 +5796,14 @@ async function processDelivery(
   };
   // An election that cannot be read answers `unreadable`: no for a reading (the marker stays and a
   // watcher's fallback covers the memory), yes for a refusal (fail-closed). It never throws.
+  let readerUnreadable = false;
   const isReader = async (unreadable = false): Promise<boolean> => {
     if (rt === null) return false;
     const r = await reader().catch(() => undefined);
-    if (r === undefined) return unreadable;
+    if (r === undefined) {
+      readerUnreadable = true;
+      return unreadable;
+    }
     // With no reader anywhere, the responder's own route reads what it handles, and an observer
     // only inside its attach window: past it, "no row" is also a detached observer's state.
     return r === null
@@ -5848,7 +5879,9 @@ async function processDelivery(
         (ingestsContinuously(rt.mode) ||
           observer !== null ||
           activatedTestLateMedia))) &&
-    (await readsHere())
+    // NOTE: A watcher whose election cannot be read still asks its gate, so a refusal is kept
+    // (fail-closed); it only sends nothing to a provider (the allow below).
+    ((await readsHere()) || (observing && readerUnreadable))
   ) {
     // Chatwoot follows a voice note with a `message_updated`: the reader's allow for the message
     // already covers it, so the late update does not put the question to the endpoint again.
@@ -5870,11 +5903,12 @@ async function processDelivery(
         )) ||
       (mirror.conversationRowId !== null &&
         refusedCovers(
+          // An unreadable mark refuses this pass: fail-closed, and the delivery goes on.
           await mediaRefusedThrough(
             params.tenantId,
             mirror.conversationRowId,
             base,
-          ),
+          ).catch(() => Number.POSITIVE_INFINITY),
           n.message?.id,
         ));
     // The endpoint's answer is what is reused; the conditions are asked again, since a label
@@ -5956,7 +5990,7 @@ async function processDelivery(
           base,
           params.deps?.sleep,
         );
-    } else {
+    } else if (!readerUnreadable) {
       if (
         watcherAdmission !== null &&
         watcherPermit &&
@@ -6755,29 +6789,9 @@ async function processDelivery(
     isNewIncoming &&
     (!act || consumed || params.owesMemoryOnly === true) &&
     !observerHolds;
-  // NOTE: What this pass owes, recorded where it is decided and BEFORE the election and the arm that can fail: the
-  // column is read only on passes where the arm failed, so a write beside the arm would be null
-  // exactly when it matters. Without it the replay rebuilds ownership half an hour later, finds the
-  // bot back, and posts a reply nobody is owed. Best-effort: a missed write reads null, as before.
-  if (settlesHere) {
-    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-      db.chatwootWebhookDelivery.updateMany({
-        where: { id: params.deliveryRowId },
-        // NOTE: Both facts at the one instant both are true, with the scope from the expression
-        // `markHandledAndSettle` settles with.
-        data: {
-          owesMemoryOnly: true,
-          settleScopedToThisDelivery: settleScopedHere,
-        },
-      }),
-    ).catch((err) => {
-      logger.warn(
-        "chatwoot: could not record that this delivery owes memory only (conv=%s): %s; a replay of it may answer a message nobody is waiting on",
-        n.conversationId === null ? "?" : String(n.conversationId),
-        errMsg(err),
-      );
-    });
-  }
+  // NOTE: Again for a gate's consumption, decided only now and still before the election and the arm
+  // that can fail (`recordOwesMemoryOnly`).
+  if (settlesHere) await recordOwesMemoryOnly();
   // The media's reader owns the message's memory, so a watcher beside it leaves the append to this
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
   // this route writes the message to the thread itself, with what it read. Only an elected reader,

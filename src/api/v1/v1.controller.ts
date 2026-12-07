@@ -1,6 +1,6 @@
 import { Elysia, t } from "elysia";
 import { createInvite } from "@/api/features/invitations/invitation.service";
-import { doc, errors } from "@/api/lib/openapi";
+import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
 import {
   badQueryParam,
   parseQueryCount,
@@ -322,6 +322,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           "Provisions a new tenant and, when adminEmail is given, issues the first TENANT_ADMIN invite and returns its accept link.",
         ),
         tags: ["Tenants"],
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 403, 409, 422),
     },

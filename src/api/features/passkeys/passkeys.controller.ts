@@ -10,7 +10,12 @@ import {
 import { type AuthUser, authPlugin } from "@/api/lib/auth";
 import { translate } from "@/api/lib/i18n";
 import logger from "@/api/lib/logger";
-import { doc, errors, SESSION_ONLY } from "@/api/lib/openapi";
+import {
+  doc,
+  errors,
+  NO_TENANT_SELECTOR,
+  SESSION_ONLY,
+} from "@/api/lib/openapi";
 import { requireSession } from "@/api/lib/step-up";
 import config from "@/config";
 import {
@@ -219,6 +224,7 @@ export const passkeysController = new Elysia({
           "Name, provider (from the authenticator's AAGUID, or the browser and OS it was created from), created and last used. Refused (403) with an API key.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(401, 403, 503),
     },
@@ -262,6 +268,7 @@ export const passkeysController = new Elysia({
           "Asks for the credential the account already has: the current password, or a Google ID token for the account's own Google identity (a session alone would let a stolen cookie plant a passkey that outlives a password change). Within 5 minutes of a password or Google sign-in the session itself is that proof and the body may carry none; a proof that is sent is still checked. 400 when the proof does not check out. Returns a single-use challenge (5 minutes) for `navigator.credentials.create`: discoverable credential, user verification required, the caller's existing passkeys excluded. `conditional: true` asks for options for the browser's silent upgrade (`mediation: \"conditional\"`): user verification preferred, and the response may report neither presence nor verification. On the strict credential rate limit, since it takes a password. Refused (403) with an API key.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 403, 422, 503),
     },
@@ -306,6 +313,7 @@ export const passkeysController = new Elysia({
           "Spends the challenge whether or not the passkey is accepted. 400 when the challenge is unknown, spent, expired or someone else's, or the device's answer does not verify. Refused (403) with an API key.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 403, 422, 503),
     },
@@ -326,6 +334,7 @@ export const passkeysController = new Elysia({
           "True within 5 minutes of a password sign-in, for an account with no passkey that has not declined the offer in the last 30 days nor 3 times in all. `expiresAt` is when that window closes, after which registering asks for the password again.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(401, 403, 503),
     },
@@ -346,6 +355,7 @@ export const passkeysController = new Elysia({
           'Records "not now" on the account: the offer stays away for 30 days, and after the third time for good. Settings → Security still adds a passkey.',
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(401, 403, 503),
     },
@@ -378,6 +388,7 @@ export const passkeysController = new Elysia({
           "An empty or null name clears it, and the list falls back to the provider and date. 404 for a passkey that is not the caller's.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(401, 403, 404, 422, 503),
     },
@@ -407,6 +418,7 @@ export const passkeysController = new Elysia({
           "404 for a passkey that is not the caller's. 409 when it is the last passkey of an account with no password and no usable Google sign-in (no Google identity, or Google sign-in turned off on this install). Sessions the passkey opened are not ended: changing the password does that.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(401, 403, 404, 409, 422, 503),
     },

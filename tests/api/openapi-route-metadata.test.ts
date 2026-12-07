@@ -107,33 +107,69 @@ describe("the published OpenAPI document", () => {
   });
 
   // The header picks the tenant of a fleet key or SUPER_ADMIN session and the membership (and role)
-  // of a person in several tenants, on every route behind the app's auth. Only an operation that
-  // authenticates by other means leaves it out.
-  const OWN_AUTH = (label: string) =>
-    label === "POST /v1/mcp" || label.includes(" /d/");
+  // of a person in several tenants. It is left off only where it picks no tenant: the caller's own
+  // account, the creation of a tenant, a SUPER_ADMIN route on the instance itself, and an operation
+  // that authenticates by other means.
+  const NO_TENANT = new Set([
+    "GET /v1/mcp/me/connections",
+    "DELETE /v1/mcp/me/connections/{clientId}",
+    "POST /v1/tenants",
+    "PATCH /auth/password",
+    "GET /auth/passkeys",
+    "POST /auth/passkeys/register/options",
+    "POST /auth/passkeys/register",
+    "GET /auth/passkeys/offer",
+    "POST /auth/passkeys/offer/dismiss",
+    "PATCH /auth/passkeys/{passkeyId}",
+    "DELETE /auth/passkeys/{passkeyId}",
+    "POST /realtime/notify-me",
+    "GET /updates",
+    "PATCH /v1/branding",
+    "PUT /v1/branding/asset/{kind}/{variant}",
+    "DELETE /v1/branding/asset/{kind}/{variant}",
+    "GET /admin/tenants",
+    "GET /admin/super-admins/preview",
+    "POST /admin/super-admins",
+    "GET /v1/mcp/admin/connection",
+    "GET /v1/mcp/admin/clients",
+    "POST /v1/mcp/admin/clients",
+    "PATCH /v1/mcp/admin/clients/{clientId}",
+    "DELETE /v1/mcp/admin/clients/{clientId}",
+    "GET /v1/mcp/admin/tokens",
+    "DELETE /v1/mcp/admin/tokens/{jti}",
+    "GET /v1/mcp/admin/approvals",
+    "DELETE /v1/mcp/admin/approvals/{id}",
+    "POST /v1/mcp",
+  ]);
+  const withoutTenant = (label: string) =>
+    NO_TENANT.has(label) || label.includes(" /d/");
 
-  test("the tenant header is on every authenticated operation behind the app's auth", async () => {
+  test("the tenant header is declared exactly where it picks the tenant", async () => {
     const routes = await routesWithOperations();
     const authenticated = routes.filter((r) => r.security.length > 0);
     expect(
       routes
         .filter((r) => hasTenantHeader(r.op))
-        .filter((r) => r.security.length === 0 || OWN_AUTH(r.label))
+        .filter((r) => r.security.length === 0 || withoutTenant(r.label))
         .map((r) => r.label),
     ).toEqual([]);
     expect(
       authenticated
-        .filter((r) => !hasTenantHeader(r.op) && !OWN_AUTH(r.label))
+        .filter((r) => !hasTenantHeader(r.op) && !withoutTenant(r.label))
         .map((r) => r.label),
     ).toEqual([]);
+    // every listed exception is a real authenticated operation, so a renamed route cannot hide
     const labels = authenticated.map((r) => r.label);
+    expect([...NO_TENANT].filter((l) => !labels.includes(l))).toEqual([]);
     for (const label of [
       "GET /v1/agents",
       "POST /admin/invitations",
       "PATCH /auth/me",
-      "POST /v1/mcp",
+      "GET /v1/mcp/me/info",
     ])
-      expect(labels).toContain(label);
+      expect(
+        hasTenantHeader(routes.find((r) => r.label === label)?.op ?? {}),
+      ).toBe(true);
   });
 
   test("both spellings of the spec URL carry the same metadata", async () => {
@@ -200,6 +236,13 @@ describe("the published OpenAPI document", () => {
       expect(
         uploads.filter((u) => u.types.join() !== "multipart/form-data"),
       ).toEqual([]);
+      const multipart = doc.paths["/v1/tenant-settings/company/logo"]?.post
+        ?.requestBody?.content?.["multipart/form-data"] as
+        | { schema: { properties: { file: Record<string, unknown> } } }
+        | undefined;
+      const file = multipart?.schema.properties.file ?? {};
+      expect(file).toMatchObject({ type: "string", format: "binary" });
+      expect("default" in file).toBe(false);
     }
   });
 

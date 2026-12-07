@@ -141,12 +141,12 @@ export function errorResponse(status: number): ResponseDoc {
 }
 
 // The `x-tenant-id` header picks the tenant a request runs in, and for a person in several tenants the
-// membership whose role it carries, on every route behind the app's auth. It lives in no route schema
-// (a header schema would make Elysia drop every other header from the context), so the spec declares
-// it from here: on every authenticated operation, unless the operation opts out with
-// `NO_TENANT_SELECTOR` because it authenticates by other means and never reads the header (the MCP
-// transport's own token). The opt-out is a vendor key on `detail`, which `declareTenantHeader` reads
-// and removes, so it never reaches a published document.
+// membership whose role it carries. It lives in no route schema (a header schema would make Elysia
+// drop every other header from the context), so the spec declares it from here: on every
+// authenticated operation, unless the operation opts out with `NO_TENANT_SELECTOR` because the header
+// picks no tenant there (a route about the caller's own account, the creation of a tenant, a
+// SUPER_ADMIN route on the instance itself, a transport with its own token). The opt-out is a vendor
+// key on `detail`, which `declareTenantHeader` reads and removes, so it never reaches a document.
 export const TENANT_SELECTOR_KEY = "x-tenant-selector";
 export const NO_TENANT_SELECTOR = {
   [TENANT_SELECTOR_KEY]: false,
@@ -244,6 +244,20 @@ export function declareTenantHeader<T>(
   return doc as T;
 }
 
+// The plugin gives a `t.File` the default "File", a string a client would prefill as the field's
+// text instead of offering a file picker. A binary node has no default.
+function withoutFileDefaults(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(withoutFileDefaults);
+  if (node === null || typeof node !== "object") return node;
+  const record = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "default" && record.format === "binary") continue;
+    out[key] = withoutFileDefaults(value);
+  }
+  return out;
+}
+
 // Whether a schema has a node with `format: "binary"` anywhere below it: a property or an enum
 // value spelled "binary" is not a file.
 function carriesFile(node: unknown): boolean {
@@ -273,7 +287,7 @@ export function fileBodiesAsMultipart(node: unknown): unknown {
   if (multipart && carriesFile(multipart)) {
     out.requestBody = {
       ...(out.requestBody as Record<string, unknown>),
-      content: { "multipart/form-data": multipart },
+      content: { "multipart/form-data": withoutFileDefaults(multipart) },
     };
   }
   return out;

@@ -5,8 +5,8 @@ import { dbProbeFailed } from "@/tests/db-gate";
 // Runs the ACTUAL migration that moves a custom tool off the new `set_conversation_priority` native
 // name. What it pins past the shared body (tests/prisma/native-tool-name-rename-migration.test.ts):
 // a row is matched by the name the model sees, not its stored spelling, a free `_N` is judged the
-// same way, and the settings that name the tool follow it for an agent that grants the row (a
-// Decisions rule's action, a grounding source), while an agent that does not grant it is untouched.
+// same way, a Decisions rule that calls it follows it in every agent of the tenant, and the note and
+// grounding source follow it only for an agent that grants the row.
 
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 const MIGRATION =
@@ -141,8 +141,17 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    test("an agent that does not grant the row keeps its settings, which now mean the native", async () => {
-      expect(await settingsOf(ids.bystander as bigint)).toEqual(SETTINGS);
+    // A rule's action can never mean the native (it is not a rule action), so it follows the row in an
+    // agent whose grant was revoked too, or the reader would refuse the whole block. The note and the
+    // grounding source of such an agent now mean the native and stay.
+    test("an agent that does not grant the row moves only its rule", async () => {
+      const s = await settingsOf(ids.bystander as bigint);
+      expect(s.monitoring.decisions.rules.map((r) => r.action.tool)).toEqual([
+        "lookup_order",
+        "set_conversation_priority_3",
+      ]);
+      expect(s.guardrails).toEqual(SETTINGS.guardrails);
+      expect(s.toolGuidance).toEqual(SETTINGS.toolGuidance);
     });
 
     test("a second run moves nothing", async () => {

@@ -198,6 +198,31 @@ function markDownBase(): PrismaClient {
   }) as unknown as PrismaClient;
 }
 
+// A base that counts the writes of the memory-only duty, failing the first `failFirst` of them.
+function dutyWritesBase(failFirst = 0): {
+  base: PrismaClient;
+  writes: () => number;
+} {
+  let writes = 0;
+  const base = appDb.$extends({
+    query: {
+      chatwootWebhookDelivery: {
+        async updateMany({ args, query }) {
+          if (
+            (args.data as { owesMemoryOnly?: unknown }).owesMemoryOnly === true
+          ) {
+            writes += 1;
+            if (writes <= failFirst)
+              throw new Error("injected: duty write failed");
+          }
+          return query(args);
+        },
+      },
+    },
+  }) as unknown as PrismaClient;
+  return { base, writes: () => writes };
+}
+
 let seq = 0;
 let stamp = Math.floor(Date.now() / 1000);
 // One message with a voice note and a PDF, delivered on `bot`'s route. A customer's by default,
@@ -1798,6 +1823,35 @@ describe.skipIf(!dbUp)(
       });
       expect(providers).toEqual({ stt: 0, vision: 0 });
     });
+
+    // The memory-only duty is written once per delivery: the settlement writes it again only when
+    // the early write missed.
+    test.each([
+      ["lands", 80, 0, 1],
+      ["fails", 81, 1, 2],
+    ] as const)(
+      "a person's conversation writes the memory-only duty once, again only when the early write %s",
+      async (_case, convId, failFirst, expected) => {
+        const duty = dutyWritesBase(failFirst);
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST_ALONE,
+          bot: TESTER_ALONE_BOT,
+          human: true,
+          base: duty.base,
+        });
+        expect(duty.writes()).toBe(expected);
+        const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: {
+            tenantId,
+            deliveryId: { startsWith: `mrr-${process.pid}-${convId}-` },
+          },
+          orderBy: { id: "desc" },
+          select: { owesMemoryOnly: true },
+        });
+        expect(row.owesMemoryOnly).toBe(true);
+      },
+    );
 
     // Each route that asks the election finishes its delivery when it cannot be read: the bot's own
     // conversation and an observer's route beside a test responder.

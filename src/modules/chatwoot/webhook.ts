@@ -5735,7 +5735,8 @@ async function processDelivery(
   // on passes that failed, so a write after one of them would be null exactly when it matters, and
   // the replay would rebuild ownership later, find the bot back, and answer. Both facts at the one
   // instant both are true, with the scope `markHandledAndSettle` settles with. Best-effort and
-  // idempotent: a missed write reads null, as before.
+  // idempotent: a missed write reads null, as before. Written once: a second call only retries a miss.
+  let owesMemoryOnlyRecorded = false;
   const recordOwesMemoryOnly = () =>
     runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.chatwootWebhookDelivery.updateMany({
@@ -5745,13 +5746,18 @@ async function processDelivery(
           settleScopedToThisDelivery: settleScopedHere,
         },
       }),
-    ).catch((err) => {
-      logger.warn(
-        "chatwoot: could not record that this delivery owes memory only (conv=%s): %s; a replay of it may answer a message nobody is waiting on",
-        n.conversationId === null ? "?" : String(n.conversationId),
-        errMsg(err),
-      );
-    });
+    ).then(
+      () => {
+        owesMemoryOnlyRecorded = true;
+      },
+      (err) => {
+        logger.warn(
+          "chatwoot: could not record that this delivery owes memory only (conv=%s): %s; a replay of it may answer a message nobody is waiting on",
+          n.conversationId === null ? "?" : String(n.conversationId),
+          errMsg(err),
+        );
+      },
+    );
   // A new message nobody on this route answers (a person or another bot holds it, no command): no
   // gate runs, so nothing can consume it and nothing hands it to an observer, and the duty is known now.
   if (isNewIncoming && !act && !commandActive && !observing)
@@ -6800,7 +6806,7 @@ async function processDelivery(
     !observerHolds;
   // NOTE: Again for a gate's consumption, decided only now and still before the election and the arm
   // that can fail (`recordOwesMemoryOnly`).
-  if (settlesHere) await recordOwesMemoryOnly();
+  if (settlesHere && !owesMemoryOnlyRecorded) await recordOwesMemoryOnly();
   // The media's reader owns the message's memory, so a watcher beside it leaves the append to this
   // turn (`responderTurnReads` on its route). A gate that consumed the message here runs no turn, so
   // this route writes the message to the thread itself, with what it read. Only an elected reader,

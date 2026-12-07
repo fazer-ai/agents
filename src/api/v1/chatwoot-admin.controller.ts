@@ -637,7 +637,10 @@ export const chatwootAdminController = new Elysia({
           "The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
         ],
         422,
-        [502, "Chatwoot was unreachable."],
+        [
+          502,
+          "Chatwoot could not complete the bot operation, unreachable or refusing it.",
+        ],
       ),
     },
   )
@@ -725,7 +728,10 @@ export const chatwootAdminController = new Elysia({
           422,
           "The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
         ],
-        [502, "Chatwoot was unreachable or has no observer binding."],
+        [
+          502,
+          "Chatwoot could not complete the operation, unreachable, refusing it or without observer bindings.",
+        ],
       ),
     },
   )

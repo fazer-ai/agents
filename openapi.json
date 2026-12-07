@@ -1289,11 +1289,11 @@
             }
           },
           "401": {
-            "description": "The email already has an account, and neither the session nor `password` proves it is the caller's.",
+            "description": "Unauthorized — missing or invalid credentials. Causes on this route include: The email already has an account, and neither the session nor `password` proves it is the caller's. Or the session ended during acceptance after the membership was saved, which consumes the invitation, so the invitee signs in normally.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The email already has an account, and neither the session nor `password` proves it is the caller's.",
+                  "description": "Unauthorized — missing or invalid credentials. Causes on this route include: The email already has an account, and neither the session nor `password` proves it is the caller's. Or the session ended during acceptance after the membership was saved, which consumes the invitation, so the invitee signs in normally.",
                   "type": "object",
                   "required": [
                     "error"
@@ -1315,11 +1315,11 @@
             }
           },
           "409": {
-            "description": "The person already belongs to the tenant, or a fleet invitation's invitee is already a super admin.",
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The person already belongs to the tenant, or a fleet invitation's invitee is already a super admin.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The person already belongs to the tenant, or a fleet invitation's invitee is already a super admin.",
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The person already belongs to the tenant, or a fleet invitation's invitee is already a super admin.",
                   "type": "object",
                   "required": [
                     "error"
@@ -1341,11 +1341,11 @@
             }
           },
           "410": {
-            "description": "The invitation is invalid or expired.",
+            "description": "Gone — the resource has expired. Causes on this route include: The invitation is invalid or expired.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The invitation is invalid or expired.",
+                  "description": "Gone — the resource has expired. Causes on this route include: The invitation is invalid or expired.",
                   "type": "object",
                   "required": [
                     "error"
@@ -1608,11 +1608,11 @@
         "security": [],
         "responses": {
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -1901,11 +1901,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -1991,11 +1991,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2110,11 +2110,11 @@
         },
         "responses": {
           "400": {
-            "description": "The password or Google proof does not check out.",
+            "description": "Bad request — validation failed or the input was malformed. Causes on this route include: The password or Google proof does not check out.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The password or Google proof does not check out.",
+                  "description": "Bad request — validation failed or the input was malformed. Causes on this route include: The password or Google proof does not check out.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2162,11 +2162,11 @@
             }
           },
           "403": {
-            "description": "Called with an API key.",
+            "description": "Forbidden — authenticated but not allowed (role or tenant gate). Causes on this route include: Called with an API key.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Called with an API key.",
+                  "description": "Forbidden — authenticated but not allowed (role or tenant gate). Causes on this route include: Called with an API key.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2214,11 +2214,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2557,11 +2557,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2660,11 +2660,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2763,11 +2763,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2997,11 +2997,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -3186,11 +3186,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -3920,11 +3920,11 @@
             }
           },
           "409": {
-            "description": "The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The change would leave a tenant or the fleet with no administrator, or somebody else changed the account at the same time, which a retry resolves.",
                   "type": "object",
                   "required": [
                     "error"
@@ -4475,11 +4475,11 @@
             }
           },
           "403": {
-            "description": "The caller is signed in but not as a SUPER_ADMIN session (an API key or a lower role), or the step-up password is wrong.",
+            "description": "Forbidden — authenticated but not allowed (role or tenant gate). Causes on this route include: The caller is signed in but not as a SUPER_ADMIN session (an API key or a lower role), or the step-up password is wrong.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The caller is signed in but not as a SUPER_ADMIN session (an API key or a lower role), or the step-up password is wrong.",
+                  "description": "Forbidden — authenticated but not allowed (role or tenant gate). Causes on this route include: The caller is signed in but not as a SUPER_ADMIN session (an API key or a lower role), or the step-up password is wrong.",
                   "type": "object",
                   "required": [
                     "error"
@@ -4501,11 +4501,11 @@
             }
           },
           "409": {
-            "description": "The person is already a super admin.",
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The person is already a super admin.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The person is already a super admin.",
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The person is already a super admin.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8369,11 +8369,11 @@
             }
           },
           "403": {
-            "description": "The caller is below TENANT_ADMIN.",
+            "description": "Forbidden — authenticated but not allowed (role or tenant gate). Causes on this route include: The caller is below TENANT_ADMIN.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The caller is below TENANT_ADMIN.",
+                  "description": "Forbidden — authenticated but not allowed (role or tenant gate). Causes on this route include: The caller is below TENANT_ADMIN.",
                   "type": "object",
                   "required": [
                     "error"
@@ -8447,11 +8447,11 @@
             }
           },
           "429": {
-            "description": "The playground's spend ceiling is reached, so the classification call is not made, or the caller's global rate limit is spent.",
+            "description": "Too many requests — rate limited, or a spend ceiling has been reached. Causes on this route include: The playground's spend ceiling is reached, so the classification call is not made, or the caller's global rate limit is spent.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The playground's spend ceiling is reached, so the classification call is not made, or the caller's global rate limit is spent.",
+                  "description": "Too many requests — rate limited, or a spend ceiling has been reached. Causes on this route include: The playground's spend ceiling is reached, so the classification call is not made, or the caller's global rate limit is spent.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9068,11 +9068,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9293,11 +9293,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -9518,11 +9518,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -20443,11 +20443,11 @@
         },
         "responses": {
           "400": {
-            "description": "The definition is refused.",
+            "description": "Bad request — validation failed or the input was malformed. Causes on this route include: The definition is refused.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The definition is refused.",
+                  "description": "Bad request — validation failed or the input was malformed. Causes on this route include: The definition is refused.",
                   "type": "object",
                   "required": [
                     "error"
@@ -20573,11 +20573,11 @@
             }
           },
           "502": {
-            "description": "The provider cannot be reached.",
+            "description": "Bad gateway — an upstream dependency failed. Causes on this route include: The provider could not be reached, or its response broke off after it answered, in which case the request may have had effects.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The provider cannot be reached.",
+                  "description": "Bad gateway — an upstream dependency failed. Causes on this route include: The provider could not be reached, or its response broke off after it answered, in which case the request may have had effects.",
                   "type": "object",
                   "required": [
                     "error"
@@ -20599,11 +20599,11 @@
             }
           },
           "504": {
-            "description": "The provider did not answer within the runtime's timeout.",
+            "description": "Gateway timeout: an upstream dependency did not answer in time. Causes on this route include: The provider did not answer within the runtime's timeout.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The provider did not answer within the runtime's timeout.",
+                  "description": "Gateway timeout: an upstream dependency did not answer in time. Causes on this route include: The provider did not answer within the runtime's timeout.",
                   "type": "object",
                   "required": [
                     "error"
@@ -28619,11 +28619,11 @@
             }
           },
           "422": {
-            "description": "The request is not valid, or a field is copied to a Chatwoot attribute that another monitor already copies to on a shared inbox, which the error names.",
+            "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: The request is not valid, or a field is copied to a Chatwoot attribute that another monitor already copies to on a shared inbox, which the error names.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The request is not valid, or a field is copied to a Chatwoot attribute that another monitor already copies to on a shared inbox, which the error names.",
+                  "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: The request is not valid, or a field is copied to a Chatwoot attribute that another monitor already copies to on a shared inbox, which the error names.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39210,11 +39210,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39483,11 +39483,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39743,11 +39743,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -39994,11 +39994,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40245,11 +40245,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40496,11 +40496,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40747,11 +40747,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -40998,11 +40998,11 @@
             }
           },
           "503": {
-            "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
                   "type": "object",
                   "required": [
                     "error"
@@ -43013,11 +43013,11 @@
             }
           },
           "503": {
-            "description": "Error.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Error.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time.",
                   "type": "object",
                   "required": [
                     "error"
@@ -44520,9 +44520,8 @@
                     }
                   },
                   {
-                    "type": "object",
                     "title": "Provider notification",
-                    "description": "A provider's own payload, read by that integration's mapper, or a notification a fetch-back instance uses to read the record back."
+                    "description": "A provider's own payload, read by that integration's mapper, or a notification of any JSON shape that a fetch-back instance uses to read the record back."
                   }
                 ]
               }
@@ -46825,11 +46824,11 @@
             }
           },
           "429": {
-            "description": "More than 10 tests a minute in the workspace, or the caller's global rate limit is spent.",
+            "description": "Too many requests — rate limited, or a spend ceiling has been reached. Causes on this route include: More than 10 tests a minute in the workspace, or the caller's global rate limit is spent.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "More than 10 tests a minute in the workspace, or the caller's global rate limit is spent.",
+                  "description": "Too many requests — rate limited, or a spend ceiling has been reached. Causes on this route include: More than 10 tests a minute in the workspace, or the caller's global rate limit is spent.",
                   "type": "object",
                   "required": [
                     "error"
@@ -56533,11 +56532,11 @@
             }
           },
           "400": {
-            "description": "The request is not valid: an unknown client, a redirect_uri outside its list, a response type other than `code`, a missing or non-S256 PKCE challenge, or a `resource` that is not this server's. It is answered here and never redirected to the supplied redirect_uri.",
+            "description": "Bad request — validation failed or the input was malformed. Causes on this route include: The request is not valid: an unknown client, a redirect_uri outside its list, a response type other than `code`, a missing or non-S256 PKCE challenge, or a `resource` that is not this server's. It is answered here and never redirected to the supplied redirect_uri.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The request is not valid: an unknown client, a redirect_uri outside its list, a response type other than `code`, a missing or non-S256 PKCE challenge, or a `resource` that is not this server's. It is answered here and never redirected to the supplied redirect_uri.",
+                  "description": "Bad request — validation failed or the input was malformed. Causes on this route include: The request is not valid: an unknown client, a redirect_uri outside its list, a response type other than `code`, a missing or non-S256 PKCE challenge, or a `resource` that is not this server's. It is answered here and never redirected to the supplied redirect_uri.",
                   "type": "object",
                   "required": [
                     "error"
@@ -58816,11 +58815,11 @@
             }
           },
           "401": {
-            "description": "The token is unknown or the signature is bad, which answer alike so a probe cannot tell which routes are live.",
+            "description": "Unauthorized — missing or invalid credentials. Causes on this route include: The token is unknown or the signature is bad, which answer alike so a probe cannot tell which routes are live.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The token is unknown or the signature is bad, which answer alike so a probe cannot tell which routes are live.",
+                  "description": "Unauthorized — missing or invalid credentials. Causes on this route include: The token is unknown or the signature is bad, which answer alike so a probe cannot tell which routes are live.",
                   "type": "object",
                   "required": [
                     "error"
@@ -58842,11 +58841,11 @@
             }
           },
           "503": {
-            "description": "The delivery could not be recorded, so the sender should retry.",
+            "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The delivery could not be recorded, so the sender should retry.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The delivery could not be recorded, so the sender should retry.",
+                  "description": "Service unavailable: a dependency is down, or the request ran out of time. Causes on this route include: The delivery could not be recorded, so the sender should retry.",
                   "type": "object",
                   "required": [
                     "error"
@@ -61985,11 +61984,11 @@
             }
           },
           "409": {
-            "description": "The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The inbox is answered by an Agent Bot this instance does not own or that could not be read, and the error names the field `replaceForeignBot`. Or the inbox's Chatwoot account is disconnected and must be reconnected first.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62037,11 +62036,11 @@
             }
           },
           "502": {
-            "description": "Chatwoot was unreachable.",
+            "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not complete the bot operation, unreachable or refusing it.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Chatwoot was unreachable.",
+                  "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not complete the bot operation, unreachable or refusing it.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62199,11 +62198,11 @@
             }
           },
           "409": {
-            "description": "The inbox still exists in Chatwoot, so delete it there first.",
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The inbox still exists in Chatwoot, so delete it there first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The inbox still exists in Chatwoot, so delete it there first.",
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The inbox still exists in Chatwoot, so delete it there first.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62225,11 +62224,11 @@
             }
           },
           "502": {
-            "description": "Chatwoot could not confirm that the inbox is gone.",
+            "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not confirm that the inbox is gone.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Chatwoot could not confirm that the inbox is gone.",
+                  "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not confirm that the inbox is gone.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62445,11 +62444,11 @@
             }
           },
           "409": {
-            "description": "The inbox's Chatwoot account is disconnected and must be reconnected first.",
+            "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The inbox's Chatwoot account is disconnected and must be reconnected first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The inbox's Chatwoot account is disconnected and must be reconnected first.",
+                  "description": "Conflict — a duplicate or a state conflict. Causes on this route include: The inbox's Chatwoot account is disconnected and must be reconnected first.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62471,11 +62470,11 @@
             }
           },
           "422": {
-            "description": "The inbox is not WhatsApp or not on the fazer.ai connector, the agent is not a voice agent, or the request is not valid.",
+            "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: The inbox is not WhatsApp or not on the fazer.ai connector, the agent is not a voice agent, or the request is not valid.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The inbox is not WhatsApp or not on the fazer.ai connector, the agent is not a voice agent, or the request is not valid.",
+                  "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: The inbox is not WhatsApp or not on the fazer.ai connector, the agent is not a voice agent, or the request is not valid.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62497,11 +62496,11 @@
             }
           },
           "502": {
-            "description": "Chatwoot could not be written. The binding is kept, and saving the agent writes it again.",
+            "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not be written. The binding is kept, and saving the agent writes it again.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Chatwoot could not be written. The binding is kept, and saving the agent writes it again.",
+                  "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not be written. The binding is kept, and saving the agent writes it again.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62734,11 +62733,11 @@
             }
           },
           "422": {
-            "description": "The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
+            "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
+                  "description": "Unprocessable — the input is syntactically valid but semantically rejected. Causes on this route include: The agent is not in monitoring mode, already answers the inbox, or the request is not valid.",
                   "type": "object",
                   "required": [
                     "error"
@@ -62760,11 +62759,11 @@
             }
           },
           "502": {
-            "description": "Chatwoot was unreachable or has no observer binding.",
+            "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not complete the operation, unreachable, refusing it or without observer bindings.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Chatwoot was unreachable or has no observer binding.",
+                  "description": "Bad gateway — an upstream dependency failed. Causes on this route include: Chatwoot could not complete the operation, unreachable, refusing it or without observer bindings.",
                   "type": "object",
                   "required": [
                     "error"

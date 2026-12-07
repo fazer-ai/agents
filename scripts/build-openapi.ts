@@ -14,6 +14,7 @@
 import {
   MAX_WORDS,
   operationDescriptionProblems,
+  repoFiles,
 } from "./lib/openapi-descriptions";
 
 process.env.NODE_ENV = "development";
@@ -190,8 +191,26 @@ async function generate(): Promise<string> {
 
 // A description that breaks the rule of scripts/lib/openapi-descriptions.ts fails both modes, after
 // the file is written, so `--write` still leaves the spec in sync with the routes.
+// A file reference is checked against the files git tracks. Outside a git checkout the list is
+// empty, which leaves the file check off and says so, while the other checks still run.
+function trackedFiles(): string[] {
+  const ls = Bun.spawnSync(["git", "ls-files"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (ls.exitCode === 0)
+    return ls.stdout.toString().split("\n").filter(Boolean);
+  console.warn(
+    "openapi: not a git checkout, so descriptions are not checked for file references",
+  );
+  return [];
+}
+
 function reportDescriptions(generated: string): number {
-  const problems = operationDescriptionProblems(JSON.parse(generated));
+  const problems = operationDescriptionProblems(
+    JSON.parse(generated),
+    repoFiles(trackedFiles()),
+  );
   if (problems.length === 0) return 0;
   console.error(
     `Error: ${problems.length} route description(s) break the rule (one to three sentences, at most ${MAX_WORDS} words, no issue, PR or file):`,

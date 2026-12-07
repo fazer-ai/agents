@@ -321,7 +321,10 @@ export const toolsController = new Elysia({
         403,
         404,
         422,
-        [502, "The provider cannot be reached."],
+        [
+          502,
+          "The provider could not be reached, or its response broke off after it answered, in which case the request may have had effects.",
+        ],
         [504, "The provider did not answer within the runtime's timeout."],
       ),
       body: t.Object({

@@ -7,7 +7,28 @@ import {
   MAX_WORDS,
   NO_DESCRIPTION,
   operationDescriptionProblems,
+  repoFiles,
 } from "../../scripts/lib/openapi-descriptions";
+
+// A small tracked tree for the file-reference cases.
+const FILES = repoFiles([
+  "app/lib/rules.ts",
+  "app/config.ts",
+  "guide/setup.md",
+  "public/index.css",
+  "package.json",
+  "bunfig.toml",
+  "openapi.json",
+  ".env.example",
+  "Dockerfile",
+  "NOTICE",
+]);
+
+// Every tracked file of this checkout, as `bun openapi:check` reads them.
+function trackedFiles(): string[] {
+  const ls = Bun.spawnSync(["git", "ls-files"], { stdout: "pipe" });
+  return ls.stdout.toString().split("\n").filter(Boolean);
+}
 
 // The rule for an operation's description in the published spec: one to three sentences, at most 60
 // words, no issue, PR or file of this repository. The committed openapi.json follows it.
@@ -65,6 +86,7 @@ describe("descriptionProblems", () => {
   for (const [what, text] of [
     ["an issue number", "Fixed in #697."],
     ["an issue number in parentheses", "Kept for clients (#804)."],
+    ["an issue number in code", "Fixed in `#12`."],
     ["an issue of another repository", "See fazer-ai/projects#697."],
     ["a PR", "Added in PR 12."],
     ["an issue link", "See https://github.com/fazer-ai/agents/issues/771."],
@@ -75,16 +97,38 @@ describe("descriptionProblems", () => {
     ["a Forgejo PR link", "See https://git.fazer.ai/o/r/pulls/12."],
     ["a repository path", "As described in docs/saas.md."],
     ["a source path in code", "Set in `src/config.ts`."],
-    ["a source file", "The rule lives in openapi.ts now."],
-    ["the package manifest", "See package.json."],
-    ["the bun configuration", "See bunfig.toml."],
-    ["the committed spec", "See openapi.json."],
-    ["the example environment", "Listed in .env.example."],
-    ["an issue number in code", "Fixed in `#12`."],
+    ["a public asset path", "Served from public/assets/logo.svg."],
   ] as const)
     test(`a description citing ${what} fails`, () => {
       expect(descriptionProblems(text).join(" ")).toContain("cites");
     });
+
+  for (const [what, text] of [
+    ["a tracked source file by name", "The rule lives in rules.ts now."],
+    ["the package manifest", "See package.json."],
+    ["the bun configuration", "See bunfig.toml."],
+    ["the committed spec", "See openapi.json."],
+    ["the example environment", "Listed in .env.example."],
+    ["a tracked asset", "See public/index.css."],
+    ["a tracked directory", "Everything under public/ is served."],
+    ["the Dockerfile", "Built by the Dockerfile."],
+    ["a tracked file in code", "Set in `bunfig.toml`."],
+  ] as const)
+    test(`a description citing ${what} fails against the tracked files`, () => {
+      expect(descriptionProblems(text, FILES).join(" ")).toContain(
+        "cites a repository file",
+      );
+    });
+
+  test("a file name the repository does not track is not a reference", () => {
+    expect(
+      descriptionProblems("Upload a file such as notes.md.", FILES),
+    ).toEqual([]);
+    expect(descriptionProblems("Usable from Node.js clients.", FILES)).toEqual(
+      [],
+    );
+    expect(descriptionProblems("Read the NOTICE first.", FILES)).toEqual([]);
+  });
 
   test("an empty or blank description fails", () => {
     expect(descriptionProblems("")).toEqual([NO_DESCRIPTION]);
@@ -97,7 +141,6 @@ describe("descriptionProblems", () => {
         "Returns up to 100 items as application/json, linked from /docs#limits.",
       ),
     ).toEqual([]);
-    expect(descriptionProblems("Usable from Node.js clients.")).toEqual([]);
   });
 });
 
@@ -131,6 +174,8 @@ describe("operationDescriptionProblems", () => {
 
   test("the committed openapi.json follows the rule", async () => {
     const doc = await Bun.file("openapi.json").json();
-    expect(operationDescriptionProblems(doc)).toEqual([]);
+    expect(
+      operationDescriptionProblems(doc, repoFiles(trackedFiles())),
+    ).toEqual([]);
   });
 });

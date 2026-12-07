@@ -103,10 +103,9 @@ export const integrationsController = new Elysia({
                   },
                 },
                 {
-                  type: "object",
                   title: "Provider notification",
                   description:
-                    "A provider's own payload, read by that integration's mapper, or a notification a fetch-back instance uses to read the record back.",
+                    "A provider's own payload, read by that integration's mapper, or a notification of any JSON shape that a fetch-back instance uses to read the record back.",
                 },
               ],
             },

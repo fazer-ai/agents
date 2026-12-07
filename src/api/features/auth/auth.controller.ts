@@ -716,7 +716,7 @@ const baseAuthController = new Elysia({
         400,
         [
           401,
-          "The email already has an account, and neither the session nor `password` proves it is the caller's.",
+          "The email already has an account, and neither the session nor `password` proves it is the caller's. Or the session ended during acceptance after the membership was saved, which consumes the invitation, so the invitee signs in normally.",
         ],
         [
           409,

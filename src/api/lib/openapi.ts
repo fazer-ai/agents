@@ -50,7 +50,19 @@ const STATUS_DESCRIPTION: Record<number, string> = {
   // turn entry points, whose failure names the turn it ended.
   500: "Internal error — the request failed on the server.",
   502: "Bad gateway — an upstream dependency failed.",
+  503: "Service unavailable: a dependency is down, or the request ran out of time.",
+  504: "Gateway timeout: an upstream dependency did not answer in time.",
 };
+
+// A route's own description of a status adds to the shared one and never replaces it: a status has
+// causes every route shares (the role and tenant gates, the rate limiter, an upstream failure), so a
+// route names the causes it adds, and a reader still sees that others exist.
+export function errorDescription(status: number, routeCauses?: string): string {
+  const shared = STATUS_DESCRIPTION[status] ?? "Error.";
+  return routeCauses
+    ? `${shared} Causes on this route include: ${routeCauses}`
+    : shared;
+}
 
 // The per-status error body shared by `errors(...)` and `errorResponse(...)`, so the two
 // builders can never drift apart in the published spec.
@@ -69,7 +81,7 @@ function errorSchema(
         }),
       ),
     },
-    { description: description ?? STATUS_DESCRIPTION[status] ?? "Error." },
+    { description: errorDescription(status, description) },
   );
 }
 

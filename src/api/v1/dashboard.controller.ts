@@ -53,7 +53,7 @@ export const GRAIN_NOTE =
 // so a window too large to fit is a documented answer of each route that computes one.
 export const METRICS_TIMEOUT = [
   503,
-  "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry or a shorter window can succeed.",
+  "The figures could not be read in time, or the database is unavailable. A read that timed out, within METRICS_TIMEOUT_MS counted from the request's arrival or on a lock, answers with the field `since`, and a retry can succeed, as can a shorter window on a route that takes one.",
 ] as const;
 
 const INSTANT =

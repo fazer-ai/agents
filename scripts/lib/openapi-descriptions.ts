@@ -1,5 +1,4 @@
-// The rule for an operation's description in the published spec (fazer-ai/fullstack-master#771): it
-// says what the route does and what the rest of the definition does not make obvious, in one to
+// The rule for an operation's description in the published spec: it says what the route does and what the rest of the definition does not make obvious, in one to
 // three sentences. A parameter, a field, a response or an error carries its own description, so what
 // belongs to it lives there. A description never cites an issue, a PR or a file of this repository,
 // which mean nothing to a reader of the reference. `bun openapi:check` and `bun openapi:generate`
@@ -40,8 +39,8 @@ export function countSentences(text: string): number {
   return plain.split(/(?<=[.!?])\s+(?=\S)/).length;
 }
 
-// A reference to the project's own history or files: an issue or PR number, a repository path or a
-// source file name.
+// A reference to the project's own history: an issue or PR number or link, or a path into one of
+// the repository's source directories.
 const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
   { pattern: /(?:^|[\s(`[])#\d+\b/, what: "an issue or PR number" },
   { pattern: /\b[\w-]+\/[\w-]+#\d+\b/, what: "an issue or PR of a repository" },
@@ -52,22 +51,58 @@ const REFERENCES: readonly { pattern: RegExp; what: string }[] = [
   },
   {
     pattern:
-      /(?:^|[\s(`])(?:src|docs|scripts|tests|prisma|tooling|workers|generated)\/[\w./-]+/,
+      /(?:^|[\s(`])(?:src|docs|scripts|tests|prisma|tooling|workers|generated|public)\/[\w./-]+/,
     what: "a repository path",
   },
-  // TypeScript sources and the repository's own documents and configuration. A `.js` name is left
-  // out: in prose it is a technology (Node.js), and this repository has no JavaScript sources.
-  {
-    pattern:
-      /\b[\w-]+\.(?:ts|tsx|mts|md|mdx|sql|prisma|ya?ml)\b|\b(?:package|tsconfig|biome|openapi)\.jsonc?\b|\bbun(?:fig\.toml|\.lock)\b|\bDockerfile\b|\.env\.example\b/,
-    what: "a source file",
-  },
 ];
+
+// A file of this repository is recognized against the tracked files, not by its extension: a
+// caller's own `notes.md` is not a reference, and `public/index.css` or `bunfig.toml` is one. A
+// token counts when it is a tracked path, the directory of one, or the name of a tracked file that
+// has an extension (so a word like NOTICE is never read as the file).
+export interface RepoFiles {
+  paths: ReadonlySet<string>;
+  names: ReadonlySet<string>;
+  dirs: ReadonlySet<string>;
+}
+
+export function repoFiles(tracked: Iterable<string>): RepoFiles {
+  const paths = new Set<string>();
+  const names = new Set<string>();
+  const dirs = new Set<string>();
+  for (const path of tracked) {
+    paths.add(path);
+    const parts = path.split("/");
+    const name = parts.at(-1) ?? "";
+    if (name.includes(".") || name === "Dockerfile") names.add(name);
+    for (let i = 1; i < parts.length; i++)
+      dirs.add(parts.slice(0, i).join("/"));
+  }
+  return { paths, names, dirs };
+}
+
+function citesRepoFile(description: string, files: RepoFiles): boolean {
+  for (const raw of description.split(/\s+/)) {
+    const token = raw
+      .replace(/^[(`["'<]+/, "")
+      .replace(/[)`\]"'>,;:!?.]+$/, "")
+      .replace(/^\.\//, "");
+    if (token === "") continue;
+    if (files.names.has(token)) return true;
+    if (/[./]/.test(token) && files.paths.has(token)) return true;
+    if (token.includes("/") && files.dirs.has(token.replace(/\/$/, "")))
+      return true;
+  }
+  return false;
+}
 
 export const NO_DESCRIPTION =
   "no description: say what the route does in at least one sentence";
 
-export function descriptionProblems(description: string): string[] {
+export function descriptionProblems(
+  description: string,
+  files?: RepoFiles,
+): string[] {
   if (description.trim() === "") return [NO_DESCRIPTION];
   const problems: string[] = [];
   const sentences = countSentences(description);
@@ -77,11 +112,15 @@ export function descriptionProblems(description: string): string[] {
     );
   const words = countWords(description);
   if (words > MAX_WORDS) problems.push(`${words} words (at most ${MAX_WORDS})`);
-  for (const { pattern, what } of REFERENCES)
-    if (pattern.test(description))
-      problems.push(
-        `cites ${what}, which means nothing to a reader of the reference`,
-      );
+  const cited = REFERENCES.filter(({ pattern }) =>
+    pattern.test(description),
+  ).map(({ what }) => what);
+  if (files && citesRepoFile(description, files))
+    cited.push("a repository file");
+  for (const what of cited)
+    problems.push(
+      `cites ${what}, which means nothing to a reader of the reference`,
+    );
   return problems;
 }
 
@@ -91,9 +130,10 @@ export interface DescriptionProblem {
   problems: string[];
 }
 
-export function operationDescriptionProblems(doc: {
-  paths?: unknown;
-}): DescriptionProblem[] {
+export function operationDescriptionProblems(
+  doc: { paths?: unknown },
+  files?: RepoFiles,
+): DescriptionProblem[] {
   const out: DescriptionProblem[] = [];
   if (!doc.paths || typeof doc.paths !== "object") return out;
   for (const [path, item] of Object.entries(
@@ -106,7 +146,7 @@ export function operationDescriptionProblems(doc: {
       const description = (operation as { description?: unknown }).description;
       const problems =
         typeof description === "string"
-          ? descriptionProblems(description)
+          ? descriptionProblems(description, files)
           : [NO_DESCRIPTION];
       if (problems.length > 0)
         out.push({ method: method.toUpperCase(), path, problems });

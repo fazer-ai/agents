@@ -11426,7 +11426,7 @@
           "Agents"
         ],
         "summary": "Get the agent's full-detail usage",
-        "description": "What this agent keeps of its turns' full detail, and the disk it uses now. `retentionDays` is the setting (null = off), `effectiveDays` the days a line written now is kept (capped by `FLOWLOG_RETENTION_DAYS`), `lines` the log lines whose full text is kept and `bytes` the compressed size of the distinct texts they point to.",
+        "description": "What this agent keeps of its turns' full detail, and the disk it uses. `retentionDays` is the setting (null = off), `effectiveDays` the days a new line is kept (capped by `FLOWLOG_RETENTION_DAYS`), `lines` the lines whose full text is kept and `bytes` the compressed size of their distinct texts, a text shared with another agent counted for both.",
         "parameters": [
           {
             "name": "id",
@@ -44498,12 +44498,14 @@
                       "event_id": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "The idempotency key of the event."
+                        "maxLength": 512,
+                        "description": "The idempotency key of the event, with no NUL character or unpaired surrogate."
                       },
                       "conversation_ref": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "The value an HTTP tool of the agent sent as `{{conversation_ref}}`."
+                        "maxLength": 512,
+                        "description": "The value an HTTP tool of the agent sent as `{{conversation_ref}}`, with no NUL character or unpaired surrogate."
                       },
                       "text": {
                         "type": "string",

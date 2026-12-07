@@ -3,6 +3,7 @@ import {
   countSentences,
   countWords,
   descriptionProblems,
+  gitRepoSlug,
   gitTrackedFiles,
   MAX_SENTENCES,
   MAX_WORDS,
@@ -12,18 +13,22 @@ import {
 } from "../../scripts/lib/openapi-descriptions";
 
 // A small tracked tree for the file-reference cases.
-const FILES = repoFiles([
-  "app/lib/rules.ts",
-  "app/config.ts",
-  "guide/setup.md",
-  "public/index.css",
-  "package.json",
-  "bunfig.toml",
-  "openapi.json",
-  ".env.example",
-  "Dockerfile",
-  "NOTICE",
-]);
+const FILES = repoFiles(
+  [
+    "app/lib/rules.ts",
+    "app/config.ts",
+    "guide/setup.md",
+    "public/index.css",
+    "package.json",
+    "bunfig.toml",
+    "openapi.json",
+    ".env.example",
+    "Dockerfile",
+    "NOTICE",
+    "README.md",
+  ],
+  "o/r",
+);
 
 describe("countSentences", () => {
   test("counts the sentences of plain prose", () => {
@@ -81,6 +86,8 @@ describe("descriptionProblems", () => {
     ["an issue number in code", "Fixed in `#12`."],
     ["an issue of another repository", "See fazer-ai/projects#697."],
     ["a PR", "Added in PR 12."],
+    ["an issue spelled out", "Fixed in issue 1966."],
+    ["a pull request spelled out", "Added in Pull Request 12."],
     ["an issue link", "See https://github.com/fazer-ai/agents/issues/771."],
     [
       "a PR link in Markdown",
@@ -107,6 +114,11 @@ describe("descriptionProblems", () => {
     ["a tracked file in code", "Set in `bunfig.toml`."],
     ["a Markdown link to a tracked file", "See [the manifest](package.json)."],
     [
+      "an anchored link to a tracked file",
+      "See [setup](guide/setup.md#generic).",
+    ],
+    ["a tracked file with a line", "Set at app/config.ts:23."],
+    [
       "a repository URL to a tracked file",
       "See https://github.com/o/r/blob/main/guide/setup.md for the steps.",
     ],
@@ -131,6 +143,12 @@ describe("descriptionProblems", () => {
     expect(descriptionProblems("Read the NOTICE first.", FILES)).toEqual([]);
     expect(
       descriptionProblems("Send an example such as docs/invoice.pdf.", FILES),
+    ).toEqual([]);
+    expect(
+      descriptionProblems(
+        "See https://github.com/other/project/blob/main/README.md.",
+        FILES,
+      ),
     ).toEqual([]);
   });
 
@@ -179,14 +197,21 @@ describe("operationDescriptionProblems", () => {
   test("the committed openapi.json follows the rule", async () => {
     const doc = await Bun.file("openapi.json").json();
     expect(
-      operationDescriptionProblems(doc, repoFiles(gitTrackedFiles() ?? [])),
+      operationDescriptionProblems(
+        doc,
+        repoFiles(gitTrackedFiles() ?? [], gitRepoSlug()),
+      ),
     ).toEqual([]);
   });
 });
 
 describe("gitTrackedFiles", () => {
-  test("lists the tracked files in a checkout", () => {
-    expect(gitTrackedFiles()).toContain("package.json");
+  test("lists the tracked files git prints", () => {
+    const listing = () => ({
+      exitCode: 0,
+      stdout: Buffer.from("package.json\napp/main.ts\n"),
+    });
+    expect(gitTrackedFiles(listing)).toEqual(["package.json", "app/main.ts"]);
   });
 
   test("answers null, without throwing, where git cannot run or fails", () => {
@@ -196,5 +221,22 @@ describe("gitTrackedFiles", () => {
     expect(gitTrackedFiles(missing)).toBeNull();
     const notACheckout = () => ({ exitCode: 128, stdout: Buffer.from("") });
     expect(gitTrackedFiles(notACheckout)).toBeNull();
+  });
+});
+
+describe("gitRepoSlug", () => {
+  test("reads owner/repo from an ssh or an https origin", () => {
+    const origin = (url: string) => () => ({
+      exitCode: 0,
+      stdout: Buffer.from(`${url}\n`),
+    });
+    expect(gitRepoSlug(origin("git@github.com:o/r.git"))).toBe("o/r");
+    expect(gitRepoSlug(origin("ssh://git@host:2222/o/r.git"))).toBe("o/r");
+    expect(gitRepoSlug(origin("https://github.com/o/r"))).toBe("o/r");
+  });
+
+  test("answers null without an origin", () => {
+    const none = () => ({ exitCode: 2, stdout: Buffer.from("") });
+    expect(gitRepoSlug(none)).toBeNull();
   });
 });

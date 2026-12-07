@@ -51,6 +51,10 @@ const REFERENCES: readonly {
   { pattern: /\b[\w-]+\/[\w-]+#\d+\b/, what: "an issue or PR of a repository" },
   { pattern: /\bPR\s*#?\d+\b/, what: "a PR" },
   {
+    pattern: /\b(?:issue|pull\s+request)\s+#?\d+\b/i,
+    what: "an issue or PR by number",
+  },
+  {
     pattern: /\/(?:issues|pulls?)\/\d+\b/,
     what: "an issue or PR link",
   },
@@ -70,9 +74,15 @@ export interface RepoFiles {
   paths: ReadonlySet<string>;
   names: ReadonlySet<string>;
   dirs: ReadonlySet<string>;
+  // `owner/repo` of this repository, lowercased: a URL to a file of another project is not a
+  // reference to one of these, even when the path matches.
+  slug: string | null;
 }
 
-export function repoFiles(tracked: Iterable<string>): RepoFiles {
+export function repoFiles(
+  tracked: Iterable<string>,
+  slug: string | null = null,
+): RepoFiles {
   const paths = new Set<string>();
   const names = new Set<string>();
   const dirs = new Set<string>();
@@ -84,12 +94,14 @@ export function repoFiles(tracked: Iterable<string>): RepoFiles {
     for (let i = 1; i < parts.length; i++)
       dirs.add(parts.slice(0, i).join("/"));
   }
-  return { paths, names, dirs };
+  return { paths, names, dirs, slug: slug?.toLowerCase() ?? null };
 }
 
-// The candidates a description can name a file by: each word, the destination of a Markdown link,
-// and the path inside a repository URL (`/blob/<ref>/...`, `/src/branch/<ref>/...`, `/tree/<ref>/...`).
-function fileCandidates(description: string): string[] {
+// The candidates a description can name a file by: each word and the destination of a Markdown
+// link, without a `#fragment` or a `:line` suffix, and the path inside a URL of this repository
+// (`/blob/<ref>/...`, `/src/branch/<ref>/...`, `/tree/<ref>/...`). A URL of any other project is
+// left alone.
+function fileCandidates(description: string, slug: string | null): string[] {
   const out: string[] = [];
   const words = description.split(/\s+/);
   for (const link of description.matchAll(/\]\(([^)\s]+)\)/g))
@@ -100,17 +112,21 @@ function fileCandidates(description: string): string[] {
       .replace(/[)`\]"'>,;:!?.]+$/, "")
       .replace(/^\.\//, "");
     if (token === "") continue;
-    out.push(token);
-    const inRepo = token.match(
-      /\/(?:blob|tree|raw|src\/(?:branch|commit|tag))\/[^/]+\/(.+)$/,
-    );
-    if (inRepo?.[1]) out.push(inRepo[1].replace(/[#?].*$/, ""));
+    if (token.includes("://")) {
+      const inRepo = token.match(
+        /^[a-z]+:\/\/[^/]+\/([^/]+\/[^/]+)\/(?:blob|tree|raw|src\/(?:branch|commit|tag))\/[^/]+\/(.+)$/i,
+      );
+      if (inRepo?.[1] && inRepo[2] && inRepo[1].toLowerCase() === slug)
+        out.push(inRepo[2].replace(/[#?].*$/, ""));
+      continue;
+    }
+    out.push(token.replace(/#.*$/, "").replace(/(?::\d+){1,2}$/, ""));
   }
   return out;
 }
 
 function citesRepoFile(description: string, files: RepoFiles): boolean {
-  for (const token of fileCandidates(description)) {
+  for (const token of fileCandidates(description, files.slug)) {
     if (files.names.has(token)) return true;
     if (/[./]/.test(token) && files.paths.has(token)) return true;
     if (token.includes("/") && files.dirs.has(token.replace(/\/$/, "")))
@@ -121,17 +137,29 @@ function citesRepoFile(description: string, files: RepoFiles): boolean {
 
 // The files git tracks in the working directory, or null when there is no git to ask (a source
 // archive, an image without it): the file check is then off, and the other checks still run.
-export function gitTrackedFiles(
-  run: (cmd: string[]) => { exitCode: number; stdout: Buffer } = (cmd) =>
-    Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" }),
-): string[] | null {
+type GitRun = (cmd: string[]) => { exitCode: number; stdout: Buffer };
+const runGit: GitRun = (cmd) =>
+  Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+
+function git(args: string[], run: GitRun): string | null {
   try {
-    const ls = run(["git", "ls-files"]);
-    if (ls.exitCode !== 0) return null;
-    return ls.stdout.toString().split("\n").filter(Boolean);
+    const out = run(["git", ...args]);
+    return out.exitCode === 0 ? out.stdout.toString() : null;
   } catch {
     return null;
   }
+}
+
+export function gitTrackedFiles(run: GitRun = runGit): string[] | null {
+  const out = git(["ls-files"], run);
+  return out === null ? null : out.split("\n").filter(Boolean);
+}
+
+// `owner/repo` of the origin remote, from an ssh or https URL, or null without one.
+export function gitRepoSlug(run: GitRun = runGit): string | null {
+  const url = git(["remote", "get-url", "origin"], run)?.trim();
+  const match = url?.match(/[/:]([^/:]+\/[^/]+?)(?:\.git)?$/);
+  return match?.[1] ?? null;
 }
 
 export const NO_DESCRIPTION =

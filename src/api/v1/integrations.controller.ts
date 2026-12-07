@@ -78,13 +78,16 @@ export const integrationsController = new Elysia({
                     event_id: {
                       type: "string",
                       minLength: 1,
-                      description: "The idempotency key of the event.",
+                      maxLength: 512,
+                      description:
+                        "The idempotency key of the event, with no NUL character or unpaired surrogate.",
                     },
                     conversation_ref: {
                       type: "string",
                       minLength: 1,
+                      maxLength: 512,
                       description:
-                        "The value an HTTP tool of the agent sent as `{{conversation_ref}}`.",
+                        "The value an HTTP tool of the agent sent as `{{conversation_ref}}`, with no NUL character or unpaired surrogate.",
                     },
                     text: {
                       type: "string",

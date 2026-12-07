@@ -12,6 +12,7 @@
 // A pure module with no import of its own, so importing it statically reads no config before the
 // assignment below.
 import {
+  gitRepoSlug,
   gitTrackedFiles,
   MAX_WORDS,
   operationDescriptionProblems,
@@ -206,7 +207,7 @@ function trackedFiles(): string[] {
 function reportDescriptions(generated: string): number {
   const problems = operationDescriptionProblems(
     JSON.parse(generated),
-    repoFiles(trackedFiles()),
+    repoFiles(trackedFiles(), gitRepoSlug()),
   );
   if (problems.length === 0) return 0;
   console.error(

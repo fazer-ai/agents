@@ -560,7 +560,7 @@ export const agentsController = new Elysia({
     {
       detail: doc(
         "Get the agent's full-detail usage",
-        "What this agent keeps of its turns' full detail, and the disk it uses now. `retentionDays` is the setting (null = off), `effectiveDays` the days a line written now is kept (capped by `FLOWLOG_RETENTION_DAYS`), `lines` the log lines whose full text is kept and `bytes` the compressed size of the distinct texts they point to.",
+        "What this agent keeps of its turns' full detail, and the disk it uses. `retentionDays` is the setting (null = off), `effectiveDays` the days a new line is kept (capped by `FLOWLOG_RETENTION_DAYS`), `lines` the lines whose full text is kept and `bytes` the compressed size of their distinct texts, a text shared with another agent counted for both.",
       ),
       response: errors(400, 401, 403, 404),
       requireRole: "TENANT_ADMIN",

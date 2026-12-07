@@ -706,6 +706,50 @@ describe.skipIf(!dbUp)(
         expect(l.agentId).toBe(agentOf.get(TESTER_BOT) as bigint);
     });
 
+    // The test responder's turn reads the message and writes it to the thread with what it read: the
+    // observer's route appends nothing, in either order, so no copy of the message reaches the memory
+    // unread.
+    test.each(["responder first", "observer first"] as const)(
+      "inside an activated conversation the observer's route leaves the message to the reader's turn (%s)",
+      async (order) => {
+        const convId = order === "responder first" ? 31 : 32;
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+          text: "oi",
+        });
+        await suDb.conversation.updateMany({
+          where: { tenantId, chatwootConversationId: convId },
+          data: { testActivatedAt: new Date() },
+        });
+        await clearFlowLog(suDb, { tenantId });
+        providers.stt = 0;
+        providers.vision = 0;
+        const routes =
+          order === "responder first"
+            ? [TESTER_BOT, TEST_WATCHER_BOT]
+            : [TEST_WATCHER_BOT, TESTER_BOT];
+        let messageId: number | undefined;
+        for (const bot of routes)
+          messageId = await deliver({
+            convId,
+            chatwootInboxId: INBOX_TEST,
+            bot,
+            messageId,
+          });
+        expect(providers).toEqual({ stt: 1, vision: 1 });
+        for (const l of await readingLines(convId))
+          expect(l.agentId).toBe(agentOf.get(TESTER_BOT) as bigint);
+        const watcher = agentOf.get(TEST_WATCHER_BOT) as bigint;
+        expect(
+          (await appendsOf(messageId as number)).filter(
+            (a) => a.agentId === watcher,
+          ),
+        ).toEqual([]);
+      },
+    );
+
     // The reader's refusal is the conversation's: nobody reads, its late update included.
     test("an observer reader's refusal marks the conversation, and the other observer does not read", async () => {
       const messageId = await deliver({

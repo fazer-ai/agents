@@ -6897,8 +6897,36 @@ async function processDelivery(
   // (which must say so). `routeRemembers` is the recorded fact; `handedToObserver` corrects it below;
   // `stoodDownUnread` is a message's last chance on a test agent that does not ingest continuously; and
   // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
+  // The media's reader owns the message's memory: beside a responder that does not remember but whose
+  // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
+  // to the thread with what it read, and this route's append would add the same message unread.
+  const responderTurnReads =
+    observer !== null &&
+    responderRt !== null &&
+    responderCovers &&
+    !responderRemembers &&
+    (firstAudioAttachment(n) !== null || visualAttachments(n).length > 0) &&
+    (await reader().then(
+      (r) => r?.agentId === responderRt.agentId,
+      () => false,
+    ));
+  if (responderTurnReads && claimedRemembers === null) {
+    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: { id: params.deliveryRowId, routeRemembers: null },
+        data: { routeRemembers: false },
+      }),
+    ).catch((err) => {
+      logger.warn(
+        "chatwoot: could not record that this delivery left the message to the reader's turn (conv=%s): %s",
+        n.conversationId === null ? "?" : String(n.conversationId),
+        errMsg(err),
+      );
+    });
+  }
   const routeIngests =
     rt !== null &&
+    !responderTurnReads &&
     (routeRemembers ||
       handedToObserver ||
       stoodDownUnread ||

@@ -1,6 +1,6 @@
 import { Elysia, t } from "elysia";
 import { createInvite } from "@/api/features/invitations/invitation.service";
-import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
+import { doc, errors } from "@/api/lib/openapi";
 import {
   badQueryParam,
   parseQueryCount,
@@ -137,7 +137,6 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         "Returns the identity of the instance serving this request.",
       ),
       tags: ["Tenants"],
-      ...NO_TENANT_SELECTOR,
     },
     response: errors(401),
   })

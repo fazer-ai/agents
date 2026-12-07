@@ -57,7 +57,7 @@ async function routesWithOperations(): Promise<
     out.push({
       label: `${route.method} ${path}`,
       // NOTE: the handler's own text, read only to find which routes call `requireSession` or
-      // read the tenant context; a helper that does it for the handler hides it from this check.
+      // go through `sessionOf`, the passkeys helper that calls it.
       source: String(route.handler),
       op,
       security: op.security ?? doc.security ?? [],
@@ -74,8 +74,9 @@ const hasTenantHeader = (op: Operation) =>
 describe("the published OpenAPI document", () => {
   test("a route that refuses an API key declares only the session", async () => {
     const routes = await routesWithOperations();
-    const sessionOnly = routes.filter((r) =>
-      r.source.includes("requireSession("),
+    const sessionOnly = routes.filter(
+      (r) =>
+        r.source.includes("requireSession(") || r.source.includes("sessionOf("),
     );
     expect(sessionOnly.length).toBeGreaterThan(0);
     expect(
@@ -91,25 +92,51 @@ describe("the published OpenAPI document", () => {
       "POST /v1/api-keys",
       "POST /v1/api-keys/fleet",
       "POST /admin/super-admins",
+      "GET /auth/passkeys",
     ])
       expect(sessionOnly.map((r) => r.label)).toContain(label);
   });
 
-  test("the tenant header is declared only where the handler runs in a tenant", async () => {
+  // The header picks the tenant of a fleet key or SUPER_ADMIN session and the membership (and role)
+  // of a person in several tenants, on every route behind the app's auth. Only an operation that
+  // authenticates by other means leaves it out.
+  const OWN_AUTH = (label: string) =>
+    label === "POST /v1/mcp" || label.includes(" /d/");
+
+  test("the tenant header is on every authenticated operation behind the app's auth", async () => {
     const routes = await routesWithOperations();
-    const misplaced = routes
-      .filter((r) => hasTenantHeader(r.op))
-      .filter(
-        (r) => r.security.length === 0 || !r.source.includes("tenantContext"),
-      )
-      .map((r) => r.label);
-    expect(misplaced).toEqual([]);
-    // and it is there on the tenant's own routes
-    const labels = routes
-      .filter((r) => hasTenantHeader(r.op))
-      .map((r) => r.label);
-    expect(labels).toContain("GET /v1/agents");
-    expect(labels).toContain("POST /v1/api-keys");
+    const authenticated = routes.filter((r) => r.security.length > 0);
+    expect(
+      routes
+        .filter((r) => hasTenantHeader(r.op))
+        .filter((r) => r.security.length === 0 || OWN_AUTH(r.label))
+        .map((r) => r.label),
+    ).toEqual([]);
+    expect(
+      authenticated
+        .filter((r) => !hasTenantHeader(r.op) && !OWN_AUTH(r.label))
+        .map((r) => r.label),
+    ).toEqual([]);
+    const labels = authenticated.map((r) => r.label);
+    for (const label of [
+      "GET /v1/agents",
+      "POST /admin/invitations",
+      "PATCH /auth/me",
+      "POST /v1/mcp",
+    ])
+      expect(labels).toContain(label);
+  });
+
+  test("both spellings of the spec URL carry the same metadata", async () => {
+    const at = async (url: string) =>
+      (
+        await app.handle(
+          new Request(url, { headers: { [OPENAPI_PUBLISH_HEADER]: "1" } }),
+        )
+      ).text();
+    const plain = await at("http://localhost/api/docs/json");
+    expect(await at("http://localhost/api/docs/json/")).toBe(plain);
+    expect(plain).not.toContain(TENANT_SELECTOR_KEY);
   });
 
   test("the tenant header is optional, with no value, and the opt-out key never leaks", async () => {
@@ -222,11 +249,23 @@ describe("fileBodiesAsMultipart", () => {
     const plain = { type: "object", properties: { name: { type: "string" } } };
     const out = fileBodiesAsMultipart({
       paths: { "/up": { post: body(file) }, "/json": { post: body(plain) } },
-    }) as { paths: Record<string, { post: ReturnType<typeof body> }> };
-    expect(out.paths["/up"].post.requestBody).toEqual({
+    }) as {
+      paths: Record<
+        string,
+        {
+          post: {
+            requestBody: {
+              required: boolean;
+              content: Record<string, unknown>;
+            };
+          };
+        }
+      >;
+    };
+    expect(out.paths["/up"]?.post.requestBody).toEqual({
       required: true,
       content: { "multipart/form-data": { schema: file } },
     });
-    expect(out.paths["/json"].post).toEqual(body(plain));
+    expect(out.paths["/json"]?.post).toEqual(body(plain));
   });
 });

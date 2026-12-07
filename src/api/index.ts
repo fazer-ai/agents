@@ -68,7 +68,8 @@ const api = new Elysia()
   // the published copy. Registered before the openapi plugin so this global hook also wraps the
   // plugin's own spec route; a no-op outside dev or off the spec path.
   .onAfterHandle({ as: "global" }, ({ path, response, request }) => {
-    if (config.env === "production" || !path.endsWith("/docs/json")) return;
+    // both spellings the plugin answers, `/docs/json` and `/docs/json/`
+    if (config.env === "production" || !/\/docs\/json\/?$/.test(path)) return;
     return declareTenantHeader(response, {
       prefill: !request.headers.has(OPENAPI_PUBLISH_HEADER),
     });

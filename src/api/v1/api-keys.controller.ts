@@ -1,10 +1,5 @@
 import { Elysia, t } from "elysia";
-import {
-  doc,
-  errors,
-  NO_TENANT_SELECTOR,
-  SESSION_ONLY,
-} from "@/api/lib/openapi";
+import { doc, errors, SESSION_ONLY } from "@/api/lib/openapi";
 import {
   confirmStepUp,
   requireSession,
@@ -139,13 +134,10 @@ export const apiKeysController = new Elysia({
     }),
     {
       requireRole: "SUPER_ADMIN",
-      detail: {
-        ...doc(
-          "List fleet API keys",
-          "Returns the fleet-scoped API keys (SUPER_ADMIN authority, no tenant). Never listed under any tenant; the hash and plaintext token never cross this surface.",
-        ),
-        ...NO_TENANT_SELECTOR,
-      },
+      detail: doc(
+        "List fleet API keys",
+        "Returns the fleet-scoped API keys (SUPER_ADMIN authority, no tenant). Never listed under any tenant; the hash and plaintext token never cross this surface.",
+      ),
       response: errors(401, 403),
     },
   )
@@ -175,7 +167,6 @@ export const apiKeysController = new Elysia({
           "Creates a fleet-scoped Bearer API key — SUPER_ADMIN authority with no home tenant — and returns the plaintext token ONCE (only its hash is stored). Use it as `Authorization: Bearer <token>`; select a tenant per request with `X-Tenant-Id` (REST) or the `tenant` argument (MCP), exactly like a SUPER_ADMIN session. Only a signed-in SUPER_ADMIN session may create one, confirmed with the current password; a Bearer key is refused.",
         ),
         ...SESSION_ONLY,
-        ...NO_TENANT_SELECTOR,
       },
       body: t.Object({
         displayName: t.String({
@@ -204,13 +195,10 @@ export const apiKeysController = new Elysia({
     },
     {
       requireRole: "SUPER_ADMIN",
-      detail: {
-        ...doc(
-          "Revoke fleet API key",
-          "Soft-revokes a fleet-scoped API key by id (sets revoked_at); the key 401s immediately on its next use. A tenant key is not reachable here (404): it is revoked under its tenant.",
-        ),
-        ...NO_TENANT_SELECTOR,
-      },
+      detail: doc(
+        "Revoke fleet API key",
+        "Soft-revokes a fleet-scoped API key by id (sets revoked_at); the key 401s immediately on its next use. A tenant key is not reachable here (404): it is revoked under its tenant.",
+      ),
       params: t.Object({
         id: t.String({
           description: "API key id (BigInt serialized as a string).",

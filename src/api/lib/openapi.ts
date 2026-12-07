@@ -140,11 +140,12 @@ export function errorResponse(status: number): ResponseDoc {
   };
 }
 
-// The `x-tenant-id` header picks the tenant a request runs in. It lives in no route schema (a
-// header schema would make Elysia drop every other header from the context), so the spec declares
+// The `x-tenant-id` header picks the tenant a request runs in, and for a person in several tenants the
+// membership whose role it carries, on every route behind the app's auth. It lives in no route schema
+// (a header schema would make Elysia drop every other header from the context), so the spec declares
 // it from here: on every authenticated operation, unless the operation opts out with
-// `NO_TENANT_SELECTOR` because the header changes nothing there (instance-wide routes, a transport
-// with its own token). The opt-out is a vendor key on `detail`, which `declareTenantHeader` reads
+// `NO_TENANT_SELECTOR` because it authenticates by other means and never reads the header (the MCP
+// transport's own token). The opt-out is a vendor key on `detail`, which `declareTenantHeader` reads
 // and removes, so it never reaches a published document.
 export const TENANT_SELECTOR_KEY = "x-tenant-selector";
 export const NO_TENANT_SELECTOR = {
@@ -162,7 +163,7 @@ export const SESSION_ONLY: DocumentDecoration = {
 export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
 
 const TENANT_HEADER_DESCRIPTION =
-  "Tenant this request runs in, by id. Honored for a fleet API key, a SUPER_ADMIN session and a session of a person in more than one tenant. A tenant API key is pinned to its own tenant and ignores it.";
+  "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it.";
 
 const OPENAPI_OPERATION_METHODS = new Set([
   "get",
@@ -175,7 +176,14 @@ const OPENAPI_OPERATION_METHODS = new Set([
   "trace",
 ]);
 
-type SpecParameter = { name?: string; in?: string };
+type SpecParameter = {
+  name?: string;
+  in?: string;
+  required?: boolean;
+  description?: string;
+  schema?: Record<string, unknown>;
+  example?: unknown;
+};
 type SpecOperation = {
   security?: unknown[];
   parameters?: SpecParameter[];

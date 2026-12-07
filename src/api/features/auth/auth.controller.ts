@@ -53,13 +53,7 @@ import {
 import { authPlugin } from "@/api/lib/auth";
 import { translate } from "@/api/lib/i18n";
 import logger from "@/api/lib/logger";
-import {
-  doc,
-  errors,
-  jsonResponse,
-  NO_TENANT_SELECTOR,
-  SESSION_ONLY,
-} from "@/api/lib/openapi";
+import { doc, errors, jsonResponse, SESSION_ONLY } from "@/api/lib/openapi";
 import { WS_CLOSE } from "@/api/lib/realtime";
 import { requireSession } from "@/api/lib/step-up";
 import config from "@/config";
@@ -475,7 +469,6 @@ const baseAuthController = new Elysia({
           "Only the display name is editable. The email is the account's identity and the role is an admin decision. Refused (403) with an API key: the key's principal names its creator for audit and does not act as them on their own account.",
         ),
         ...SESSION_ONLY,
-        ...NO_TENANT_SELECTOR,
       },
       response: errors(401, 403, 422),
     },
@@ -562,7 +555,6 @@ const baseAuthController = new Elysia({
           "Verifies the current password and stores a new one for the authenticated user, signing out every other session of the account. Returns 400 for Google-only accounts (no local password) or an incorrect current password, 403 with an API key (a session-only action), and 409 when another request changed the password first.",
         ),
         ...SESSION_ONLY,
-        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 403, 409, 422),
     },

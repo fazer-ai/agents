@@ -8,12 +8,7 @@ import {
 } from "@/api/features/invitations/invitation.service";
 import { type AuthUser, authPlugin } from "@/api/lib/auth";
 import { translate } from "@/api/lib/i18n";
-import {
-  doc,
-  errors,
-  NO_TENANT_SELECTOR,
-  SESSION_ONLY,
-} from "@/api/lib/openapi";
+import { doc, errors, SESSION_ONLY } from "@/api/lib/openapi";
 import { parseQueryCount, parseQueryId } from "@/api/lib/query-filters";
 import {
   confirmStepUp,
@@ -86,8 +81,6 @@ export const adminController = new Elysia({
   prefix: "/admin",
   tags: ["Admin"],
 })
-  // The tenant header changes nothing on these instance-wide routes.
-  .guard({ detail: NO_TENANT_SELECTOR })
   .use(authPlugin)
   .guard({ requireAdmin: true })
   // Full tenant list (Tenants tab) — SUPER_ADMIN only.

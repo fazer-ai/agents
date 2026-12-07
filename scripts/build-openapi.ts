@@ -143,12 +143,9 @@ function normalizeBodylessResponses(node: unknown): unknown {
   return out;
 }
 
-function normalize(
-  doc: OpenApiDoc,
-  fileBodiesAsMultipart: (node: unknown) => unknown,
-): OpenApiDoc {
-  const cleaned = fileBodiesAsMultipart(
-    normalizeBodylessResponses(stripNonOpenApiKeys(doc)),
+function normalize(doc: OpenApiDoc): OpenApiDoc {
+  const cleaned = normalizeBodylessResponses(
+    stripNonOpenApiKeys(doc),
   ) as OpenApiDoc;
   if (cleaned.paths && typeof cleaned.paths === "object") {
     cleaned.paths = stripTrailingSlashes(
@@ -162,9 +159,7 @@ function normalize(
 
 async function generate(): Promise<string> {
   const { default: app } = await import("@/app");
-  const { fileBodiesAsMultipart, OPENAPI_PUBLISH_HEADER } = await import(
-    "@/api/lib/openapi"
-  );
+  const { OPENAPI_PUBLISH_HEADER } = await import("@/api/lib/openapi");
   return new Promise((resolve, reject) => {
     app.listen(0, async (server) => {
       try {
@@ -177,10 +172,7 @@ async function generate(): Promise<string> {
             `GET ${DOCS_JSON_PATH} returned ${res.status} (expected 200). The openapi plugin is dev-only; is NODE_ENV=production?`,
           );
         }
-        const doc = normalize(
-          (await res.json()) as OpenApiDoc,
-          fileBodiesAsMultipart,
-        );
+        const doc = normalize((await res.json()) as OpenApiDoc);
         resolve(`${JSON.stringify(doc, null, 2)}\n`);
       } catch (error) {
         reject(error);

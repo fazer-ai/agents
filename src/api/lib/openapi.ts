@@ -163,7 +163,7 @@ export const SESSION_ONLY: DocumentDecoration = {
 export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
 
 const TENANT_HEADER_DESCRIPTION =
-  "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it.";
+  "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.";
 
 const OPENAPI_OPERATION_METHODS = new Set([
   "get",
@@ -244,6 +244,16 @@ export function declareTenantHeader<T>(
   return doc as T;
 }
 
+// Whether a schema has a node with `format: "binary"` anywhere below it: a property or an enum
+// value spelled "binary" is not a file.
+function carriesFile(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(carriesFile);
+  if (node === null || typeof node !== "object") return false;
+  const record = node as Record<string, unknown>;
+  if (record.format === "binary") return true;
+  return Object.values(record).some(carriesFile);
+}
+
 // The plugin lists JSON, urlencoded and multipart for every object body, but a file
 // (`format: "binary"`, a `t.File`) travels only as multipart/form-data. A client that picks the first
 // listed type (JSON) would send an upload that cannot work, so a body that carries a file publishes
@@ -260,11 +270,20 @@ export function fileBodiesAsMultipart(node: unknown): unknown {
     out.requestBody as { content?: Record<string, unknown> } | undefined
   )?.content;
   const multipart = content?.["multipart/form-data"];
-  if (multipart && JSON.stringify(multipart).includes('"binary"')) {
+  if (multipart && carriesFile(multipart)) {
     out.requestBody = {
       ...(out.requestBody as Record<string, unknown>),
       content: { "multipart/form-data": multipart },
     };
   }
   return out;
+}
+
+// The document the spec route serves: the tenant header declared, and a file body as multipart only.
+// The development server (Scalar) and `bun openapi:generate` read the same thing, the prefill apart.
+export function servedDocument<T>(
+  spec: T,
+  { prefill }: { prefill: boolean },
+): T {
+  return fileBodiesAsMultipart(declareTenantHeader(spec, { prefill })) as T;
 }

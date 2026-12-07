@@ -66,6 +66,15 @@ async function routesWithOperations(): Promise<
   return out;
 }
 
+// A schema node with `format: "binary"`, the shape a `t.File` takes.
+const hasBinary = (node: unknown): boolean =>
+  Array.isArray(node)
+    ? node.some(hasBinary)
+    : node !== null && typeof node === "object"
+      ? (node as Record<string, unknown>).format === "binary" ||
+        Object.values(node).some(hasBinary)
+      : false;
+
 const hasTenantHeader = (op: Operation) =>
   (op.parameters ?? []).some(
     (p) => p.name === "x-tenant-id" && p.in === "header",
@@ -171,28 +180,29 @@ describe("the published OpenAPI document", () => {
     });
   });
 
-  // The committed copy, since the media types are normalized by `bun openapi:generate`.
+  // Both documents: the one Scalar shows in development and the published one.
   test("a file upload is published as multipart/form-data only", async () => {
-    const doc = (await Bun.file(
-      new URL("../../openapi.json", import.meta.url),
-    ).json()) as Spec;
-    const uploads = Object.entries(doc.paths).flatMap(([path, item]) =>
-      Object.entries(item)
-        .filter(([, op]) =>
-          JSON.stringify(op.requestBody?.content ?? {}).includes('"binary"'),
-        )
-        .map(([method, op]) => ({
-          label: `${method.toUpperCase()} ${path}`,
-          types: Object.keys(op.requestBody?.content ?? {}),
-        })),
-    );
-    expect(uploads.map((u) => u.label)).toContain(
-      "POST /v1/tenant-settings/company/logo",
-    );
-    expect(
-      uploads.filter((u) => u.types.join() !== "multipart/form-data"),
-    ).toEqual([]);
+    for (const published of [true, false]) {
+      const doc = await spec(published);
+      const uploads = Object.entries(doc.paths).flatMap(([path, item]) =>
+        Object.entries(item)
+          .filter(([, op]) =>
+            Object.values(op.requestBody?.content ?? {}).some(hasBinary),
+          )
+          .map(([method, op]) => ({
+            label: `${method.toUpperCase()} ${path}`,
+            types: Object.keys(op.requestBody?.content ?? {}),
+          })),
+      );
+      expect(uploads.map((u) => u.label)).toContain(
+        "POST /v1/tenant-settings/company/logo",
+      );
+      expect(
+        uploads.filter((u) => u.types.join() !== "multipart/form-data"),
+      ).toEqual([]);
+    }
   });
+
   // Bug it catches: the MCP transport published as unauthenticated, so a reader sends no token.
   test("the MCP transport takes a Bearer token and not the cookie", async () => {
     const doc = await spec(true);
@@ -246,7 +256,14 @@ describe("fileBodiesAsMultipart", () => {
       type: "object",
       properties: { file: { type: "string", format: "binary" } },
     };
-    const plain = { type: "object", properties: { name: { type: "string" } } };
+    // a property named "binary" and an enum value "binary" are not files
+    const plain = {
+      type: "object",
+      properties: {
+        binary: { type: "string" },
+        kind: { type: "string", enum: ["binary", "text"] },
+      },
+    };
     const out = fileBodiesAsMultipart({
       paths: { "/up": { post: body(file) }, "/json": { post: body(plain) } },
     }) as {

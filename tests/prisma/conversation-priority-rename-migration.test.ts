@@ -49,7 +49,17 @@ async function nameOf(id: bigint): Promise<string> {
   return r.rows[0]?.name;
 }
 
-const SETTINGS = {
+type Settings = {
+  toolGuidance: Record<string, string>;
+  monitoring: {
+    decisions: {
+      rules: { when: unknown[]; action: { tool: string; args: object } }[];
+    };
+  };
+  guardrails: { factualGrounding: { sourceTools: string[] } };
+};
+
+const SETTINGS: Settings = {
   toolGuidance: { set_conversation_priority: "Only for clinical cases." },
   monitoring: {
     decisions: {
@@ -75,7 +85,7 @@ async function agent(name: string, tenant = tenantId): Promise<bigint> {
   return BigInt(r.rows[0].id);
 }
 
-async function settingsOf(id: bigint): Promise<typeof SETTINGS> {
+async function settingsOf(id: bigint): Promise<Settings> {
   const r = await suDb.query('SELECT settings FROM "agents" WHERE id = $1', [
     String(id),
   ]);

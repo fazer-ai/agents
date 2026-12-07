@@ -34,6 +34,8 @@ export interface ContractResponse {
 
 const METHODS = new Set(["get", "put", "post", "delete", "patch"]);
 const COMPONENTS_ID = "openapi-components";
+const ISO_DATE_TIME =
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 
 function closed(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(closed);
@@ -83,6 +85,11 @@ function covers(declared: string, actual: string): boolean {
 
 export function contractChecker(spec: Spec) {
   const ajv = new Ajv2020({ strict: false, allErrors: true });
+  // A Date leaves the server as the ISO string JSON writes; the other formats the spec uses (integer
+  // and numeric strings, email, binary) only document the value.
+  ajv.addFormat("date-time", ISO_DATE_TIME);
+  for (const format of ["integer", "numeric", "email", "binary"])
+    ajv.addFormat(format, true);
   ajv.addSchema(
     closed(
       relinked({

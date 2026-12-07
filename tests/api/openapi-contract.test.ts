@@ -42,6 +42,17 @@ const spec = {
       },
       delete: { responses: { "204": { description: "No content." } } },
     },
+    "/v1/things/seen": {
+      get: {
+        responses: {
+          "200": json({
+            type: "object",
+            properties: { at: { type: "string", format: "date-time" } },
+            required: ["at"],
+          }),
+        },
+      },
+    },
     "/v1/things/count": {
       get: {
         responses: {
@@ -176,6 +187,17 @@ describe("the openapi contract of a 2xx", () => {
         body: { n: "3" },
       }),
     ).toContain("/n must be number");
+  });
+
+  test("a date-time is the ISO string a Date becomes in JSON", () => {
+    const seen = (at: string) =>
+      check(get("/api/v1/things/seen"), {
+        status: 200,
+        contentType: JSON_TYPE,
+        body: { at },
+      });
+    expect(seen("2026-12-07T12:00:00.000Z")).toBeNull();
+    expect(seen("07/12/2026")).toContain("/at must match format");
   });
 
   test("the most literal path is the one checked", () => {

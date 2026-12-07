@@ -1,5 +1,10 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  binaryResponse,
+  doc,
+  errors,
+  successResponses,
+} from "@/api/lib/openapi";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
@@ -215,10 +220,15 @@ export const documentApprovalsController = new Elysia({
     {
       requireRole: "AGENT",
       params: idParam,
-      detail: doc(
-        "Preview document approval request",
-        "Renders the document the request would issue, with a placeholder where the number goes. Issues nothing and consumes no number.",
-      ),
+      detail: {
+        ...doc(
+          "Preview document approval request",
+          "Renders the document the request would issue, with a placeholder where the number goes. Issues nothing and consumes no number.",
+        ),
+        ...successResponses({
+          200: binaryResponse("The rendered PDF.", ["application/pdf"]),
+        }),
+      },
       response: errors(400, 401, 403, 404, 422),
     },
   )

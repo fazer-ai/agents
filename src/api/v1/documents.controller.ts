@@ -1,5 +1,10 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  binaryResponse,
+  doc,
+  errors,
+  successResponses,
+} from "@/api/lib/openapi";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
@@ -302,10 +307,15 @@ export const documentsController = new Elysia({
           description: "Document id (BigInt string).",
         }),
       }),
-      detail: doc(
-        "Download document PDF",
-        "Streams the rendered PDF for inline viewing.",
-      ),
+      detail: {
+        ...doc(
+          "Download document PDF",
+          "Streams the rendered PDF for inline viewing.",
+        ),
+        ...successResponses({
+          200: binaryResponse("The document's PDF.", ["application/pdf"]),
+        }),
+      },
       response: errors(400, 401, 403, 404),
     },
   );

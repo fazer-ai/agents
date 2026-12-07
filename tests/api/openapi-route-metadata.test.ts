@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   declareTenantHeader,
   fileBodiesAsMultipart,
+  inlinedComponents,
   NO_TENANT_SELECTOR,
   OPENAPI_PUBLISH_HEADER,
   servedSpecResponse,
@@ -33,7 +34,8 @@ async function spec(published: boolean): Promise<Spec> {
     }),
   );
   expect(res.status).toBe(200);
-  return (await res.json()) as Spec;
+  // the shared errors and tenant header in place, where each operation points at them
+  return inlinedComponents((await res.json()) as Spec);
 }
 
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
@@ -379,10 +381,12 @@ describe("servedSpecResponse", () => {
       paths: { "/a": { get: { security: [{ bearerToken: [] }] } } },
     };
     const out = servedSpecResponse(spec, request) as {
-      paths: { "/a": { get: { parameters?: { name: string }[] } } };
+      paths: { "/a": { get: { parameters?: unknown[] } } };
+      components: { parameters: Record<string, { name: string }> };
     };
-    expect(out.paths["/a"].get.parameters?.map((p) => p.name)).toEqual([
-      "x-tenant-id",
+    expect(out.paths["/a"].get.parameters).toEqual([
+      { $ref: "#/components/parameters/TenantId" },
     ]);
+    expect(out.components.parameters.TenantId?.name).toBe("x-tenant-id");
   });
 });

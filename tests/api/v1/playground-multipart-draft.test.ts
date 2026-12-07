@@ -3,6 +3,7 @@ import { Blob as NativeBlob } from "node:buffer";
 import { Elysia, t } from "elysia";
 import { authPlugin } from "@/api/lib/auth";
 import { playgroundDraftSchema } from "@/api/v1/agents.controller";
+import { emptyTurnUsage } from "@/graph/usage";
 import {
   type MockUserEntity,
   mockFindUnique,
@@ -56,18 +57,36 @@ function buildForm(draft?: unknown): FormData {
 setupPrismaMock();
 const playground = await import("@/modules/playground/service");
 const turns: Record<string, Record<string, unknown>> = {};
-const capture = (name: string) => async (input: Record<string, unknown>) => {
-  turns[name] = input;
-  return {};
+// An empty turn as the service answers it: every request is also checked against the published
+// spec (tests/openapi-contract.ts), so the stub's answer is a body the route can really return.
+const emptyTurn = {
+  reply: "",
+  threadId: "t1",
+  trace: [],
+  sources: [],
+  suppressed: false,
+  usage: emptyTurnUsage(),
+  timing: { modelMs: 0, turnMs: 0 },
 };
+const capture =
+  (name: string, extra: Record<string, unknown>) =>
+  async (input: Record<string, unknown>) => {
+    turns[name] = input;
+    return { ...emptyTurn, ...extra };
+  };
 const audioTurn = spyOn(
   playground,
   "runPlaygroundAudioTurn",
 ).mockImplementation(
-  capture("audio") as unknown as typeof playground.runPlaygroundAudioTurn,
+  capture("audio", {
+    transcription: "",
+  }) as unknown as typeof playground.runPlaygroundAudioTurn,
 );
 const fileTurn = spyOn(playground, "runPlaygroundFileTurn").mockImplementation(
-  capture("file") as unknown as typeof playground.runPlaygroundFileTurn,
+  capture("file", {
+    kind: "document",
+    extracted: "",
+  }) as unknown as typeof playground.runPlaygroundFileTurn,
 );
 const server = (await import("@/app")).default;
 afterAll(() => {

@@ -18,6 +18,8 @@ import {
   operationDescriptionProblems,
   repoFiles,
 } from "./lib/openapi-descriptions";
+import { missingSuccessReport } from "./lib/openapi-responses";
+import { inferSuccessDocument, SUCCESS_FILE } from "./lib/openapi-success";
 
 process.env.NODE_ENV = "development";
 process.env.LOG_LEVEL ??= "warn";
@@ -83,23 +85,51 @@ function reportDescriptions(generated: string): number {
   return 1;
 }
 
+// An operation with no 2xx fails both modes too (scripts/lib/openapi-responses.ts).
+function reportSuccessResponses(generated: string): number {
+  const report = missingSuccessReport(JSON.parse(generated));
+  if (report === null) return 0;
+  console.error(report);
+  return 1;
+}
+
+// The success responses come from the handlers' types (scripts/lib/openapi-success.ts). The file is
+// written before the app boots, because the spec route merges it on each request, and in check mode a
+// stale copy fails like a stale openapi.json.
+async function writeSuccessDocument(write: boolean): Promise<number> {
+  const inferred = `${JSON.stringify(inferSuccessDocument(process.cwd()), null, 2)}\n`;
+  const file = Bun.file(SUCCESS_FILE);
+  const existing = (await file.exists()) ? await file.text() : "";
+  if (inferred === existing) return 0;
+  await Bun.write(SUCCESS_FILE, inferred);
+  if (write) return 0;
+  console.error(
+    `Error: ${SUCCESS_FILE} is out of date and has been regenerated. Stage it and commit (or run \`bun openapi:generate\`).`,
+  );
+  return 1;
+}
+
 async function main() {
   const write = process.argv.includes("--write");
+  const successDrift = await writeSuccessDocument(write);
   const generated = await generate();
-  const descriptions = reportDescriptions(generated);
+  const ruleFailures =
+    successDrift |
+    reportDescriptions(generated) |
+    reportSuccessResponses(generated);
 
   const outFile = Bun.file(OUTPUT_PATH);
   const existing = (await outFile.exists()) ? await outFile.text() : "";
 
   if (generated === existing) {
     if (write) console.error(`${OUTPUT_PATH} is up to date.`);
-    return descriptions;
+    return ruleFailures;
   }
 
   await Bun.write(OUTPUT_PATH, generated);
   if (write) {
     console.error(`${OUTPUT_PATH} written.`);
-    return descriptions;
+    return ruleFailures;
   }
 
   console.error(

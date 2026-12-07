@@ -27,6 +27,7 @@ const getDashboardCosts = spyOn(
   noteMetricsRead(120, 340);
   if (slowCosts.refuse) throw new MetricsTooSlowError(15_000);
   return {
+    grain: "day",
     totalCostUsd: 0,
     requests: 0,
     tokens: { prompt: 0, completion: 0 },

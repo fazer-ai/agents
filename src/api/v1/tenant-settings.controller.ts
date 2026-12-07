@@ -1,5 +1,10 @@
 import { Elysia, t } from "elysia";
-import { doc, errors } from "@/api/lib/openapi";
+import {
+  binaryResponse,
+  doc,
+  errors,
+  successResponses,
+} from "@/api/lib/openapi";
 import { tRanged } from "@/api/lib/ranged";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
@@ -576,10 +581,15 @@ export const tenantSettingsController = new Elysia({
     },
     {
       requireRole: "TENANT_ADMIN",
-      detail: doc(
-        "Download company logo",
-        "Streams the tenant's letterhead logo.",
-      ),
+      detail: {
+        ...doc(
+          "Download company logo",
+          "Streams the tenant's letterhead logo.",
+        ),
+        ...successResponses({
+          200: binaryResponse("The logo's bytes.", ["image/png", "image/jpeg"]),
+        }),
+      },
       response: errors(401, 403, 404),
     },
   );

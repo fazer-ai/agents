@@ -37,6 +37,7 @@ const getFilterOptions = spyOn(options, "getFilterOptions").mockImplementation(
   (async () => ({
     agents: [],
     inboxes: [],
+    firstRecordAt: null,
   })) as unknown as typeof options.getFilterOptions,
 );
 const activity = await import("@/modules/analytics/activity");

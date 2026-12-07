@@ -79,7 +79,7 @@ mock.module("@/modules/conversations/service", () => ({
   }),
   returnConversationToAgent: mock(async () => {
     reached.push("return");
-    return "unassigned" as const;
+    return "returned" as const;
   }),
   setConversationStatus: mock(async () => {
     reached.push("status");

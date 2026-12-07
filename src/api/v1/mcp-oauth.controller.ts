@@ -7,6 +7,7 @@ import {
   NO_TENANT_SELECTOR,
   OAuthErrorResponse,
   SESSION_ONLY,
+  successStatus,
 } from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
 import { requireSession } from "@/api/lib/step-up";
@@ -143,6 +144,7 @@ export const mcpOAuthController = new Elysia({
     },
     {
       detail: {
+        ...successStatus(201),
         ...doc(
           "Register an MCP OAuth client",
           "RFC 7591 Dynamic Client Registration for a public PKCE client. Enabled by default: registers the redirect URIs (strict allowlist) and intersects scopes with the supported set. With MCP_DCR_ENABLED=false it returns 404, with no signal the route exists.",

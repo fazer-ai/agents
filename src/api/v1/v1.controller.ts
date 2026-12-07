@@ -1,6 +1,12 @@
 import { Elysia, t } from "elysia";
 import { createInvite } from "@/api/features/invitations/invitation.service";
-import { doc, errors, NO_TENANT_SELECTOR } from "@/api/lib/openapi";
+import {
+  binaryResponse,
+  doc,
+  errors,
+  NO_TENANT_SELECTOR,
+  successResponses,
+} from "@/api/lib/openapi";
 import {
   badQueryParam,
   parseQueryCount,
@@ -632,6 +638,12 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           "Stream conversation media",
           "Proxies a conversation attachment (voice note, image, or file) from the tenant's Chatwoot through our origin for CSP-clean in-app playback.",
         ),
+        ...successResponses({
+          200: binaryResponse(
+            "The attachment's bytes, in the content type Chatwoot serves it with.",
+            ["*/*"],
+          ),
+        }),
         tags: ["Conversations"],
       },
       response: errors(400, 401, 404, 422),

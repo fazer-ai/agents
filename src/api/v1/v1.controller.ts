@@ -137,6 +137,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
         "Returns the identity of the instance serving this request.",
       ),
       tags: ["Tenants"],
+      ...NO_TENANT_SELECTOR,
     },
     response: errors(401),
   })
@@ -463,6 +464,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
           "Resolves a Chatwoot conversation (account, display id, optional inbox) to this platform's conversation id and its tenant, among the tenants the caller can open. Empty when none of them has it; more than one entry only when the account id is ambiguous and no inbox was given.",
         ),
         tags: ["Conversations"],
+        ...NO_TENANT_SELECTOR,
       },
       response: errors(400, 401, 404, 422),
     },

@@ -3377,7 +3377,7 @@
           "Admin"
         ],
         "summary": "Admin stats",
-        "description": "Return user and admin counts for the resolved tenant scope.",
+        "description": "Return user and admin counts for the resolved tenant scope. A SUPER_ADMIN or fleet key picks the tenant with the tenantId query parameter, and without it the counts are fleet-wide: x-tenant-id does not narrow them.",
         "parameters": [
           {
             "name": "tenantId",
@@ -3487,7 +3487,7 @@
           "Admin"
         ],
         "summary": "List users",
-        "description": "Return a paginated, optionally filtered list of users.",
+        "description": "Return a paginated, optionally filtered list of users. A SUPER_ADMIN or fleet key picks the tenant with the tenantId query parameter, and without it the list is fleet-wide: x-tenant-id does not narrow it.",
         "parameters": [
           {
             "name": "page",
@@ -5758,18 +5758,7 @@
             }
           }
         },
-        "operationId": "getV1Meta",
-        "parameters": [
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
+        "operationId": "getV1Meta"
       }
     },
     "/v1/tenants": {
@@ -6812,15 +6801,6 @@
             "required": false,
             "schema": {
               "description": "SHA-256 (hex) of the route token in the outgoing URL of the Agent Bot the link came through. Names the Chatwoot server the conversation belongs to, which account and inbox ids alone do not.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
               "type": "string"
             }
           }
@@ -37091,18 +37071,7 @@
             }
           }
         },
-        "operationId": "getV1Api-keysFleet",
-        "parameters": [
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
+        "operationId": "getV1Api-keysFleet"
       },
       "post": {
         "tags": [
@@ -37292,18 +37261,7 @@
             }
           }
         },
-        "operationId": "postV1Api-keysFleet",
-        "parameters": [
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
+        "operationId": "postV1Api-keysFleet"
       }
     },
     "/v1/api-keys/fleet/{id}": {
@@ -37320,15 +37278,6 @@
             "required": true,
             "schema": {
               "description": "API key id (BigInt serialized as a string).",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
               "type": "string"
             }
           }
@@ -41352,18 +41301,7 @@
             }
           }
         },
-        "operationId": "getV1Instance-health",
-        "parameters": [
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
+        "operationId": "getV1Instance-health"
       }
     },
     "/v1/instance-health/database": {
@@ -41385,15 +41323,6 @@
                 "24h",
                 "7d"
               ]
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
             }
           }
         ],
@@ -41567,18 +41496,7 @@
             }
           }
         },
-        "operationId": "getV1Instance-healthChannels",
-        "parameters": [
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
+        "operationId": "getV1Instance-healthChannels"
       },
       "post": {
         "tags": [
@@ -41871,18 +41789,7 @@
             }
           }
         },
-        "operationId": "postV1Instance-healthChannels",
-        "parameters": [
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
+        "operationId": "postV1Instance-healthChannels"
       }
     },
     "/v1/instance-health/channels/{id}": {
@@ -41899,15 +41806,6 @@
             "required": true,
             "schema": {
               "description": "Instance alert channel id (BigInt serialized as a string).",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
               "type": "string"
             }
           }
@@ -42225,15 +42123,6 @@
               "description": "Instance alert channel id (BigInt serialized as a string).",
               "type": "string"
             }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -42359,15 +42248,6 @@
             "required": true,
             "schema": {
               "description": "Instance alert channel id (BigInt serialized as a string).",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
               "type": "string"
             }
           }
@@ -42542,18 +42422,7 @@
             }
           }
         },
-        "operationId": "getV1Instance-healthThresholds",
-        "parameters": [
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
+        "operationId": "getV1Instance-healthThresholds"
       }
     },
     "/v1/instance-health/thresholds/{signal}": {
@@ -42570,15 +42439,6 @@
             "required": true,
             "schema": {
               "description": "Signal key, from GET /v1/instance-health.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
               "type": "string"
             }
           }
@@ -42823,15 +42683,6 @@
             "required": true,
             "schema": {
               "description": "Signal key, from GET /v1/instance-health.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
               "type": "string"
             }
           }
@@ -54876,15 +54727,6 @@
               "description": "The opaque pending-authorization id from /authorize.",
               "type": "string"
             }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -54988,15 +54830,6 @@
             "schema": {
               "minLength": 1,
               "description": "The opaque pending-authorization id from /authorize.",
-              "type": "string"
-            }
-          },
-          {
-            "name": "x-tenant-id",
-            "in": "header",
-            "required": false,
-            "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant, so it must send this on an operation that acts on one tenant's data. A person who belongs to more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key is pinned to its own tenant and ignores it. It never replaces a target the operation takes from its path, query or body.",
-            "schema": {
               "type": "string"
             }
           }

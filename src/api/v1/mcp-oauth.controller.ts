@@ -4,6 +4,7 @@ import type { UserRole } from "@/../generated/prisma/client";
 import {
   doc,
   errors,
+  NO_TENANT_SELECTOR,
   OAuthErrorResponse,
   SESSION_ONLY,
 } from "@/api/lib/openapi";
@@ -406,6 +407,7 @@ export const mcpOAuthController = new Elysia({
           "Returns the details of a pending authorization (client, redirect destination, scopes, tenant, account) for the SPA consent screen, plus a one-time CSRF token. 404 if the request is unknown, expired, already consumed, or owned by a different user.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       requireAuth: true,
       response: errors(401, 403, 404),
@@ -518,6 +520,7 @@ export const mcpOAuthController = new Elysia({
           "Approves or denies a pending authorization. Verifies the CSRF token and single-use-consumes the request; on approve, mints the authorization code from the stored record and remembers the approval (revocable). Returns { redirect } for the SPA to navigate to.",
         ),
         ...SESSION_ONLY,
+        ...NO_TENANT_SELECTOR,
       },
       requireAuth: true,
       response: errors(400, 401, 403, 404, 409, 422),

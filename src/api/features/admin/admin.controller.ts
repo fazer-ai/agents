@@ -123,7 +123,7 @@ export const adminController = new Elysia({
       }),
       detail: doc(
         "Admin stats",
-        "Return user and admin counts for the resolved tenant scope.",
+        "Return user and admin counts for the resolved tenant scope. A SUPER_ADMIN or fleet key picks the tenant with the tenantId query parameter, and without it the counts are fleet-wide: x-tenant-id does not narrow them.",
       ),
       response: errors(400, 401, 403),
     },
@@ -179,7 +179,7 @@ export const adminController = new Elysia({
       }),
       detail: doc(
         "List users",
-        "Return a paginated, optionally filtered list of users.",
+        "Return a paginated, optionally filtered list of users. A SUPER_ADMIN or fleet key picks the tenant with the tenantId query parameter, and without it the list is fleet-wide: x-tenant-id does not narrow it.",
       ),
       response: errors(400, 401, 403),
     },

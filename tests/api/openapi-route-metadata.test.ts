@@ -140,6 +140,23 @@ describe("the published OpenAPI document", () => {
     "GET /v1/mcp/admin/approvals",
     "DELETE /v1/mcp/admin/approvals/{id}",
     "POST /v1/mcp",
+    "GET /v1/meta",
+    "GET /v1/conversations/chatwoot-link",
+    "GET /v1/api-keys/fleet",
+    "POST /v1/api-keys/fleet",
+    "DELETE /v1/api-keys/fleet/{id}",
+    "GET /v1/mcp/oauth/consent/{req}",
+    "POST /v1/mcp/oauth/consent/{req}",
+    "GET /v1/instance-health",
+    "GET /v1/instance-health/database",
+    "GET /v1/instance-health/channels",
+    "POST /v1/instance-health/channels",
+    "PATCH /v1/instance-health/channels/{id}",
+    "DELETE /v1/instance-health/channels/{id}",
+    "POST /v1/instance-health/channels/{id}/test",
+    "GET /v1/instance-health/thresholds",
+    "PUT /v1/instance-health/thresholds/{signal}",
+    "DELETE /v1/instance-health/thresholds/{signal}",
   ]);
   const withoutTenant = (label: string) =>
     NO_TENANT.has(label) || label.includes(" /d/");
@@ -161,7 +178,10 @@ describe("the published OpenAPI document", () => {
     // every listed exception is a real authenticated operation, so a renamed route cannot hide
     const labels = authenticated.map((r) => r.label);
     expect([...NO_TENANT].filter((l) => !labels.includes(l))).toEqual([]);
+    // a person in two tenants reaches the second one's record only through the header
     for (const label of [
+      "GET /v1/tenants/{id}",
+      "PATCH /v1/tenants/{id}",
       "GET /v1/agents",
       "POST /admin/invitations",
       "PATCH /auth/me",

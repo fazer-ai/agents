@@ -16,7 +16,8 @@ const { NATIVE_TOOL_NAMES, RAG_TOOL_NAMES } = await import(
 );
 
 // The set_conversation_priority card: what the agent loaded is shown, and a save writes the note
-// into toolGuidance and the ticked priorities into setConversationPriority, in catalog order.
+// into toolGuidance and the picked priorities into setConversationPriority, in catalog order. The
+// priorities are pills (buttons with aria-pressed); clearing is its own switch, stored as "none".
 //
 // Assertions reduce to strings or booleans before `expect`: a failing expectation that holds a DOM
 // node serializes a cyclic happy-dom tree and stalls the runner.
@@ -69,7 +70,13 @@ const AGENT = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-function stubApi(): Array<{ method: string; path: string; body: unknown }> {
+function stubApi(
+  allowed: string[],
+): Array<{ method: string; path: string; body: unknown }> {
+  const agent = {
+    ...AGENT,
+    settings: { ...AGENT.settings, setConversationPriority: { allowed } },
+  };
   const asked: Array<{ method: string; path: string; body: unknown }> = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -83,7 +90,7 @@ function stubApi(): Array<{ method: string; path: string; body: unknown }> {
       "GET /api/auth/me": {
         user: { id: "1", email: "a@b.c", role: "ADMIN" },
       },
-      "GET /api/v1/agents/1": { agent: AGENT },
+      "GET /api/v1/agents/1": { agent },
       "GET /api/v1/agents/1/tool-selections": {
         grants: GRANTS,
         catalog: CATALOG,
@@ -94,7 +101,7 @@ function stubApi(): Array<{ method: string; path: string; body: unknown }> {
         agentUpdatedAt: "2026-01-02T00:00:00.000Z",
       },
       "PATCH /api/v1/agents/1": {
-        agent: { ...AGENT, updatedAt: "2026-01-02T00:00:00.000Z" },
+        agent: { ...agent, updatedAt: "2026-01-02T00:00:00.000Z" },
       },
       "GET /api/v1/business-hours": { businessHours: [] },
       "GET /api/v1/tenant-settings": {
@@ -113,15 +120,51 @@ function stubApi(): Array<{ method: string; path: string; body: unknown }> {
 
 const text = () => document.body.textContent ?? "";
 
-function box(label: string): HTMLInputElement | null {
-  const row = [...document.querySelectorAll("label")].find(
-    (l) => l.textContent?.trim() === label,
+const PILLS = ["Urgent", "High", "Medium", "Low"];
+
+function pill(label: string): HTMLButtonElement | null {
+  return (
+    [
+      ...document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+    ].find((b) => b.textContent?.trim() === label) ?? null
   );
-  return row?.querySelector<HTMLInputElement>('input[type="checkbox"]') ?? null;
 }
 
-async function openCard() {
-  const asked = stubApi();
+const pressed = () =>
+  PILLS.filter((l) => pill(l)?.getAttribute("aria-pressed") === "true");
+
+function clearSwitch(): HTMLButtonElement | null {
+  const label = [...document.querySelectorAll("label")].find(
+    (l) => l.textContent?.trim() === "May clear the priority",
+  );
+  const id = label?.getAttribute("for");
+  return id
+    ? document.querySelector<HTMLButtonElement>(`[role="switch"][id="${id}"]`)
+    : null;
+}
+
+const switchState = () => {
+  const sw = clearSwitch();
+  return `${sw?.getAttribute("aria-checked")}${sw?.disabled ? " disabled" : ""}`;
+};
+
+const scope = () =>
+  document.querySelector('[data-testid="priority-scope"]')?.textContent ?? "";
+
+async function save(asked: Array<{ method: string; body: unknown }>) {
+  const button = [...document.querySelectorAll("button")].find(
+    (b) => b.textContent?.trim() === "Save",
+  );
+  fireEvent.click(button as HTMLElement);
+  return await waitFor(() => {
+    const p = asked.find((a) => a.method === "PATCH");
+    if (!p) throw new Error("no PATCH yet");
+    return p.body as { settings: Record<string, Record<string, unknown>> };
+  });
+}
+
+async function openCard(allowed: string[] = ["urgent"]) {
+  const asked = stubApi(allowed);
   render(
     <MemoryRouter initialEntries={["/agents/1/tools"]}>
       <ThemeProvider>
@@ -145,43 +188,38 @@ async function openCard() {
   );
   fireEvent.click(settings[0] as HTMLElement);
   await waitFor(() => {
-    if (!box("Urgent")) throw new Error("the priority boxes are not there yet");
+    if (!pill("Urgent"))
+      throw new Error("the priority pills are not there yet");
   });
   return asked;
 }
 
 describe("the set_conversation_priority card", () => {
-  test("shows the stored note and the stored priorities", async () => {
+  test("shows the stored note, the stored priorities as pressed pills and clearing off", async () => {
     await openCard();
     const note = [...document.querySelectorAll("textarea")].map((t) => t.value);
     expect(note.includes("Só casos clínicos.")).toBe(true);
-    const ticked = ["Urgent", "High", "Medium", "Low", "None (clear)"].filter(
-      (l) => box(l)?.checked,
-    );
-    expect(ticked).toEqual(["Urgent"]);
+    expect(pressed()).toEqual(["Urgent"]);
+    expect(switchState()).toBe("false");
+    expect(scope()).toBe("");
   });
 
-  test("a save writes the note and the ticked priorities in catalog order", async () => {
+  test("a save writes the note, the picked pills in catalog order and the clearing switch", async () => {
     const asked = await openCard();
-    // NOTE: unticked and ticked again, so the form holds none before urgent
-    fireEvent.click(box("Urgent") as HTMLElement);
-    fireEvent.click(box("None (clear)") as HTMLElement);
-    fireEvent.click(box("Urgent") as HTMLElement);
+    // NOTE: unpicked and picked again after high, so the form holds high before urgent
+    fireEvent.click(pill("Urgent") as HTMLElement);
+    fireEvent.click(pill("High") as HTMLElement);
+    fireEvent.click(pill("Urgent") as HTMLElement);
+    fireEvent.click(clearSwitch() as HTMLElement);
+    expect(pressed()).toEqual(["Urgent", "High"]);
+    expect(switchState()).toBe("true");
     const area = [...document.querySelectorAll("textarea")].find(
       (t) => t.value === "Só casos clínicos.",
     );
     fireEvent.change(area as HTMLElement, {
       target: { value: "Urgente antes de transferir caso clínico." },
     });
-    const save = [...document.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Save",
-    );
-    fireEvent.click(save as HTMLElement);
-    const patch = await waitFor(() => {
-      const p = asked.find((a) => a.method === "PATCH");
-      if (!p) throw new Error("no PATCH yet");
-      return p.body as { settings: Record<string, Record<string, unknown>> };
-    });
+    const patch = await save(asked);
     expect(
       JSON.stringify({
         allowed: patch.settings.setConversationPriority?.allowed,
@@ -189,9 +227,44 @@ describe("the set_conversation_priority card", () => {
       }),
     ).toBe(
       JSON.stringify({
-        allowed: ["urgent", "none"],
+        allowed: ["urgent", "high", "none"],
         note: "Urgente antes de transferir caso clínico.",
       }),
     );
+  });
+
+  test("with no pill picked the card says any priority, and the switch reads on and is locked", async () => {
+    const asked = await openCard([]);
+    expect(pressed()).toEqual([]);
+    expect(scope()).toBe("Any priority");
+    expect(switchState()).toBe("true disabled");
+    // Picking a priority unlocks the switch, off: clearing is now a choice.
+    fireEvent.click(pill("Low") as HTMLElement);
+    expect(scope()).toBe("");
+    expect(switchState()).toBe("false");
+    // With clearing on, unpicking the last priority goes back to any, not to "only clearing".
+    fireEvent.click(clearSwitch() as HTMLElement);
+    fireEvent.click(pill("Low") as HTMLElement);
+    expect(scope()).toBe("Any priority");
+    expect(switchState()).toBe("true disabled");
+    fireEvent.click(pill("Medium") as HTMLElement);
+    const patch = await save(asked);
+    expect(
+      JSON.stringify(patch.settings.setConversationPriority?.allowed),
+    ).toBe(JSON.stringify(["medium"]));
+  });
+
+  test("a stored list with only clearing is shown as such, and turning the switch off means any", async () => {
+    const asked = await openCard(["none"]);
+    expect(pressed()).toEqual([]);
+    expect(scope()).toBe("Only clearing");
+    expect(switchState()).toBe("true");
+    fireEvent.click(clearSwitch() as HTMLElement);
+    expect(scope()).toBe("Any priority");
+    expect(switchState()).toBe("true disabled");
+    const patch = await save(asked);
+    expect(
+      JSON.stringify(patch.settings.setConversationPriority?.allowed),
+    ).toBe(JSON.stringify([]));
   });
 });

@@ -1,6 +1,14 @@
 import type { TFunction } from "i18next";
+import {
+  CircleAlert,
+  type LucideIcon,
+  SignalHigh,
+  SignalLow,
+  SignalMedium,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { FormField, Textarea } from "@/client/components";
+import { FormField, SwitchField, Textarea } from "@/client/components";
+import { cn } from "@/client/lib/utils";
 import {
   CONVERSATION_PRIORITY_VALUES,
   type ConversationPriorityValue,
@@ -114,37 +122,140 @@ export function ConversationPriorityFields({
         group
         description={t(
           "editor.conversationPriority.allowedHint",
-          "Optional. With none ticked, it may set any. Another value is refused and the agent is told which ones it may use.",
+          "Optional. Another value is refused and the agent is told which ones it may use.",
         )}
       >
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          {CONVERSATION_PRIORITY_VALUES.map((value) => (
-            <label
-              key={value}
-              className="text-text-secondary flex items-center gap-1.5 text-xs"
-            >
-              <input
-                type="checkbox"
-                checked={conversationPriority.allowed.includes(value)}
-                onChange={(e) =>
-                  setConversationPriority({
-                    ...conversationPriority,
-                    // Kept in catalog order, so unticking and reticking is not a hidden edit.
-                    allowed: serializeAllowedPriorities(
-                      e.target.checked
-                        ? [...conversationPriority.allowed, value]
-                        : conversationPriority.allowed.filter(
-                            (v) => v !== value,
-                          ),
-                    ),
-                  })
-                }
-              />
-              {priorityLabel(t, value)}
-            </label>
-          ))}
-        </div>
+        <AllowedPriorities
+          allowed={conversationPriority.allowed}
+          onChange={(allowed) =>
+            setConversationPriority({ ...conversationPriority, allowed })
+          }
+        />
       </FormField>
+    </div>
+  );
+}
+
+type SettablePriority = Exclude<ConversationPriorityValue, "none">;
+
+// Chatwoot's own priority look: an alert for urgent, signal bars for the rest, one color each.
+// Literal class strings, so Tailwind keeps them.
+const PILL_LOOK: Record<
+  SettablePriority,
+  { icon: LucideIcon; on: string; off: string }
+> = {
+  urgent: {
+    icon: CircleAlert,
+    on: "border-red-600 bg-red-600 text-white",
+    off: "border-red-500/60 text-red-600 dark:text-red-400 hover:bg-red-500/10",
+  },
+  high: {
+    icon: SignalHigh,
+    on: "border-orange-500 bg-orange-500 text-white",
+    off: "border-orange-500/60 text-orange-600 dark:text-orange-400 hover:bg-orange-500/10",
+  },
+  medium: {
+    icon: SignalMedium,
+    on: "border-amber-500 bg-amber-500 text-white",
+    off: "border-amber-500/60 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10",
+  },
+  low: {
+    icon: SignalLow,
+    on: "border-sky-600 bg-sky-600 text-white",
+    off: "border-sky-500/60 text-sky-700 dark:text-sky-400 hover:bg-sky-500/10",
+  },
+};
+
+const SETTABLE = CONVERSATION_PRIORITY_VALUES.filter(
+  (v): v is SettablePriority => v !== "none",
+);
+
+// The stored list keeps its shape (`none` is one more value in it); the screen splits it. With no
+// priority picked the list is empty and the tool may set any value, clearing included, so the
+// switch reads on and cannot be changed. A stored ["none"] (only clearing) is shown as such, with
+// the switch on so it can be turned back to "any". Unpicking the last priority leaves "any".
+function AllowedPriorities({
+  allowed,
+  onChange,
+}: {
+  allowed: ConversationPriorityValue[];
+  onChange: (allowed: ConversationPriorityValue[]) => void;
+}) {
+  const { t } = useTranslation();
+  const picked = SETTABLE.filter((v) => allowed.includes(v));
+  const canClear = allowed.includes("none");
+  const onlyClear = picked.length === 0 && canClear;
+  const any = picked.length === 0 && !canClear;
+
+  function toggle(value: SettablePriority) {
+    const next = picked.includes(value)
+      ? picked.filter((v) => v !== value)
+      : [...picked, value];
+    // Kept in catalog order, so unpicking and picking again is not a hidden edit.
+    onChange(
+      serializeAllowedPriorities(
+        next.length > 0 && canClear ? [...next, "none"] : next,
+      ),
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <fieldset
+        aria-label={t(
+          "editor.conversationPriority.allowed",
+          "Priorities it may set",
+        )}
+        className="m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0"
+      >
+        {SETTABLE.map((value) => {
+          const look = PILL_LOOK[value];
+          const Icon = look.icon;
+          const on = picked.includes(value);
+          return (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={on}
+              onClick={() => toggle(value)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium transition-colors",
+                on ? look.on : look.off,
+              )}
+            >
+              <Icon className="size-3.5" aria-hidden="true" />
+              {priorityLabel(t, value)}
+            </button>
+          );
+        })}
+        {(any || onlyClear) && (
+          <span
+            className="text-text-muted text-xs"
+            data-testid="priority-scope"
+          >
+            {any
+              ? t("editor.conversationPriority.any", "Any priority")
+              : t("editor.conversationPriority.onlyClear", "Only clearing")}
+          </span>
+        )}
+      </fieldset>
+      <SwitchField
+        checked={any || canClear}
+        disabled={any}
+        onCheckedChange={(on) =>
+          onChange(
+            serializeAllowedPriorities(on ? [...picked, "none"] : picked),
+          )
+        }
+        label={t(
+          "editor.conversationPriority.canClear",
+          "May clear the priority",
+        )}
+        help={t(
+          "editor.conversationPriority.canClearHelp",
+          "Lets the agent remove the conversation's priority. With no priority picked above it may set any, clearing included.",
+        )}
+      />
     </div>
   );
 }

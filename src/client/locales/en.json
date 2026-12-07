@@ -2051,7 +2051,10 @@
     "conversationNotesToolsUsedHelp": "One message per turn that used a tool, with the tool names only. What each tool was given and returned stays out, since it can carry the customer's data; the Logs page shows it.",
     "conversationPriority": {
       "allowed": "Priorities it may set",
-      "allowedHint": "Optional. With none ticked, it may set any. Another value is refused and the agent is told which ones it may use.",
+      "allowedHint": "Optional. Another value is refused and the agent is told which ones it may use.",
+      "any": "Any priority",
+      "canClear": "May clear the priority",
+      "canClearHelp": "Lets the agent remove the conversation's priority. With no priority picked above it may set any, clearing included.",
       "high": "High",
       "instructions": "Usage guidance",
       "instructionsHint": "Optional. When the agent should raise or clear the conversation's priority.",
@@ -2059,6 +2062,7 @@
       "low": "Low",
       "medium": "Medium",
       "none": "None (clear)",
+      "onlyClear": "Only clearing",
       "urgent": "Urgent"
     },
     "credential": "API key",

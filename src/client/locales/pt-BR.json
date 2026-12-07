@@ -2135,7 +2135,10 @@
     "conversationNotesToolsUsedHelp": "Uma mensagem por turno que usou alguma ferramenta, só com os nomes delas. O que cada ferramenta recebeu e devolveu fica de fora, porque pode trazer dados do cliente; a página de Logs mostra isso.",
     "conversationPriority": {
       "allowed": "Prioridades que pode definir",
-      "allowedHint": "Opcional. Sem nenhuma marcada, pode definir qualquer uma. Outro valor é recusado e o agente fica sabendo quais pode usar.",
+      "allowedHint": "Opcional. Outro valor é recusado e o agente fica sabendo quais pode usar.",
+      "any": "Qualquer prioridade",
+      "canClear": "Pode limpar a prioridade",
+      "canClearHelp": "Deixa o agente tirar a prioridade da conversa. Sem nenhuma prioridade escolhida acima, ele pode definir qualquer uma, inclusive limpar.",
       "high": "Alta",
       "instructions": "Orientação de uso",
       "instructionsHint": "Opcional. Quando o agente deve subir ou limpar a prioridade da conversa.",
@@ -2143,6 +2146,7 @@
       "low": "Baixa",
       "medium": "Média",
       "none": "Nenhuma (limpar)",
+      "onlyClear": "Só limpar",
       "urgent": "Urgente"
     },
     "credential": "Chave de API",

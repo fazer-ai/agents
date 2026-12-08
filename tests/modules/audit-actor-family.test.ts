@@ -433,6 +433,110 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
     await collect();
   });
 
+  // ── a disconnect reaches every tenant the connection had a grant in ────────
+
+  // A refresh token as the token endpoint stores it: what keeps a connection alive in a tenant
+  // after its access token expired.
+  async function newRefresh(
+    clientId: string,
+    userId: bigint,
+    of: bigint | null,
+  ) {
+    await suDb.mcpOAuthRefreshToken.create({
+      data: {
+        tokenHash: `h${uniq()}`,
+        jti: `j${uniq()}`,
+        clientId,
+        userId,
+        tenantId: of,
+        scopes: ["mcp:read"],
+        familyId: `f${uniq()}`,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+  }
+
+  // Bug it catches: the row filed only under the tenant the console had selected, so the other
+  // tenant whose access was cut never sees the disconnect in its trail.
+  test("a person's disconnect is recorded in every tenant the connection reached", async () => {
+    const client = await newClient("TwoTenants");
+    const user = await newUser(tenantId);
+    await suDb.tenantUser.create({
+      data: { tenantId: otherTenantId, userId: user.id, role: "AGENT" },
+    });
+    await upsertApproval(user.id, client.clientId, ["mcp:read"], appDb);
+    for (const of of [tenantId, otherTenantId]) {
+      await issueAccessToken({
+        clientId: client.clientId,
+        userId: user.id,
+        tenantId: of,
+        role: "AGENT",
+        scopes: ["mcp:read"],
+        base: appDb,
+      });
+    }
+    const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
+    await disconnectClient(ctx, client.clientId, appDb);
+    for (const of of [tenantId, otherTenantId]) {
+      const rows = await tenantRows(of, "mcp_client.disconnect");
+      expect(rows.filter((r) => r.actorId === user.id).length).toBe(1);
+      expect(rows.at(-1)?.after).toMatchObject({
+        clientId: client.clientId,
+        revokedAccessTokens: 2,
+      });
+    }
+    // idempotent in every trail
+    await disconnectClient(ctx, client.clientId, appDb);
+    for (const of of [tenantId, otherTenantId]) {
+      const rows = await tenantRows(of, "mcp_client.disconnect");
+      expect(rows.filter((r) => r.actorId === user.id).length).toBe(1);
+    }
+  });
+
+  // Bug it catches: the selected tenant filed as reached when the connection had no grant there, and
+  // a live refresh token (its access token gone) not counted as reach.
+  test("only the tenants with a live grant are recorded, a refresh token included", async () => {
+    const client = await newClient("RefreshOnly");
+    const user = await newUser(tenantId);
+    await suDb.tenantUser.create({
+      data: { tenantId: otherTenantId, userId: user.id, role: "AGENT" },
+    });
+    await upsertApproval(user.id, client.clientId, ["mcp:read"], appDb);
+    await newRefresh(client.clientId, user.id, otherTenantId);
+    const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
+    await disconnectClient(ctx, client.clientId, appDb);
+    const other = await tenantRows(otherTenantId, "mcp_client.disconnect");
+    expect(other.filter((r) => r.actorId === user.id).length).toBe(1);
+    const selected = await tenantRows(tenantId, "mcp_client.disconnect");
+    expect(selected.filter((r) => r.actorId === user.id)).toEqual([]);
+  });
+
+  // A SUPER_ADMIN with a fleet grant and a grant in a tenant: the fleet trail and that tenant's.
+  test("a SUPER_ADMIN's fleet and tenant grants are recorded in both trails", async () => {
+    const client = await newClient("FleetAndTenant");
+    await upsertApproval(FLEET_ACTOR, client.clientId, ["mcp:read"], appDb);
+    await newRefresh(client.clientId, FLEET_ACTOR, null);
+    await newRefresh(client.clientId, FLEET_ACTOR, otherTenantId);
+    await clearAudit();
+    await disconnectClient(
+      { ...fleetAdmin, tenantId, userId: FLEET_ACTOR },
+      client.clientId,
+      appDb,
+    );
+    expect((await fleetRows("mcp_client.disconnect")).length).toBe(1);
+    expect(
+      (await tenantRows(otherTenantId, "mcp_client.disconnect")).filter(
+        (r) => r.actorId === FLEET_ACTOR,
+      ).length,
+    ).toBe(1);
+    expect(
+      (await tenantRows(tenantId, "mcp_client.disconnect")).filter(
+        (r) => r.actorId === FLEET_ACTOR,
+      ),
+    ).toEqual([]);
+    await clearAudit();
+  });
+
   // ── users and invitations: the SUBJECT's trail ────────────────────────────
 
   test("a role change is filed under the TARGET's tenant, never the actor's", async () => {

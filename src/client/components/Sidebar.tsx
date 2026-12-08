@@ -190,7 +190,7 @@ function SidebarFooter({
   onNavigate,
   showCollapseToggle = false,
 }: SidebarFooterProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { config: branding } = useBranding();
   const supportModal = useModalController();
 
@@ -198,7 +198,7 @@ function SidebarFooter({
     return null;
 
   // White-label overrides: the operator's own site and support inbox replace the defaults, and
-  // the GitHub entry can be hidden. The server sanitizes what it stores, but the URL still only rides
+  // one switch hides the GitHub and documentation entries, which both point at the fazer.ai product. The server sanitizes what it stores, but the URL still only rides
   // into an href after the allowlist check any externally-sourced link gets (defense in depth against
   // a tampered cache or response).
   const customSiteUrl =
@@ -262,10 +262,12 @@ function SidebarFooter({
   }
 
   const secondaryItems = SECONDARY_LINKS.filter(
-    (link) => !(link.id === "github" && hideGithub),
+    (link) => !((link.id === "github" || link.id === "docs") && hideGithub),
   ).map((link) => {
     const isCustomSite = link.id === "website" && customSiteUrl !== null;
-    const href = isCustomSite ? customSiteUrl : link.href;
+    const defaultHref =
+      typeof link.href === "function" ? link.href(i18n.language) : link.href;
+    const href = isCustomSite ? customSiteUrl : defaultHref;
     const label = isCustomSite
       ? hostnameOf(customSiteUrl)
       : // biome-ignore lint/plugin/no-dynamic-i18n-key: extracted via magic comments in src/client/lib/navigation.tsx

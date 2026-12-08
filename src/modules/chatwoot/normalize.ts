@@ -878,7 +878,8 @@ export function firstAudioAttachment(e: NormalizedChatwootEvent): {
 // transcrição posterior seria descartada como duplicata. A pergunta é se ainda vem mais, não se já há
 // palavras (uma legenda ou um assunto também são). Pelo TIPO DO ARQUIVO, e não por
 // `firstAudioAttachment`, que exige id e `data_url` utilizáveis: um anexo sem url ainda chega ao
-// grafo como placeholder. `hasPendingInboundMediaUpdate` (./webhook.ts) faz outra pergunta.
+// grafo como placeholder. `hasPendingInboundMediaUpdate` (./webhook.ts) faz a mesma pergunta de um
+// `message_updated`, para saber se o update ainda deve as palavras.
 export function awaitsTranscription(n: NormalizedChatwootEvent): boolean {
   if (!isIncomingMessage(n)) return false;
   // O PRIMEIRO áudio, que é o que a transcrição cobre (`firstAudioAttachment` e

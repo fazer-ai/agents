@@ -293,6 +293,41 @@ describe.skipIf(!dbUp)("the Chatwoot ack is durable (issue #1121)", () => {
     });
   });
 
+  // The debt is the file's type with no transcript, not whether the file can be fetched yet: an audio
+  // that arrives without a url is still a voice note owed its words, on the ledger like any other.
+  test("an update with a voice note that has no url yet is recorded as arriving unread", async () => {
+    warmCache();
+    const body = JSON.stringify({
+      event: "message_updated",
+      id: 5011,
+      content: "",
+      message_type: "incoming",
+      private: false,
+      attachments: [{ id: 95011, file_type: "audio" }],
+      conversation: {
+        id: 511,
+        inbox_id: 7,
+        status: "open",
+        meta: { assignee_type: null, assignee: null },
+      },
+    });
+    const r = await receiveChatwootWebhook({
+      routeToken,
+      rawBody: body,
+      getHeader: signedHeaders(body, "durable-late-no-url"),
+      nowSeconds: NOW,
+      base: appDb,
+    });
+    expect(r.turnBearing).toBe(false);
+    const row = (await rowOf("durable-late-no-url"))[0];
+    expect(row?.inboundMessageId).toBe(5011);
+    expect(row?.lateMediaUnread).toBe(true);
+    await suDb.chatwootWebhookDelivery.updateMany({
+      where: { deliveryId: "durable-late-no-url" },
+      data: { status: "PROCESSED", payload: null },
+    });
+  });
+
   // The arrival fact is the receiver's: an update that brought the words says so, and any other
   // delivery says nothing, so the recovery replays a raw note only where it arrived unread.
   test.each([

@@ -414,13 +414,21 @@ export async function drainStoredChatwootDeliveries(
 
   // The body leaves every row that will not be processed from it: one that left PENDING by a road that
   // does not clear it, and one past the ceiling. Both statements read the partial index of the rows
-  // that still hold a body.
+  // that still hold a body. A late voice note's row keeps it while it is still owed (claimed, or DEAD
+  // for the recovery), which reads the contact's pairing from it while the mirror has none.
   const { count: cleared } = await run((db) =>
     db.chatwootWebhookDelivery.updateMany({
       where: {
         ...scope,
         payload: { not: null },
-        OR: [{ status: { not: "PENDING" } }, { receivedAt: { lte: ceiling } }],
+        OR: [
+          { status: "PROCESSED" },
+          {
+            status: { not: "PENDING" },
+            OR: [{ lateMediaUnread: null }, { lateMediaUnread: false }],
+          },
+          { receivedAt: { lte: ceiling } },
+        ],
       },
       data: { payload: null },
     }),

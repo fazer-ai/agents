@@ -11,7 +11,7 @@ import { createHmac } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import { PrismaClient } from "@/../generated/prisma/client";
-import { encryptJson } from "@/api/lib/crypto";
+import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { currentPoolClass, runInPoolClass } from "@/lib/pool-class";
 import { isTransactionNeverStarted } from "@/lib/pool-retry";
 import { drainInFlight, resetShutdownForTest } from "@/lib/shutdown";
@@ -778,6 +778,49 @@ describe.skipIf(!dbUp)("draining the rows the ack stored", () => {
     expect(r.admitted).toBe(0);
     expect(r.cleared).toBe(1);
     expect((await rowById(id)).payload).toBeNull();
+  });
+
+  // A late voice note's row keeps its body, still encrypted, while it is owed (claimed or DEAD for the
+  // recovery, which reads the contact's pairing from it): the drain clears it at the settlement, or
+  // once the row is past the ceiling.
+  test("a late voice note's owed row keeps its encrypted body until it settles or passes the ceiling", async () => {
+    const owed = await ackOnly("queue-late-owed", 611);
+    const settledRow = await ackOnly("queue-late-settled", 612);
+    for (const [id, status] of [
+      [owed, "DEAD"],
+      [settledRow, "PROCESSING"],
+    ] as const)
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id },
+        data: { status, lateMediaUnread: true },
+      });
+    await drainStoredChatwootDeliveries({
+      base: appDb,
+      tenantId,
+      minAgeMs: 60_000,
+    });
+    for (const id of [owed, settledRow]) {
+      const kept = (await rowById(id)).payload;
+      expect(kept).not.toBeNull();
+      expect(kept).not.toContain("conversation_updated");
+      expect(decryptJson<string>(kept as string)).toContain(
+        "conversation_updated",
+      );
+    }
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: settledRow },
+      data: { status: "PROCESSED" },
+    });
+    await pastWindow(owed, STORED_DELIVERY_MAX_AGE_MS + 60_000);
+    const r = await drainStoredChatwootDeliveries({
+      base: appDb,
+      tenantId,
+      minAgeMs: 60_000,
+    });
+    expect(r.cleared).toBeGreaterThanOrEqual(2);
+    expect((await rowById(owed)).payload).toBeNull();
+    expect((await rowById(owed)).status).toBe("DEAD");
+    expect((await rowById(settledRow)).payload).toBeNull();
   });
 
   // The periodic pass rides the sweep's own scheduler job: no second timer, and a stored row that no

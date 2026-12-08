@@ -17,6 +17,7 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { fallbackHandler } from "@/graph/ingest-job";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { LEDGER_READ_HORIZON_MS } from "@/modules/chatwoot/ledger-retention";
 import { mediaReaderFor } from "@/modules/chatwoot/media-reader";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { inboxWatchers } from "@/modules/chatwoot/watchers";
@@ -317,6 +318,10 @@ async function deliver(p: {
   onIngest?: (outcome: string) => void;
   // A recovery's row recorded as an update that arrived with its voice note unread.
   arrivedUnread?: boolean;
+  // The voice note arrives with no url to fetch it from yet.
+  noUrl?: boolean;
+  // When the customer sent the message, as Chatwoot stamps it.
+  sentAt?: Date;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -327,6 +332,7 @@ async function deliver(p: {
   const n = normalizeChatwootEvent({
     event: p.event ?? "message_created",
     id: messageId,
+    ...(p.sentAt ? { created_at: Math.floor(p.sentAt.getTime() / 1000) } : {}),
     content: p.text ?? "",
     message_type: p.template
       ? "template"
@@ -344,7 +350,11 @@ async function deliver(p: {
             {
               id: messageId * 10 + 1,
               file_type: "audio",
-              data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+              ...(p.noUrl
+                ? {}
+                : {
+                    data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+                  }),
               ...(p.transcribed === undefined
                 ? {}
                 : { transcribed_text: p.transcribed }),
@@ -1373,6 +1383,7 @@ describe.skipIf(!dbUp)(
         bot: FREE_WATCHER_BOT,
         heldByBot: HOLDING_WATCHER_BOT,
         event: "message_updated",
+        ledger: true,
         onIngest: (o) => readerSaid.push(o),
       });
       expect(readerSaid).toEqual(["queued"]);
@@ -1412,6 +1423,138 @@ describe.skipIf(!dbUp)(
       expect(appends[0]?.text).toContain(TRANSCRIPT);
     });
 
+    // Being elected is not having read it. On a replay, with no row of the reader's for this update, no
+    // refusal mark and no turn over the message, the owner's row stays owed and goes back to DEAD: only
+    // the reader's own delivery on the ledger lets the next attempt stand down. (A live delivery to a
+    // switched-off route closes as any of its deliveries does, so the replay is the case.)
+    test("a memory owner does not stand down for a reader that has no row for the late voice note", async () => {
+      const convId = 104;
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: FREE_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: {
+          assigneeType: "AgentBot",
+          assigneeId: HOLDING_WATCHER_BOT,
+          status: "pending",
+        },
+      });
+      const ownerRows = () =>
+        suDb.chatwootWebhookDelivery.findMany({
+          where: {
+            tenantId,
+            conversationId: convId,
+            routeAgentBotId: HOLDING_WATCHER_BOT,
+          },
+          select: { status: true },
+          orderBy: { id: "asc" },
+        });
+      // The reader's own copy settled remembering nothing is no evidence either.
+      await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `mrr-${process.pid}-${convId}-reader-nothing`,
+          event: "message_updated",
+          status: "PROCESSED",
+          conversationId: convId,
+          inboundMessageId: 104_101,
+          routeAgentBotId: FREE_WATCHER_BOT,
+          routeRemembers: false,
+        },
+      });
+      for (const lateMediaUndecided of ["hold", "mark"] as const) {
+        const ownerSaid: string[] = [];
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_HELD_WATCHER,
+          bot: HOLDING_WATCHER_BOT,
+          heldByBot: HOLDING_WATCHER_BOT,
+          messageId: 104_101,
+          event: "message_updated",
+          ledger: true,
+          lateMediaUndecided,
+          onIngest: (o) => ownerSaid.push(o),
+        });
+        expect(ownerSaid).toEqual([]);
+      }
+      expect((await ownerRows()).map((r) => r.status)).toEqual([
+        "DEAD",
+        "DEAD",
+      ]);
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: FREE_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+        messageId: 104_101,
+        event: "message_updated",
+        ledger: true,
+      });
+      const replaySaid: string[] = [];
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: HOLDING_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+        messageId: 104_101,
+        event: "message_updated",
+        ledger: true,
+        lateMediaUndecided: "hold",
+        onIngest: (o) => replaySaid.push(o),
+      });
+      expect(replaySaid).toEqual(["covered"]);
+      expect((await ownerRows()).map((r) => r.status)).toEqual([
+        "DEAD",
+        "DEAD",
+        "PROCESSED",
+      ]);
+    });
+
+    // The conversation's refusal mark over the message is the ledger's word too: nobody reads a refused
+    // note, so the owner stands down on it with no row of the reader's.
+    test("a memory owner stands down for the reader on the refusal mark over the late voice note", async () => {
+      const convId = 106;
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: FREE_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: {
+          assigneeType: "AgentBot",
+          assigneeId: HOLDING_WATCHER_BOT,
+          status: "pending",
+          mediaRefusedThroughMessageId: 106_101n,
+        },
+      });
+      const ownerSaid: string[] = [];
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: HOLDING_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+        messageId: 106_101,
+        event: "message_updated",
+        ledger: true,
+        lateMediaUndecided: "hold",
+        onIngest: (o) => ownerSaid.push(o),
+      });
+      expect(ownerSaid).toEqual(["covered"]);
+      expect(
+        await suDb.chatwootWebhookDelivery.findFirst({
+          where: { tenantId, conversationId: convId, event: "message_updated" },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "PROCESSED" });
+    });
+
     // The stand-down needs an elected reader that is another agent. An election that cannot be read
     // is not one (the note stays owed for the next attempt), and neither is an inbox with no reader at
     // all: there a switched-off responder's update waits for its switch, as any of its deliveries does.
@@ -1440,12 +1583,21 @@ describe.skipIf(!dbUp)(
           heldByBot: HOLDING_WATCHER_BOT,
           messageId: 101_101,
           event: "message_updated",
+          ledger: true,
           base: electionDownBase(),
           ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
           onIngest: (o) => ownerSaid.push(o),
         });
         expect(ownerSaid).toEqual([]);
       }
+      // A switched-off route reads nothing, so the election's failure decides nothing here: its first
+      // delivery closes as any delivery to it does, and the recovery's attempt stays owed.
+      const rows = await suDb.chatwootWebhookDelivery.findMany({
+        where: { tenantId, conversationId: convId, event: "message_updated" },
+        select: { status: true },
+        orderBy: { id: "asc" },
+      });
+      expect(rows.map((r) => r.status)).toEqual(["PROCESSED", "DEAD"]);
     });
 
     test("a switched-off responder with no reader in its inbox states nothing on a late voice note", async () => {
@@ -1464,11 +1616,20 @@ describe.skipIf(!dbUp)(
           bot: OFF_ALONE_BOT,
           messageId: 102_101,
           event: "message_updated",
+          ledger: true,
           ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
           onIngest: (o) => said.push(o),
         });
         expect(said).toEqual([]);
       }
+      // The live delivery closes as any delivery to a switched-off route does. A recovery's attempt
+      // has no such proof and stays owed.
+      const rows = await suDb.chatwootWebhookDelivery.findMany({
+        where: { tenantId, conversationId: convId, event: "message_updated" },
+        select: { status: true },
+        orderBy: { id: "asc" },
+      });
+      expect(rows.map((r) => r.status)).toEqual(["PROCESSED", "DEAD"]);
     });
 
     // The reader's refusal is the conversation's: nobody reads, its late update included.
@@ -3136,6 +3297,52 @@ describe.skipIf(!dbUp)(
         }),
       ).toEqual({ status: "DEAD", routeRemembers: null });
       expect(await recoveryArmedFor(92)).toBe(true);
+    });
+
+    // A late update of a message older than the ledger keeps is read and then not taken up: that is a
+    // decision with nothing left to remember, and it closes the row.
+    test("a late update of a message past the ledger's window closes with nothing to remember", async () => {
+      await deliver({
+        convId: 107,
+        messageId: 107_001,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        human: true,
+        ledger: true,
+        sentAt: new Date(Date.now() - LEDGER_READ_HORIZON_MS - 60 * 60 * 1000),
+        event: "message_updated",
+      });
+      expect(providers.stt).toBeGreaterThan(0);
+      expect(await appendsOf(107_001)).toEqual([]);
+      expect(
+        await suDb.chatwootWebhookDelivery.findFirst({
+          where: { tenantId, conversationId: 107, event: "message_updated" },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "PROCESSED" });
+    });
+
+    // A voice note with no url yet is still owed its words: the reading cannot happen, which decides
+    // nothing, so the row goes to the recovery instead of closing as if the update brought no audio.
+    test("a late update whose voice note has no url yet goes to the recovery", async () => {
+      await deliver({
+        convId: 105,
+        messageId: 105_001,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        human: true,
+        ledger: true,
+        noUrl: true,
+        event: "message_updated",
+      });
+      expect(providers.stt).toBe(0);
+      expect(
+        await suDb.chatwootWebhookDelivery.findFirst({
+          where: { tenantId, conversationId: 105, event: "message_updated" },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "DEAD" });
+      expect(await recoveryArmedFor(105)).toBe(true);
     });
 
     // The put-back is a CAS on this attempt's own claim: one that lost (the row moved under it) arms

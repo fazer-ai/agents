@@ -3224,6 +3224,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // first, with its reading failing this way (the file not served, the provider down, or the gate's
     // endpoint timing out). Undefined: the row is already DEAD, as the sweep leaves it.
     stored?: "404" | "503" | "gate-timeout" | "read";
+    // The pairing the mirror holds (null: none). Undefined: the conversation's usual one.
+    mirrorPairing?: number | null;
+    // The DEAD row still holds the update's encrypted body, naming this pairing.
+    bodyPairing?: number;
+    // What the provider transcribes. Undefined: real words.
+    sttText?: string;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3243,7 +3249,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         inboxId: over.observerOnly ? observedInboxDbId : inboxDbId,
         threadId: threadOf(convId),
         lastEventAt: new Date((SENT_AT - 600) * 1000),
-        contactInboxId: 71_000 + convId,
+        ...(over.mirrorPairing === null
+          ? {}
+          : { contactInboxId: over.mirrorPairing ?? 71_000 + convId }),
       },
       select: { id: true },
     });
@@ -3263,6 +3271,24 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       lateMediaUnread:
         over.lateMediaUnread === undefined ? true : over.lateMediaUnread,
     });
+    if (over.bodyPairing !== undefined)
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: {
+          payload: encryptJson(
+            JSON.stringify({
+              event: "message_updated",
+              id: messageId,
+              message_type: "incoming",
+              conversation: {
+                id: convId,
+                inbox_id: CHATWOOT_INBOX_ID,
+                contact_inbox: { id: over.bodyPairing },
+              },
+            }),
+          ),
+        },
+      });
     if (over.turnCovered) {
       const sibling = await seedDeadDelivery({
         conversationId: convId,
@@ -3420,7 +3446,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
                 return over.stored === "503"
                   ? new Response("upstream down", { status: 503 })
                   : new Response(
-                      JSON.stringify({ text: "quero trocar o horário" }),
+                      JSON.stringify({
+                        text: over.sttText ?? "quero trocar o horário",
+                      }),
                       {
                         status: 200,
                         headers: { "content-type": "application/json" },
@@ -3487,10 +3515,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         sttCalls += 1;
         return over.stt === "fails"
           ? new Response("upstream down", { status: 503 })
-          : new Response(JSON.stringify({ text: "quero trocar o horário" }), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            });
+          : new Response(
+              JSON.stringify({
+                text: over.sttText ?? "quero trocar o horário",
+              }),
+              {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              },
+            );
       }) as unknown as typeof fetch;
       const outcomes: unknown[] = [];
       for (let i = 1; i < (over.runs ?? 1); i++)
@@ -3532,7 +3565,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             return over.stt === "fails"
               ? new Response("upstream down", { status: 503 })
               : new Response(
-                  JSON.stringify({ text: "quero trocar o horário" }),
+                  JSON.stringify({
+                    text: over.sttText ?? "quero trocar o horário",
+                  }),
                   {
                     status: 200,
                     headers: { "content-type": "application/json" },
@@ -3541,19 +3576,28 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           }) as unknown as typeof fetch,
         }).catch((e: unknown) => e),
       );
-      const armed = (
+      const armedJobs = (
         await suDb.schedulerJob.findMany({
           where: { tenantId, kind: "INGEST_MESSAGE" },
           select: { payload: true, payloadSecret: true },
         })
-      )
-        .filter((j) =>
-          JSON.stringify(j.payload).includes(`"messageId":${messageId}`),
-        )
-        .map((j) => decryptJson<string>(j.payloadSecret as string));
+      ).filter((j) =>
+        JSON.stringify(j.payload).includes(`"messageId":${messageId}`),
+      );
+      const armed = armedJobs.map((j) =>
+        decryptJson<string>(j.payloadSecret as string),
+      );
+      const armedPairings = armedJobs.map(
+        (j) => (j.payload as { contactInboxId?: number }).contactInboxId,
+      );
       const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
         where: { id: rowId },
-        select: { status: true, attempts: true, routeRemembers: true },
+        select: {
+          status: true,
+          attempts: true,
+          routeRemembers: true,
+          payload: true,
+        },
       });
       const conv = await suDb.conversation.findFirstOrThrow({
         where: { tenantId, chatwootConversationId: convId },
@@ -3580,6 +3624,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         sttCalls,
         sent: stub.sent,
         armed,
+        armedPairings,
         row,
         refusedThrough: conv.mediaRefusedThroughMessageId,
         messageId,
@@ -3623,6 +3668,48 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.armed[0]).toContain("quero trocar o horário");
     expect(r.row.status).toBe("PROCESSED");
     expect(r.row.routeRemembers).toBe(true);
+  });
+
+  // The pairing a memory-only replay needs comes from the mirror, and where the mirror has none, from
+  // the update's own body, which the row keeps while the note is owed. The mirror's wins wherever it
+  // has one, and the body leaves the row when it settles.
+  test("a stranded unread note whose mirror has no pairing is remembered under its body's", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7841,
+      mirrorPairing: null,
+      bodyPairing: 88_841,
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.armedPairings).toEqual([88_841]);
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.payload).toBeNull();
+  });
+
+  test("a stranded unread note keeps the mirror's pairing over its body's", async () => {
+    const r = await recoverUnreadNote({ convId: 7842, bodyPairing: 88_842 });
+    expect(r.outcome).toBe("recovered");
+    expect(r.armedPairings).toEqual([71_000 + 7842]);
+    expect(r.row.payload).toBeNull();
+  });
+
+  test("a stranded unread note with no pairing anywhere stays DEAD with its attempts", async () => {
+    const r = await recoverUnreadNote({ convId: 7843, mirrorPairing: null });
+    expect(r.outcome).toBe("unrecoverable");
+    expect(r.row.status).toBe("DEAD");
+    expect(r.sttCalls).toBe(0);
+  });
+
+  test("an unread note the recovery cannot read keeps its encrypted body on DEAD", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7844,
+      stt: "fails",
+      bodyPairing: 88_844,
+    });
+    expect(r.outcome).toBe("media_undecided");
+    expect(r.row.status).toBe("DEAD");
+    expect(r.row.payload).not.toBeNull();
+    expect(r.row.payload).not.toContain("contact_inbox");
+    expect(decryptJson<string>(r.row.payload as string)).toContain("88844");
   });
 
   // Only an update the receiver recorded as arriving unread is replayed as an unread note. One that
@@ -3945,6 +4032,57 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     });
     expect(r.armed).toEqual([]);
     expect(r.memoryLines).toEqual([]);
+    expect(r.row.status).toBe("PROCESSED");
+  });
+
+  // An attempt before the last whose reading decided nothing stays spent, even where a turn already
+  // had the message: the hold keeps the row for the next attempt rather than closing on that proof.
+  test("an attempt before the last that cannot read a note a turn had keeps the row owed", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7847,
+      stt: "fails",
+      turnCovered: true,
+    });
+    expect(r.outcome).toBe("media_undecided");
+    expect(r.row.status).toBe("DEAD");
+  });
+
+  // The proofs that close an update the ingestion folds nothing from, each on its own: a transcript
+  // with nothing to remember, and no transcription configured on a conversation the bot holds (where
+  // ownership alone would have said nothing).
+  test("a stranded note whose transcript has nothing to remember closes on that decision", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7848,
+      sttText: "Legendas pela comunidade Amara.org",
+    });
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("PROCESSED");
+  });
+
+  test("a stranded note with no transcription on a conversation the bot holds closes", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7849,
+      stt: "off",
+      activated: true,
+    });
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("PROCESSED");
+  });
+
+  // Words read on a conversation the bot holds, with no turn recorded over the message: whether the
+  // bot's turn has them is not known, so the row is not closed on who holds the conversation.
+  test("a stranded note read on a conversation the bot holds does not close on ownership", async () => {
+    const r = await recoverUnreadNote({ convId: 7850, activated: true });
+    expect(r.row.status).not.toBe("PROCESSED");
+  });
+
+  // The loss line belongs to the marker only: a last attempt that reads the words reports no loss.
+  test("the last attempt that reads the note reports no loss", async () => {
+    const r = await recoverUnreadNote({ convId: 7851, attempts: 2 });
+    expect(r.outcome).toBe("recovered");
+    expect(r.armed[0]).toContain("quero trocar o horário");
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.memoryLines).toEqual([]);
   });
 
   test("a test responder outside an activation closes a stranded unread update", async () => {
@@ -4096,6 +4234,51 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.memoryLines).toEqual([
       { level: "error", reason: "media_recovery_undecidable" },
     ]);
+  });
+
+  // With no turn recorded over the message, who holds the conversation now says nothing about whether
+  // the words reached memory: the last attempt folds the marker in and reports the loss there too.
+  test("the last attempt that cannot read a note on a conversation the bot holds still says so", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7845,
+      stt: "fails",
+      attempts: 2,
+      activated: true,
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("mensagem de áudio não audível");
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.memoryLines).toEqual([
+      { level: "error", reason: "media_recovery_undecidable" },
+    ]);
+  });
+
+  // The loss line is the proof the last attempt closes on: written before the settlement, and a line
+  // that does not land keeps the row owed (DEAD, its body kept) instead of closing it with no notice.
+  test("the last attempt whose loss line does not land keeps the row owed", async () => {
+    const real = flowlogModule.writeFlowEvent;
+    const write = spyOn(flowlogModule, "writeFlowEvent").mockImplementation(
+      (async (ctx, ev, opts) =>
+        (ev.detail as { reason?: string } | undefined)?.reason ===
+        "media_recovery_undecidable"
+          ? { delivered: false }
+          : real(ctx, ev, opts)) as typeof real,
+    );
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7846,
+        stt: "fails",
+        attempts: 2,
+        bodyPairing: 88_846,
+      });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.row.status).toBe("DEAD");
+      expect(r.row.payload).not.toBeNull();
+      expect(r.memoryLines).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   // The sweep arms this replay for an observer's transcription on an inbox with no responder of

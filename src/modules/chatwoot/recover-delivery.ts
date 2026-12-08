@@ -8,6 +8,7 @@
 // gating on it shares. Why each: docs/chatwoot.md, "Webhook receiver", on the delivery recovery.
 
 import type { PrismaClient } from "@/../generated/prisma/client";
+import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { chatwootThreadId, resolveGraphThreadId } from "@/graph/checkpointer";
@@ -214,6 +215,8 @@ export async function recoverStrandedDelivery(
         sendUnconfirmedAt: true,
         // NOTE: how an update of a voice note arrived, which its REST rebuild cannot tell.
         lateMediaUnread: true,
+        // NOTE: the body such an update keeps while owed, read only for the contact's pairing.
+        payload: true,
       },
     }),
   );
@@ -304,6 +307,8 @@ interface LoadedRow {
   // How an update of a voice note arrived: true unread, false with its words. Null on any other
   // delivery and on a row an older build wrote, read as "not known to have arrived unread".
   lateMediaUnread: boolean | null;
+  // The encrypted body the ack stored, kept by a late voice note's row until it settles.
+  payload: string | null;
 }
 
 // Putting the row back: the compensating write both failure roads below take, retried (the failure
@@ -1027,13 +1032,22 @@ async function runRecovery(params: {
       },
     }),
   );
-  const contactInboxId = mirrorNow ? mirrorNow.contactInboxId : inherited;
+  // The pairing a late voice note's stored body carries, read only where the mirror has none: the
+  // body is a webhook's own statement, kept until the row settles, so it is no inference. The
+  // mirror's wins wherever it has one.
+  const bodyPairing =
+    (mirrorNow?.contactInboxId ?? null) === null && row.lateMediaUnread === true
+      ? pairingInBody(row.payload)
+      : null;
+  const contactInboxId = mirrorNow
+    ? (mirrorNow.contactInboxId ?? bodyPairing)
+    : (bodyPairing ?? inherited);
   // A memory-only replay is owed to the shared memory, which only a pairing names, and it needs one
-  // the mirror itself stored: an inherited pairing is an inference, and a webhook storing another one
-  // after this read would leave the words in the wrong memory. A row is no stand-in, since one
+  // the mirror itself stored (or the row's own stored body): an inherited pairing is an inference,
+  // and a webhook storing another one after this read would leave the words in the wrong memory. A row is no stand-in, since one
   // without a pairing is a row no webhook reached (often an earlier attempt's). Refused before the
   // claim, so it stays on the worklist with its attempts intact.
-  if (!replayPosts && (mirrorNow?.contactInboxId ?? null) == null) {
+  if (!replayPosts && (mirrorNow?.contactInboxId ?? bodyPairing) == null) {
     logger.warn(
       "chatwoot recovery: %s owes memory on conversation %d, which has no pairing the mirror stored; left DEAD",
       row.deliveryId,
@@ -1185,8 +1199,6 @@ async function runRecovery(params: {
       ? ("mark" as const)
       : ("hold" as const);
   let lateOutcome = null as LateMediaOutcome | null;
-  // The agent whose route read (or failed to read) that note, which files the terminal error line.
-  let lateReaderAgentId = null as bigint | null;
   if (!rebuiltInbound) {
     logger.warn(
       "chatwoot recovery: %s rebuilt as a %s message with nothing to replay, not the %s it was; the REST read is degraded",
@@ -1365,12 +1377,8 @@ async function runRecovery(params: {
         ? {}
         : {
             lateMediaUndecided,
-            onLateMediaReading: (
-              o: LateMediaOutcome,
-              reader: bigint | null,
-            ) => {
+            onLateMediaReading: (o: LateMediaOutcome) => {
               lateOutcome = o;
-              lateReaderAgentId = reader;
             },
           }),
       onDirectTurn: (r) => {
@@ -1614,38 +1622,24 @@ async function runRecovery(params: {
       conversationId,
     );
   }
-  // NOTE: Every attempt failed to read the voice note, so memory holds the unread-audio marker in its
-  // place. Durable and at `error`, where an operator reads: the words are gone for the agent, and only
-  // a person reading the conversation (or the customer resending) brings them back. Not when the
-  // ingestion found nothing to fold in (a turn already had the words): no marker, and nothing lost.
-  if (
-    lateOutcome === "undecided" &&
-    lateMediaUndecided === "mark" &&
-    ingestOutcome !== "nothing"
-  ) {
-    await writeFlowEvent(
-      {
-        tenantId: params.tenantId,
-        turnId: crypto.randomUUID(),
-        source: "inbox",
-        conversationId: conversationRowId,
-        agentId: lateReaderAgentId ?? agentId,
-        base,
-      },
-      {
-        stage: "memory",
-        level: "error",
-        status: "error",
-        detail: {
-          reason: "media_recovery_undecidable",
-          deliveryId: row.deliveryId,
-          messageId,
-          attempts: MAX_RECOVERY_ATTEMPTS,
-        },
-      },
-    );
-  }
   return "recovered";
+}
+
+// The contact's pairing a stored webhook body names (`conversation.contact_inbox.id`), or null for a
+// body that is gone, no longer decrypts, or names none.
+function pairingInBody(payload: string | null): number | null {
+  if (payload === null) return null;
+  try {
+    const body: unknown = JSON.parse(decryptJson<string>(payload));
+    const conversation = isRecord(body) ? body.conversation : null;
+    const contactInbox = isRecord(conversation)
+      ? conversation.contact_inbox
+      : null;
+    const id = isRecord(contactInbox) ? contactInbox.id : null;
+    return typeof id === "number" && Number.isSafeInteger(id) ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

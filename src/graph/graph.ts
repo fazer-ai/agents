@@ -117,6 +117,8 @@ export interface FallbackModel {
   // The deadline on each call to it. Absent means `PRIMARY_TIMEOUT_MS`, the ceiling its SDK is built
   // with, which the Google adapter drops and this race holds.
   deadlineMs?: number;
+  // Whether the agent's own model dials its vendor's fixed host (see `ModelFallback`).
+  primaryOnVendorHost: boolean;
 }
 
 // Minimal functional supervisor: an agent node over the persisted message history, with an
@@ -1392,6 +1394,7 @@ export function buildAgentGraph({
       fallback && fallbackLlm
         ? {
             labels: { provider: fallback.provider, model: fallback.modelId },
+            primaryOnVendorHost: fallback.primaryOnVendorHost,
             // The same ceiling the fallback's SDK is given, held by the race on an adapter that drops it.
             deadlineMs: fallback.deadlineMs ?? PRIMARY_TIMEOUT_MS,
             run: (deadline: AbortSignal) => {
@@ -1494,6 +1497,7 @@ export function buildAgentGraph({
                 labels: second.labels,
                 run: second.run,
                 deadlineMs: second.deadlineMs,
+                primaryOnVendorHost: second.primaryOnVendorHost,
                 // NOTE: after the job's deadline no fallback starts (see `second.run`), so there is no
                 // failover to report and no failed provider: the primary failed on the job's deadline.
                 onFallback: ({

@@ -56,6 +56,24 @@ function namesATimeout(err: unknown): boolean {
   );
 }
 
+// Whether the call got no HTTP response at all: the connection was refused, reset, or its host did not
+// resolve. A predicate over the SDK's own class, allowed like `namesATimeout`. The OpenAI and Anthropic
+// SDKs raise `APIConnectionError` (its timeout subclass has a constructor of its own, so it stays a
+// timeout). The Gemini SDK raises its base class with a message it writes itself, around the fetch
+// error, and drops the cause; that same base class also refuses a malformed request before dialing,
+// which the prefix tells apart. The shapes are fixed by tests/lib/provider-no-response.test.ts.
+export function gotNoResponse(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const cls = err.constructor.name;
+  if (cls === "APIConnectionError") return true;
+  return (
+    cls === "GoogleGenerativeAIError" &&
+    err.message.startsWith(GEMINI_FETCH_FAILED)
+  );
+}
+
+const GEMINI_FETCH_FAILED = "[GoogleGenerativeAI Error]: Error fetching from ";
+
 // A failure already written on a line of its own, labelled with the provider that failed (a
 // fallback's), with the class it was written with: an enclosing line labelled with the primary must
 // not classify it again, or a dead fallback key is also a cause on the primary that never made the

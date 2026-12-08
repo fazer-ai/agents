@@ -19,3 +19,16 @@ export function modelEndpointVerdict(
   }
   return null;
 }
+
+// Whether the chat model dials the vendor's own fixed host rather than an address the operator typed:
+// every provider except `openai-compatible`, and `openrouter` while no base URL is stated. A host
+// fixed by the provider is known to exist, so a call to it that gets no response is the vendor being
+// unreachable; an operator's address that never answers is as likely a wrong one (./model-fallback).
+export function dialsVendorHost(
+  provider: string,
+  baseURL: string | null | undefined,
+): boolean {
+  if (provider === "openai-compatible") return false;
+  if (provider === "openrouter") return !(baseURL ?? "").trim();
+  return true;
+}

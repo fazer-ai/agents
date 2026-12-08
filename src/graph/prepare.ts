@@ -193,6 +193,7 @@ import {
   type UnwrittenReplacement,
 } from "./graph";
 import { DEFAULT_MODEL_CONFIG } from "./model-config";
+import { dialsVendorHost } from "./model-endpoint";
 import { fallbackDeadlineMs, PRIMARY_MAX_RETRIES } from "./model-fallback";
 import type {
   FallbackFailedInfo,
@@ -2736,6 +2737,10 @@ export function buildFallbackModel(
       provider: mc.provider,
       modelId: mc.model,
       deadlineMs: fallbackDeadlineMs(cfg.modelFallback),
+      primaryOnVendorHost: dialsVendorHost(
+        cfg.mc.provider,
+        cfg.credentialBaseUrl ?? cfg.mc.baseURL,
+      ),
     };
   } catch (err) {
     logger.warn(

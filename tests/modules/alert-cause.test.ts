@@ -302,6 +302,7 @@ describe.skipIf(!dbUp)("cause alerts through the ledger", () => {
           {
             primary: { provider: "openai", model: "gpt-5.4" },
             fallback: {
+              primaryOnVendorHost: true,
               labels: { provider: "anthropic", model: "claude-sonnet-4-6" },
               deadlineMs: 5_000,
               run: () =>

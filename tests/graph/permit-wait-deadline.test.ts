@@ -251,6 +251,7 @@ describe("the turn's model calls wait for a permit under the job's signal", () =
       primary: { provider: "openai", model: "test-model" },
       model: primary as unknown as BaseChatModel,
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback as unknown as BaseChatModel,
         provider: "anthropic",
         modelId: "claude-haiku-4-5",

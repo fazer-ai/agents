@@ -1827,7 +1827,12 @@ describe("agentNode tool-call limit (soft+hard)", () => {
       primary: { provider: "anthropic", model: "test-model" },
       // NOTE: The agent never falls over in this test; merely CONFIGURING a second vendor is what
       // makes the turn unsafe to keep, because the node cannot know in advance who answers.
-      fallback: { model, provider: "openai", modelId: "gpt-test" },
+      fallback: {
+        model,
+        provider: "openai",
+        modelId: "gpt-test",
+        primaryOnVendorHost: true,
+      },
       model,
       systemPrompt: "PROMPT",
       checkpointer,
@@ -2202,6 +2207,7 @@ describe("agentNode tool-call limit (soft+hard)", () => {
       ...(fallbackProvider
         ? {
             fallback: {
+              primaryOnVendorHost: true,
               model: new ToolLoopModel() as unknown as BaseChatModel,
               provider: fallbackProvider,
               modelId: "fallback-model",

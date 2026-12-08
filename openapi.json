@@ -18090,7 +18090,7 @@
                     ]
                   },
                   "hideGithubLink": {
-                    "description": "When true, the GitHub entry is removed from the sidebar footer.",
+                    "description": "When true, the GitHub and documentation entries are removed from the sidebar footer.",
                     "type": "boolean"
                   }
                 }
@@ -18154,7 +18154,7 @@
                     ]
                   },
                   "hideGithubLink": {
-                    "description": "When true, the GitHub entry is removed from the sidebar footer.",
+                    "description": "When true, the GitHub and documentation entries are removed from the sidebar footer.",
                     "type": "boolean"
                   }
                 }
@@ -18218,7 +18218,7 @@
                     ]
                   },
                   "hideGithubLink": {
-                    "description": "When true, the GitHub entry is removed from the sidebar footer.",
+                    "description": "When true, the GitHub and documentation entries are removed from the sidebar footer.",
                     "type": "boolean"
                   }
                 }

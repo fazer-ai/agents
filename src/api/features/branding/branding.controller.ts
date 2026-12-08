@@ -181,7 +181,7 @@ export const brandingController = new Elysia({
         hideGithubLink: t.Optional(
           t.Boolean({
             description:
-              "When true, the GitHub entry is removed from the sidebar footer.",
+              "When true, the GitHub and documentation entries are removed from the sidebar footer.",
           }),
         ),
       }),

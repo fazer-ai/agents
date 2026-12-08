@@ -10,7 +10,7 @@ import { i18nController } from "@/api/features/i18n/i18n.controller";
 import { passkeysController } from "@/api/features/passkeys/passkeys.controller";
 import { realtimeController } from "@/api/features/realtime/realtime.controller";
 import { updatesController } from "@/api/features/updates/updates.controller";
-import { servedSpecResponse } from "@/api/lib/openapi";
+import { MCP_SECURITY_SCHEME, servedSpecResponse } from "@/api/lib/openapi";
 import {
   normalizeOpenApiDocument,
   type OpenApiDoc,
@@ -122,9 +122,14 @@ const api = new Elysia()
             bearerToken: {
               type: "http",
               scheme: "bearer",
-              bearerFormat: "JWT",
               description:
-                "Bearer token for the API / MCP transport: an MCP OAuth access token, or an API key (`fazerai_…`) created at /api-keys, per-tenant or fleet-scoped (SUPER_ADMIN). On the REST API a fleet key selects a tenant per request with `x-tenant-id`. On the MCP transport the header is not read: a tool that acts on one tenant takes it in its `tenant` argument.",
+                "An API key (`fazerai_…`) created at /api-keys, per-tenant or fleet-scoped (SUPER_ADMIN). A fleet key selects the tenant per request with `x-tenant-id`. An MCP OAuth access token is refused here: it is read only by the MCP transport.",
+            },
+            [MCP_SECURITY_SCHEME]: {
+              type: "http",
+              scheme: "bearer",
+              description:
+                "Bearer token of the MCP transport: an API key, or an access token from the MCP OAuth flow (an optional client registration at `/v1/mcp/oauth/register`, the browser authorization at `/v1/mcp/oauth/authorize` with PKCE, then its code exchanged at `/v1/mcp/oauth/token`). `x-tenant-id` is not read: a fleet principal, a fleet key or a SUPER_ADMIN OAuth grant, names the tenant in a tool's `tenant` argument.",
             },
           },
         },

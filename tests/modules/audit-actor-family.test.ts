@@ -549,6 +549,38 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
     expect(own.at(-1)?.after).toMatchObject({ removedApproval: true });
   });
 
+  // Bug it catches: a tenant the person has left still read as reached by its unexpired grant, which
+  // no longer authorizes anything there, publishing the disconnect to that tenant's admins.
+  test("a tenant the person has left is not reached, even with an unexpired grant", async () => {
+    const client = await newClient("LeftTenant");
+    const user = await newUser(tenantId);
+    await suDb.tenantUser.create({
+      data: { tenantId: otherTenantId, userId: user.id, role: "AGENT" },
+    });
+    await upsertApproval(user.id, client.clientId, ["mcp:read"], appDb);
+    for (const of of [tenantId, otherTenantId]) {
+      await issueAccessToken({
+        clientId: client.clientId,
+        userId: user.id,
+        tenantId: of,
+        role: "AGENT",
+        scopes: ["mcp:read"],
+        base: appDb,
+      });
+    }
+    await suDb.tenantUser.delete({
+      where: { tenantId_userId: { tenantId: otherTenantId, userId: user.id } },
+    });
+    const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
+    const result = await disconnectClient(ctx, client.clientId, appDb);
+    // the grant there is still revoked, only the row is not filed there
+    expect(result.revokedAccessTokens).toBe(2);
+    const other = await tenantRows(otherTenantId, "mcp_client.disconnect");
+    expect(other.filter((r) => r.actorId === user.id)).toEqual([]);
+    const own = await tenantRows(tenantId, "mcp_client.disconnect");
+    expect(own.filter((r) => r.actorId === user.id).length).toBe(1);
+  });
+
   // A SUPER_ADMIN with a fleet grant and a grant in a tenant: the fleet trail and that tenant's.
   test("a SUPER_ADMIN's fleet and tenant grants are recorded in both trails", async () => {
     const client = await newClient("FleetAndTenant");

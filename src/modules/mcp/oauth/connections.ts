@@ -5,6 +5,7 @@ import {
   type ScopedDb,
   type TenantContext,
 } from "@/lib/tenancy";
+import { roleIn } from "@/lib/tenancy/role-in";
 import { auditMutationOn } from "@/modules/audit/service";
 
 // Self-service view of a user's OWN MCP connections (the apps they approved via OAuth) and the
@@ -118,7 +119,7 @@ export async function disconnectClient(
     // per click.
     if (approval.count > 0 || access.length > 0 || refresh.length > 0) {
       const live = (t: { expiresAt: Date }) => t.expiresAt > now;
-      const trails = disconnectTrails(ctx, [
+      const trails = await disconnectTrails(db, ctx, [
         ...access.filter(live),
         ...refresh.filter(live),
       ]);
@@ -154,17 +155,28 @@ export async function disconnectClient(
 // not that for the one principal who has none: a SUPER_ADMIN carries whichever tenant the console had
 // selected, so keyed on it, a fleet admin disconnecting their own app would be filed under a tenant
 // that had nothing to do with it.
-function disconnectTrails(
-  ctx: TenantContext,
+async function disconnectTrails(
+  db: ScopedDb,
+  ctx: TenantContext & { userId: bigint },
   grants: { tenantId: bigint | null }[],
-): (bigint | null)[] {
+): Promise<(bigint | null)[]> {
   const fleet = ctx.role === "SUPER_ADMIN";
   const trails = new Map<string, bigint | null>();
   for (const { tenantId } of grants) {
     if (tenantId === null && !fleet) continue;
     trails.set(String(tenantId), tenantId);
   }
-  if (trails.size > 0) return [...trails.values()];
+  // A grant reaches a tenant only while it still authorizes there, which is the check the token
+  // paths make (`roleIn`): a tenant the person has left keeps unexpired rows that no longer work, and
+  // filing the disconnect there would show that tenant's admins a connection it never had. A
+  // SUPER_ADMIN holds every tenant, so for one the answer is always yes.
+  const reached: (bigint | null)[] = [];
+  for (const trail of trails.values()) {
+    if (fleet || (await roleIn(db, ctx.userId, trail)) !== null) {
+      reached.push(trail);
+    }
+  }
+  if (reached.length > 0) return reached;
   return [fleet ? null : ctx.tenantId];
 }
 
@@ -184,9 +196,9 @@ async function auditInTrail(
     return;
   }
   await db.$executeRaw`SELECT set_config('app.tenant_id', ${String(trail)}, true)`;
-  try {
-    await auditMutationOn(db, ctx, trail, entry);
-  } finally {
-    await db.$executeRaw`SELECT set_config('app.tenant_id', ${String(ctx.tenantId)}, true)`;
-  }
+  await auditMutationOn(db, ctx, trail, entry);
+  // NOTE: restored only after the insert succeeded. A failed insert aborts the transaction, a
+  // `set_config` there would fail too and hide the original error, and the rollback resets the
+  // transaction-local setting anyway.
+  await db.$executeRaw`SELECT set_config('app.tenant_id', ${String(ctx.tenantId)}, true)`;
 }

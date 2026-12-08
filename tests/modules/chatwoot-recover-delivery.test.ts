@@ -3212,6 +3212,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     viaJob?: boolean;
     // What the receiver recorded about the update's arrival. Undefined: it arrived unread.
     lateMediaUnread?: boolean | null;
+    // Words another delivery wrote back on the note since, which the REST rebuild carries.
+    restTranscript?: string;
+    // The creation's delivery settled by a turn that had the message.
+    turnCovered?: boolean;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3251,6 +3255,18 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       lateMediaUnread:
         over.lateMediaUnread === undefined ? true : over.lateMediaUnread,
     });
+    if (over.turnCovered) {
+      const sibling = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeAgentBotId: AGENT_BOT_ID,
+        status: "PROCESSED",
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: sibling },
+        data: { turnCovered: true },
+      });
+    }
     const before = await suDb.agent.findUniqueOrThrow({
       where: { id: agentDbId },
       select: { settings: true, mode: true },
@@ -3321,6 +3337,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
                   id: 5000 + messageId,
                   file_type: "audio",
                   data_url: "https://chat.recover.example/audio.ogg",
+                  ...(over.restTranscript
+                    ? { meta: { transcribed_text: over.restTranscript } }
+                    : {}),
                 },
               ],
             },
@@ -3694,6 +3713,33 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
   // A test responder outside a /teste activation reads no late voice note, on purpose: the replay says
   // so, and the row closes instead of spending every attempt on work the route never does.
+  // The words another delivery wrote back since change nothing of that decision: the replay rebuilt
+  // with them says so too, instead of reporting nothing and spending the attempts.
+  test("a test responder outside an activation closes a stranded unread update rebuilt with its words", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7824,
+      mode: "test",
+      restTranscript: "quero trocar o horário",
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(0);
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("PROCESSED");
+  });
+
+  // The last attempt that cannot read a note whose words a turn already had queues no marker, and
+  // nothing was lost: no loss line for an operator.
+  test("the last attempt that cannot read a note a turn already had reports no loss", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7825,
+      stt: "fails",
+      attempts: 2,
+      turnCovered: true,
+    });
+    expect(r.armed).toEqual([]);
+    expect(r.memoryLines).toEqual([]);
+  });
+
   test("a test responder outside an activation closes a stranded unread update", async () => {
     const r = await recoverUnreadNote({ convId: 7812, mode: "test" });
     expect(r.outcome).toBe("recovered");

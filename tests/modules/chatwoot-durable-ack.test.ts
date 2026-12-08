@@ -249,9 +249,10 @@ describe.skipIf(!dbUp)("the Chatwoot ack is durable (issue #1121)", () => {
     });
   });
 
-  // An update bringing a voice note nobody has read is a strand the recovery rebuilds, and it never
-  // runs a turn: its lane is the metadata lane, so model turns filling theirs do not hold it back.
-  test("an update with an unread voice note is recoverable and waits in the metadata lane", async () => {
+  // An update bringing a voice note nobody has read never runs a turn: its lane is the metadata lane,
+  // so model turns filling theirs do not hold it back. Its body is kept: the replay REST allows is
+  // memory-only, which needs the contact's pairing that only a webhook carries.
+  test("an update with an unread voice note keeps its body and waits in the metadata lane", async () => {
     warmCache();
     const body = JSON.stringify({
       event: "message_updated",
@@ -280,15 +281,15 @@ describe.skipIf(!dbUp)("the Chatwoot ack is durable (issue #1121)", () => {
       nowSeconds: NOW,
       base: appDb,
     });
-    expect(r.recoverable).toBe(true);
+    expect(r.recoverable).toBe(false);
     expect(r.turnBearing).toBe(false);
     const row = (await rowOf("durable-late-audio"))[0];
     expect(row?.inboundMessageId).toBe(5008);
     expect(row?.lateMediaUnread).toBe(true);
-    expect(row?.payload).toBeNull();
+    expect(decryptJson<string>(row?.payload as string)).toBe(body);
     await suDb.chatwootWebhookDelivery.updateMany({
       where: { deliveryId: "durable-late-audio" },
-      data: { status: "PROCESSED" },
+      data: { status: "PROCESSED", payload: null },
     });
   });
 

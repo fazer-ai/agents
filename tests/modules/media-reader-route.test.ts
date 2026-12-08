@@ -297,6 +297,8 @@ async function deliver(p: {
   onLateMediaReading?: (reading: string) => void;
   // What the route's ingestion decided, as the recovery reads it (silence: nothing looked).
   onIngest?: (outcome: string) => void;
+  // A recovery's row recorded as an update that arrived with its voice note unread.
+  arrivedUnread?: boolean;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -396,6 +398,7 @@ async function deliver(p: {
     base: p.base ?? appDb,
     ...(p.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
     ...(p.onIngest ? { onIngest: p.onIngest } : {}),
+    ...(p.arrivedUnread ? { arrivedUnread: true } : {}),
     ...(p.lateMediaUndecided
       ? {
           lateMediaUndecided: p.lateMediaUndecided,
@@ -1371,6 +1374,20 @@ describe.skipIf(!dbUp)(
         });
         expect(ownerSaid).toEqual(["covered"]);
       }
+      // The same once the reader's words were written back and the replay rebuilds with them.
+      const rebuiltSaid: string[] = [];
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: HOLDING_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        transcribed: TRANSCRIPT,
+        arrivedUnread: true,
+        onIngest: (o) => rebuiltSaid.push(o),
+      });
+      expect(rebuiltSaid).toEqual(["covered"]);
       expect(providers.stt).toBe(1);
       const appends = await appendsOf(messageId);
       expect(appends.map((a) => a.agentId)).toEqual([owner]);

@@ -463,13 +463,24 @@ export async function drainStoredChatwootDeliveries(
     .map(([, id]) => id);
   // Each lane reads its own batch: rows a full lane turns away stay first in id order, and read
   // together they would fill every pass and keep the other lane's rows from being read at all.
-  // A stored customer message (a control command) may run a turn, so it takes the turn lane.
+  // A stored customer message (a control command) may run a turn, so it takes the turn lane. A stored
+  // update still waiting for its voice note names its message too, but never runs one.
   const laneWhere = (
     lane: AdmissionLane,
   ): Prisma.ChatwootWebhookDeliveryWhereInput =>
     lane === "turn"
-      ? { conversationId: { not: null }, inboundMessageId: { not: null } }
-      : { OR: [{ conversationId: null }, { inboundMessageId: null }] };
+      ? {
+          conversationId: { not: null },
+          inboundMessageId: { not: null },
+          OR: [{ lateMediaUnread: null }, { lateMediaUnread: false }],
+        }
+      : {
+          OR: [
+            { conversationId: null },
+            { inboundMessageId: null },
+            { lateMediaUnread: true },
+          ],
+        };
   const pending = (lane: AdmissionLane, id: Prisma.BigIntFilter) => ({
     ...scope,
     status: "PENDING" as const,

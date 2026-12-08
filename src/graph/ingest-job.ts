@@ -570,8 +570,9 @@ async function fallbackCovered(
 // refusal it folded nothing, and a watcher's copy of the same update, its unread marker, would put the
 // note back in memory after the refusal. The mark stands at this very message only when the
 // refusal was of this message; a mark past it may be a later message's, which says nothing of this
-// one, so the fallback appends (a marker too many is cheaper than the only copy lost). Only an update:
-// a creation's fallback carries the customer's text, which the mark does not refuse.
+// one, so the fallback appends (a marker too many is cheaper than the only copy lost). Only an update
+// whose copy still holds the voice note as unread: a creation's carries the customer's text, and an
+// update carrying the words may be the only copy of them, which the refusal of the reading says nothing of.
 async function refusedUpdateSettled(
   tenantId: bigint,
   p: Record<string, unknown>,
@@ -583,7 +584,12 @@ async function refusedUpdateSettled(
   },
   base: PrismaClient,
 ): Promise<boolean> {
-  if (p.event !== "message_updated") return false;
+  if (
+    p.event !== "message_updated" ||
+    !Array.isArray(p.latePending) ||
+    !p.latePending.includes("audio")
+  )
+    return false;
   const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.conversation.findUnique({
       where: {

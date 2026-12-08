@@ -1105,10 +1105,16 @@ export async function receiveChatwootWebhook(
   // stored too: the recovery never replays one (`/reset` may already have deleted, ./recover-delivery.ts),
   // so a command no attempt has reached yet is run from its body by the drain, not refused there.
   const strand = isRecoverableStrand(facts);
-  const recoverable = strand && controlCommand(normalized) === null;
-  // An update still waiting for its voice note is a strand the recovery rebuilds, but it never runs a
-  // turn, so it waits in the metadata lane and not behind the model turns.
-  const turnBearing = strand && !hasPendingInboundMediaUpdate(normalized);
+  // An update still waiting for its voice note keeps its body too. Its replay is memory-only,
+  // and that needs the contact's pairing stored on the mirror, which REST does not return: a restart
+  // before any delivery mirrored the conversation would leave the recovery nothing to file it under.
+  // The drain processes it from the body, which carries the pairing, and clears the body once settled.
+  const unreadUpdate = hasPendingInboundMediaUpdate(normalized);
+  const recoverable =
+    strand && !unreadUpdate && controlCommand(normalized) === null;
+  // It is still a strand the recovery rebuilds, but it never runs a turn, so it waits in the metadata
+  // lane and not behind the model turns.
+  const turnBearing = strand && !unreadUpdate;
   let recorded: Awaited<ReturnType<typeof recordDeliveryOnAck>>;
   try {
     recorded = await recordDeliveryOnAck(
@@ -1828,6 +1834,10 @@ export interface ProcessChatwootParams {
   // marker. `mark`: the attempts are spent, and the unread-audio marker is folded in. A live delivery
   // leaves it undefined and folds nothing, as before.
   lateMediaUndecided?: "hold" | "mark";
+  // A recovery's row the receiver recorded as an update that arrived with its voice note unread. Its
+  // rebuild may carry the words another delivery wrote back since, and the route's decision about a
+  // late voice note (a test responder's, a non-reader's stand-down) is still reported for it.
+  arrivedUnread?: boolean;
   // Whether the mirror applied the whole payload, opt-in like `onDirectTurn`: false when it held a
   // write back for a reason a later run of the same payload would not meet.
   onMirrored?: (whole: boolean) => void;
@@ -5018,6 +5028,10 @@ async function processDelivery(
   // takeover needs a human reply; what is left is the ingestion, which `armIngest` dedupes by
   // (thread, message). The wire's answer is right here; later readers re-ask (`carriesTranscription`).
   const transcriptionOnTheWire = inboundTranscriptionOnUpdate(n) !== null;
+  // A late voice note as the route's decisions about one read it: unread on the wire, or recorded as
+  // arriving unread and rebuilt with the words written back since.
+  const lateVoiceNote =
+    hasLateMedia || (params.arrivedUnread === true && transcriptionOnTheWire);
   const wantsRuntime =
     isNewIncoming || hasLateMedia || mayBeHumanReply || transcriptionOnTheWire;
   // RETRIED, because this pair runs BEFORE the claim: a transient error rejects with the row
@@ -7443,7 +7457,7 @@ async function processDelivery(
     // stays silent: the message waits for its switch.
     params.onIngest?.("no-reader");
   } else if (
-    hasLateMedia &&
+    lateVoiceNote &&
     rt?.enabled === true &&
     rt.mode === "test" &&
     observer === null &&
@@ -7455,7 +7469,7 @@ async function processDelivery(
     // instead of retrying it. An undecided reading reports nothing, and stays owed.
     params.onIngest?.("nothing");
   } else if (
-    hasLateMedia &&
+    lateVoiceNote &&
     rt !== null &&
     (await reader().then(
       (r) => r != null && r.agentId !== rt.agentId,

@@ -921,6 +921,7 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       fallbackAfterMs: 10 * 60_000,
       event: "message_updated",
       routes: { owner: AGENT_BOT_ID, watcher: watcherBot },
+      lateParts: { pending: ["audio"], blocks: {} },
       base: appDb,
     });
     const deliveryId = `late-media-refused-${process.pid}-${crypto.randomUUID()}`;
@@ -985,8 +986,10 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
   // The mark refuses media, not the customer's text: a creation's fallback still lands. And an update
   // whose owner never settled it is the owner's absence the fallback exists for.
   // And a mark past this message is a later message's refusal, which says nothing of this update.
+  // And an update carrying the words may be their only copy: the refusal of a reading says nothing of them,
+  // nor of a copy that does not say what it carries.
   test.each([
-    ["a creation's fallback", "message_created", true, 0, 6018, 9752],
+    ["a creation's fallback", "message_created", true, 0, 6018, 9752, null],
     [
       "an update's fallback whose owner never delivered",
       "message_updated",
@@ -994,6 +997,7 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       0,
       6019,
       9753,
+      "marker",
     ],
     [
       "an update's fallback whose mark a later message raised",
@@ -1002,10 +1006,29 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       3,
       6020,
       9754,
+      "marker",
+    ],
+    [
+      "an update's fallback carrying the words",
+      "message_updated",
+      true,
+      0,
+      6021,
+      9755,
+      "words",
+    ],
+    [
+      "an update's fallback an older build armed with no parts",
+      "message_updated",
+      true,
+      0,
+      6022,
+      9756,
+      null,
     ],
   ] as const)(
     "%s under the refusal mark still appends",
-    async (_label, event, ownerSettled, markAhead, messageId, convId) => {
+    async (_label, event, ownerSettled, markAhead, messageId, convId, late) => {
       await suDb.conversation.create({
         data: {
           tenantId,
@@ -1039,6 +1062,16 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
         fallbackAfterMs: 10 * 60_000,
         event,
         routes: { owner: AGENT_BOT_ID, watcher: watcherBot },
+        ...(late === "marker"
+          ? { lateParts: { pending: ["audio"] as const, blocks: {} } }
+          : late === "words"
+            ? {
+                lateParts: {
+                  pending: [] as const,
+                  blocks: { audio: "o texto que o cliente escreveu" },
+                },
+              }
+            : {}),
         base: appDb,
       });
       // NOTE: A creation's owner settled the update Chatwoot follows it with, under the refusal: that

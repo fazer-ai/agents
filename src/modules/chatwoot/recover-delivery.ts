@@ -1360,6 +1360,7 @@ async function runRecovery(params: {
       onIngest: (o) => {
         ingestOutcome = o;
       },
+      ...(row.lateMediaUnread === true ? { arrivedUnread: true } : {}),
       ...(lateMediaUndecided === undefined
         ? {}
         : {
@@ -1615,8 +1616,13 @@ async function runRecovery(params: {
   }
   // NOTE: Every attempt failed to read the voice note, so memory holds the unread-audio marker in its
   // place. Durable and at `error`, where an operator reads: the words are gone for the agent, and only
-  // a person reading the conversation (or the customer resending) brings them back.
-  if (lateOutcome === "undecided" && lateMediaUndecided === "mark") {
+  // a person reading the conversation (or the customer resending) brings them back. Not when the
+  // ingestion found nothing to fold in (a turn already had the words): no marker, and nothing lost.
+  if (
+    lateOutcome === "undecided" &&
+    lateMediaUndecided === "mark" &&
+    ingestOutcome !== "nothing"
+  ) {
     await writeFlowEvent(
       {
         tenantId: params.tenantId,

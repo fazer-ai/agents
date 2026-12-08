@@ -911,6 +911,72 @@ describe.skipIf(!dbUp)("draining the rows the ack stored", () => {
     });
   });
 
+  // An update still waiting for its voice note keeps its body, which carries the contact's pairing the
+  // recovery's REST rebuild cannot: the drain runs it from there, in the metadata lane (it never runs a
+  // turn), and does not hand it to the recovery. A full metadata lane holds it back like any of its rows.
+  test.each([
+    ["is drained into the metadata lane", "turn", 621],
+    [
+      "waits for the metadata lane while only the turn lane has room",
+      "meta",
+      622,
+    ],
+  ] as const)(
+    "a stored unread update %s, not handed to the recovery",
+    async (_label, full, convId) => {
+      resetChatwootAdmissionForTest(1);
+      const free = full === "turn" ? "meta" : "turn";
+      const body = JSON.stringify({
+        event: "message_updated",
+        id: convId * 100,
+        content: "",
+        message_type: "incoming",
+        private: false,
+        attachments: [
+          {
+            id: convId * 1000,
+            file_type: "audio",
+            data_url: "https://delivery-queue.example/audio.ogg",
+          },
+        ],
+        conversation: {
+          id: convId,
+          inbox_id: 7,
+          status: "pending",
+          contact_inbox: { id: 8000 + convId },
+          meta: { assignee_type: "AgentBot", assignee: { id: 9 } },
+        },
+      });
+      const r = await receiveChatwootWebhook({
+        routeToken,
+        rawBody: body,
+        getHeader: headers(body, `queue-unread-update-${convId}`),
+        nowSeconds: NOW,
+        base: appDb,
+      });
+      const update = r.deliveryRowId as bigint;
+      const g = held();
+      admitChatwootDelivery(-1n, () => g.gate, free);
+      for (let i = 0; i <= ADMISSION_MAX_WAITING; i++)
+        admitChatwootDelivery(BigInt(-10 - i), () => g.gate, full);
+      const drained = await drainStoredChatwootDeliveries({
+        base: appDb,
+        tenantId,
+        minAgeMs: 0,
+      });
+      expect(drained.recovered).toBe(0);
+      expect(drained.admitted).toBe(full === "turn" ? 1 : 0);
+      expect(admissionHolds(update)).toBe(full === "turn");
+      expect((await rowById(update)).status).toBe("PENDING");
+      resetChatwootAdmissionForTest();
+      g.release();
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: update },
+        data: { status: "PROCESSED", payload: null },
+      });
+    },
+  );
+
   test("rows a full turn lane turns away do not keep the meta lane's rows from being read", async () => {
     resetChatwootAdmissionForTest(1);
     const body = customerMessage(619, 61_900).replace(

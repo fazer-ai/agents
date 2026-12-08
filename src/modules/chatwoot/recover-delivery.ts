@@ -1320,6 +1320,8 @@ async function runRecovery(params: {
   // Whether the delivery path put the row back to DEAD itself. From then on it is the loss list's,
   // and a put-back here could undo a later turn's correction of it.
   let returned = false;
+  // Whether that put-back was a late voice note left owed, whatever the reading said.
+  let lateOwed = false;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1365,6 +1367,9 @@ async function runRecovery(params: {
       claimFrom: "DEAD",
       onReplayReturned: () => {
         returned = true;
+      },
+      onLateNoteOwed: () => {
+        lateOwed = true;
       },
       // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
       // as another invoke; every other reader still does.
@@ -1478,17 +1483,17 @@ async function runRecovery(params: {
     // pairing, so a row without one is a row no webhook reached, often the one an earlier attempt
     // created: whether the row exists says nothing, and the delivery goes back to DEAD.
     (replayPosts && turnOutcome === null && ingestOutcome === "no-thread");
-  // The delivery path already put the row back to DEAD for an undecided reading: the attempt stays
-  // spent, and the next one reads the note again. On the last attempt it does so only for a route
-  // that cannot fold in the unread-audio marker, and the row stays on the loss list.
+  // The delivery path already put the row back to DEAD for a late voice note it found no proof to
+  // close on (an undecided reading, or a route that could not remember the note): the attempt stays
+  // spent and the next one replays it, until the last leaves the row on the loss list.
   if (
-    lateOutcome === "undecided" &&
-    (lateMediaUndecided === "hold" || returned)
+    lateOwed ||
+    (lateOutcome === "undecided" && (lateMediaUndecided === "hold" || returned))
   ) {
     logger.warn(
       lateMediaUndecided === "hold"
-        ? "chatwoot recovery: %s (conversation %d) could not read the voice note the update brought; row %s, the next attempt reads it again"
-        : "chatwoot recovery: %s (conversation %d) could not read the voice note on its last attempt and no route of it remembers the unread-audio marker; row %s",
+        ? "chatwoot recovery: %s (conversation %d) could not remember the voice note the update brought; row %s, the next attempt replays it"
+        : "chatwoot recovery: %s (conversation %d) could not remember the voice note on its last attempt; row %s",
       row.deliveryId,
       conversationId,
       returned
@@ -1931,7 +1936,7 @@ export async function runRecoveryJob(
     return {
       outcome: "fail",
       error:
-        "recovery: the voice note could not be read (transcription provider, file, gate endpoint, reader election or refusal mark gave no answer)",
+        "recovery: the voice note is still owed (it could not be read, or no route of this delivery could remember it)",
     };
   }
   return { outcome: "done" };
@@ -2473,7 +2478,7 @@ export async function announceUnanswered(
           supersededBy !== null
             ? undefined
             : !reply
-              ? "The message never reached the agent's memory: its recovery ended without replaying it. Nobody was owed a reply."
+              ? "The message never reached the agent's memory: its recovery ended without replaying it. This delivery owed the memory only, not a reply."
               : opts.leftProcessed
                 ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
                 : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",

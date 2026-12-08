@@ -1862,6 +1862,9 @@ export interface ProcessChatwootParams {
   // Told when a replay whose send could not be confirmed put its own row back to DEAD: from then on
   // the row is the loss list's again, and another turn may correct it.
   onReplayReturned?: () => void;
+  // Told when a recovery's replay left a late voice note owed (no proof, row back on DEAD), whatever
+  // the reading said: the recovery then spends the attempt instead of reporting the row recovered.
+  onLateNoteOwed?: () => void;
   // The role the route had WHEN THE DELIVERY ARRIVED, from the ledger's `routeObserved`; only a
   // recovery passes it. Bindings move, and re-deriving could replay a watcher's delivery as the
   // responder, which answers. A live delivery leaves it undefined.
@@ -1943,6 +1946,9 @@ export { turnHadTheWords } from "./normalize";
 // not tell "never analyzed" from our own write-back and would re-run vision forever. The debt is the
 // FILE TYPE with no transcript, never whether this attempt can download it: an attachment whose url
 // has not landed yet is still a voice note owed, which the reading takes as undecided.
+// Why the ingestion folded nothing in, as a late voice note's proof reads it (see `lateProof`).
+type LateNothing = "turn" | "ownership" | "unread" | "decided";
+
 export function hasPendingInboundMediaUpdate(
   n: NormalizedChatwootEvent,
 ): boolean {
@@ -2695,15 +2701,19 @@ async function ingestUnhandledMessage(args: {
   // A late update whose voice note no attempt could read: folded in with the unread-audio marker, as
   // a creation whose transcription fails is (`ProcessChatwootDeliveryParams.lateMediaUndecided`).
   unreadLateAudio?: boolean;
+  // A recovery's replay of a late voice note: no turn is coming for it, so with no ledger row saying
+  // a turn covered the message, its words are folded in rather than left to the conversation's owner.
+  lateNoteReplay?: boolean;
   // Why a "nothing" was answered, for a late voice note's proof: the ledger says a turn covered the
   // message (`turn`), only the conversation's ownership says so (`ownership`, which proves nothing),
-  // or the message itself has nothing left to remember (`decided`).
-  onNothing?: (why: "turn" | "ownership" | "decided") => void;
+  // this route has the note unread and nothing to fold (`unread`, no proof either), or the message
+  // itself has nothing left to remember (`decided`).
+  onNothing?: (why: LateNothing) => void;
   sleep?: (ms: number) => Promise<void>;
   base: PrismaClient;
 }): Promise<IngestOutcome> {
   const { tenantId, instanceId, n, act, consumed, base } = args;
-  const nothing = (why: "turn" | "ownership" | "decided") => {
+  const nothing = (why: LateNothing) => {
     args.onNothing?.(why);
     return "nothing" as const;
   };
@@ -2769,13 +2779,13 @@ async function ingestUnhandledMessage(args: {
       )
     : null;
   const unhandledByOwnership = (act && consumed) || !act;
-  // The unread-audio marker of a note no attempt could read is not left to ownership: only the
-  // ledger's word that a turn covered the message stands it down, or the note leaves with neither its
-  // words nor its marker.
+  // A recovery's replay of a late voice note, its words or its unread-audio marker, is not left to
+  // ownership: no turn is coming for it, so only the ledger's word that a turn covered the message
+  // stands it down, or the note leaves with neither its words nor its marker.
   const incomingUnhandled =
     (isNewIncomingMessage(n) || lateMediaAnalyzed) &&
     (covered === null
-      ? args.unreadLateAudio === true || unhandledByOwnership
+      ? args.lateNoteReplay === true || unhandledByOwnership
       : !covered);
   const role: IngestRole | null = incomingUnhandled
     ? "customer"
@@ -2788,9 +2798,11 @@ async function ingestUnhandledMessage(args: {
     return nothing(
       covered === true
         ? "turn"
-        : covered === null && !unhandledByOwnership
-          ? "ownership"
-          : "decided",
+        : hasPendingInboundMediaUpdate(n) && !lateMediaAnalyzed
+          ? "unread"
+          : covered === null && !unhandledByOwnership
+            ? "ownership"
+            : "decided",
     );
   if (role === "customer" && lateTranscriptionHasNothing(n, lateTranscription))
     return nothing("decided");
@@ -6069,6 +6081,7 @@ async function processDelivery(
     rt !== null &&
     (observing ||
       firstAudioAttachment(n) !== null ||
+      hasLateMedia ||
       visualAttachments(n).length > 0) &&
     (await isReader());
   // The contact gate on the observer path, asked once per watcher per delivery: the media pass and
@@ -7342,7 +7355,7 @@ async function processDelivery(
   let ingested: IngestOutcome = "nothing";
   // Why the ingestion answered "nothing", and which deliberate stand-down this route reported: the
   // two halves of a late voice note's proof that are not an append (see `lateProof`).
-  let nothingWhy: "turn" | "ownership" | "decided" | null = null;
+  let nothingWhy: LateNothing | null = null;
   let standDown: "stand-down" | "no-reader" | "test" | "reader" | null = null;
   // The media's reader owns the message's memory: beside a responder that does not remember but whose
   // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
@@ -7530,6 +7543,7 @@ async function processDelivery(
         foldRedeliveryIn,
       completesOnly: foldRedeliveryIn && foldOnlyCompletes,
       unreadLateAudio,
+      lateNoteReplay: lateVoiceNote && params.lateMediaUndecided !== undefined,
       onNothing: (why) => {
         nothingWhy = why;
       },
@@ -7958,7 +7972,10 @@ async function processDelivery(
           convLabel,
           String(params.deliveryRowId),
         );
-      else params.onReplayReturned?.();
+      else {
+        params.onReplayReturned?.();
+        params.onLateNoteOwed?.();
+      }
     }
     return "processed";
   }

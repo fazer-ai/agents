@@ -1299,7 +1299,9 @@ describe.skipIf(!dbUp)(
 
     // The memory owner beside an activated test responder gets a late voice note's words from the
     // reader's write-back, which the fork re-fires as an update carrying them: its own update of the
-    // unread note, live or replayed on the last attempt, folds nothing in and states so.
+    // unread note, live or replayed on the last attempt, folds nothing in. Having nothing to fold is
+    // no proof, so that row stays owed (live, with the recovery armed), and a replay rebuilt with the
+    // written-back words remembers them once and closes it.
     test("an owner watcher's unread update leaves the words to the test reader's write-back", async () => {
       const convId = 98;
       await deliver({
@@ -1332,10 +1334,27 @@ describe.skipIf(!dbUp)(
           bot: TEST_WATCHER_BOT,
           messageId,
           event: "message_updated",
+          ledger: true,
           ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
           onLateMediaReading: (r) => readings.push(r),
         });
       expect(providers.stt).toBe(1);
+      const ownerRows = () =>
+        suDb.chatwootWebhookDelivery.findMany({
+          where: {
+            tenantId,
+            conversationId: convId,
+            event: "message_updated",
+            routeAgentBotId: TEST_WATCHER_BOT,
+          },
+          select: { status: true },
+          orderBy: { id: "asc" },
+        });
+      expect((await ownerRows()).map((r) => r.status)).toEqual([
+        "DEAD",
+        "DEAD",
+      ]);
+      expect(await recoveryArmedFor(convId)).toBe(true);
       expect(
         (await appendsOf(messageId)).filter((a) => a.agentId === watcher),
       ).toEqual([]);
@@ -1353,6 +1372,25 @@ describe.skipIf(!dbUp)(
       expect(owned).toHaveLength(1);
       expect(owned[0]?.text).toContain(TRANSCRIPT);
       expect(readings).toEqual([]);
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        ledger: true,
+        transcribed: TRANSCRIPT,
+        arrivedUnread: true,
+        lateMediaUndecided: "hold",
+      });
+      expect(
+        (await appendsOf(messageId)).filter((a) => a.agentId === watcher),
+      ).toHaveLength(1);
+      expect((await ownerRows()).map((r) => r.status)).toEqual([
+        "DEAD",
+        "DEAD",
+        "PROCESSED",
+      ]);
     });
 
     // The memory owner whose bot holds the conversation is not the reader: the other watcher reads the
@@ -3320,6 +3358,36 @@ describe.skipIf(!dbUp)(
           select: { status: true },
         }),
       ).toEqual({ status: "PROCESSED" });
+    });
+
+    // A live reading on a conversation the bot holds, with no turn on the ledger over the message:
+    // ownership proves nothing, so the row goes to the recovery instead of closing, and the recovery's
+    // replay, which no turn is coming for, remembers the words.
+    test("a live late update on a conversation the bot holds goes to the recovery, which remembers", async () => {
+      const at = {
+        convId: 108,
+        messageId: 108_001,
+        chatwootInboxId: INBOX_PROD,
+        bot: PROD_BOT,
+        heldByBot: PROD_BOT,
+        ledger: true,
+        event: "message_updated" as const,
+      };
+      await deliver(at);
+      expect(providers.stt).toBeGreaterThan(0);
+      expect(await appendsOf(108_001)).toEqual([]);
+      expect(await recoveryArmedFor(108)).toBe(true);
+      await deliver({ ...at, lateMediaUndecided: "hold" });
+      expect(await appendsOf(108_001)).toHaveLength(1);
+      expect(
+        (
+          await suDb.chatwootWebhookDelivery.findMany({
+            where: { tenantId, conversationId: 108, event: "message_updated" },
+            select: { status: true },
+            orderBy: { id: "asc" },
+          })
+        ).map((r) => r.status),
+      ).toEqual(["DEAD", "PROCESSED"]);
     });
 
     // A voice note with no url yet is still owed its words: the reading cannot happen, which decides

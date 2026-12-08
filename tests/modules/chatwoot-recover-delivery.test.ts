@@ -3230,6 +3230,18 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     bodyPairing?: number;
     // What the provider transcribes. Undefined: real words.
     sttText?: string;
+    // The mirror has no row for the conversation: the update was its first event.
+    noConversation?: boolean;
+    // The contact who sent the note. Undefined: the shared test contact.
+    senderId?: number;
+    // The process died after the claim: the row is PROCESSING with its body, and the stranded sweep
+    // hands it to the recovery, as a restart finds it.
+    strandedProcessing?: boolean;
+    // The note's file has no url (in the body and on REST) until this recovery run, 1-based.
+    // Undefined: it always has one.
+    urlFromRun?: number;
+    // The responder is switched off between the drain and the recovery.
+    offAfterDrain?: boolean;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3238,23 +3250,24 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         { tenantId, instanceId, messageId },
         { transcriptionTimedOut: true },
       );
-    await suDb.conversation.create({
-      data: {
-        tenantId,
-        chatwootInstanceId: instanceId,
-        chatwootConversationId: convId,
-        ...(over.activated
-          ? { status: "pending", testActivatedAt: new Date() }
-          : { status: "open", assigneeType: "User", assigneeId: 9 }),
-        inboxId: over.observerOnly ? observedInboxDbId : inboxDbId,
-        threadId: threadOf(convId),
-        lastEventAt: new Date((SENT_AT - 600) * 1000),
-        ...(over.mirrorPairing === null
-          ? {}
-          : { contactInboxId: over.mirrorPairing ?? 71_000 + convId }),
-      },
-      select: { id: true },
-    });
+    if (!over.noConversation)
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          ...(over.activated
+            ? { status: "pending", testActivatedAt: new Date() }
+            : { status: "open", assigneeType: "User", assigneeId: 9 }),
+          inboxId: over.observerOnly ? observedInboxDbId : inboxDbId,
+          threadId: threadOf(convId),
+          lastEventAt: new Date((SENT_AT - 600) * 1000),
+          ...(over.mirrorPairing === null
+            ? {}
+            : { contactInboxId: over.mirrorPairing ?? 71_000 + convId }),
+        },
+        select: { id: true },
+      });
     const rowId = await seedDeadDelivery({
       conversationId: convId,
       inboundMessageId: messageId,
@@ -3357,6 +3370,20 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       refusedThrough: bigint | null;
       armed: number;
     } | null = null;
+    const restAudio: Record<string, unknown> = {
+      id: 5000 + messageId,
+      file_type: "audio",
+      ...(over.urlFromRun === undefined
+        ? { data_url: "https://chat.recover.example/audio.ogg" }
+        : {}),
+      ...(over.restTranscript
+        ? { meta: { transcribed_text: over.restTranscript } }
+        : {}),
+    };
+    const urlBy = (run: number) => {
+      if (over.urlFromRun !== undefined && run >= over.urlFromRun)
+        restAudio.data_url = "https://chat.recover.example/audio.ogg";
+    };
     try {
       const stub = stubChatwoot({
         conv: over.activated
@@ -3371,17 +3398,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               private: false,
               inbox_id: over.observerOnly ? OBSERVED_INBOX : CHATWOOT_INBOX_ID,
               created_at: SENT_AT,
-              sender: { id: 77, name: "Cliente", type: "contact" },
-              attachments: [
-                {
-                  id: 5000 + messageId,
-                  file_type: "audio",
-                  data_url: "https://chat.recover.example/audio.ogg",
-                  ...(over.restTranscript
-                    ? { meta: { transcribed_text: over.restTranscript } }
-                    : {}),
-                },
-              ],
+              sender: {
+                id: over.senderId ?? 77,
+                name: "Cliente",
+                type: "contact",
+              },
+              attachments: [restAudio],
             },
           ],
         },
@@ -3403,12 +3425,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           message_type: "incoming",
           private: false,
           created_at: SENT_AT,
-          sender: { id: 77, name: "Cliente", type: "contact" },
+          sender: { id: over.senderId ?? 77, name: "Cliente", type: "contact" },
           attachments: [
             {
               id: 5000 + messageId,
               file_type: "audio",
-              data_url: "https://chat.recover.example/audio.ogg",
+              ...(over.urlFromRun === undefined
+                ? { data_url: "https://chat.recover.example/audio.ogg" }
+                : {}),
             },
           ],
           conversation: {
@@ -3511,6 +3535,30 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           },
         });
       }
+      if (over.offAfterDrain)
+        await suDb.agent.update({
+          where: { id: agentDbId },
+          data: { enabled: false },
+        });
+      let swept: unknown = null;
+      if (over.strandedProcessing) {
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: rowId },
+          data: { status: "PROCESSING", claimedAt: new Date() },
+        });
+        swept = await deliverySweepModule.sweepStrandedDeliveries({
+          tenantId,
+          base: appDb,
+          now: new Date(Date.now() + 60 * 60 * 1000),
+        });
+        await suDb.schedulerJob.deleteMany({
+          where: {
+            tenantId,
+            kind: "DELIVERY_RECOVERY",
+            payload: { path: ["deliveryRowId"], equals: String(rowId) },
+          },
+        });
+      }
       const sttFetch = (async () => {
         sttCalls += 1;
         return over.stt === "fails"
@@ -3526,15 +3574,31 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             );
       }) as unknown as typeof fetch;
       const outcomes: unknown[] = [];
-      for (let i = 1; i < (over.runs ?? 1); i++)
+      for (let i = 1; i < (over.runs ?? 1); i++) {
+        urlBy(i);
         outcomes.push(
-          await recoverStrandedDelivery({
-            tenantId,
-            deliveryRowId: rowId,
-            base: over.base ?? appDb,
-            deps: { ...depsWith(stub), sttFetch },
-          }).catch((e: unknown) => e),
+          over.viaJob
+            ? await runRecoveryJob(
+                {
+                  id: phantomJobId,
+                  tenantId,
+                  kind: "DELIVERY_RECOVERY",
+                  payload: { deliveryRowId: String(rowId) },
+                  attempts: 0,
+                  claimSeq: 0,
+                },
+                over.base ?? appDb,
+                { ...depsWith(stub), sttFetch },
+              ).catch((e: unknown) => e)
+            : await recoverStrandedDelivery({
+                tenantId,
+                deliveryRowId: rowId,
+                base: over.base ?? appDb,
+                deps: { ...depsWith(stub), sttFetch },
+              }).catch((e: unknown) => e),
         );
+      }
+      urlBy(over.runs ?? 1);
       const runOnce = (
         deps: Parameters<typeof recoverStrandedDelivery>[0]["deps"],
       ) =>
@@ -3617,6 +3681,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       });
       return {
         afterDrain,
+        swept,
         recoveryJobs,
         outcome,
         outcomes: [...outcomes, outcome],
@@ -3653,7 +3718,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         });
       await suDb.agent.update({
         where: { id: agentDbId },
-        data: { settings: before.settings as never, mode: before.mode },
+        data: {
+          settings: before.settings as never,
+          mode: before.mode,
+          enabled: true,
+        },
       });
       await suDb.vaultEntry.delete({ where: { id: cred.id } });
     }
@@ -3782,7 +3851,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.outcome).toEqual({
       outcome: "fail",
       error:
-        "recovery: the voice note could not be read (transcription provider, file, gate endpoint, reader election or refusal mark gave no answer)",
+        "recovery: the voice note is still owed (it could not be read, or no route of this delivery could remember it)",
     });
     expect(r.row.status).toBe("DEAD");
     // A retrying end, not the one where the loss is decided: nobody is told the message went unanswered.
@@ -4069,11 +4138,109 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.row.status).toBe("PROCESSED");
   });
 
-  // Words read on a conversation the bot holds, with no turn recorded over the message: whether the
-  // bot's turn has them is not known, so the row is not closed on who holds the conversation.
-  test("a stranded note read on a conversation the bot holds does not close on ownership", async () => {
+  // A recovery replays a late voice note that no turn is coming for: with no turn on the ledger over
+  // the message, the words are folded in whoever holds the conversation now.
+  test("a stranded note read on a conversation the bot holds is remembered, not left to ownership", async () => {
     const r = await recoverUnreadNote({ convId: 7850, activated: true });
-    expect(r.row.status).not.toBe("PROCESSED");
+    expect(r.outcome).toBe("recovered");
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("quero trocar o horário");
+    expect(r.row.status).toBe("PROCESSED");
+  });
+
+  // The update was the conversation's first event and the process died after the claim, before the
+  // mirror stored anything: the sweep hands the row to the recovery, which files the conversation
+  // under the pairing the kept body names, reads the note, and remembers the words there.
+  test("a first-event update stranded after its claim is remembered under its body's pairing", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7853,
+      noConversation: true,
+      activated: true,
+      senderId: 7853,
+      bodyPairing: 88_853,
+      strandedProcessing: true,
+      viaJob: true,
+    });
+    expect(r.swept).toMatchObject({ owedTranscription: 1 });
+    expect(r.sttCalls).toBe(1);
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("quero trocar o horário");
+    expect(r.armedPairings).toEqual([88_853]);
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.payload).toBeNull();
+    // The contact the recovery created from the live conversation is the shared fixture's, which a
+    // later test creates on its own.
+    const created = await suDb.conversation.findFirstOrThrow({
+      where: { tenantId, chatwootConversationId: 7853 },
+      select: { contactId: true },
+    });
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: 7853 },
+      data: { contactId: null },
+    });
+    if (created.contactId !== null)
+      await suDb.contact.delete({ where: { id: created.contactId } });
+  });
+
+  // An audio whose url has not landed yet is owed, and not reading it decides nothing anywhere: the
+  // drain's first reading hands it to the recovery, a recovery run that still finds no url spends its
+  // attempt and retries, and the run after the url lands reads the note and remembers it.
+  test("an update whose audio has no url yet is retried by the recovery until the url lands", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7854,
+      stored: "read",
+      urlFromRun: 2,
+      runs: 2,
+      viaJob: true,
+    });
+    expect(r.afterDrain).toMatchObject({ status: "DEAD", recoveryArmed: true });
+    expect(r.outcomes[0]).toMatchObject({ outcome: "fail" });
+    expect(r.sttCalls).toBe(1);
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("quero trocar o horário");
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.attempts).toBe(2);
+  });
+
+  // An audio whose url never lands is a reading that could not happen, not a route with nothing to
+  // fold: the last attempt treats it as every unreadable note, with the marker and the loss line.
+  test("the last attempt on an audio whose url never landed folds in the marker and says so", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7857,
+      urlFromRun: 99,
+      attempts: 2,
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(0);
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("mensagem de áudio não audível");
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.memoryLines).toEqual([
+      { level: "error", reason: "media_recovery_undecidable" },
+    ]);
+  });
+
+  // A responder switched off before the retry remembers nothing, and nobody else has the note: the
+  // attempt is spent under the note's own reason (the account was read fine), retried to the cap, and
+  // the row stays on the loss list.
+  test("a stranded note whose responder was switched off is retried under the note's reason", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7855,
+      stored: "404",
+      offAfterDrain: true,
+      runs: 3,
+      viaJob: true,
+    });
+    expect(r.afterDrain).toMatchObject({ status: "DEAD", recoveryArmed: true });
+    for (const o of r.outcomes)
+      expect(o).toEqual({
+        outcome: "fail",
+        error:
+          "recovery: the voice note is still owed (it could not be read, or no route of this delivery could remember it)",
+      });
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("DEAD");
+    expect(r.row.attempts).toBe(3);
   });
 
   // The loss line belongs to the marker only: a last attempt that reads the words reports no loss.
@@ -4276,6 +4443,31 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(r.row.status).toBe("DEAD");
       expect(r.row.payload).not.toBeNull();
       expect(r.memoryLines).toEqual([]);
+      write.mockRestore();
+      // Out of attempts, the job's next run gives the row up and says so on the conversation, where
+      // an operator reads: the loss does not stay in the table.
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: { tenantId, conversationId: 7846, event: "message_updated" },
+        select: { id: true, attempts: true },
+      });
+      expect(row.attempts).toBe(MAX_RECOVERY_ATTEMPTS);
+      await runRecoveryJob(
+        {
+          id: phantomJobId,
+          tenantId,
+          kind: "DELIVERY_RECOVERY",
+          payload: { deliveryRowId: String(row.id) },
+          attempts: 0,
+          claimSeq: 0,
+        },
+        appDb,
+      );
+      expect(
+        (await deliveryLines(r.convDbId)).map((l) => [
+          l.level,
+          (l.detail as Record<string, unknown> | null)?.outcome,
+        ]),
+      ).toEqual([["warn", "memory_unrecovered"]]);
     } finally {
       write.mockRestore();
     }

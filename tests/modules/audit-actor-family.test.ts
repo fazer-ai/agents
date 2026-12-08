@@ -475,6 +475,8 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
         base: appDb,
       });
     }
+    // an access and a refresh token in the same tenant still make one row there
+    await newRefresh(client.clientId, user.id, tenantId);
     const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
     await disconnectClient(ctx, client.clientId, appDb);
     for (const of of [tenantId, otherTenantId]) {
@@ -483,6 +485,7 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
       expect(rows.at(-1)?.after).toMatchObject({
         clientId: client.clientId,
         revokedAccessTokens: 2,
+        revokedRefreshTokens: 1,
       });
     }
     // idempotent in every trail

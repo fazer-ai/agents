@@ -342,7 +342,7 @@ export const SESSION_ONLY: DocumentDecoration = {
 export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
 
 const TENANT_HEADER_DESCRIPTION =
-  "Tenant this request runs in, by id. A fleet API key or SUPER_ADMIN session sends it on every operation inside a tenant, including one with a resource id in the path, unless the path, query or body names the tenant. A person in several tenants picks the membership used, the oldest when absent. A tenant API key ignores it.";
+  "Tenant id this request runs in. A fleet API key or SUPER_ADMIN session sends it on every tenant-scoped operation, including one with a resource id in the path, unless the path, query or body names the tenant. Fleet-wide operations ignore it, as does a tenant API key. A person in several tenants picks the membership used, the oldest when absent.";
 
 const OPENAPI_OPERATION_METHODS = new Set([
   "get",
@@ -400,8 +400,14 @@ export function declareTenantHeader<T>(
       ) {
         continue;
       }
+      // An operation that also takes an anonymous caller (`{}`, GET /auth/me) is never prefilled:
+      // a member outside tenant 1 would get a 403 from Scalar's default request.
+      const anonymousAllowed = security.some(
+        (s) =>
+          s !== null && typeof s === "object" && Object.keys(s).length === 0,
+      );
       op.parameters.push(
-        prefill
+        prefill && !anonymousAllowed
           ? {
               name: "x-tenant-id",
               in: "header",

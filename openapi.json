@@ -12907,7 +12907,7 @@
         "name": "x-tenant-id",
         "in": "header",
         "required": false,
-        "description": "Tenant this request runs in, by id. A fleet API key or SUPER_ADMIN session sends it on every operation inside a tenant, including one with a resource id in the path, unless the path, query or body names the tenant. A person in several tenants picks the membership used, the oldest when absent. A tenant API key ignores it.",
+        "description": "Tenant id this request runs in. A fleet API key or SUPER_ADMIN session sends it on every tenant-scoped operation, including one with a resource id in the path, unless the path, query or body names the tenant. Fleet-wide operations ignore it, as does a tenant API key. A person in several tenants picks the membership used, the oldest when absent.",
         "schema": {
           "type": "string"
         }

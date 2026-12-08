@@ -91,20 +91,18 @@ describe("the published OpenAPI document", () => {
         r.source.includes("requireSession(") || r.source.includes("sessionOf("),
     );
     expect(sessionOnly.length).toBeGreaterThan(0);
-    // the session, and nothing an API key could answer; an anonymous alternative (`{}`) only where
-    // the route takes a visitor without one
+    // the session, and nothing an API key could answer; an anonymous alternative (`{}`) only on
+    // the OAuth authorization page, which takes a visitor without one
+    const anonymousAllowed = new Set(["GET /v1/mcp/oauth/authorize"]);
     expect(
       sessionOnly
         .filter(
           (r) =>
-            !r.security.some(
-              (s) =>
-                JSON.stringify(s) === JSON.stringify({ sessionCookie: [] }),
-            ) ||
-            r.security.some(
-              (s) =>
-                JSON.stringify(s) !== JSON.stringify({ sessionCookie: [] }) &&
-                JSON.stringify(s) !== "{}",
+            JSON.stringify(r.security) !==
+            JSON.stringify(
+              anonymousAllowed.has(r.label)
+                ? [{ sessionCookie: [] }, {}]
+                : [{ sessionCookie: [] }],
             ),
         )
         .map((r) => r.label),
@@ -268,6 +266,22 @@ describe("the published OpenAPI document", () => {
       schema: { default: "1" },
       example: "1",
     });
+  });
+
+  // Bug it catches: an optionally authenticated operation (GET /auth/me) prefilled with tenant 1,
+  // so the default "Try it" of a member outside tenant 1 gets a 403 instead of their membership.
+  test("the development spec leaves the tenant header unset where auth is optional", async () => {
+    const paths = (await spec(false)).paths;
+    const op = (paths["/auth/me"] ?? paths["/auth/me/"])?.get;
+    const header = (op?.parameters ?? []).find(
+      (p) => p.name === "x-tenant-id",
+    ) as Record<string, unknown> | undefined;
+    expect(header).toBeDefined();
+    expect(header?.required).toBe(false);
+    expect(header && "example" in header).toBe(false);
+    expect(JSON.stringify(header?.schema)).toBe(
+      JSON.stringify({ type: "string" }),
+    );
   });
 
   // Both documents: the one Scalar shows in development and the published one.

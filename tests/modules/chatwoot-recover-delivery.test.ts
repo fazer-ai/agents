@@ -456,6 +456,9 @@ async function seedDeadDelivery(over: {
   // The inbox's binding generation when the delivery was received. Undefined is a row an older build
   // wrote, which carries none.
   bindingGeneration?: number | null;
+  // Whether the update arrived with its voice note unread, as the receiver recorded it. Undefined is
+  // a row that says nothing (any other event, or an older build).
+  lateMediaUnread?: boolean | null;
 }): Promise<bigint> {
   deliverySeq += 1;
   const row = await suDb.chatwootWebhookDelivery.create({
@@ -474,6 +477,7 @@ async function seedDeadDelivery(over: {
       routeAgentBotId: over.routeAgentBotId ?? null,
       routeObserved: over.routeObserved ?? null,
       bindingGeneration: over.bindingGeneration ?? null,
+      lateMediaUnread: over.lateMediaUnread ?? null,
     },
     select: { id: true },
   });
@@ -3199,6 +3203,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     mode?: "test" | "monitoring";
     // A conversation the bot holds and /teste activated, where a test responder reads.
     activated?: boolean;
+    // The stranded row is the observer's, on the inbox it watches with no responder of ours.
+    observerOnly?: boolean;
+    // The stranded row is the observer's, on an inbox that names a responder whose bot is gone, so
+    // the observer is the inbox's memory.
+    observerBesideGoneResponder?: boolean;
+    // The last run goes through the recovery job, whose result is the outcome.
+    viaJob?: boolean;
+    // What the receiver recorded about the update's arrival. Undefined: it arrived unread.
+    lateMediaUnread?: boolean | null;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3215,7 +3228,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         ...(over.activated
           ? { status: "pending", testActivatedAt: new Date() }
           : { status: "open", assigneeType: "User", assigneeId: 9 }),
-        inboxId: inboxDbId,
+        inboxId: over.observerOnly ? observedInboxDbId : inboxDbId,
         threadId: threadOf(convId),
         lastEventAt: new Date((SENT_AT - 600) * 1000),
         contactInboxId: 71_000 + convId,
@@ -3226,14 +3239,40 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       conversationId: convId,
       inboundMessageId: messageId,
       event: "message_updated",
-      routeAgentBotId: AGENT_BOT_ID,
+      routeAgentBotId:
+        over.observerOnly || over.observerBesideGoneResponder
+          ? OBSERVER_BOT_ID
+          : AGENT_BOT_ID,
+      ...(over.observerOnly || over.observerBesideGoneResponder
+        ? { routeObserved: true }
+        : {}),
       receivedAgoMs: 20 * 60 * 1000,
       attempts: over.attempts ?? 0,
+      lateMediaUnread:
+        over.lateMediaUnread === undefined ? true : over.lateMediaUnread,
     });
     const before = await suDb.agent.findUniqueOrThrow({
       where: { id: agentDbId },
       select: { settings: true, mode: true },
     });
+    const observerRow = over.observerBesideGoneResponder
+      ? await suDb.inboxObserver.create({
+          data: {
+            tenantId,
+            inboxId: inboxDbId,
+            agentId: watcherAgentDbId,
+            createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+          },
+          select: { id: true },
+        })
+      : null;
+    const responderBot = over.observerBesideGoneResponder
+      ? await suDb.chatwootAgentBot.findFirstOrThrow({
+          where: { tenantId, agentId: agentDbId },
+        })
+      : null;
+    if (responderBot)
+      await suDb.chatwootAgentBot.delete({ where: { id: responderBot.id } });
     const cred = await suDb.vaultEntry.create({
       data: {
         tenantId,
@@ -3274,7 +3313,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               content: "",
               message_type: 0,
               private: false,
-              inbox_id: CHATWOOT_INBOX_ID,
+              inbox_id: over.observerOnly ? OBSERVED_INBOX : CHATWOOT_INBOX_ID,
               created_at: SENT_AT,
               sender: { id: 77, name: "Cliente", type: "contact" },
               attachments: [
@@ -3316,26 +3355,43 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             deps: { ...depsWith(stub), sttFetch },
           }).catch((e: unknown) => e),
         );
+      const runOnce = (
+        deps: Parameters<typeof recoverStrandedDelivery>[0]["deps"],
+      ) =>
+        over.viaJob
+          ? runRecoveryJob(
+              {
+                id: phantomJobId,
+                tenantId,
+                kind: "DELIVERY_RECOVERY",
+                payload: { deliveryRowId: String(rowId) },
+                attempts: 0,
+                claimSeq: 0,
+              },
+              over.base ?? appDb,
+              deps,
+            )
+          : recoverStrandedDelivery({
+              tenantId,
+              deliveryRowId: rowId,
+              base: over.base ?? appDb,
+              deps,
+            });
       const { result: outcome, seen } = await statusesOf(rowId, () =>
-        recoverStrandedDelivery({
-          tenantId,
-          deliveryRowId: rowId,
-          base: over.base ?? appDb,
-          deps: {
-            ...depsWith(stub),
-            sttFetch: (async () => {
-              sttCalls += 1;
-              return over.stt === "fails"
-                ? new Response("upstream down", { status: 503 })
-                : new Response(
-                    JSON.stringify({ text: "quero trocar o horário" }),
-                    {
-                      status: 200,
-                      headers: { "content-type": "application/json" },
-                    },
-                  );
-            }) as unknown as typeof fetch,
-          },
+        runOnce({
+          ...depsWith(stub),
+          sttFetch: (async () => {
+            sttCalls += 1;
+            return over.stt === "fails"
+              ? new Response("upstream down", { status: 503 })
+              : new Response(
+                  JSON.stringify({ text: "quero trocar o horário" }),
+                  {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  },
+                );
+          }) as unknown as typeof fetch,
         }).catch((e: unknown) => e),
       );
       const armed = (
@@ -3359,7 +3415,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       const memoryLines = await flowLogRows(suDb, {
         orderBy: { id: "asc" },
         where: { tenantId, conversationId: conv.id, stage: "memory" },
-        select: { level: true, detail: true },
+        select: { level: true, detail: true, agentId: true },
       });
       return {
         outcome,
@@ -3375,8 +3431,25 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           level: l.level,
           reason: (l.detail as { reason?: string } | null)?.reason ?? null,
         })),
+        memoryLineAgents: memoryLines.map((l) => l.agentId),
+        convDbId: conv.id,
       };
     } finally {
+      if (observerRow)
+        await suDb.inboxObserver.delete({ where: { id: observerRow.id } });
+      if (responderBot)
+        await suDb.chatwootAgentBot.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: responderBot.chatwootInstanceId,
+            agentId: responderBot.agentId,
+            chatwootAgentBotId: responderBot.chatwootAgentBotId,
+            accessToken: responderBot.accessToken,
+            webhookSecret: responderBot.webhookSecret,
+            webhookRouteTokenHash: responderBot.webhookRouteTokenHash,
+            name: responderBot.name,
+          },
+        });
       await suDb.agent.update({
         where: { id: agentDbId },
         data: { settings: before.settings as never, mode: before.mode },
@@ -3395,6 +3468,25 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.row.status).toBe("PROCESSED");
     expect(r.row.routeRemembers).toBe(true);
   });
+
+  // Only an update the receiver recorded as arriving unread is replayed as an unread note. One that
+  // arrived with its words, or a row that says neither, rebuilt without them is a degraded REST read:
+  // nothing is sent to a provider and the row goes back for the next attempt, the last one included.
+  test.each([
+    ["arrived with its words", false, 0, 7821],
+    ["says nothing of its arrival", null, 0, 7822],
+    ["arrived with its words, on the last attempt", false, 2, 7823],
+  ] as const)(
+    "a stranded update that %s and rebuilds without them is not read raw",
+    async (_label, lateMediaUnread, attempts, convId) => {
+      const r = await recoverUnreadNote({ convId, lateMediaUnread, attempts });
+      expect(r.outcome).toBe("unreachable");
+      expect(r.sttCalls).toBe(0);
+      expect(r.armed).toEqual([]);
+      expect(r.row.status).toBe("DEAD");
+      expect(r.memoryLines).toEqual([]);
+    },
+  );
 
   // The live reading timed out, which this process remembers: the recovery's attempt is a fresh
   // budget and sends the note again rather than taking the stashed timeout as its answer.
@@ -3437,9 +3529,26 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
   // A provider that cannot answer decides nothing: no provisional marker, and the row goes back for
   // the next attempt with the route's answer still open.
+  // The job says what failed: the account was read, the voice note was not.
+  test("a recovery job whose voice note cannot be read fails under the note's reason", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7820,
+      stt: "fails",
+      viaJob: true,
+    });
+    expect(r.outcome).toEqual({
+      outcome: "fail",
+      error:
+        "recovery: the voice note could not be read (transcription provider, file, gate endpoint, reader election or refusal mark gave no answer)",
+    });
+    expect(r.row.status).toBe("DEAD");
+    // A retrying end, not the one where the loss is decided: nobody is told the message went unanswered.
+    expect(await deliveryLines(r.convDbId)).toEqual([]);
+  });
+
   test("a reading that cannot finish goes back for another attempt with nothing in memory", async () => {
     const r = await recoverUnreadNote({ convId: 7804, stt: "fails" });
-    expect(r.outcome).toBe("unreachable");
+    expect(r.outcome).toBe("media_undecided");
     expect(r.sttCalls).toBeGreaterThan(0);
     expect(r.armed).toEqual([]);
     // Back to DEAD from the claim, never through PROCESSED, which nothing revisits.
@@ -3459,7 +3568,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     ).mockRejectedValue(new Error("injected: election unreadable"));
     try {
       const r = await recoverUnreadNote({ convId: 7807 });
-      expect(r.outcome).toBe("unreachable");
+      expect(r.outcome).toBe("media_undecided");
       expect(r.sttCalls).toBe(0);
       expect(r.armed).toEqual([]);
       expect(r.row.status).toBe("DEAD");
@@ -3497,7 +3606,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         gate: endpointGate,
         runs: 2,
       });
-      expect(r.outcomes).toEqual(["unreachable", "recovered"]);
+      expect(r.outcomes).toEqual(["media_undecided", "recovered"]);
       expect(r.sttCalls).toBe(1);
       expect(r.refusedThrough).toBeNull();
       expect(r.armed).toHaveLength(1);
@@ -3516,7 +3625,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     ).mockResolvedValue(endpointSays("error") as never);
     try {
       const r = await recoverUnreadNote({ convId: 7810, gate: endpointGate });
-      expect(r.outcome).toBe("unreachable");
+      expect(r.outcome).toBe("media_undecided");
       expect(r.statuses).toEqual(["PROCESSING", "DEAD"]);
       expect(r.sttCalls).toBe(0);
       expect(r.refusedThrough).toBeNull();
@@ -3554,7 +3663,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         gate: endpointGate,
         mode: "monitoring",
       });
-      expect(r.outcome).toBe("unreachable");
+      expect(r.outcome).toBe("media_undecided");
       expect(r.sttCalls).toBe(0);
       expect(r.refusedThrough).toBeNull();
       expect(r.row.status).toBe("DEAD");
@@ -3616,7 +3725,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         mode: "test",
         activated: true,
       });
-      expect(r.outcome).toBe("unreachable");
+      expect(r.outcome).toBe("media_undecided");
       expect(r.sttCalls).toBe(0);
       expect(r.statuses).toEqual(["PROCESSING", "DEAD"]);
     } finally {
@@ -3638,9 +3747,53 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         activated: true,
         attempts: 2,
       });
-      expect(r.outcome).toBe("unreachable");
+      expect(r.outcome).toBe("media_undecided");
       expect(r.sttCalls).toBe(0);
       expect(r.row.status).toBe("DEAD");
+    } finally {
+      election.mockRestore();
+    }
+  });
+
+  // An observer with no responder remembers nothing, so its last attempt has no marker to fold in:
+  // the row goes back to DEAD from its own claim and stays on the loss list.
+  test("an observer-only last attempt that cannot read the note does not close the row", async () => {
+    const election = spyOn(
+      mediaReaderModule,
+      "mediaReaderFor",
+    ).mockRejectedValue(new Error("injected: election unreadable"));
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7818,
+        observerOnly: true,
+        attempts: 2,
+      });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.armed).toEqual([]);
+      expect(r.statuses).toEqual(["PROCESSING", "DEAD"]);
+      expect(r.row.status).toBe("DEAD");
+      expect(r.memoryLines).toEqual([]);
+    } finally {
+      election.mockRestore();
+    }
+  });
+
+  // The terminal line is filed under the agent whose route read the note, not the inbox's responder.
+  test("an observer's last attempt files its unread-note error under the observer", async () => {
+    const election = spyOn(
+      mediaReaderModule,
+      "mediaReaderFor",
+    ).mockRejectedValue(new Error("injected: election unreadable"));
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7819,
+        observerBesideGoneResponder: true,
+        attempts: 2,
+      });
+      expect(r.memoryLines).toEqual([
+        { level: "error", reason: "media_recovery_undecidable" },
+      ]);
+      expect(r.memoryLineAgents).toEqual([watcherAgentDbId]);
     } finally {
       election.mockRestore();
     }

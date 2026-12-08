@@ -6,10 +6,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import {
-  mediaRefusedThrough,
-  refusedCovers,
-} from "@/modules/contact-auth/media-refusal";
+import { mediaRefusedThrough } from "@/modules/contact-auth/media-refusal";
 import { armCompaction } from "@/modules/memory/compact";
 import {
   type ClaimedJob,
@@ -569,10 +566,12 @@ async function fallbackCovered(
   return stated !== null;
 }
 
-// A voice note's update the conversation's media refusal mark covers, which the owner's route already
-// settled: that route folded nothing under the refusal (`route_remembers = false`), and a watcher's
-// copy of the same update, its unread marker, would put the note back in memory after the refusal.
-// Only an update: a creation's fallback carries the customer's text, which the mark does not refuse.
+// A voice note's update whose media was refused, which the owner's route already settled: under the
+// refusal it folded nothing, and a watcher's copy of the same update, its unread marker, would put the
+// note back in memory after the refusal. The mark stands at this very message only when the
+// refusal was of this message; a mark past it may be a later message's, which says nothing of this
+// one, so the fallback appends (a marker too many is cheaper than the only copy lost). Only an update:
+// a creation's fallback carries the customer's text, which the mark does not refuse.
 async function refusedUpdateSettled(
   tenantId: bigint,
   p: Record<string, unknown>,
@@ -599,15 +598,12 @@ async function refusedUpdateSettled(
   );
   if (
     !conv ||
-    !refusedCovers(
-      await mediaRefusedThrough(
-        tenantId,
-        conv.id,
-        base,
-        conv.mediaRefusedThroughMessageId,
-      ),
-      ofMessage.inboundMessageId,
-    )
+    (await mediaRefusedThrough(
+      tenantId,
+      conv.id,
+      base,
+      conv.mediaRefusedThroughMessageId,
+    )) !== ofMessage.inboundMessageId
   )
     return false;
   const settled = await runScopedOn(base, sysCtx(tenantId), (db) =>

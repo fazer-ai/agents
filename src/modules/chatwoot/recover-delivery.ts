@@ -131,6 +131,10 @@ export type RecoveryOutcome =
   // Repairable by an operator, and durable until they do it, which is what makes it a different
   // answer from `deferred`: one is waited out, the other has to be given up on eventually.
   | "unreachable"
+  // A late voice note's reading gave no answer (the provider, the file, the gate's endpoint, the reader
+  // election or the refusal mark): retried like `unreachable`, under its own reason, since the account
+  // itself was read.
+  | "media_undecided"
   // The row cannot be recovered, ever, and stays DEAD. Its message remains in the operator's
   // worklist, which is the honest place for it.
   | "unrecoverable"
@@ -208,6 +212,8 @@ export async function recoverStrandedDelivery(
         settleScopedToThisDelivery: true,
         // NOTE: whether a send that could not be confirmed marked it (asked in `runRecovery`).
         sendUnconfirmedAt: true,
+        // NOTE: how an update of a voice note arrived, which its REST rebuild cannot tell.
+        lateMediaUnread: true,
       },
     }),
   );
@@ -295,6 +301,9 @@ interface LoadedRow {
   settleScopedToThisDelivery: boolean | null;
   // When a send that could not be confirmed marked it. Null = nothing did.
   sendUnconfirmedAt: Date | null;
+  // How an update of a voice note arrived: true unread, false with its words. Null on any other
+  // delivery and on a row an older build wrote, read as "not known to have arrived unread".
+  lateMediaUnread: boolean | null;
 }
 
 // Putting the row back: the compensating write both failure roads below take, retried (the failure
@@ -1152,25 +1161,32 @@ async function runRecovery(params: {
     return "unrecoverable";
   }
 
+  // An update recorded as arriving unread is the only one replayed as a raw note: one that came with
+  // its words, or a row that cannot say, rebuilt without them is a REST read that lost the
+  // transcription, and reading the raw note would decide it on degraded data.
+  const replaysUnreadNote =
+    row.lateMediaUnread === true && hasPendingInboundMediaUpdate(normalized);
   // Still an inbound message, or the read was degraded: `inboundMessageId` is written for
   // nothing else, so a rebuild that comes out as anything else (a missing `message_type` normalizes
   // to "other") is a REST response that lost something, and handing it on would run no turn yet close
   // the loss. Either shape the ledger can name, asked as the classifier asks it: a creation must
-  // rebuild as a new incoming message, a transcription strand must still carry its words or the
-  // voice note nobody read, which the replay then reads.
-  // `unreachable`: the account answered with something unusable, which the next attempt may not.
+  // rebuild as a new incoming message, a transcription strand must still carry its words or be the
+  // unread note above. `unreachable`: the account answered with something unusable, which the next
+  // attempt may not.
   const rebuiltInbound =
     isNewIncomingMessage(normalized) ||
     inboundTranscriptionOnUpdate(normalized) !== null ||
-    hasPendingInboundMediaUpdate(normalized);
+    replaysUnreadNote;
   // The replay reads that note, and a reading that decides nothing is held until the last attempt,
   // which folds in the unread-audio marker instead.
-  const lateMediaUndecided = !hasPendingInboundMediaUpdate(normalized)
+  const lateMediaUndecided = !replaysUnreadNote
     ? undefined
     : row.attempts + 1 >= MAX_RECOVERY_ATTEMPTS
       ? ("mark" as const)
       : ("hold" as const);
   let lateOutcome = null as LateMediaOutcome | null;
+  // The agent whose route read (or failed to read) that note, which files the terminal error line.
+  let lateReaderAgentId = null as bigint | null;
   if (!rebuiltInbound) {
     logger.warn(
       "chatwoot recovery: %s rebuilt as a %s message with nothing to replay, not the %s it was; the REST read is degraded",
@@ -1348,8 +1364,12 @@ async function runRecovery(params: {
         ? {}
         : {
             lateMediaUndecided,
-            onLateMediaReading: (o: LateMediaOutcome) => {
+            onLateMediaReading: (
+              o: LateMediaOutcome,
+              reader: bigint | null,
+            ) => {
               lateOutcome = o;
+              lateReaderAgentId = reader;
             },
           }),
       onDirectTurn: (r) => {
@@ -1450,17 +1470,23 @@ async function runRecovery(params: {
     // created: whether the row exists says nothing, and the delivery goes back to DEAD.
     (replayPosts && turnOutcome === null && ingestOutcome === "no-thread");
   // The delivery path already put the row back to DEAD for an undecided reading: the attempt stays
-  // spent, and the next one reads the note again.
-  if (lateOutcome === "undecided" && lateMediaUndecided === "hold") {
+  // spent, and the next one reads the note again. On the last attempt it does so only for a route
+  // that cannot fold in the unread-audio marker, and the row stays on the loss list.
+  if (
+    lateOutcome === "undecided" &&
+    (lateMediaUndecided === "hold" || returned)
+  ) {
     logger.warn(
-      "chatwoot recovery: %s (conversation %d) could not read the voice note the update brought; row %s, the next attempt reads it again",
+      lateMediaUndecided === "hold"
+        ? "chatwoot recovery: %s (conversation %d) could not read the voice note the update brought; row %s, the next attempt reads it again"
+        : "chatwoot recovery: %s (conversation %d) could not read the voice note on its last attempt and no route of it remembers the unread-audio marker; row %s",
       row.deliveryId,
       conversationId,
       returned
         ? "back on DEAD"
         : "NOT put back, the sweep will report it stranded again",
     );
-    return "unreachable";
+    return "media_undecided";
   }
   if (turnThrew || turnUnsettled || memoryUnsettled) {
     if (turnUnconfirmed) {
@@ -1597,7 +1623,7 @@ async function runRecovery(params: {
         turnId: crypto.randomUUID(),
         source: "inbox",
         conversationId: conversationRowId,
-        agentId,
+        agentId: lateReaderAgentId ?? agentId,
         base,
       },
       {
@@ -1874,7 +1900,9 @@ export async function runRecoveryJob(
   // second answer.
   if (outcome === "unconfirmed") return { outcome: "done" };
   if (
-    (outcome !== "deferred" && outcome !== "unreachable") ||
+    (outcome !== "deferred" &&
+      outcome !== "unreachable" &&
+      outcome !== "media_undecided") ||
     (await schedulerGaveUp(job, base))
   ) {
     await announceUnanswered(job.tenantId, deliveryRowId, base, {
@@ -1897,6 +1925,13 @@ export async function runRecoveryJob(
     return {
       outcome: "fail",
       error: "recovery: the Chatwoot account could not be read",
+    };
+  }
+  if (outcome === "media_undecided") {
+    return {
+      outcome: "fail",
+      error:
+        "recovery: the voice note could not be read (transcription provider, file, gate endpoint, reader election or refusal mark gave no answer)",
     };
   }
   return { outcome: "done" };

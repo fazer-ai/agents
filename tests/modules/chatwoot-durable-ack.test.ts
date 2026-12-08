@@ -284,12 +284,61 @@ describe.skipIf(!dbUp)("the Chatwoot ack is durable (issue #1121)", () => {
     expect(r.turnBearing).toBe(false);
     const row = (await rowOf("durable-late-audio"))[0];
     expect(row?.inboundMessageId).toBe(5008);
+    expect(row?.lateMediaUnread).toBe(true);
     expect(row?.payload).toBeNull();
     await suDb.chatwootWebhookDelivery.updateMany({
       where: { deliveryId: "durable-late-audio" },
       data: { status: "PROCESSED" },
     });
   });
+
+  // The arrival fact is the receiver's: an update that brought the words says so, and any other
+  // delivery says nothing, so the recovery replays a raw note only where it arrived unread.
+  test.each([
+    ["an update carrying the words", "durable-late-words", false],
+    ["a creation", "durable-late-creation", null],
+  ] as const)(
+    "the ledger records how %s arrived",
+    async (_label, deliveryId, expected) => {
+      warmCache();
+      const updated = expected === false;
+      const body = JSON.stringify({
+        event: updated ? "message_updated" : "message_created",
+        id: updated ? 5009 : 5010,
+        content: "",
+        message_type: "incoming",
+        private: false,
+        attachments: [
+          {
+            id: updated ? 95009 : 95010,
+            file_type: "audio",
+            data_url: "https://chat.durable.example/audio.ogg",
+            ...(updated ? { transcribed_text: "palavras do áudio" } : {}),
+          },
+        ],
+        conversation: {
+          id: updated ? 509 : 510,
+          inbox_id: 7,
+          status: "open",
+          meta: { assignee_type: null, assignee: null },
+        },
+      });
+      await receiveChatwootWebhook({
+        routeToken,
+        rawBody: body,
+        getHeader: signedHeaders(body, deliveryId),
+        nowSeconds: NOW,
+        base: appDb,
+      });
+      const row = (await rowOf(deliveryId))[0];
+      expect(row?.inboundMessageId).toBe(updated ? 5009 : 5010);
+      expect(row?.lateMediaUnread).toBe(expected);
+      await suDb.chatwootWebhookDelivery.updateMany({
+        where: { deliveryId },
+        data: { status: "PROCESSED" },
+      });
+    },
+  );
 
   test("a write that fails is not acked: Chatwoot keeps the event and retries", async () => {
     warmCache();

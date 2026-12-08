@@ -715,6 +715,14 @@ model ChatwootWebhookDelivery {
   // cannot say" and falls back to deriving it now, which is what every delivery did before the
   // column.
   settleScopedToThisDelivery Boolean?              @map("settle_scoped_to_this_delivery")
+  // HOW A `message_updated` OF A CUSTOMER'S VOICE NOTE ARRIVED (issue #1979), written at INSERT:
+  // true when it brought the note with nobody having read it, false when it already carried the
+  // words. The recovery rebuilds the update from Chatwoot's REST, which can come back without the
+  // transcription the event had, and only this column tells a note nobody read from a degraded read
+  // of one that had its words: the raw note is replayed only on true. Null on every other delivery
+  // and on every row an older build wrote, which read the same way as false. NOT in
+  // `LEDGER_FILLABLE`: it describes the event that row received, which a redelivery does not change.
+  lateMediaUnread            Boolean?              @map("late_media_unread")
   // THE BODY CHATWOOT SENT, for an event the delivery recovery cannot rebuild (a status or assignment
   // change, a colleague's reply), held only while it owes its first attempt (issues #1121, #1217). The
   // ack writes it in the same INSERT as the row and answers only after that commits, so a process that

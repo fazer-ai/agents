@@ -127,6 +127,9 @@ const PICKY_PROD_BOT = 229;
 const INBOX_TEST_OPEN = 2017;
 const OPEN_TESTER_BOT = 230;
 const OPEN_TEST_WATCHER_BOT = 231;
+// A switched-off responder with no watcher: the inbox has no reader at all.
+const INBOX_OFF_ALONE = 2018;
+const OFF_ALONE_BOT = 232;
 const GROUPS_ONLY = {
   contactAuth: {
     enabled: true,
@@ -165,13 +168,24 @@ const visionFetch = (async () => {
   );
 }) as unknown as typeof fetch;
 
+// The STT write-backs the stub Chatwoot received, which the fork re-fires as a `message_updated`.
+const writeBacks: { messageId: number; words: string | null }[] = [];
+
 function stubClient() {
   const client = {
     downloadAttachment: async (url: string) => ({
       bytes: new ArrayBuffer(64),
       contentType: url.endsWith(".ogg") ? "audio/ogg" : "application/pdf",
     }),
-    updateAttachmentMeta: async () => ({}),
+    updateAttachmentMeta: async (
+      _conv: number,
+      messageId: number,
+      _attachmentId: number,
+      meta: { transcribed_text?: string },
+    ) => {
+      writeBacks.push({ messageId, words: meta.transcribed_text ?? null });
+      return {};
+    },
     sendMessage: async () => ({}),
     sendPrivateNote: async () => ({}),
     toggleStatus: async () => ({}),
@@ -281,6 +295,8 @@ async function deliver(p: {
   // A recovery's handling of a late voice note it could not read, and what its reading made of it.
   lateMediaUndecided?: "hold" | "mark";
   onLateMediaReading?: (reading: string) => void;
+  // What the route's ingestion decided, as the recovery reads it (silence: nothing looked).
+  onIngest?: (outcome: string) => void;
 }): Promise<number> {
   seq += 1;
   stamp += 1;
@@ -379,6 +395,7 @@ async function deliver(p: {
     normalized: n,
     base: p.base ?? appDb,
     ...(p.owesMemoryOnly ? { owesMemoryOnly: true } : {}),
+    ...(p.onIngest ? { onIngest: p.onIngest } : {}),
     ...(p.lateMediaUndecided
       ? {
           lateMediaUndecided: p.lateMediaUndecided,
@@ -694,6 +711,12 @@ describe.skipIf(!dbUp)(
       const freeWatcher = await mk(FREE_WATCHER_BOT, "monitoring");
       const heldWatcherInbox = await inbox(INBOX_HELD_WATCHER, offResponder);
       inboxRow.set(INBOX_HELD_WATCHER, heldWatcherInbox.id);
+      const offAlone = await mk(OFF_ALONE_BOT, "production");
+      await suDb.agent.update({
+        where: { id: offAlone },
+        data: { enabled: false },
+      });
+      await inbox(INBOX_OFF_ALONE, offAlone);
       const testerAlone = await mk(TESTER_ALONE_BOT, "test");
       await inbox(INBOX_TEST_ALONE, testerAlone);
       const pickyProd = await mk(PICKY_PROD_BOT, "production", GROUPS_ONLY);
@@ -1242,6 +1265,176 @@ describe.skipIf(!dbUp)(
         );
       },
     );
+
+    // The memory owner beside an activated test responder gets a late voice note's words from the
+    // reader's write-back, which the fork re-fires as an update carrying them: its own update of the
+    // unread note, live or replayed on the last attempt, folds nothing in and states so.
+    test("an owner watcher's unread update leaves the words to the test reader's write-back", async () => {
+      const convId = 98;
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { testActivatedAt: new Date() },
+      });
+      providers.stt = 0;
+      providers.vision = 0;
+      writeBacks.length = 0;
+      const messageId = await deliver({
+        convId,
+        chatwootInboxId: INBOX_TEST,
+        bot: TESTER_BOT,
+        event: "message_updated",
+      });
+      expect(providers.stt).toBe(1);
+      expect(writeBacks).toContainEqual({ messageId, words: TRANSCRIPT });
+      const watcher = agentOf.get(TEST_WATCHER_BOT) as bigint;
+      const readings: string[] = [];
+      for (const lateMediaUndecided of [undefined, "mark"] as const)
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_TEST,
+          bot: TEST_WATCHER_BOT,
+          messageId,
+          event: "message_updated",
+          ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
+          onLateMediaReading: (r) => readings.push(r),
+        });
+      expect(providers.stt).toBe(1);
+      expect(
+        (await appendsOf(messageId)).filter((a) => a.agentId === watcher),
+      ).toEqual([]);
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        transcribed: TRANSCRIPT,
+      });
+      const owned = (await appendsOf(messageId)).filter(
+        (a) => a.agentId === watcher,
+      );
+      expect(owned).toHaveLength(1);
+      expect(owned[0]?.text).toContain(TRANSCRIPT);
+      expect(readings).toEqual([]);
+    });
+
+    // The memory owner whose bot holds the conversation is not the reader: the other watcher reads the
+    // late voice note and files it under the owner. The owner's own update of it, live or replayed,
+    // states that it stands down for the reader, so a recovery closes the row instead of retrying it
+    // to the cap and reporting a message the memory already holds.
+    test("a memory owner that is not the reader states it stands down on a late voice note", async () => {
+      const convId = 100;
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: FREE_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: {
+          assigneeType: "AgentBot",
+          assigneeId: HOLDING_WATCHER_BOT,
+          status: "pending",
+        },
+      });
+      providers.stt = 0;
+      const readerSaid: string[] = [];
+      const messageId = await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: FREE_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+        event: "message_updated",
+        onIngest: (o) => readerSaid.push(o),
+      });
+      expect(readerSaid).toEqual(["queued"]);
+      expect(providers.stt).toBe(1);
+      const owner = agentOf.get(HOLDING_WATCHER_BOT) as bigint;
+      for (const lateMediaUndecided of [undefined, "hold", "mark"] as const) {
+        const ownerSaid: string[] = [];
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_HELD_WATCHER,
+          bot: HOLDING_WATCHER_BOT,
+          heldByBot: HOLDING_WATCHER_BOT,
+          messageId,
+          event: "message_updated",
+          ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
+          onIngest: (o) => ownerSaid.push(o),
+        });
+        expect(ownerSaid).toEqual(["covered"]);
+      }
+      expect(providers.stt).toBe(1);
+      const appends = await appendsOf(messageId);
+      expect(appends.map((a) => a.agentId)).toEqual([owner]);
+      expect(appends[0]?.text).toContain(TRANSCRIPT);
+    });
+
+    // The stand-down needs an elected reader that is another agent. An election that cannot be read
+    // is not one (the note stays owed for the next attempt), and neither is an inbox with no reader at
+    // all: there a switched-off responder's update waits for its switch, as any of its deliveries does.
+    test("a memory owner whose election cannot be read states nothing on a late voice note", async () => {
+      const convId = 101;
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: FREE_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: {
+          assigneeType: "AgentBot",
+          assigneeId: HOLDING_WATCHER_BOT,
+          status: "pending",
+        },
+      });
+      for (const lateMediaUndecided of [undefined, "hold"] as const) {
+        const ownerSaid: string[] = [];
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_HELD_WATCHER,
+          bot: HOLDING_WATCHER_BOT,
+          heldByBot: HOLDING_WATCHER_BOT,
+          messageId: 101_101,
+          event: "message_updated",
+          base: electionDownBase(),
+          ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
+          onIngest: (o) => ownerSaid.push(o),
+        });
+        expect(ownerSaid).toEqual([]);
+      }
+    });
+
+    test("a switched-off responder with no reader in its inbox states nothing on a late voice note", async () => {
+      const convId = 102;
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_OFF_ALONE,
+        bot: OFF_ALONE_BOT,
+        text: "oi",
+      });
+      for (const lateMediaUndecided of [undefined, "hold"] as const) {
+        const said: string[] = [];
+        await deliver({
+          convId,
+          chatwootInboxId: INBOX_OFF_ALONE,
+          bot: OFF_ALONE_BOT,
+          messageId: 102_101,
+          event: "message_updated",
+          ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
+          onIngest: (o) => said.push(o),
+        });
+        expect(said).toEqual([]);
+      }
+    });
 
     // The reader's refusal is the conversation's: nobody reads, its late update included.
     test("an observer reader's refusal marks the conversation, and the other observer does not read", async () => {
@@ -3012,6 +3205,35 @@ describe.skipIf(!dbUp)(
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
       expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBe(96_001n);
+    });
+
+    // The watcher's own gate answered no: that is a decision even when the mark could not be read,
+    // so a recovery's last attempt keeps the refusal rather than folding in an unread marker.
+    test("a replay whose watcher gate denies keeps the refusal with the mark unreadable", async () => {
+      const gate = spyOn(
+        contactAuthService,
+        "authorizeContact",
+      ).mockResolvedValue({ ...endpointFailed, outcome: "denied" } as never);
+      const readings: string[] = [];
+      try {
+        await deliver({
+          convId: 97,
+          messageId: 97_001,
+          chatwootInboxId: INBOX_PICKY_READER,
+          bot: PICKY_READER_BOT,
+          human: true,
+          ledger: true,
+          event: "message_updated",
+          lateMediaUndecided: "mark",
+          onLateMediaReading: (r) => readings.push(r),
+          base: markDownBase(),
+        });
+      } finally {
+        gate.mockRestore();
+      }
+      expect(readings).toEqual(["no_words"]);
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(97)).mediaRefusedThroughMessageId).toBe(97_001n);
     });
 
     // A production responder bound a moment ago whose delivery has not landed yet: the observer's

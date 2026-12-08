@@ -984,18 +984,28 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
 
   // The mark refuses media, not the customer's text: a creation's fallback still lands. And an update
   // whose owner never settled it is the owner's absence the fallback exists for.
+  // And a mark past this message is a later message's refusal, which says nothing of this update.
   test.each([
-    ["a creation's fallback", "message_created", true],
+    ["a creation's fallback", "message_created", true, 0, 6018, 9752],
     [
       "an update's fallback whose owner never delivered",
       "message_updated",
       false,
+      0,
+      6019,
+      9753,
+    ],
+    [
+      "an update's fallback whose mark a later message raised",
+      "message_updated",
+      true,
+      3,
+      6020,
+      9754,
     ],
   ] as const)(
     "%s under the refusal mark still appends",
-    async (_label, event, ownerSettled) => {
-      const messageId = event === "message_created" ? 6018 : 6019;
-      const convId = event === "message_created" ? 9752 : 9753;
+    async (_label, event, ownerSettled, markAhead, messageId, convId) => {
       await suDb.conversation.create({
         data: {
           tenantId,
@@ -1005,7 +1015,7 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
           status: "open",
           threadId: `${tenantId}:${instanceId}:${convId}`,
           lastEventAt: new Date(Date.now() - 60_000),
-          mediaRefusedThroughMessageId: BigInt(messageId),
+          mediaRefusedThroughMessageId: BigInt(messageId + markAhead),
         },
       });
       const watcherBot = 9_081;

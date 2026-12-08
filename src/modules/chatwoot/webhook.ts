@@ -1448,6 +1448,8 @@ const INGEST_ARM_BACKOFF_MS = 300;
 // never null and never filled. `bindingGeneration` is left out on purpose: it describes the WORLD
 // when the row was first written, and filling a legacy null from a redelivery would stamp a later
 // binding on it. It is read inside the insert's transaction, not derived by `ledgerFactsOf`.
+// `lateMediaUnread` is left out too: it is written once, by the INSERT of the event it describes, and a
+// row an older build wrote keeps its null, which the recovery reads as "not known to have arrived unread".
 const LEDGER_FILLABLE = [
   "conversationId",
   "inboundMessageId",
@@ -1465,6 +1467,8 @@ interface LedgerFacts {
   humanReplyShape: HumanReplyShape | null;
   routeAgentBotId: number | null;
   humanReplyMessageId: number | null;
+  // How an update of a voice note arrived: unread (true) or with its words (false). Null otherwise.
+  lateMediaUnread: boolean | null;
   bindingGeneration: number | null;
 }
 
@@ -1554,6 +1558,13 @@ function ledgerFactsOf(
     // and answer as the shape.
     humanReplyMessageId:
       humanReplyShape !== null ? (n.message?.id ?? null) : null,
+    // NOTE: HOW the update arrived, which the recovery's REST rebuild cannot tell: a read that lost
+    // the transcription looks exactly like a note nobody read, and only the first may be replayed raw.
+    lateMediaUnread: hasPendingInboundMediaUpdate(n)
+      ? true
+      : inboundTranscriptionOnUpdate(n) !== null
+        ? false
+        : null,
   };
 }
 
@@ -1636,11 +1647,12 @@ async function recordDeliveryOnAck(
     >`
       INSERT INTO chatwoot_webhook_deliveries
         (tenant_id, chatwoot_instance_id, delivery_id, event, conversation_id, inbound_message_id,
-         human_reply_shape, route_agent_bot_id, human_reply_message_id, binding_generation, payload)
+         human_reply_shape, route_agent_bot_id, human_reply_message_id, late_media_unread,
+         binding_generation, payload)
       VALUES
         (${scope.tenantId}, ${scope.instanceId}, ${deliveryId}, ${facts.event}, ${facts.conversationId},
          ${facts.inboundMessageId}, ${facts.humanReplyShape}, ${facts.routeAgentBotId},
-         ${facts.humanReplyMessageId}, ${generation}, ${payload})
+         ${facts.humanReplyMessageId}, ${facts.lateMediaUnread}, ${generation}, ${payload})
       ON CONFLICT (chatwoot_instance_id, delivery_id) DO UPDATE SET
         conversation_id = COALESCE(chatwoot_webhook_deliveries.conversation_id, EXCLUDED.conversation_id),
         inbound_message_id = COALESCE(chatwoot_webhook_deliveries.inbound_message_id, EXCLUDED.inbound_message_id),
@@ -1807,7 +1819,10 @@ export interface ProcessChatwootParams {
   onIngest?: (outcome: IngestOutcome | "covered" | "no-reader") => void;
   // What this route's reading made of a voice note the update brought unread; not called where the
   // route read nothing. Only a recovery listens, since a strand it cannot settle goes back to DEAD.
-  onLateMediaReading?: (outcome: LateMediaOutcome) => void;
+  onLateMediaReading?: (
+    outcome: LateMediaOutcome,
+    readerAgentId: bigint | null,
+  ) => void;
   // What an undecided reading of that note does, only from a recovery. `hold`: nothing is folded in
   // and the ingestion is not asked, so the row goes back for another attempt with no provisional
   // marker. `mark`: the attempts are spent, and the unread-audio marker is folded in. A live delivery
@@ -6063,9 +6078,11 @@ async function processDelivery(
         ? await observerMayObserve(rt, rt.settings)
         : null;
     // A mark that could not be read decides nothing, whatever the pass then does with the note.
-    const onAudio = (reading: AudioReading) => {
-      if (hasLateMedia) lateReading = markUnreadable ? "undecided" : reading;
+    const settleLate = (reading: AudioReading) => {
+      if (hasLateMedia) lateReading = reading;
     };
+    const onAudio = (reading: AudioReading) =>
+      settleLate(markUnreadable ? "undecided" : reading);
     const recovery = params.lateMediaUndecided !== undefined;
     if (refused) {
       // Nothing goes to a provider: the pass only carries over what the attachment already holds.
@@ -6108,7 +6125,8 @@ async function processDelivery(
       // next attempt, with nothing sent to a provider and no mark written.
       const gateUnread =
         recovery && watcherGateUndecided.has(String(rt.agentId));
-      onAudio(gateUnread ? "undecided" : "refused");
+      // NOTE: The watcher's own gate answered here, so its no stands even with the mark unread.
+      settleLate(gateUnread ? "undecided" : "refused");
       if (gateUnread) {
         // NOTE: Nothing recorded: the next attempt asks the gate again.
       } else if (contested)
@@ -6170,7 +6188,8 @@ async function processDelivery(
     lateReading === null
       ? null
       : lateMediaOutcome(lateReading, Boolean(n.message?.transcribedText));
-  if (lateOutcome !== null) params.onLateMediaReading?.(lateOutcome);
+  if (lateOutcome !== null)
+    params.onLateMediaReading?.(lateOutcome, rt?.agentId ?? null);
 
   // NOTE: A new customer message makes a pending inactivity follow-up moot, so it is cancelled
   // regardless of the bot gate, best-effort. RETIRED, not cancelled: a cancel reaches PENDING rows,
@@ -7242,13 +7261,8 @@ async function processDelivery(
   // (which must say so). `routeRemembers` is the recorded fact; `handedToObserver` corrects it below;
   // `stoodDownUnread` is a message's last chance on a test agent that does not ingest continuously; and
   // `owesMemoryOnly` is the recorded duty of the pass a replay repeats, whose turn is suppressed.
-  // A recovery's attempt whose reading decided nothing asks no ingestion, so the row goes back for
-  // the next one with nothing provisional in memory.
-  const holdLateMedia =
-    lateOutcome === "undecided" && params.lateMediaUndecided === "hold";
-  const routeIngests =
+  const routeCouldIngest =
     rt !== null &&
-    !holdLateMedia &&
     (routeRemembers ||
       handedToObserver ||
       stoodDownUnread ||
@@ -7258,6 +7272,15 @@ async function processDelivery(
       // enqueueing against a switch just turned off would declare success over it; the row stays
       // recoverable until the agent is back.
       (rt.enabled && params.owesMemoryOnly === true));
+  // A recovery's attempt whose reading decided nothing asks no ingestion, so the row goes back for
+  // the next one with nothing provisional in memory. So does the last attempt on a route that cannot
+  // fold in the unread-audio marker (an observer with no responder, a test responder): nothing was
+  // decided and nothing would be remembered, so the row stays on the loss list.
+  const holdLateMedia =
+    lateOutcome === "undecided" &&
+    (params.lateMediaUndecided === "hold" ||
+      (params.lateMediaUndecided === "mark" && !routeCouldIngest));
+  const routeIngests = routeCouldIngest && !holdLateMedia;
   // An unread copy appended because the election could not be read is a fallback, not the append
   // the reader stands down for: it states nothing, so the reader's route still writes what it read.
   const unreadFallback = readerConsumed && readerElectionFailed;
@@ -7431,6 +7454,20 @@ async function processDelivery(
     // already stated `routeRemembers = false`; the decision is reported so a recovery closes the row
     // instead of retrying it. An undecided reading reports nothing, and stays owed.
     params.onIngest?.("nothing");
+  } else if (
+    hasLateMedia &&
+    rt !== null &&
+    (await reader().then(
+      (r) => r != null && r.agentId !== rt.agentId,
+      () => false,
+    ))
+  ) {
+    // NOTE: A route that is not the late voice note's reader (a watcher whose bot holds the conversation,
+    // delivered as a switched-off responder, for one): the reader's route reads the note and files it
+    // under the memory owner, whatever this route's switch says. Reported as a stand-down, so a
+    // recovery closes the row instead of retrying it to the cap over a message the memory holds. An
+    // election that cannot be read reports nothing and stays owed.
+    params.onIngest?.("covered");
   }
   // NOTE: A colleague's reply nobody could remember (`failed`: retries spent; `no-thread`: nowhere to
   // hold it, permanent) is reported as an `error` line on the conversation, on EVERY route: this is the

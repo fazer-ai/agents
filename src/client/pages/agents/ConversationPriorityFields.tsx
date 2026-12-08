@@ -120,10 +120,17 @@ export function ConversationPriorityFields({
           "Priorities it may set",
         )}
         group
-        description={t(
-          "editor.conversationPriority.allowedHint",
-          "Optional. Another value is refused and the agent is told which ones it may use.",
-        )}
+        description={
+          isRestricted(conversationPriority.allowed)
+            ? t(
+                "editor.conversationPriority.allowedHint",
+                "Optional. Another value is refused and the agent is told which ones it may use.",
+              )
+            : t(
+                "editor.conversationPriority.anyHint",
+                "Optional. With no priority picked, the agent may set any of them.",
+              )
+        }
       >
         <AllowedPriorities
           allowed={conversationPriority.allowed}
@@ -136,35 +143,29 @@ export function ConversationPriorityFields({
   );
 }
 
+// An empty list means any value; anything in it restricts the tool to the list.
+function isRestricted(allowed: readonly ConversationPriorityValue[]): boolean {
+  return allowed.length > 0;
+}
+
 type SettablePriority = Exclude<ConversationPriorityValue, "none">;
 
-// Chatwoot's own priority look: an alert for urgent, signal bars for the rest, one color each.
-// Literal class strings, so Tailwind keeps them.
-const PILL_LOOK: Record<
-  SettablePriority,
-  { icon: LucideIcon; on: string; off: string }
-> = {
-  urgent: {
-    icon: CircleAlert,
-    on: "border-red-600 bg-red-600 text-white",
-    off: "border-red-500/60 text-red-600 dark:text-red-400 hover:bg-red-500/10",
-  },
-  high: {
-    icon: SignalHigh,
-    on: "border-orange-500 bg-orange-500 text-white",
-    off: "border-orange-500/60 text-orange-600 dark:text-orange-400 hover:bg-orange-500/10",
-  },
-  medium: {
-    icon: SignalMedium,
-    on: "border-amber-500 bg-amber-500 text-white",
-    off: "border-amber-500/60 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10",
-  },
+// Chatwoot's own priority look: an alert for urgent, signal bars for the rest, one status color
+// each, from the theme tokens so both console themes keep their contrast. A picked pill is the
+// color over its own soft tint; an unpicked one is neutral. Literal class strings, so Tailwind
+// keeps them.
+const PILL_LOOK: Record<SettablePriority, { icon: LucideIcon; on: string }> = {
+  urgent: { icon: CircleAlert, on: "border-error bg-error-soft text-error" },
+  high: { icon: SignalHigh, on: "border-warning bg-warning-soft text-warning" },
+  medium: { icon: SignalMedium, on: "border-info bg-info-soft text-info" },
   low: {
     icon: SignalLow,
-    on: "border-sky-600 bg-sky-600 text-white",
-    off: "border-sky-500/60 text-sky-700 dark:text-sky-400 hover:bg-sky-500/10",
+    on: "border-text-muted bg-bg-hover text-text-primary",
   },
 };
+
+const PILL_OFF =
+  "border-border-hover text-text-muted hover:bg-bg-hover hover:text-text-secondary";
 
 const SETTABLE = CONVERSATION_PRIORITY_VALUES.filter(
   (v): v is SettablePriority => v !== "none",
@@ -220,7 +221,7 @@ function AllowedPriorities({
               onClick={() => toggle(value)}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium transition-colors",
-                on ? look.on : look.off,
+                on ? look.on : PILL_OFF,
               )}
             >
               <Icon className="size-3.5" aria-hidden="true" />
@@ -251,10 +252,17 @@ function AllowedPriorities({
           "editor.conversationPriority.canClear",
           "May clear the priority",
         )}
-        help={t(
-          "editor.conversationPriority.canClearHelp",
-          "Lets the agent remove the conversation's priority. With no priority picked above it may set any, clearing included.",
-        )}
+        help={
+          onlyClear
+            ? t(
+                "editor.conversationPriority.onlyClearHelp",
+                "Only clearing: setting a priority is refused. Turn this off to allow any priority again.",
+              )
+            : t(
+                "editor.conversationPriority.canClearHelp",
+                "Lets the agent remove the conversation's priority. With no priority picked above it may set any, clearing included.",
+              )
+        }
       />
     </div>
   );

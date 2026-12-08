@@ -2053,6 +2053,7 @@
       "allowed": "Priorities it may set",
       "allowedHint": "Optional. Another value is refused and the agent is told which ones it may use.",
       "any": "Any priority",
+      "anyHint": "Optional. With no priority picked, the agent may set any of them.",
       "canClear": "May clear the priority",
       "canClearHelp": "Lets the agent remove the conversation's priority. With no priority picked above it may set any, clearing included.",
       "high": "High",
@@ -2063,6 +2064,7 @@
       "medium": "Medium",
       "none": "None (clear)",
       "onlyClear": "Only clearing",
+      "onlyClearHelp": "Only clearing: setting a priority is refused. Turn this off to allow any priority again.",
       "urgent": "Urgent"
     },
     "credential": "API key",

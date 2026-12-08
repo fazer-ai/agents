@@ -2137,6 +2137,7 @@
       "allowed": "Prioridades que pode definir",
       "allowedHint": "Opcional. Outro valor é recusado e o agente fica sabendo quais pode usar.",
       "any": "Qualquer prioridade",
+      "anyHint": "Opcional. Sem nenhuma prioridade escolhida, o agente pode definir qualquer uma.",
       "canClear": "Pode limpar a prioridade",
       "canClearHelp": "Deixa o agente tirar a prioridade da conversa. Sem nenhuma prioridade escolhida acima, ele pode definir qualquer uma, inclusive limpar.",
       "high": "Alta",
@@ -2147,6 +2148,7 @@
       "medium": "Média",
       "none": "Nenhuma (limpar)",
       "onlyClear": "Só limpar",
+      "onlyClearHelp": "Só limpar: definir uma prioridade é recusado. Desligue para voltar a aceitar qualquer prioridade.",
       "urgent": "Urgente"
     },
     "credential": "Chave de API",

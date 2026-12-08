@@ -148,6 +148,25 @@ const switchState = () => {
   return `${sw?.getAttribute("aria-checked")}${sw?.disabled ? " disabled" : ""}`;
 };
 
+// The switch's help sits in a popover, opened from its "?" next to the label.
+async function clearHelp() {
+  const trigger = [
+    ...document.querySelectorAll<HTMLElement>('[role="button"][aria-label]'),
+  ].find((b) =>
+    b.getAttribute("aria-label")?.includes("May clear the priority"),
+  );
+  fireEvent.click(trigger as HTMLElement);
+  return await waitFor(() => {
+    const t = text();
+    if (!t.includes("Lets the agent") && !t.includes("Only clearing:"))
+      throw new Error("the switch help is not open yet");
+    return t;
+  });
+}
+
+const REFUSED_HINT = "Another value is refused";
+const ANY_HINT = "With no priority picked, the agent may set any of them.";
+
 const scope = () =>
   document.querySelector('[data-testid="priority-scope"]')?.textContent ?? "";
 
@@ -202,6 +221,8 @@ describe("the set_conversation_priority card", () => {
     expect(pressed()).toEqual(["Urgent"]);
     expect(switchState()).toBe("false");
     expect(scope()).toBe("");
+    expect(text().includes(REFUSED_HINT)).toBe(true);
+    expect(text().includes(ANY_HINT)).toBe(false);
   });
 
   test("a save writes the note, the picked pills in catalog order and the clearing switch", async () => {
@@ -238,6 +259,9 @@ describe("the set_conversation_priority card", () => {
     expect(pressed()).toEqual([]);
     expect(scope()).toBe("Any priority");
     expect(switchState()).toBe("true disabled");
+    // Nothing is refused here, so the card does not say a value would be.
+    expect(text().includes(REFUSED_HINT)).toBe(false);
+    expect(text().includes(ANY_HINT)).toBe(true);
     // Picking a priority unlocks the switch, off: clearing is now a choice.
     fireEvent.click(pill("Low") as HTMLElement);
     expect(scope()).toBe("");
@@ -259,6 +283,10 @@ describe("the set_conversation_priority card", () => {
     expect(pressed()).toEqual([]);
     expect(scope()).toBe("Only clearing");
     expect(switchState()).toBe("true");
+    expect(text().includes(REFUSED_HINT)).toBe(true);
+    const help = await clearHelp();
+    expect(help.includes("setting a priority is refused")).toBe(true);
+    expect(help.includes("it may set any, clearing included")).toBe(false);
     fireEvent.click(clearSwitch() as HTMLElement);
     expect(scope()).toBe("Any priority");
     expect(switchState()).toBe("true disabled");

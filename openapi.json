@@ -55639,9 +55639,6 @@
               "description": "RFC 8707 resource indicator the token is bound to.",
               "type": "string"
             }
-          },
-          {
-            "$ref": "#/components/parameters/TenantId"
           }
         ],
         "responses": {

@@ -123,6 +123,7 @@ describe("the published OpenAPI document", () => {
   const NO_TENANT = new Set([
     "GET /v1/mcp/me/connections",
     "DELETE /v1/mcp/me/connections/{clientId}",
+    "GET /v1/mcp/oauth/authorize",
     "POST /v1/tenants",
     "DELETE /v1/tenants/{id}",
     "PATCH /auth/password",
@@ -222,6 +223,26 @@ describe("the published OpenAPI document", () => {
       { bearerToken: [] },
     ]);
     expect(hasTenantHeader(op?.op ?? {})).toBe(true);
+  });
+
+  // Bug it catches: the OAuth authorization page, a browser navigation that never sends the header,
+  // published with x-tenant-id once it gained an anonymous alternative.
+  test("GET /auth/me is the only operation open to an anonymous caller that takes the tenant header", async () => {
+    for (const published of [true, false]) {
+      const doc = await spec(published);
+      const withHeader = Object.entries(doc.paths).flatMap(([path, item]) =>
+        Object.entries(item)
+          .filter(([, op]) => {
+            const security = (op.security ?? doc.security ?? []) as object[];
+            const anonymous =
+              security.length === 0 ||
+              security.some((s) => Object.keys(s).length === 0);
+            return anonymous && hasTenantHeader(op);
+          })
+          .map(([method]) => `${method.toUpperCase()} ${path}`),
+      );
+      expect(withHeader).toEqual(["GET /auth/me"]);
+    }
   });
 
   test("both spellings of the spec URL carry the same metadata", async () => {

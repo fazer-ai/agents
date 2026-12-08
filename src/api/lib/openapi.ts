@@ -342,7 +342,7 @@ export const SESSION_ONLY: DocumentDecoration = {
 export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
 
 const TENANT_HEADER_DESCRIPTION =
-  "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant and sends it where the operation takes its tenant from the request. A person in more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key ignores it.";
+  "Tenant this request runs in, by id. A fleet API key or SUPER_ADMIN session sends it on every operation inside a tenant, including one with a resource id in the path, unless the path, query or body names the tenant. A person in several tenants picks the membership used, the oldest when absent. A tenant API key ignores it.";
 
 const OPENAPI_OPERATION_METHODS = new Set([
   "get",

@@ -428,9 +428,11 @@ const baseAuthController = new Elysia({
       detail: {
         ...doc(
           "Current session and auth state",
-          "Returns the authenticated user (or null when anonymous) plus auth state flags: setupRequired, setupTokenRequired, signupEnabled, providers, and the default tenant id. Safe to call without a session.",
+          "Returns the authenticated user (or null when anonymous) plus auth state flags: setupRequired, setupTokenRequired, signupEnabled, providers, and the default tenant id. Safe to call without a session. For a person in several tenants, `x-tenant-id` picks the membership whose tenant, name and role it returns.",
         ),
-        security: [],
+        // Optional authentication: anonymous, the session or an API key. The tenant header is
+        // declared because it picks the membership the answer describes.
+        security: [{}, { sessionCookie: [] }, { bearerToken: [] }],
         responses: {
           200: jsonResponse(
             "Session and auth state. `user` is null when anonymous; the flags describe setup, signup and provider availability.",

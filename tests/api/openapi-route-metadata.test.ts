@@ -91,12 +91,21 @@ describe("the published OpenAPI document", () => {
         r.source.includes("requireSession(") || r.source.includes("sessionOf("),
     );
     expect(sessionOnly.length).toBeGreaterThan(0);
+    // the session, and nothing an API key could answer; an anonymous alternative (`{}`) only where
+    // the route takes a visitor without one
     expect(
       sessionOnly
         .filter(
           (r) =>
-            JSON.stringify(r.security) !==
-            JSON.stringify([{ sessionCookie: [] }]),
+            !r.security.some(
+              (s) =>
+                JSON.stringify(s) === JSON.stringify({ sessionCookie: [] }),
+            ) ||
+            r.security.some(
+              (s) =>
+                JSON.stringify(s) !== JSON.stringify({ sessionCookie: [] }) &&
+                JSON.stringify(s) !== "{}",
+            ),
         )
         .map((r) => r.label),
     ).toEqual([]);
@@ -194,6 +203,27 @@ describe("the published OpenAPI document", () => {
       expect(
         hasTenantHeader(routes.find((r) => r.label === label)?.op ?? {}),
       ).toBe(true);
+  });
+
+  // Bug it catches: the authorization endpoint published as session-only, so a reader (or a
+  // generated client) takes the anonymous first visit, which answers 302 to the login, as refused.
+  test("the OAuth authorization endpoint takes an anonymous visitor, never an API key", async () => {
+    const routes = await routesWithOperations();
+    const op = routes.find((r) => r.label === "GET /v1/mcp/oauth/authorize");
+    expect(op?.security).toEqual([{ sessionCookie: [] }, {}]);
+  });
+
+  // Bug it catches: `GET /auth/me` published as anonymous-only, so a person in two tenants is not
+  // offered the header that picks which membership (tenant, name and role) the answer describes.
+  test("GET /auth/me is optionally authenticated and takes the tenant header", async () => {
+    const routes = await routesWithOperations();
+    const op = routes.find((r) => r.label === "GET /auth/me");
+    expect(op?.security).toEqual([
+      {},
+      { sessionCookie: [] },
+      { bearerToken: [] },
+    ]);
+    expect(hasTenantHeader(op?.op ?? {})).toBe(true);
   });
 
   test("both spellings of the spec URL carry the same metadata", async () => {

@@ -3214,6 +3214,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // The stranded row is the observer's, on an inbox that names a responder whose bot is gone, so
     // the observer is the inbox's memory.
     observerBesideGoneResponder?: boolean;
+    // A watcher observes the inbox beside the responder, which stays the reader.
+    observerBesideResponder?: boolean;
+    // The stranded row is that watcher's.
+    observersRow?: boolean;
     // The last run goes through the recovery job, whose result is the outcome.
     viaJob?: boolean;
     // What the receiver recorded about the update's arrival. Undefined: it arrived unread.
@@ -3252,6 +3256,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     ownTurnCovered?: boolean;
     // When the note was sent, epoch seconds. Undefined: an hour ago.
     sentAt?: number;
+    // The row's first actual reading already decided it owes the note. Undefined: the row died
+    // before its reading, so the recovery's replay is that reading.
+    owedBefore?: boolean;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3283,10 +3290,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       inboundMessageId: messageId,
       event: "message_updated",
       routeAgentBotId:
-        over.observerOnly || over.observerBesideGoneResponder
+        over.observerOnly ||
+        over.observerBesideGoneResponder ||
+        over.observersRow
           ? OBSERVER_BOT_ID
           : AGENT_BOT_ID,
-      ...(over.observerOnly || over.observerBesideGoneResponder
+      ...(over.observerOnly ||
+      over.observerBesideGoneResponder ||
+      over.observersRow
         ? { routeObserved: true }
         : {}),
       receivedAgoMs: 20 * 60 * 1000,
@@ -3294,6 +3305,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       lateMediaUnread:
         over.lateMediaUnread === undefined ? true : over.lateMediaUnread,
     });
+    if (over.owedBefore)
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: rowId },
+        data: { lateMediaOwed: true },
+      });
     if (over.ownTurnCovered)
       await suDb.chatwootWebhookDelivery.update({
         where: { id: rowId },
@@ -3334,17 +3350,18 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       where: { id: agentDbId },
       select: { settings: true, mode: true },
     });
-    const observerRow = over.observerBesideGoneResponder
-      ? await suDb.inboxObserver.create({
-          data: {
-            tenantId,
-            inboxId: inboxDbId,
-            agentId: watcherAgentDbId,
-            createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-          },
-          select: { id: true },
-        })
-      : null;
+    const observerRow =
+      over.observerBesideGoneResponder || over.observerBesideResponder
+        ? await suDb.inboxObserver.create({
+            data: {
+              tenantId,
+              inboxId: inboxDbId,
+              agentId: watcherAgentDbId,
+              createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+            },
+            select: { id: true },
+          })
+        : null;
     const responderBot = over.observerBesideGoneResponder
       ? await suDb.chatwootAgentBot.findFirstOrThrow({
           where: { tenantId, agentId: agentDbId },
@@ -3937,15 +3954,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.memoryLines).toEqual([]);
   });
 
-  // The debt was fixed on the first reading: a replay reads the note on the row's own route and does
-  // not ask the election again, so one that cannot be read changes nothing.
+  // The debt was fixed on the row's first actual reading: a replay reads the note on the row's own
+  // route and does not ask the election again, so one that cannot be read changes nothing.
   test("a replay reads the note on its own route whatever the election says", async () => {
     const election = spyOn(
       mediaReaderModule,
       "mediaReaderFor",
     ).mockRejectedValue(new Error("injected: election unreadable"));
     try {
-      const r = await recoverUnreadNote({ convId: 7807 });
+      const r = await recoverUnreadNote({ convId: 7807, owedBefore: true });
       expect(r.outcome).toBe("recovered");
       expect(r.sttCalls).toBe(1);
       expect(r.armed).toHaveLength(1);
@@ -4364,6 +4381,69 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.row.attempts).toBe(1);
     expect(r.memoryLines).toEqual([]);
     expect(r.deliveryLines).toEqual([]);
+  });
+
+  // A row that died before its reading gets its first reading from the recovery, which asks the
+  // election once: one that cannot be read owes, reads nothing, and the row goes back decided owed,
+  // so the next attempt reads without asking.
+  test("a replay of a row never read asks the election, and an unreadable one leaves it owed", async () => {
+    const election = spyOn(
+      mediaReaderModule,
+      "mediaReaderFor",
+    ).mockRejectedValue(new Error("injected: election unreadable"));
+    try {
+      const r = await recoverUnreadNote({ convId: 7864 });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.sttCalls).toBe(0);
+      expect(r.armed).toEqual([]);
+      expect(r.row.status).toBe("DEAD");
+      expect(
+        (
+          await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+            where: { tenantId, conversationId: 7864, event: "message_updated" },
+            select: { lateMediaOwed: true },
+          })
+        ).lateMediaOwed,
+      ).toBe(true);
+    } finally {
+      election.mockRestore();
+    }
+  });
+
+  // A watcher's row and the reader's of the same late note, each dying after its claim and before its
+  // reading: the recovery gives each its first reading. The watcher is not the reader, so its row owes
+  // nothing and closes without asking a provider, instead of being retried to the cap. The reader's
+  // row is read and remembered.
+  test("a watcher's row that died before its reading owes nothing on its recovery", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7865,
+      observerBesideResponder: true,
+      observersRow: true,
+      watcherStt: true,
+      strandedProcessing: true,
+      viaJob: true,
+    });
+    expect(r.outcome).toEqual({ outcome: "done" });
+    expect(r.sttCalls).toBe(0);
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.memoryLines).toEqual([]);
+    expect(r.deliveryLines).toEqual([]);
+  });
+
+  test("the reader's row that died before its reading is read and remembered by its recovery", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7866,
+      observerBesideResponder: true,
+      watcherStt: true,
+      strandedProcessing: true,
+      viaJob: true,
+    });
+    expect(r.outcome).toEqual({ outcome: "done" });
+    expect(r.sttCalls).toBe(1);
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("quero trocar o horário");
+    expect(r.row.status).toBe("PROCESSED");
   });
 
   // The coverage a turn recorded on the update's own row is the ledger's word as much as a sibling's.

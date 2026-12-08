@@ -723,6 +723,11 @@ model ChatwootWebhookDelivery {
   // and on every row an older build wrote, which read the same way as false. NOT in
   // `LEDGER_FILLABLE`: it describes the event that row received, which a redelivery does not change.
   lateMediaUnread            Boolean?              @map("late_media_unread")
+  // WHETHER THAT NOTE'S DEBT WAS DECIDED: true once the first actual reading (live, by the drain or by
+  // the recovery) found this route to be the elected reader that ingests and put the row back for the
+  // recovery, in the same write. Null until then, read as never read: the recovery's first replay of a
+  // row that died before its reading asks the election once, and never again after a true.
+  lateMediaOwed              Boolean?              @map("late_media_owed")
   // THE BODY CHATWOOT SENT, for an event the delivery recovery cannot rebuild (a status or assignment
   // change, a colleague's reply), held only while it owes its first attempt (issues #1121, #1217). The
   // ack writes it in the same INSERT as the row and answers only after that commits, so a process that

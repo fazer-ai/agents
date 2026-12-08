@@ -224,6 +224,8 @@ export async function recoverStrandedDelivery(
         sendUnconfirmedAt: true,
         // NOTE: how an update of a voice note arrived, which its REST rebuild cannot tell.
         lateMediaUnread: true,
+        // NOTE: whether that note's first actual reading already decided the row owes it.
+        lateMediaOwed: true,
         // NOTE: the body such an update keeps while owed, read only for the contact's pairing.
         payload: true,
       },
@@ -316,6 +318,7 @@ interface LoadedRow {
   // How an update of a voice note arrived: true unread, false with its words. Null on any other
   // delivery and on a row an older build wrote, read as "not known to have arrived unread".
   lateMediaUnread: boolean | null;
+  lateMediaOwed: boolean | null;
   // The encrypted body the ack stored, kept by a late voice note's row until it settles.
   payload: string | null;
 }
@@ -1391,6 +1394,7 @@ async function runRecovery(params: {
         ingestOutcome = o;
       },
       ...(row.lateMediaUnread === true ? { arrivedUnread: true } : {}),
+      ...(row.lateMediaOwed === true ? { lateMediaOwed: true } : {}),
       ...(lateMediaUndecided === undefined
         ? {}
         : {

@@ -1252,7 +1252,9 @@ async function returnUndecidedReplay(
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const { count } = await db.chatwootWebhookDelivery.updateMany({
       where: { id: deliveryRowId, status: "PROCESSING", claimedAt },
-      data: { status: "DEAD" },
+      // NOTE: Only a row that owes its note is put back, so the debt its reading decided is written
+      // with it, and no replay asks the election again.
+      data: { status: "DEAD", lateMediaOwed: true },
     });
     if (count !== 1) return false;
     if (armRecovery) await armDeliveryRecoveryOn(db, tenantId, deliveryRowId);
@@ -1849,6 +1851,9 @@ export interface ProcessChatwootParams {
   // marker. `mark`: the attempts are spent, and the unread-audio marker is folded in. A live delivery
   // leaves it undefined and folds nothing, as before.
   lateMediaUndecided?: "hold" | "mark";
+  // A recovery's row whose first actual reading already decided it owes the note (`lateMediaOwed`).
+  // Without it, a recovery's replay is the row's first reading and asks the election, once.
+  lateMediaOwed?: boolean;
   // A recovery's row the receiver recorded as an update that arrived with its voice note unread. Its
   // rebuild may carry the words another delivery wrote back since, and the route's decision about a
   // late voice note (a test responder's, a non-reader's) is still reported for it.
@@ -6016,9 +6021,9 @@ async function processDelivery(
         return false;
       },
     ));
-  // A recovery's replay of a late voice note reads it on the row's own route: the debt was fixed on
-  // the first reading, and the election as it stands now does not take it back.
-  const lateReplay = hasLateMedia && params.lateMediaUndecided !== undefined;
+  // A recovery's replay of a late voice note whose debt is already fixed reads it on the row's own
+  // route: the election as it stands now does not take it back.
+  const lateReplay = hasLateMedia && params.lateMediaOwed === true;
   const readsHere = async (): Promise<boolean> =>
     rt !== null &&
     (observing ||
@@ -7824,11 +7829,14 @@ async function processDelivery(
   // written, a turn covering the message on the ledger, a message with nothing left to remember, and
   // the reading's decision without words.
   const firstReading = params.lateMediaUndecided === undefined;
+  // The reading that fixes the debt: the first one this row actually gets, which for a row that died
+  // before its reading is a recovery's replay.
+  const decidesDebt = firstReading || params.lateMediaOwed !== true;
   // An election that cannot be read owes: a replay that reads twice is deduplicated, a note left
   // unread is not.
   const lateOwed =
     lateVoiceNote &&
-    (firstReading
+    (decidesDebt
       ? routeCouldIngest && (await isReader(true))
       : !(rt?.enabled === true && !routeCouldIngest));
   let lossLine = false;

@@ -331,6 +331,12 @@ export const NO_TENANT_SELECTOR = {
   [TENANT_SELECTOR_KEY]: false,
 } as unknown as DocumentDecoration;
 
+// An operation whose path names the tenant itself (`/v1/tenants/{id}`) keeps the header optional,
+// with no value, in the development spec too: a prefilled "1" would contradict its description.
+export const TENANT_IN_PATH = {
+  [TENANT_SELECTOR_KEY]: "path",
+} as unknown as DocumentDecoration;
+
 // The routes that refuse an API key (`requireSession`, src/api/lib/step-up.ts) say so in the spec,
 // instead of inheriting the global bearer-or-cookie default.
 export const SESSION_ONLY: DocumentDecoration = {
@@ -392,7 +398,7 @@ export function declareHeaderParameters<T>(spec: T): T {
 export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
 
 const TENANT_HEADER_DESCRIPTION =
-  "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant and sends it where the operation takes its tenant from the request. A person in more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key ignores it.";
+  "Tenant id this request runs in. A fleet API key or SUPER_ADMIN session sends it on every tenant-scoped operation, including one with a resource id in the path, unless the path, query or body names the tenant. Fleet-wide operations ignore it, as does a tenant API key. A person in several tenants picks the membership used, the oldest when absent.";
 
 const OPENAPI_OPERATION_METHODS = new Set([
   "get",
@@ -437,6 +443,7 @@ export function declareTenantHeader<T>(
       if (raw === null || typeof raw !== "object") continue;
       const op = raw as SpecOperation;
       const optedOut = op[TENANT_SELECTOR_KEY] === false;
+      const tenantInPath = op[TENANT_SELECTOR_KEY] === "path";
       // removed from every entry, the WebSocket routes' `ws` included, before the method check
       delete op[TENANT_SELECTOR_KEY];
       if (!OPENAPI_OPERATION_METHODS.has(method)) continue;
@@ -450,8 +457,14 @@ export function declareTenantHeader<T>(
       ) {
         continue;
       }
+      // An operation that also takes an anonymous caller (`{}`, GET /auth/me) is never prefilled:
+      // a member outside tenant 1 would get a 403 from Scalar's default request.
+      const anonymousAllowed = security.some(
+        (s) =>
+          s !== null && typeof s === "object" && Object.keys(s).length === 0,
+      );
       op.parameters.push(
-        prefill
+        prefill && !anonymousAllowed && !tenantInPath
           ? {
               name: "x-tenant-id",
               in: "header",

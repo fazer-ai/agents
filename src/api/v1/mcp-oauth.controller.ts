@@ -298,7 +298,11 @@ export const mcpOAuthController = new Elysia({
           "Authorization endpoint",
           "OAuth 2.1 authorization endpoint, opened by a browser behind the app session: an anonymous visitor signs in first and comes back here. A signed-in visitor goes to the consent screen, or back to the client with a single-use code when the client is first-party or a prior approval covers it.",
         ),
-        ...SESSION_ONLY,
+        // The session, or no credential at all: the anonymous visit is the start of the flow and
+        // answers 302 to the login. An API key is refused (403), so Bearer is not offered.
+        security: [{ sessionCookie: [] }, {}],
+        // A browser navigation, which never sends x-tenant-id: the header is not offered.
+        ...NO_TENANT_SELECTOR,
       },
       // NOTE: every success path here is a redirect (login, consent, or the client callback), so the
       // 302 is the operation's real contract and belongs in the spec — `errors()` alone would

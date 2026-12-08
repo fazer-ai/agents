@@ -106,12 +106,19 @@ describe("the published OpenAPI document", () => {
         r.source.includes("requireSession(") || r.source.includes("sessionOf("),
     );
     expect(sessionOnly.length).toBeGreaterThan(0);
+    // the session, and nothing an API key could answer; an anonymous alternative (`{}`) only on
+    // the OAuth authorization page, which takes a visitor without one
+    const anonymousAllowed = new Set(["GET /v1/mcp/oauth/authorize"]);
     expect(
       sessionOnly
         .filter(
           (r) =>
             JSON.stringify(r.security) !==
-            JSON.stringify([{ sessionCookie: [] }]),
+            JSON.stringify(
+              anonymousAllowed.has(r.label)
+                ? [{ sessionCookie: [] }, {}]
+                : [{ sessionCookie: [] }],
+            ),
         )
         .map((r) => r.label),
     ).toEqual([]);
@@ -131,6 +138,7 @@ describe("the published OpenAPI document", () => {
   const NO_TENANT = new Set([
     "GET /v1/mcp/me/connections",
     "DELETE /v1/mcp/me/connections/{clientId}",
+    "GET /v1/mcp/oauth/authorize",
     "POST /v1/tenants",
     "DELETE /v1/tenants/{id}",
     "PATCH /auth/password",
@@ -211,6 +219,45 @@ describe("the published OpenAPI document", () => {
       ).toBe(true);
   });
 
+  // Bug it catches: the authorization endpoint published as session-only, so a reader (or a
+  // generated client) takes the anonymous first visit, which answers 302 to the login, as refused.
+  test("the OAuth authorization endpoint takes an anonymous visitor, never an API key", async () => {
+    const routes = await routesWithOperations();
+    const op = routes.find((r) => r.label === "GET /v1/mcp/oauth/authorize");
+    expect(op?.security).toEqual([{ sessionCookie: [] }, {}]);
+  });
+
+  // Bug it catches: `GET /auth/me` published as anonymous-only, so a person in two tenants is not
+  // offered the header that picks which membership (tenant, name and role) the answer describes.
+  test("GET /auth/me is optionally authenticated and takes the tenant header", async () => {
+    const routes = await routesWithOperations();
+    const op = routes.find((r) => r.label === "GET /auth/me");
+    // anonymous or the session: the header picks nothing for an API key (a tenant key keeps its
+    // tenant, a fleet key reports none), so Bearer is not offered next to it
+    expect(op?.security).toEqual([{}, { sessionCookie: [] }]);
+    expect(hasTenantHeader(op?.op ?? {})).toBe(true);
+  });
+
+  // Bug it catches: the OAuth authorization page, a browser navigation that never sends the header,
+  // published with x-tenant-id once it gained an anonymous alternative.
+  test("GET /auth/me is the only operation open to an anonymous caller that takes the tenant header", async () => {
+    for (const published of [true, false]) {
+      const doc = await spec(published);
+      const withHeader = Object.entries(doc.paths).flatMap(([path, item]) =>
+        Object.entries(item)
+          .filter(([, op]) => {
+            const security = (op.security ?? doc.security ?? []) as object[];
+            const anonymous =
+              security.length === 0 ||
+              security.some((s) => Object.keys(s).length === 0);
+            return anonymous && hasTenantHeader(op);
+          })
+          .map(([method]) => `${method.toUpperCase()} ${path}`),
+      );
+      expect(withHeader).toEqual(["GET /auth/me"]);
+    }
+  });
+
   test("both spellings of the spec URL carry the same metadata", async () => {
     const at = async (url: string) =>
       (
@@ -253,6 +300,37 @@ describe("the published OpenAPI document", () => {
       schema: { default: "1" },
       example: "1",
     });
+  });
+
+  // Bug it catches: an optionally authenticated operation (GET /auth/me) prefilled with tenant 1,
+  // so the default "Try it" of a member outside tenant 1 gets a 403 instead of their membership.
+  test("the development spec leaves the tenant header unset where auth is optional", async () => {
+    const paths = (await spec(false)).paths;
+    const op = (paths["/auth/me"] ?? paths["/auth/me/"])?.get;
+    const header = (op?.parameters ?? []).find(
+      (p) => p.name === "x-tenant-id",
+    ) as Record<string, unknown> | undefined;
+    expect(header).toBeDefined();
+    expect(header?.required).toBe(false);
+    expect(header && "example" in header).toBe(false);
+    expect(JSON.stringify(header?.schema)).toBe(
+      JSON.stringify({ type: "string" }),
+    );
+  });
+
+  // Bug it catches: the development spec requiring x-tenant-id (prefilled with 1) on an operation
+  // whose path already names the tenant, against the header's own description.
+  test("the development spec leaves the tenant header unset where the path names the tenant", async () => {
+    const paths = (await spec(false)).paths;
+    for (const method of ["get", "patch"] as const) {
+      const op = paths["/v1/tenants/{id}"]?.[method];
+      const header = (op?.parameters ?? []).find(
+        (p) => p.name === "x-tenant-id",
+      ) as Record<string, unknown> | undefined;
+      expect(header).toBeDefined();
+      expect(header?.required).toBe(false);
+      expect(header && "example" in header).toBe(false);
+    }
   });
 
   // Both documents: the one Scalar shows in development and the published one.

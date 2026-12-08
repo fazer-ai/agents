@@ -6,6 +6,7 @@ import {
   errors,
   NO_TENANT_SELECTOR,
   successResponses,
+  TENANT_IN_PATH,
 } from "@/api/lib/openapi";
 import {
   badQueryParam,
@@ -184,6 +185,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       requireAuth: true,
       detail: {
         ...doc("Get tenant", "Returns a single tenant by id."),
+        ...TENANT_IN_PATH,
         tags: ["Tenants"],
       },
       response: errors(400, 401, 404),
@@ -217,6 +219,7 @@ export const v1Controller = new Elysia({ prefix: "/v1" })
       }),
       detail: {
         ...doc("Update tenant", "Updates a tenant's mutable fields by id."),
+        ...TENANT_IN_PATH,
         tags: ["Tenants"],
       },
       response: errors(400, 401, 403, 404, 422),

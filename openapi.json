@@ -12911,7 +12911,7 @@
         "name": "x-tenant-id",
         "in": "header",
         "required": false,
-        "description": "Tenant this request runs in, by id. A fleet API key or a SUPER_ADMIN session has no home tenant and sends it where the operation takes its tenant from the request. A person in more than one tenant picks the membership (and its role) the request uses, the oldest one when it is absent. A tenant API key ignores it.",
+        "description": "Tenant id this request runs in. A fleet API key or SUPER_ADMIN session sends it on every tenant-scoped operation, including one with a resource id in the path, unless the path, query or body names the tenant. Fleet-wide operations ignore it, as does a tenant API key. A person in several tenants picks the membership used, the oldest when absent.",
         "schema": {
           "type": "string"
         }
@@ -13515,8 +13515,13 @@
           "Auth"
         ],
         "summary": "Current session and auth state",
-        "description": "Returns the authenticated user (or null when anonymous) plus auth state flags: setupRequired, setupTokenRequired, signupEnabled, providers, and the default tenant id. Safe to call without a session.",
-        "security": [],
+        "description": "Returns the authenticated user (or null when anonymous) plus auth state flags: setupRequired, setupTokenRequired, signupEnabled, providers, and the default tenant id. Safe to call without a session. For a person in several tenants, `x-tenant-id` picks the membership whose tenant, name and role it returns.",
+        "security": [
+          {},
+          {
+            "sessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Session and auth state. `user` is null when anonymous; the flags describe setup, signup and provider availability.",
@@ -13724,7 +13729,12 @@
             }
           }
         },
-        "operationId": "getAuthMe"
+        "operationId": "getAuthMe",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TenantId"
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -55580,7 +55590,8 @@
         "security": [
           {
             "sessionCookie": []
-          }
+          },
+          {}
         ],
         "parameters": [
           {
@@ -55656,9 +55667,6 @@
               "description": "RFC 8707 resource indicator the token is bound to.",
               "type": "string"
             }
-          },
-          {
-            "$ref": "#/components/parameters/TenantId"
           }
         ],
         "responses": {

@@ -1298,11 +1298,10 @@ describe.skipIf(!dbUp)(
     );
 
     // The memory owner beside an activated test responder gets a late voice note's words from the
-    // reader's write-back, which the fork re-fires as an update carrying them: its own update of the
-    // unread note, live or replayed on the last attempt, folds nothing in. Having nothing to fold is
-    // no proof, so that row stays owed (live, with the recovery armed), and a replay rebuilt with the
-    // written-back words remembers them once and closes it.
-    test("an owner watcher's unread update leaves the words to the test reader's write-back", async () => {
+    // reader's write-back, which the fork re-fires as an update carrying them. Its own update of the
+    // unread note is not the reader's, so it owes nothing and closes as before this debt existed: no
+    // recovery, and the write-back's update remembers the words once.
+    test("an owner watcher's unread update owes nothing and leaves the words to the test reader's write-back", async () => {
       const convId = 98;
       await deliver({
         convId,
@@ -1326,35 +1325,27 @@ describe.skipIf(!dbUp)(
       expect(providers.stt).toBe(1);
       expect(writeBacks).toContainEqual({ messageId, words: TRANSCRIPT });
       const watcher = agentOf.get(TEST_WATCHER_BOT) as bigint;
-      const readings: string[] = [];
-      for (const lateMediaUndecided of [undefined, "mark"] as const)
-        await deliver({
-          convId,
-          chatwootInboxId: INBOX_TEST,
-          bot: TEST_WATCHER_BOT,
-          messageId,
-          event: "message_updated",
-          ledger: true,
-          ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
-          onLateMediaReading: (r) => readings.push(r),
-        });
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        ledger: true,
+      });
       expect(providers.stt).toBe(1);
-      const ownerRows = () =>
-        suDb.chatwootWebhookDelivery.findMany({
+      expect(
+        await suDb.chatwootWebhookDelivery.findMany({
           where: {
             tenantId,
             conversationId: convId,
             event: "message_updated",
             routeAgentBotId: TEST_WATCHER_BOT,
           },
-          select: { status: true },
-          orderBy: { id: "asc" },
-        });
-      expect((await ownerRows()).map((r) => r.status)).toEqual([
-        "DEAD",
-        "DEAD",
-      ]);
-      expect(await recoveryArmedFor(convId)).toBe(true);
+          select: { status: true, lateMediaUnread: true },
+        }),
+      ).toEqual([{ status: "PROCESSED", lateMediaUnread: false }]);
+      expect(await recoveryArmedFor(convId)).toBe(false);
       expect(
         (await appendsOf(messageId)).filter((a) => a.agentId === watcher),
       ).toEqual([]);
@@ -1371,33 +1362,12 @@ describe.skipIf(!dbUp)(
       );
       expect(owned).toHaveLength(1);
       expect(owned[0]?.text).toContain(TRANSCRIPT);
-      expect(readings).toEqual([]);
-      await deliver({
-        convId,
-        chatwootInboxId: INBOX_TEST,
-        bot: TEST_WATCHER_BOT,
-        messageId,
-        event: "message_updated",
-        ledger: true,
-        transcribed: TRANSCRIPT,
-        arrivedUnread: true,
-        lateMediaUndecided: "hold",
-      });
-      expect(
-        (await appendsOf(messageId)).filter((a) => a.agentId === watcher),
-      ).toHaveLength(1);
-      expect((await ownerRows()).map((r) => r.status)).toEqual([
-        "DEAD",
-        "DEAD",
-        "PROCESSED",
-      ]);
     });
 
     // The memory owner whose bot holds the conversation is not the reader: the other watcher reads the
-    // late voice note and files it under the owner. The owner's own update of it, live or replayed,
-    // states that it stands down for the reader, so a recovery closes the row instead of retrying it
-    // to the cap and reporting a message the memory already holds.
-    test("a memory owner that is not the reader states it stands down on a late voice note", async () => {
+    // late voice note and files it under the owner. The owner's own update of it is not the reader's,
+    // so it owes nothing and closes, with no recovery.
+    test("a memory owner that is not the reader owes nothing on a late voice note", async () => {
       const convId = 100;
       await deliver({
         convId,
@@ -1427,20 +1397,30 @@ describe.skipIf(!dbUp)(
       expect(readerSaid).toEqual(["queued"]);
       expect(providers.stt).toBe(1);
       const owner = agentOf.get(HOLDING_WATCHER_BOT) as bigint;
-      for (const lateMediaUndecided of [undefined, "hold", "mark"] as const) {
-        const ownerSaid: string[] = [];
-        await deliver({
-          convId,
-          chatwootInboxId: INBOX_HELD_WATCHER,
-          bot: HOLDING_WATCHER_BOT,
-          heldByBot: HOLDING_WATCHER_BOT,
-          messageId,
-          event: "message_updated",
-          ...(lateMediaUndecided ? { lateMediaUndecided } : {}),
-          onIngest: (o) => ownerSaid.push(o),
-        });
-        expect(ownerSaid).toEqual(["covered"]);
-      }
+      const ownerSaid: string[] = [];
+      await deliver({
+        convId,
+        chatwootInboxId: INBOX_HELD_WATCHER,
+        bot: HOLDING_WATCHER_BOT,
+        heldByBot: HOLDING_WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        ledger: true,
+        onIngest: (o) => ownerSaid.push(o),
+      });
+      expect(ownerSaid).toEqual([]);
+      expect(
+        await suDb.chatwootWebhookDelivery.findFirst({
+          where: {
+            tenantId,
+            conversationId: convId,
+            event: "message_updated",
+            routeAgentBotId: HOLDING_WATCHER_BOT,
+          },
+          select: { status: true, lateMediaUnread: true },
+        }),
+      ).toEqual({ status: "PROCESSED", lateMediaUnread: false });
+      expect(await recoveryArmedFor(convId)).toBe(false);
       // The same once the reader's words were written back and the replay rebuilds with them.
       const rebuiltSaid: string[] = [];
       await deliver({
@@ -1454,19 +1434,18 @@ describe.skipIf(!dbUp)(
         arrivedUnread: true,
         onIngest: (o) => rebuiltSaid.push(o),
       });
-      expect(rebuiltSaid).toEqual(["covered"]);
+      expect(rebuiltSaid).toEqual([]);
       expect(providers.stt).toBe(1);
       const appends = await appendsOf(messageId);
       expect(appends.map((a) => a.agentId)).toEqual([owner]);
       expect(appends[0]?.text).toContain(TRANSCRIPT);
     });
 
-    // Being elected is not having read it. On a replay, with no row of the reader's for this update, no
-    // refusal mark and no turn over the message, the owner's row stays owed and goes back to DEAD: only
-    // the reader's own delivery on the ledger lets the next attempt stand down. (A live delivery to a
-    // switched-off route closes as any of its deliveries does, so the replay is the case.)
-    test("a memory owner does not stand down for a reader that has no row for the late voice note", async () => {
-      const convId = 104;
+    // Only the reader's row is owed, so a memory owner that is not the reader owes nothing even when
+    // the ledger has no row of the reader's for this update (its delivery never reached us) and the
+    // refusal mark says nothing: the owner's live update closes, as before this debt existed.
+    test("a memory owner owes nothing whether or not the reader's row is on the ledger", async () => {
+      const convId = 109;
       await deliver({
         convId,
         chatwootInboxId: INBOX_HELD_WATCHER,
@@ -1481,116 +1460,23 @@ describe.skipIf(!dbUp)(
           status: "pending",
         },
       });
-      const ownerRows = () =>
-        suDb.chatwootWebhookDelivery.findMany({
-          where: {
-            tenantId,
-            conversationId: convId,
-            routeAgentBotId: HOLDING_WATCHER_BOT,
-          },
-          select: { status: true },
-          orderBy: { id: "asc" },
-        });
-      // The reader's own copy settled remembering nothing is no evidence either.
-      await suDb.chatwootWebhookDelivery.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          deliveryId: `mrr-${process.pid}-${convId}-reader-nothing`,
-          event: "message_updated",
-          status: "PROCESSED",
-          conversationId: convId,
-          inboundMessageId: 104_101,
-          routeAgentBotId: FREE_WATCHER_BOT,
-          routeRemembers: false,
-        },
-      });
-      for (const lateMediaUndecided of ["hold", "mark"] as const) {
-        const ownerSaid: string[] = [];
-        await deliver({
-          convId,
-          chatwootInboxId: INBOX_HELD_WATCHER,
-          bot: HOLDING_WATCHER_BOT,
-          heldByBot: HOLDING_WATCHER_BOT,
-          messageId: 104_101,
-          event: "message_updated",
-          ledger: true,
-          lateMediaUndecided,
-          onIngest: (o) => ownerSaid.push(o),
-        });
-        expect(ownerSaid).toEqual([]);
-      }
-      expect((await ownerRows()).map((r) => r.status)).toEqual([
-        "DEAD",
-        "DEAD",
-      ]);
-      await deliver({
-        convId,
-        chatwootInboxId: INBOX_HELD_WATCHER,
-        bot: FREE_WATCHER_BOT,
-        heldByBot: HOLDING_WATCHER_BOT,
-        messageId: 104_101,
-        event: "message_updated",
-        ledger: true,
-      });
-      const replaySaid: string[] = [];
       await deliver({
         convId,
         chatwootInboxId: INBOX_HELD_WATCHER,
         bot: HOLDING_WATCHER_BOT,
         heldByBot: HOLDING_WATCHER_BOT,
-        messageId: 104_101,
+        messageId: 109_101,
         event: "message_updated",
         ledger: true,
-        lateMediaUndecided: "hold",
-        onIngest: (o) => replaySaid.push(o),
       });
-      expect(replaySaid).toEqual(["covered"]);
-      expect((await ownerRows()).map((r) => r.status)).toEqual([
-        "DEAD",
-        "DEAD",
-        "PROCESSED",
-      ]);
-    });
-
-    // The conversation's refusal mark over the message is the ledger's word too: nobody reads a refused
-    // note, so the owner stands down on it with no row of the reader's.
-    test("a memory owner stands down for the reader on the refusal mark over the late voice note", async () => {
-      const convId = 106;
-      await deliver({
-        convId,
-        chatwootInboxId: INBOX_HELD_WATCHER,
-        bot: FREE_WATCHER_BOT,
-        text: "oi",
-      });
-      await suDb.conversation.updateMany({
-        where: { tenantId, chatwootConversationId: convId },
-        data: {
-          assigneeType: "AgentBot",
-          assigneeId: HOLDING_WATCHER_BOT,
-          status: "pending",
-          mediaRefusedThroughMessageId: 106_101n,
-        },
-      });
-      const ownerSaid: string[] = [];
-      await deliver({
-        convId,
-        chatwootInboxId: INBOX_HELD_WATCHER,
-        bot: HOLDING_WATCHER_BOT,
-        heldByBot: HOLDING_WATCHER_BOT,
-        messageId: 106_101,
-        event: "message_updated",
-        ledger: true,
-        lateMediaUndecided: "hold",
-        onIngest: (o) => ownerSaid.push(o),
-      });
-      expect(ownerSaid).toEqual(["covered"]);
+      expect(providers.stt).toBe(0);
       expect(
-        await suDb.chatwootWebhookDelivery.findFirst({
+        await suDb.chatwootWebhookDelivery.findMany({
           where: { tenantId, conversationId: convId, event: "message_updated" },
-          select: { status: true },
+          select: { status: true, lateMediaUnread: true },
         }),
-      ).toEqual({ status: "PROCESSED" });
+      ).toEqual([{ status: "PROCESSED", lateMediaUnread: false }]);
+      expect(await recoveryArmedFor(convId)).toBe(false);
     });
 
     // The stand-down needs an elected reader that is another agent. An election that cannot be read
@@ -1934,8 +1820,8 @@ describe.skipIf(!dbUp)(
     });
     // A late voice note on a test responder's route asks the strict election: an activation the
     // sibling read could not answer reads nothing, hands the note to nobody else, and does not fail
-    // the delivery. Nothing was decided, so the row goes to the recovery.
-    test("a late voice note whose episode cannot be read is read by nobody, and its row goes to the recovery", async () => {
+    // the delivery. A test responder remembers nothing by design, so the row owes nothing and closes.
+    test("a late voice note whose episode cannot be read is read by nobody, and its row closes owing nothing", async () => {
       await deliver({
         convId: 18,
         chatwootInboxId: INBOX_REDIRECT,
@@ -1972,7 +1858,8 @@ describe.skipIf(!dbUp)(
         },
         select: { status: true },
       });
-      expect(row.status).toBe("DEAD");
+      expect(row.status).toBe("PROCESSED");
+      expect(await recoveryArmedFor(18)).toBe(false);
     });
     // The memory owner is elected from the same routed watchers as the reader.
     test("a watcher with no route owns no memory: the inbox's watchers list only routed ones", async () => {
@@ -3525,7 +3412,9 @@ describe.skipIf(!dbUp)(
       expect((await mirrorOf(94)).mediaRefusedThroughMessageId).toBeNull();
     });
 
-    test("a live update whose watcher gate endpoint fails writes no mark and goes to the recovery", async () => {
+    // The reader here is an observer on an inbox with no responder: it remembers nothing, so its row
+    // owes nothing and closes, as before this debt existed.
+    test("a live update whose observer gate endpoint fails writes no mark and owes nothing", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3545,7 +3434,7 @@ describe.skipIf(!dbUp)(
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
       expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBeNull();
-      expect(await recoveryArmedFor(95)).toBe(true);
+      expect(await recoveryArmedFor(95)).toBe(false);
     });
 
     test("a live update whose responder gate endpoint fails writes no mark and goes to the recovery", async () => {

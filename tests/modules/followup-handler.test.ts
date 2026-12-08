@@ -1374,12 +1374,14 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
   });
 
   // A customer message's delivery still being worked, or stranded with its recovery queued, is a turn
-  // coming as much as a flush is; one already processed is not.
+  // coming as much as a flush is; one already processed is not, and neither is an update owed to
+  // memory only, which runs no turn.
   test("a customer message below the watermark holds the step while its delivery can still run a turn", async () => {
-    for (const [convId, status, recovery] of [
-      [1680, "PROCESSING", false],
-      [1681, "DEAD", true],
-      [1682, "PROCESSED", false],
+    for (const [convId, status, recovery, event] of [
+      [1680, "PROCESSING", false, "message_created"],
+      [1681, "DEAD", true, "message_created"],
+      [1682, "PROCESSED", false, "message_created"],
+      [1683, "DEAD", true, "message_updated"],
     ] as const) {
       await seedPastWatermark(convId, convId * 10 + 3);
       const row = await suDb.chatwootWebhookDelivery.create({
@@ -1387,7 +1389,7 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
           tenantId,
           chatwootInstanceId: instanceId,
           deliveryId: `followup-1672-${convId}`,
-          event: "message_created",
+          event,
           status,
           conversationId: convId,
           inboundMessageId: convId * 10 + 1,
@@ -1413,7 +1415,7 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
         ],
       });
       const result = await run(convId, s);
-      if (status === "PROCESSED") {
+      if (status === "PROCESSED" || event === "message_updated") {
         expect(result).toEqual({ outcome: "done" });
         expect(s.sent.map(([c]) => c)).toEqual([convId]);
       } else {

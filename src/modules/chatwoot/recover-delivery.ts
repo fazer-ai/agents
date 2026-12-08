@@ -57,8 +57,8 @@ import {
 import { reconcileMirrorFromLive } from "./reconcile";
 import { buildRecoveryPayload } from "./recover-payload";
 import {
-  hasPendingInboundMediaUpdate,
   type LateMediaOutcome,
+  type LateProof,
   processChatwootDelivery,
 } from "./webhook";
 
@@ -124,6 +124,9 @@ export type RecoveryOutcome =
   // The delivery path closed a late voice note because a turn already covered its message: no loss
   // to close, so no closing line and no count toward the recovery rate. Done, like `recovered`.
   | "covered"
+  // The same for a late voice note closed on a decision: nothing left to remember, or a reading
+  // decided without words (a refusal, transcription switched off).
+  | "decided"
   // The last attempt closed a late voice note on its marker, the words lost: done, with a closing
   // line that names the loss (the memory line beside it pages) instead of a recovery.
   | "media_unread"
@@ -1181,11 +1184,11 @@ async function runRecovery(params: {
     return "unrecoverable";
   }
 
-  // An update recorded as arriving unread is the only one replayed as a raw note: one that came with
-  // its words, or a row that cannot say, rebuilt without them is a REST read that lost the
-  // transcription, and reading the raw note would decide it on degraded data.
-  const replaysUnreadNote =
-    row.lateMediaUnread === true && hasPendingInboundMediaUpdate(normalized);
+  // A late voice note's replay is decided by what the row recorded, never by the REST shape: an update
+  // that arrived unread still owes its note when REST already carries the words a reading wrote back
+  // (they are folded in, with no reading), and one that came with its words, or a row that cannot say,
+  // rebuilt without them is a REST read that lost the transcription, not a note to read.
+  const replaysUnreadNote = row.lateMediaUnread === true;
   // Still an inbound message, or the read was degraded: `inboundMessageId` is written for
   // nothing else, so a rebuild that comes out as anything else (a missing `message_type` normalizes
   // to "other") is a REST response that lost something, and handing it on would run no turn yet close
@@ -1328,8 +1331,7 @@ async function runRecovery(params: {
   let returned = false;
   // Whether that put-back was a late voice note left owed, whatever the reading said.
   let lateOwed = false;
-  let lateCovered = false;
-  let lateMarked = false;
+  let lateProof = null as LateProof | null;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1379,11 +1381,8 @@ async function runRecovery(params: {
       onLateNoteOwed: () => {
         lateOwed = true;
       },
-      onLateCovered: () => {
-        lateCovered = true;
-      },
-      onLateMarked: () => {
-        lateMarked = true;
+      onLateProof: (p) => {
+        lateProof = p;
       },
       // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
       // as another invoke; every other reader still does.
@@ -1491,7 +1490,8 @@ async function runRecovery(params: {
   // Silence is no route having asked, so the row goes back to DEAD for an inbox bound and switched
   // on again. Only for the replay that posts nothing; where a turn was owed, `TURN_SETTLED` answers.
   const memoryUnsettled =
-    (!replayPosts && ingestOutcome === null) ||
+    // NOTE: A late voice note's proof is the delivery path's own answer, ingestion or not.
+    (!replayPosts && ingestOutcome === null && lateProof === null) ||
     // A reply replay the gate turned into memory (a person holds the conversation) still owes the
     // words to the shared memory, which `no-thread` says no pairing names. Every webhook carries the
     // pairing, so a row without one is a row no webhook reached, often the one an earlier attempt
@@ -1502,7 +1502,9 @@ async function runRecovery(params: {
   // spent and the next one replays it, until the last leaves the row on the loss list.
   if (
     lateOwed ||
-    (lateOutcome === "undecided" && (lateMediaUndecided === "hold" || returned))
+    (lateProof === null &&
+      lateOutcome === "undecided" &&
+      (lateMediaUndecided === "hold" || returned))
   ) {
     logger.warn(
       lateMediaUndecided === "hold"
@@ -1582,14 +1584,24 @@ async function runRecovery(params: {
     return turnThrew || memoryUnsettled ? "unreachable" : "superseded";
   }
 
-  if (lateCovered) {
+  // A note closed with nothing to append is no recovery: a turn already had it (`covered`), or there
+  // was nothing to remember, a decision without words, or a route that remembers nothing by design
+  // (`decided`). No closing line, so the rate counts only what a recovery put back.
+  if (
+    lateProof === "turn" ||
+    lateProof === "decided" ||
+    lateProof === "no-words" ||
+    lateProof === "not-owed"
+  ) {
     logger.info(
-      "chatwoot recovery: %s (conversation %d) closed, a turn had already covered the voice note's message",
+      "chatwoot recovery: %s (conversation %d) closed with nothing to append (%s)",
       row.deliveryId,
       conversationId,
+      lateProof,
     );
-    return "covered";
+    return lateProof === "turn" ? "covered" : "decided";
   }
+  const lateMarked = lateProof === "marker";
   // The line that closes the loss, written HERE: `retireCoveredDeliveries` corrects only rows
   // it moves out of `DEAD` itself, and this row left `DEAD` at the claim, so without this it leaves
   // the worklist with the operator's page about it still open. "recovered" rather than "answered" or

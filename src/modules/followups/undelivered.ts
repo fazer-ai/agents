@@ -18,6 +18,7 @@ import {
   hasAnswerableContent,
   parseChatwootMessages,
 } from "@/modules/chatwoot/messages";
+import { TURN_BEARING_EVENT } from "@/modules/chatwoot/normalize";
 import { deliveryRecoveryDedupeKey } from "@/modules/chatwoot/recover-delivery";
 import { debounceDedupeKey } from "@/modules/debounce/service";
 import { foreignReplyBoundary } from "@/modules/debounce/watermark";
@@ -123,6 +124,9 @@ export async function turnQueuedFor(params: {
         chatwootInstanceId: params.instanceId,
         conversationId: params.chatwootConversationId,
         inboundMessageId: { in: params.messageIds },
+        // NOTE: Only an event that can run a turn: an update owed to memory names the message too,
+        // and waiting on it would defer a follow-up that no reply is coming to answer.
+        event: TURN_BEARING_EVENT,
       },
       select: { id: true, status: true },
     });

@@ -32,7 +32,7 @@
       "mcpBearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Bearer token of the MCP transport: an access token from the MCP OAuth flow (`/v1/mcp/oauth/register`, then the code exchanged at `/v1/mcp/oauth/token`), or an API key. `x-tenant-id` is not read: a fleet principal, a fleet key or a SUPER_ADMIN OAuth grant, names the tenant in a tool's `tenant` argument."
+        "description": "Bearer token of the MCP transport: an API key, or an access token from the MCP OAuth flow (an optional client registration at `/v1/mcp/oauth/register`, the browser authorization at `/v1/mcp/oauth/authorize` with PKCE, then its code exchanged at `/v1/mcp/oauth/token`). `x-tenant-id` is not read: a fleet principal, a fleet key or a SUPER_ADMIN OAuth grant, names the tenant in a tool's `tenant` argument."
       }
     },
     "schemas": {
@@ -47333,7 +47333,7 @@
         "security": [],
         "requestBody": {
           "required": true,
-          "description": "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels as hex, optionally prefixed `sha256=`, in the instance's signature header, `x-webhook-signature` by default. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "description": "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels in the instance's signature header. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
           "content": {
             "application/json": {
               "schema": {
@@ -47453,7 +47453,7 @@
             "name": "x-webhook-signature",
             "in": "header",
             "required": false,
-            "description": "With HMAC_SHA256: the hex signature of the signed message, optionally prefixed `sha256=`. An instance can name another header.",
+            "description": "With HMAC_SHA256: the hex signature of the signed message, optionally prefixed `sha256=`, or, for an instance whose signature format is `parts`, comma-separated `key=value` pairs such as `ts=<timestamp>,v1=<hex>`. An instance can name another header.",
             "schema": {
               "type": "string"
             }
@@ -47462,7 +47462,16 @@
             "name": "x-webhook-token",
             "in": "header",
             "required": false,
-            "description": "With STATIC_HEADER: the instance's secret token. An instance can name another header, and Asaas sends `asaas-access-token`.",
+            "description": "With STATIC_HEADER: the instance's secret token, on an instance that keeps the default header name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "asaas-access-token",
+            "in": "header",
+            "required": false,
+            "description": "With STATIC_HEADER on an Asaas instance: the token Asaas sends, in place of the default header.",
             "schema": {
               "type": "string"
             }
@@ -56130,102 +56139,239 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "A JSON-RPC 2.0 message, or a batch of them, as the MCP client sends it. `Accept` must list both `application/json` and `text/event-stream`, or the transport answers 406.",
+          "description": "A JSON-RPC 2.0 message, or a batch of at most 100, as the MCP client sends it. `Accept` must list both `application/json` and `text/event-stream`, or the transport answers 406.",
           "content": {
             "application/json": {
               "schema": {
                 "anyOf": [
                   {
-                    "description": "A JSON-RPC 2.0 request, or a notification when `id` is absent.",
-                    "type": "object",
-                    "required": [
-                      "jsonrpc",
-                      "method"
-                    ],
-                    "properties": {
-                      "jsonrpc": {
-                        "const": "2.0",
-                        "type": "string"
-                      },
-                      "id": {
-                        "anyOf": [
-                          {
+                    "description": "A JSON-RPC 2.0 message.",
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "description": "A request, or a notification when `id` is absent.",
+                        "type": "object",
+                        "required": [
+                          "jsonrpc",
+                          "method"
+                        ],
+                        "properties": {
+                          "jsonrpc": {
+                            "const": "2.0",
                             "type": "string"
                           },
-                          {
-                            "type": "number"
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "integer"
+                              }
+                            ]
                           },
-                          {
-                            "type": "null"
-                          }
-                        ]
-                      },
-                      "method": {
-                        "description": "The MCP method, such as `initialize`, `tools/list` or `tools/call`.",
-                        "type": "string"
-                      },
-                      "params": {
-                        "anyOf": [
-                          {
+                          "method": {
+                            "description": "The MCP method, such as `initialize`, `tools/list` or `tools/call`.",
+                            "type": "string"
+                          },
+                          "params": {
                             "type": "object",
                             "patternProperties": {
                               "^(.*)$": {}
                             }
-                          },
-                          {
-                            "type": "array",
-                            "items": {}
                           }
-                        ]
+                        }
+                      },
+                      {
+                        "additionalProperties": false,
+                        "description": "A result.",
+                        "type": "object",
+                        "required": [
+                          "jsonrpc",
+                          "id",
+                          "result"
+                        ],
+                        "properties": {
+                          "jsonrpc": {
+                            "const": "2.0",
+                            "type": "string"
+                          },
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "integer"
+                              }
+                            ]
+                          },
+                          "result": {
+                            "type": "object",
+                            "patternProperties": {
+                              "^(.*)$": {}
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "additionalProperties": false,
+                        "description": "An error.",
+                        "type": "object",
+                        "required": [
+                          "jsonrpc",
+                          "error"
+                        ],
+                        "properties": {
+                          "jsonrpc": {
+                            "const": "2.0",
+                            "type": "string"
+                          },
+                          "id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "integer"
+                              }
+                            ]
+                          },
+                          "error": {
+                            "type": "object",
+                            "required": [
+                              "code",
+                              "message"
+                            ],
+                            "properties": {
+                              "code": {
+                                "type": "integer"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "data": {}
+                            }
+                          }
+                        }
                       }
-                    }
+                    ]
                   },
                   {
+                    "maxItems": 100,
                     "type": "array",
                     "items": {
-                      "description": "A JSON-RPC 2.0 request, or a notification when `id` is absent.",
-                      "type": "object",
-                      "required": [
-                        "jsonrpc",
-                        "method"
-                      ],
-                      "properties": {
-                        "jsonrpc": {
-                          "const": "2.0",
-                          "type": "string"
-                        },
-                        "id": {
-                          "anyOf": [
-                            {
+                      "description": "A JSON-RPC 2.0 message.",
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "description": "A request, or a notification when `id` is absent.",
+                          "type": "object",
+                          "required": [
+                            "jsonrpc",
+                            "method"
+                          ],
+                          "properties": {
+                            "jsonrpc": {
+                              "const": "2.0",
                               "type": "string"
                             },
-                            {
-                              "type": "number"
+                            "id": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer"
+                                }
+                              ]
                             },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "method": {
-                          "description": "The MCP method, such as `initialize`, `tools/list` or `tools/call`.",
-                          "type": "string"
-                        },
-                        "params": {
-                          "anyOf": [
-                            {
+                            "method": {
+                              "description": "The MCP method, such as `initialize`, `tools/list` or `tools/call`.",
+                              "type": "string"
+                            },
+                            "params": {
                               "type": "object",
                               "patternProperties": {
                                 "^(.*)$": {}
                               }
-                            },
-                            {
-                              "type": "array",
-                              "items": {}
                             }
-                          ]
+                          }
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "A result.",
+                          "type": "object",
+                          "required": [
+                            "jsonrpc",
+                            "id",
+                            "result"
+                          ],
+                          "properties": {
+                            "jsonrpc": {
+                              "const": "2.0",
+                              "type": "string"
+                            },
+                            "id": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer"
+                                }
+                              ]
+                            },
+                            "result": {
+                              "type": "object",
+                              "patternProperties": {
+                                "^(.*)$": {}
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "additionalProperties": false,
+                          "description": "An error.",
+                          "type": "object",
+                          "required": [
+                            "jsonrpc",
+                            "error"
+                          ],
+                          "properties": {
+                            "jsonrpc": {
+                              "const": "2.0",
+                              "type": "string"
+                            },
+                            "id": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer"
+                                }
+                              ]
+                            },
+                            "error": {
+                              "type": "object",
+                              "required": [
+                                "code",
+                                "message"
+                              ],
+                              "properties": {
+                                "code": {
+                                  "type": "integer"
+                                },
+                                "message": {
+                                  "type": "string"
+                                },
+                                "data": {}
+                              }
+                            }
+                          }
                         }
-                      }
+                      ]
                     }
                   }
                 ]

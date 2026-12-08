@@ -54,24 +54,51 @@ const JsonRpcResponse = t.Object(
   { description: "A JSON-RPC 2.0 response." },
 );
 
-// What a client posts: a request (with `id`) or a notification (without), published in the spec
-// only. The transport validates the message itself, so the route declares no body schema.
-const JsonRpcMessage = t.Object(
-  {
-    jsonrpc: t.Literal("2.0"),
-    id: t.Optional(t.Union([t.String(), t.Number(), t.Null()])),
-    method: t.String({
-      description:
-        "The MCP method, such as `initialize`, `tools/list` or `tools/call`.",
-    }),
-    params: t.Optional(
-      t.Union([t.Record(t.String(), t.Unknown()), t.Array(t.Unknown())]),
+// What a client posts, as the SDK's `JSONRPCMessageSchema` accepts it: a request (with `id`), a
+// notification (without), or the result or error answering a request of the server. Published in
+// the spec only: the transport validates the message itself, so the route declares no body schema.
+// `t.Integer` in Elysia also takes a numeric string, which the SDK refuses.
+const JsonInteger = t.Unsafe<number>({ type: "integer" });
+const RequestId = t.Union([t.String(), JsonInteger]);
+const JsonRpcMessage = t.Union(
+  [
+    t.Object(
+      {
+        jsonrpc: t.Literal("2.0"),
+        id: t.Optional(RequestId),
+        method: t.String({
+          description:
+            "The MCP method, such as `initialize`, `tools/list` or `tools/call`.",
+        }),
+        params: t.Optional(t.Record(t.String(), t.Unknown())),
+      },
+      {
+        additionalProperties: false,
+        description: "A request, or a notification when `id` is absent.",
+      },
     ),
-  },
-  {
-    description:
-      "A JSON-RPC 2.0 request, or a notification when `id` is absent.",
-  },
+    t.Object(
+      {
+        jsonrpc: t.Literal("2.0"),
+        id: RequestId,
+        result: t.Record(t.String(), t.Unknown()),
+      },
+      { additionalProperties: false, description: "A result." },
+    ),
+    t.Object(
+      {
+        jsonrpc: t.Literal("2.0"),
+        id: t.Optional(RequestId),
+        error: t.Object({
+          code: JsonInteger,
+          message: t.String(),
+          data: t.Optional(t.Unknown()),
+        }),
+      },
+      { additionalProperties: false, description: "An error." },
+    ),
+  ],
+  { description: "A JSON-RPC 2.0 message." },
 );
 
 // The schema slot of a request body in Elysia's types, which are OpenAPI 3.0's. The published
@@ -115,12 +142,12 @@ export const mcpController = new Elysia({
         requestBody: {
           required: true,
           description:
-            "A JSON-RPC 2.0 message, or a batch of them, as the MCP client sends it. `Accept` must list both `application/json` and `text/event-stream`, or the transport answers 406.",
+            "A JSON-RPC 2.0 message, or a batch of at most 100, as the MCP client sends it. `Accept` must list both `application/json` and `text/event-stream`, or the transport answers 406.",
           content: {
             "application/json": {
               schema: t.Union([
                 JsonRpcMessage,
-                t.Array(JsonRpcMessage),
+                t.Array(JsonRpcMessage, { maxItems: 100 }),
               ]) as unknown as BodySchema,
               example: { jsonrpc: "2.0", id: 1, method: "tools/list" },
             },

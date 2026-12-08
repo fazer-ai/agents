@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
 import Ajv2020 from "ajv/dist/2020";
 import {
   declareTenantHeader,
@@ -16,6 +17,7 @@ import {
   CHATWOOT_SIGNATURE_HEADER,
   CHATWOOT_TIMESTAMP_HEADER,
 } from "@/modules/chatwoot/signing";
+import { CATALOG } from "@/modules/integrations/catalog";
 import {
   DEFAULT_SIGNATURE_HEADER,
   DEFAULT_STATIC_HEADER,
@@ -295,18 +297,27 @@ describe("the published OpenAPI document", () => {
       doc.components?.securitySchemes?.[MCP_SECURITY_SCHEME],
     ).toMatchObject({ type: "http", scheme: "bearer" });
     const others = Object.entries(doc.paths).flatMap(([path, item]) =>
-      Object.values(item)
-        .filter((o) =>
-          (o.security ?? []).some(
-            (r) =>
-              typeof r === "object" &&
-              r !== null &&
-              MCP_SECURITY_SCHEME in (r as object),
-          ),
+      Object.entries(item)
+        .filter(
+          ([method, o]) =>
+            (o.security ?? doc.security ?? []).some(
+              (r) =>
+                typeof r === "object" &&
+                r !== null &&
+                MCP_SECURITY_SCHEME in (r as object),
+            ) && `${method} ${path.replace(/\/$/, "")}` !== "post /v1/mcp",
         )
-        .map(() => path),
+        .map(([method]) => `${method} ${path}`),
     );
-    expect(others.filter((p) => !p.startsWith("/v1/mcp"))).toEqual([]);
+    expect(others).toEqual([]);
+    expect(
+      (doc.security ?? []).some(
+        (r) =>
+          typeof r === "object" &&
+          r !== null &&
+          MCP_SECURITY_SCHEME in (r as object),
+      ),
+    ).toBe(false);
   });
 
   // Bug it catches: the transport with no request body, so a generated client or curl sends
@@ -323,19 +334,33 @@ describe("the published OpenAPI document", () => {
     );
     expect(media?.example).toBeDefined();
     expect(validate(media?.example)).toBe(true);
-    expect(validate({ jsonrpc: "2.0", id: 1, method: "tools/list" })).toBe(
-      true,
-    );
-    expect(
-      validate([
-        { jsonrpc: "2.0", id: 1, method: "tools/list" },
-        { jsonrpc: "2.0", method: "notifications/initialized" },
-      ]),
-    ).toBe(true);
-    expect(validate({ jsonrpc: "1.0", id: 1, method: "tools/list" })).toBe(
-      false,
-    );
-    expect(validate({ jsonrpc: "2.0", id: 1 })).toBe(false);
+    // the spec agrees with the schema the transport parses with, both ways
+    const samples: unknown[] = [
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { jsonrpc: "2.0", id: "a", method: "tools/call", params: { name: "x" } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 1, result: {} },
+      { jsonrpc: "2.0", id: 1, error: { code: -32601, message: "no" } },
+      { jsonrpc: "2.0", error: { code: -32700, message: "parse" } },
+      { jsonrpc: "2.0", id: 1, method: "tools/list", params: [] },
+      { jsonrpc: "2.0", id: null, method: "tools/list" },
+      { jsonrpc: "2.0", id: 1.5, method: "tools/list" },
+      { jsonrpc: "1.0", id: 1, method: "tools/list" },
+      { jsonrpc: "2.0", id: 1 },
+      { jsonrpc: "2.0", id: 1, method: "tools/list", extra: true },
+      { jsonrpc: "2.0", id: 1, result: {}, error: { code: 1, message: "x" } },
+    ];
+    for (const sample of samples) {
+      expect([sample, validate(sample)]).toEqual([
+        sample,
+        JSONRPCMessageSchema.safeParse(sample).success,
+      ]);
+    }
+    const request = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+    expect(validate([request, samples[2]])).toBe(true);
+    expect(validate([])).toBe(true);
+    expect(validate(Array.from({ length: 100 }, () => request))).toBe(true);
+    expect(validate(Array.from({ length: 101 }, () => request))).toBe(false);
   });
 
   // Bug it catches: a signed webhook published with only its route token, so the reference offers
@@ -355,6 +380,10 @@ describe("the published OpenAPI document", () => {
     const inbound = doc.paths["/v1/integrations/inbound/{routeToken}"]?.post;
     expect(header(inbound, DEFAULT_SIGNATURE_HEADER)?.required).toBe(false);
     expect(header(inbound, DEFAULT_STATIC_HEADER)?.required).toBe(false);
+    const asaas = CATALOG.find((e) => e.catalogType === "ASAAS");
+    expect(header(inbound, asaas?.inboundAuthHeader ?? "")?.required).toBe(
+      false,
+    );
 
     for (const op of [chatwoot, inbound]) {
       expect(

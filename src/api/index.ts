@@ -129,7 +129,7 @@ const api = new Elysia()
               type: "http",
               scheme: "bearer",
               description:
-                "Bearer token of the MCP transport: an access token from the MCP OAuth flow (`/v1/mcp/oauth/register`, then the code exchanged at `/v1/mcp/oauth/token`), or an API key. `x-tenant-id` is not read: a fleet principal, a fleet key or a SUPER_ADMIN OAuth grant, names the tenant in a tool's `tenant` argument.",
+                "Bearer token of the MCP transport: an API key, or an access token from the MCP OAuth flow (an optional client registration at `/v1/mcp/oauth/register`, the browser authorization at `/v1/mcp/oauth/authorize` with PKCE, then its code exchanged at `/v1/mcp/oauth/token`). `x-tenant-id` is not read: a fleet principal, a fleet key or a SUPER_ADMIN OAuth grant, names the tenant in a tool's `tenant` argument.",
             },
           },
         },

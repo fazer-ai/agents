@@ -7,6 +7,7 @@ import {
   jsonResponse,
 } from "@/api/lib/openapi";
 import { trackWork } from "@/lib/shutdown";
+import { CATALOG } from "@/modules/integrations/catalog";
 import {
   DEFAULT_SIGNATURE_HEADER,
   DEFAULT_STATIC_HEADER,
@@ -15,6 +16,15 @@ import {
   processInboundDelivery,
   receiveInbound,
 } from "@/modules/webhooks/inbound/service";
+
+// The header Asaas sends its static token in, fixed by the catalog entry the receptor reads.
+const ASAAS_AUTH_HEADER = (() => {
+  const header = CATALOG.find(
+    (entry) => entry.catalogType === "ASAAS",
+  )?.inboundAuthHeader;
+  if (!header) throw new Error("the Asaas catalog entry names no auth header");
+  return header;
+})();
 
 // Public, JWT-less inbound receptor for integrations (the n8n-style webhook node). It is NOT
 // behind tenancyPlugin/requireAuth: the opaque routeToken resolves the tenant and the
@@ -76,19 +86,25 @@ export const integrationsController = new Elysia({
           name: DEFAULT_SIGNATURE_HEADER,
           required: false,
           description:
-            "With HMAC_SHA256: the hex signature of the signed message, optionally prefixed `sha256=`. An instance can name another header.",
+            "With HMAC_SHA256: the hex signature of the signed message, optionally prefixed `sha256=`, or, for an instance whose signature format is `parts`, comma-separated `key=value` pairs such as `ts=<timestamp>,v1=<hex>`. An instance can name another header.",
         },
         {
           name: DEFAULT_STATIC_HEADER,
           required: false,
           description:
-            "With STATIC_HEADER: the instance's secret token. An instance can name another header, and Asaas sends `asaas-access-token`.",
+            "With STATIC_HEADER: the instance's secret token, on an instance that keeps the default header name.",
+        },
+        {
+          name: ASAAS_AUTH_HEADER,
+          required: false,
+          description:
+            "With STATIC_HEADER on an Asaas instance: the token Asaas sends, in place of the default header.",
         },
       ]),
       requestBody: {
         required: true,
         description:
-          "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels as hex, optionally prefixed `sha256=`, in the instance's signature header, `x-webhook-signature` by default. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
+          "The notification as the provider sends it. A direct GENERIC event takes the first shape, while a provider's own payload (Asaas) or the notification a fetch-back instance reads back takes its provider's shape. With HMAC_SHA256 the signature travels in the instance's signature header. What is signed is the raw body, unless the instance names another signed message: a template over the body, the request headers, this URL's query string and the parts of a `key=value` signature header, the shape Mercado Pago and Stripe sign.",
         content: {
           "application/json": {
             schema: {

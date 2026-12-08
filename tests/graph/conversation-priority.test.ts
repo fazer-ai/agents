@@ -4,11 +4,11 @@ import type { ConversationPriorityValue } from "@/graph/tools/catalog";
 import { buildNativeTools } from "@/graph/tools/native";
 import { BEHAVIOR_PATCH_SHAPE } from "@/modules/agents/settings-schema";
 import { readAllowedPriorities } from "@/modules/agents/tool-guidance";
-import { renameGroundingSourceTools } from "@/modules/agents/transfer";
 import {
   type ChatwootClient,
   createChatwootClient,
 } from "@/modules/chatwoot/client";
+import { carryToolRenames } from "@/modules/tool-definitions/rename";
 
 // The native tool that sets the current conversation's Chatwoot priority, with the operator's
 // optional list of the priorities it may set.
@@ -168,14 +168,14 @@ describe("an imported bundle whose tool is stored under another name", () => {
         },
       },
     };
-    const out = renameGroundingSourceTools(
+    const out = carryToolRenames(
       bag,
       new Map([["set_conversation_priority", "set_conversation_priority_2"]]),
-    );
+    ) as typeof bag;
     expect(
       (out.guardrails as { factualGrounding: { sourceTools: unknown[] } })
         .factualGrounding.sourceTools,
     ).toEqual(["set_conversation_priority_2", "lookup", 7]);
-    expect(renameGroundingSourceTools(bag, new Map())).toBe(bag);
+    expect(carryToolRenames(bag, new Map())).toBe(bag);
   });
 });

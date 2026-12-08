@@ -38,6 +38,7 @@ import {
   toolsUnderModelName,
 } from "./namespace";
 import { normalizeToolShapes, renderedVariableNames } from "./normalize";
+import { renameCustomTool, type ToolRowPatch } from "./rename";
 import {
   isSecretName,
   PLACEHOLDER_NAME_SOURCE,
@@ -930,8 +931,7 @@ export async function updateToolDefinition(
         inputSchema: current.inputSchema,
       },
     );
-    const patchData: Prisma.ToolDefinitionUpdateInput = {};
-    if (data.name !== undefined) patchData.name = data.name;
+    const patchData: ToolRowPatch = {};
     if (data.label !== undefined) patchData.label = data.label;
     if (data.description !== undefined)
       patchData.description = data.description ?? null;
@@ -1046,6 +1046,15 @@ export async function updateToolDefinition(
       );
     }
     await db.toolDefinition.update({ where: { id }, data: patchData });
+    if (data.name !== undefined && data.name !== current.name) {
+      await renameCustomTool(db, {
+        kind: "http",
+        id,
+        from: current.name,
+        to: data.name,
+        reason: "console",
+      });
+    }
     const row = await db.toolDefinition.findUniqueOrThrow({
       where: { id },
       select: SELECT,

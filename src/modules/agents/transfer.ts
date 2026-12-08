@@ -58,10 +58,7 @@ import {
   type ScheduleException,
   type WindowSpec,
 } from "@/modules/business-hours/hours";
-import {
-  isNativeDecisionTool,
-  withoutRemovedDecisionFields,
-} from "@/modules/decisions/config";
+import { withoutRemovedDecisionFields } from "@/modules/decisions/config";
 import { parseDocumentStyle } from "@/modules/documents/blocks";
 import { documentToolName } from "@/modules/documents/slug";
 import {
@@ -105,6 +102,12 @@ import {
   toolUnderModelName,
 } from "@/modules/tool-definitions/namespace";
 import { normalizeToolShapes } from "@/modules/tool-definitions/normalize";
+import {
+  carryToolRenames,
+  moveRuleActionsOffBuiltIns,
+  recordImportedToolName,
+  toolRenamedFrom,
+} from "@/modules/tool-definitions/rename";
 import {
   effectiveMaxResponseChars,
   storableResponseTemplate,
@@ -1580,9 +1583,12 @@ export async function importAgent(
     // bundle (no database), because it decides what a settings key MEANS: a rule keyed
     // `assign_label` on an agent that grants a custom tool of that name is about that tool, not
     // about a native that held the name in an older release.
+    // By the name the model calls them, which is how every settings key names a tool.
     const customToolNames = new Set(
       exp.tools.flatMap((g) =>
-        g && (g.source === "HTTP" || g.source === "CODE") ? [g.tool] : [],
+        g && (g.source === "HTTP" || g.source === "CODE")
+          ? [normalizeToolName(g.tool)]
+          : [],
       ),
     );
 
@@ -1611,6 +1617,19 @@ export async function importAgent(
         warnings,
       );
     }
+    // A granted tool the bundle names but the tenant no longer has under that name, because it was
+    // renamed here since the export (by an operator, or off a name that became native): the grant
+    // and every setting naming it go to the row now holding it.
+    for (const g of exp.tools) {
+      if (!g || (g.source !== "HTTP" && g.source !== "CODE")) continue;
+      const kind = g.source === "HTTP" ? "http" : "code";
+      const map = kind === "http" ? renamed.httpTools : renamed.codeTools;
+      if (map.has(g.tool)) continue;
+      if ((await toolUnderModelName(db, g.tool, kind)).kind !== "none")
+        continue;
+      const row = await toolRenamedFrom(db, g.tool, kind);
+      if (row) map.set(g.tool, row.name);
+    }
 
     // Import DISABLED and in TEST mode — the operator reviews, re-links any missing references +
     // credentials, validates with /teste, then enables for production. Both are set explicitly: the
@@ -1627,7 +1646,7 @@ export async function importAgent(
     }
     // Copied before the pass below edits it in place: the bag above is still read after the row is
     // written (`carriesRetiredTaxonomy`), and the blocks the passes above did not rebuild are shared.
-    const storable = structuredClone(
+    let storable = structuredClone(
       disarmFullDetail(
         stripRetiredLabelKeys(
           withoutRemovedDecisionFields(
@@ -1643,6 +1662,12 @@ export async function importAgent(
     // What create would refuse (a closed value outside its domain, half a fallback, a tool guard
     // that cannot parse), asked of the bag AS IT WILL BE STORED, after the renames and strips above.
     // Named one by one up to a point and counted past it: a bundle can carry thousands of entries.
+    // A rule still calling a built-in that is not a rule action has no tool behind it here, and the
+    // reader would refuse the whole block over it.
+    storable = (await moveRuleActionsOffBuiltIns(
+      db,
+      storable,
+    )) as typeof storable;
     const unusable = dropUnusableImportedSettingsInPlace(storable);
     let named = 0;
     for (const field of unusable.paths) {
@@ -2114,6 +2139,11 @@ async function storedToolName(
   taken: Set<string>,
   claimed: Set<string>,
   heldByOtherKind: (name: string) => Promise<boolean>,
+  // A row of the SAME kind under a candidate suffix is some other tool: the bundled one is not
+  // stored onto it. The row this kind was stored under before, by an earlier import or a rename,
+  // is `renamedFrom`'s, and reusing it is what keeps a second import of one bundle on one row.
+  heldBySameKind: (name: string) => Promise<boolean>,
+  renamedFrom: (name: string) => Promise<string | null>,
 ): Promise<string> {
   // The bundle's own spelling is not necessarily a name the model can be offered. A provider
   // refuses the WHOLE function list over one that is empty, spaced or past 64 characters, so an
@@ -2127,6 +2157,14 @@ async function storedToolName(
   // knowledge base is granted, and both services refuse them where a name is typed);
   // `heldByOtherKind` is the caller's — the other tool table, plus the document templates, stored
   // and bundled.
+  const mustMove = async (n: string): Promise<boolean> =>
+    isNativeToolName(n) ||
+    isRagToolName(n) ||
+    claimed.has(n) ||
+    (await heldByOtherKind(n));
+  if (!(await mustMove(base))) return base;
+  const before = await renamedFrom(base);
+  if (before !== null && !(await mustMove(before))) return before;
   let name = base;
   while (
     isNativeToolName(name) ||
@@ -2136,7 +2174,8 @@ async function storedToolName(
     // and "a_b") are not one entry twice. `claimed` carries only names a row exists under, so an
     // entry the loop skipped frees the name again.
     claimed.has(name) ||
-    (await heldByOtherKind(name))
+    (await heldByOtherKind(name)) ||
+    (name !== base && (await heldBySameKind(name)))
   ) {
     taken.add(name);
     name = renamedToolName(base, taken);
@@ -2290,6 +2329,11 @@ async function createMissingComponents(
           // cannot be asked about them yet.
           bundledDocumentNames.has(n) ||
           (await documentHoldingToolName(db, n)) !== null,
+        async (n) => (await toolUnderModelName(db, n, "http")).kind !== "none",
+        async (n) => {
+          const row = await toolRenamedFrom(db, n, "http");
+          return row ? normalizeToolName(row.name) : null;
+        },
       ));
     chosen.set(tdef.name, name);
     taken.add(name);
@@ -2525,6 +2569,11 @@ async function createMissingComponents(
           (await toolsUnderModelName(db, n)).httpIds.length > 0 ||
           bundledDocumentNames.has(n) ||
           (await documentHoldingToolName(db, n)) !== null,
+        async (n) => (await toolUnderModelName(db, n, "code")).kind !== "none",
+        async (n) => {
+          const row = await toolRenamedFrom(db, n, "code");
+          return row ? normalizeToolName(row.name) : null;
+        },
       ));
     chosenCode.set(tdef.name, name);
     taken.add(name);
@@ -3056,6 +3105,16 @@ async function createMissingComponents(
     // A freshly created KB is silent (only reused ones warn). Imported-but-unindexed documents surface
     // through the editor's live "needs indexing" alert (config-health), not a one-shot import warning.
   }
+  for (const [kind, map] of [
+    ["http", renamedHttpTools],
+    ["code", renamedCodeTools],
+  ] as const) {
+    for (const [from, to] of map) {
+      const row = await toolUnderModelName(db, to, kind);
+      if (row.kind === "one")
+        await recordImportedToolName(db, { kind, id: row.id, from, to });
+    }
+  }
   return { httpTools: renamedHttpTools, codeTools: renamedCodeTools };
 }
 
@@ -3221,145 +3280,44 @@ function renameNativeToolsInProse(
 function renameNativeToolKeys(
   settings: unknown,
   renamed: RenamedComponents,
-  // The names the bundle grants as HTTP or CODE tools. A legacy native name is only legacy while
-  // nothing else answers to it: a bundle from an agent with its own tool under that name means that
-  // tool by the key, and moving the guard to the native would leave the custom tool unguarded.
+  // The names the bundle grants as HTTP or CODE tools, as the model calls them. A legacy native
+  // name is only legacy while nothing else answers to it: a bundle from an agent with its own tool
+  // under that name means that tool by the key, and moving the guard to the native would leave the
+  // custom tool unguarded.
   customToolNames: ReadonlySet<string>,
 ): unknown {
   if (!settings || typeof settings !== "object" || Array.isArray(settings))
     return settings;
-  const bag = settings as Record<string, unknown>;
   // Two moves, and the order matters. A bundle can carry BOTH a custom tool named `set_labels`
   // and the native under its old name; in one pass the native's rule finds `set_labels` taken and is
   // discarded, and the custom tool's rule stays on a key that now names the native. Settling the
-  // custom rename first empties the key. The bundle's own name is the key (what `RenamedComponents`
-  // maps), since the tool is renamed only because this import could not store it under that name.
+  // custom rename first empties the key, and it moves every reference the rename routine moves.
   const stored = new Map<string, string>();
   for (const m of [renamed.httpTools, renamed.codeTools])
     for (const [from, to] of m) if (from !== to) stored.set(from, to);
-  const moves: ((name: string) => string)[] = [
-    (name) => stored.get(name) ?? name,
-    (name) => (customToolNames.has(name) ? name : currentNativeToolName(name)),
-  ];
+  const bag = carryToolRenames(settings, stored) as Record<string, unknown>;
+  const legacy = (name: string): string =>
+    customToolNames.has(name) ? name : currentNativeToolName(name);
   let out = bag;
   for (const key of ["toolGuidance", "toolPreconditions"] as const) {
     const map = bag[key];
     if (!map || typeof map !== "object" || Array.isArray(map)) continue;
-    let entries = map as Record<string, unknown>;
+    const entries = map as Record<string, unknown>;
+    // Null-prototype, like every other reader of these bags: `__proto__` as a key on a plain
+    // object mutates the prototype instead of storing a rule.
+    const next = Object.create(null) as Record<string, unknown>;
     let touched = false;
-    for (const move of moves) {
-      // Null-prototype, like every other reader of these bags: `__proto__` as a key on a plain
-      // object mutates the prototype instead of storing a rule.
-      const next = Object.create(null) as Record<string, unknown>;
-      let movedHere = false;
-      for (const [name, value] of Object.entries(entries)) {
-        const to = move(name);
-        if (to !== name) movedHere = true;
-        // A key already carrying the destination name is not overwritten by the source's value:
-        // it is the operator's most recent word, the same rule the migration applies.
-        if (to !== name && Object.hasOwn(entries, to)) continue;
-        next[to] = value;
-      }
-      if (movedHere) {
-        entries = next;
-        touched = true;
-      }
+    for (const [name, value] of Object.entries(entries)) {
+      const to = legacy(name);
+      if (to !== name) touched = true;
+      // A key already carrying the destination name is not overwritten by the source's value:
+      // it is the operator's most recent word, the same rule the migration applies.
+      if (to !== name && Object.hasOwn(entries, to)) continue;
+      next[to] = value;
     }
-    if (touched) out = { ...out, [key]: entries };
+    if (touched) out = { ...out, [key]: next };
   }
-  return renameGroundingSourceTools(
-    renameDecisionActionTools(out, stored),
-    stored,
-  );
-}
-
-// A decisions rule names a custom tool by the name the model calls it (normalizeToolName): a tool
-// the import stored under another name takes its rules with it, or they report `not_granted`.
-export function renameDecisionActionTools(
-  bag: Record<string, unknown>,
-  stored: ReadonlyMap<string, string>,
-): Record<string, unknown> {
-  const mon = bag.monitoring;
-  if (!mon || typeof mon !== "object" || Array.isArray(mon)) return bag;
-  const block = (mon as Record<string, unknown>).decisions;
-  if (!block || typeof block !== "object" || Array.isArray(block)) return bag;
-  const rules = (block as Record<string, unknown>).rules;
-  if (!Array.isArray(rules) || stored.size === 0) return bag;
-  const byModelName = new Map(
-    [...stored].map(([from, to]) => [
-      normalizeToolName(from),
-      normalizeToolName(to),
-    ]),
-  );
-  let touched = false;
-  const next = rules.map((rule) => {
-    const action =
-      rule && typeof rule === "object"
-        ? (rule as Record<string, unknown>).action
-        : undefined;
-    const tool =
-      action && typeof action === "object"
-        ? (action as Record<string, unknown>).tool
-        : undefined;
-    // A native action names the watcher's own write, never a bundled tool that shared its name.
-    const to =
-      typeof tool === "string" && !isNativeDecisionTool(tool)
-        ? byModelName.get(tool)
-        : undefined;
-    if (to === undefined || to === tool) return rule;
-    touched = true;
-    return {
-      ...(rule as Record<string, unknown>),
-      action: { ...(action as Record<string, unknown>), tool: to },
-    };
-  });
-  if (!touched) return bag;
-  return {
-    ...bag,
-    monitoring: {
-      ...(mon as Record<string, unknown>),
-      decisions: { ...(block as Record<string, unknown>), rules: next },
-    },
-  };
-}
-
-// A grounding source names a tool by the name the model calls it, like a decisions rule: a tool the
-// import stored under another name keeps counting as evidence only if its entry follows it.
-export function renameGroundingSourceTools(
-  bag: Record<string, unknown>,
-  stored: ReadonlyMap<string, string>,
-): Record<string, unknown> {
-  const g = bag.guardrails;
-  if (!g || typeof g !== "object" || Array.isArray(g) || stored.size === 0)
-    return bag;
-  const fg = (g as Record<string, unknown>).factualGrounding;
-  if (!fg || typeof fg !== "object" || Array.isArray(fg)) return bag;
-  const sources = (fg as Record<string, unknown>).sourceTools;
-  if (!Array.isArray(sources)) return bag;
-  const byModelName = new Map(
-    [...stored].map(([from, to]) => [
-      normalizeToolName(from),
-      normalizeToolName(to),
-    ]),
-  );
-  let touched = false;
-  const next = sources.map((name) => {
-    const to = typeof name === "string" ? byModelName.get(name) : undefined;
-    if (to === undefined || to === name) return name;
-    touched = true;
-    return to;
-  });
-  if (!touched) return bag;
-  return {
-    ...bag,
-    guardrails: {
-      ...(g as Record<string, unknown>),
-      factualGrounding: {
-        ...(fg as Record<string, unknown>),
-        sourceTools: next,
-      },
-    },
-  };
+  return out;
 }
 
 async function buildGrantRows(

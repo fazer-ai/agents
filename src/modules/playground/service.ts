@@ -126,6 +126,7 @@ import { attachSignature, signatureFor } from "@/modules/signature/service";
 import { assertPlaygroundSpendCeiling } from "@/modules/spend-ceiling/service";
 import { transcribePlaygroundAudio } from "@/modules/stt/service";
 import { normalizeAudioUpload } from "@/modules/stt/upload";
+import { mocksUnderCurrentNames } from "@/modules/tool-definitions/rename";
 import { plannedReplyIsAudio, spokenNoticeFor } from "@/modules/tts/modality";
 import { synthesizeReply } from "@/modules/tts/service";
 import { shouldReplyWithAudio } from "@/modules/tts/settings";
@@ -533,7 +534,14 @@ async function buildPlaygroundGraph(params: {
       base,
       overrides: params.overrides,
     }));
-  const toolMocks = params.overrides?.toolMocks;
+  // A mock saved under a name the tool has since been renamed off keeps standing in for that tool:
+  // the browser keeps mocks by name, and a mock that stopped matching would let the real call out.
+  const savedMocks = params.overrides?.toolMocks;
+  const toolMocks = savedMocks
+    ? await runScopedOn(base, ctx, (db) =>
+        mocksUnderCurrentNames(db, savedMocks),
+      )
+    : undefined;
   // Which names are OURS in this turn's toolset rather than the operator's — the question every rule
   // below asks, and the one a name alone cannot answer.
   const protocol = inertToolsFor(loaded);

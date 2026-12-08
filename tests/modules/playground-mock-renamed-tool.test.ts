@@ -1,0 +1,184 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import { MemorySaver } from "@langchain/langgraph";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { encryptJson } from "@/api/lib/crypto";
+import type { TenantContext } from "@/lib/tenancy";
+import { settleFlowEvents } from "@/modules/flowlog/scheduled";
+import { runPlaygroundTurn } from "@/modules/playground/service";
+import { updateToolDefinition } from "@/modules/tool-definitions/service";
+import { dbProbeFailed } from "@/tests/db-gate";
+import { clearFlowLog } from "../utils/flowlog";
+
+// The console keeps playground mocks by tool name in the browser. A mock saved before the tool was
+// renamed still stands in for it, or the turn that was meant to be simulated calls the real endpoint.
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const MOCK = "chamado 42 aberto (simulado)";
+
+// Calls `abrir_chamado` once and records every tool result it is handed.
+class Scripted {
+  readonly answers: string[] = [];
+  async invoke(): Promise<AIMessage> {
+    return new AIMessage("");
+  }
+  bindTools(_tools: unknown) {
+    const self = this;
+    let n = 0;
+    return {
+      async invoke(messages: BaseMessage[]): Promise<AIMessage> {
+        for (const m of messages)
+          if (m.getType() === "tool") self.answers.push(String(m.content));
+        n += 1;
+        return n === 1
+          ? new AIMessage({
+              content: "",
+              tool_calls: [
+                {
+                  name: "abrir_chamado",
+                  args: {},
+                  id: "call_1",
+                  type: "tool_call" as const,
+                },
+              ],
+            })
+          : new AIMessage("");
+      },
+    };
+  }
+}
+
+let tenantId = 0n;
+let agentId = 0n;
+let toolId = 0n;
+
+describe.skipIf(!dbUp)(
+  "a playground mock saved under a tool's old name",
+  () => {
+    beforeAll(async () => {
+      const t = await suDb.tenant.create({
+        data: { name: "mock-rename", slug: `mock-rename-${process.pid}` },
+      });
+      tenantId = t.id;
+      const key = await suDb.vaultEntry.create({
+        data: { tenantId, name: "llm-key", secret: encryptJson("sk-test") },
+        select: { id: true },
+      });
+      const agent = await suDb.agent.create({
+        data: {
+          tenantId,
+          name: "Atendente",
+          systemPrompt: "Você é uma secretária prestativa.",
+          modelConfig: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            credentialRef: `vault:${key.id}`,
+          },
+          settings: { split: { enabled: false } },
+        },
+        select: { id: true },
+      });
+      agentId = agent.id;
+      const td = await suDb.toolDefinition.create({
+        data: {
+          tenantId,
+          name: "abrir_ticket",
+          label: "Abrir ticket",
+          description: "Abre um chamado.",
+          method: "POST",
+          urlTemplate: "https://api.example.invalid/tickets",
+          allowedHosts: ["api.example.invalid"],
+        },
+      });
+      toolId = td.id;
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId,
+          agentId,
+          source: "HTTP",
+          toolDefinitionId: td.id,
+          knowledgeBaseIds: [],
+          enabledTools: [],
+        },
+      });
+    });
+
+    afterAll(async () => {
+      await settleFlowEvents();
+      if (tenantId) {
+        await clearFlowLog(suDb, { tenantId });
+        for (const table of [
+          "llm_usage",
+          "agent_threads",
+          "agent_tool_selections",
+          "agents",
+          "tool_definitions",
+          "tool_renames",
+          "audit_logs",
+          "vault_entries",
+        ]) {
+          await suDb
+            .$executeRawUnsafe(
+              `DELETE FROM ${table} WHERE tenant_id = ${tenantId}`,
+            )
+            .catch(() => 0);
+        }
+        await suDb.$executeRawUnsafe(
+          `DELETE FROM tenants WHERE id = ${tenantId}`,
+        );
+      }
+      await su?.$disconnect();
+      await app?.$disconnect();
+    });
+
+    test("still stands in for the tool after it is renamed", async () => {
+      const ctx: TenantContext = {
+        tenantId,
+        userId: null,
+        role: "TENANT_ADMIN",
+      };
+      await updateToolDefinition(
+        ctx,
+        toolId,
+        { name: "abrir_chamado", label: "Abrir chamado" } as never,
+        appDb,
+      );
+      const model = new Scripted();
+      await runPlaygroundTurn({
+        ctx,
+        agentId,
+        message: "abre um chamado pra mim",
+        base: appDb,
+        deps: {
+          makeModel: () => model as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+        },
+        overrides: { toolMocks: { abrir_ticket: MOCK } },
+      });
+      expect(model.answers).toEqual([MOCK]);
+    });
+  },
+);

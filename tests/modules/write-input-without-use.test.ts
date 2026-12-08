@@ -715,8 +715,9 @@ describe.skipIf(!dbUp)(
         const b = bundle("not-a-url");
         // Named after a native tool, so the import cannot store it under its own name.
         (b.components.httpTools[0] as { name: string }).name = "calculator";
-        // The row that exists is the RENAMED one, which is what the apply will find.
-        await suDb.toolDefinition.create({
+        // The row that exists is the RENAMED one, stored by an earlier import of this bundle, which
+        // is what the apply will find.
+        const stored = await suDb.toolDefinition.create({
           data: {
             tenantId,
             name: "calculator_2",
@@ -724,6 +725,16 @@ describe.skipIf(!dbUp)(
             method: "GET",
             urlTemplate: "https://example.com/v1/ok",
             allowedHosts: ["example.com"],
+          },
+        });
+        await suDb.toolRename.create({
+          data: {
+            tenantId,
+            kind: "http",
+            toolId: stored.id,
+            fromName: "calculator",
+            toName: "calculator_2",
+            reason: "import",
           },
         });
 
@@ -741,6 +752,7 @@ describe.skipIf(!dbUp)(
 
         await suDb.agentToolSelection.deleteMany({ where: { tenantId } });
         await suDb.agent.deleteMany({ where: { tenantId, name: "Imported" } });
+        await suDb.toolRename.deleteMany({ where: { tenantId } });
         await suDb.toolDefinition.deleteMany({ where: { tenantId } });
       });
 

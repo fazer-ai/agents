@@ -480,6 +480,15 @@
       ],
       "plugins": ["./biome-plugins/no-vault-entry-write-outside-service.grit"]
     },
+    // rename.ts owns a custom tool's name: it moves every setting that refers to the tool with it.
+    {
+      "includes": [
+        "src/**/*.ts",
+        "!src/modules/tool-definitions/rename.ts",
+        "tests/lint/.probe-fence-*/**/*.ts"
+      ],
+      "plugins": ["./biome-plugins/no-tool-rename-outside-owner.grit"]
+    },
     // tests/utils/flowlog.ts is where the settling spellings are defined, and
     // tests/modules/flowlog-settle.test.ts's subject is what a clear or a read that does not settle
     // leaves behind, so it writes the raw one to assert what it costs.

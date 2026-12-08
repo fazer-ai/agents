@@ -86,6 +86,7 @@ import { registerSuggestionReviewHandler } from "@/modules/rag/suggestion-review
 import { startScheduler, stopScheduler } from "@/modules/scheduler/worker";
 import { ensureAllSpendPolls } from "@/modules/spend-ceiling/arm";
 import { registerSpendPollHandler } from "@/modules/spend-ceiling/poll";
+import { reserveNativeToolNames } from "@/modules/tool-definitions/reserve-native-names";
 import {
   ensureAllInboundSweeps,
   registerInboundSweepHandlers,
@@ -116,6 +117,18 @@ function isPermissionDenied(error: unknown): boolean {
 for (const { line, checked } of await assertConnectionBudget()) {
   if (checked) logger.info("Connection budget %s", line);
   else logger.warn("Connection budget %s (DB unavailable?); continuing", line);
+}
+
+// NOTE: Before the port is bound, so no turn assembles a custom tool still under a native name
+// (src/modules/tool-definitions/reserve-native-names.ts). Each tenant is marked per name, so a boot
+// after the first finds nothing to do; a database that does not answer only warns.
+try {
+  await reserveNativeToolNames();
+} catch (err) {
+  logger.warn(
+    { err },
+    "Native tool name reservation skipped (DB unavailable?); continuing",
+  );
 }
 
 // NOTE: The openapi plugin builds its document once, on the first request for it, from route schemas

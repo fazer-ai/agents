@@ -41,9 +41,9 @@ export function currentNativeToolName(name: string): string {
 
 // A name in the list above is RESERVED: the assembly drops any other tool that claims it
 // (unique-names.ts), the HTTP tool writers refuse it, and an import renames a bundled tool that
-// carries it. None of those reaches a row written BEFORE the name was native, so a name added here
-// ships with a `*_rename_http_tools_named_after_natives` migration moving such rows to the first free
-// `<name>_N` (enforced by tests/prisma/native-tool-names-renamed-by-migration.test.ts).
+// carries it. None of those reaches a row written BEFORE the name was native: the boot moves such
+// rows to the first free `<name>_N`, with every setting naming them, for each name in this list
+// (src/modules/tool-definitions/reserve-native-names.ts). Adding a name here is the whole change.
 export function isNativeToolName(name: string): name is NativeToolName {
   return (NATIVE_TOOL_NAMES as readonly string[]).includes(name);
 }

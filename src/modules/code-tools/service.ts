@@ -24,6 +24,10 @@ import {
   normalizeToolShapes,
 } from "@/modules/tool-definitions/normalize";
 import {
+  type CodeToolRowPatch,
+  renameCustomTool,
+} from "@/modules/tool-definitions/rename";
+import {
   type ResourceReferences,
   TOOL_LABEL_MAX,
 } from "@/modules/tool-definitions/service";
@@ -384,8 +388,7 @@ export async function updateCodeTool(
       throw new NotFoundError("code tool not found", "errors.codeToolNotFound");
     }
     if (data.name) await assertNameFree(db, data.name, id, current.name);
-    const patchData: Prisma.CodeToolDefinitionUpdateInput = {};
-    if (data.name !== undefined) patchData.name = data.name;
+    const patchData: CodeToolRowPatch = {};
     if (data.label !== undefined) patchData.label = data.label;
     if (data.description !== undefined)
       patchData.description = data.description;
@@ -397,6 +400,15 @@ export async function updateCodeTool(
       patchData.silenceTruncationAlert = data.silenceTruncationAlert;
     if (data.sensitive !== undefined) patchData.sensitive = data.sensitive;
     await db.codeToolDefinition.update({ where: { id }, data: patchData });
+    if (data.name !== undefined && data.name !== current.name) {
+      await renameCustomTool(db, {
+        kind: "code",
+        id,
+        from: current.name,
+        to: data.name,
+        reason: "console",
+      });
+    }
     const row = await db.codeToolDefinition.findUniqueOrThrow({
       where: { id },
       select: SELECT,

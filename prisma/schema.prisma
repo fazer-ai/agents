@@ -213,6 +213,8 @@ model Tenant {
   conversationFirstResponseDays ConversationFirstResponseDay[]
   conversationSumMarks          ConversationSumMark[]
   fullDetailContents            FullDetailContent[]
+  toolRenames                   ToolRename[]
+  nativeToolNameReservations    NativeToolNameReservation[]
   fullDetailRefs                FullDetailRef[]
   dashboards                    Dashboard[]
   dashboardPanels               DashboardPanel[]
@@ -2252,6 +2254,40 @@ model ToolDefinition {
 // (graph/tools/http.ts parseToolInputSchema). `code` is the body of `function (input, context)`,
 // run in the sandbox (graph/tools/code.ts). Invalid code is stored as written — the console and the
 // service WARN, never refuse — and fails at call time, as the operator's failure.
+// A custom tool's model-facing name moved (src/modules/tool-definitions/rename.ts): by the console,
+// or at boot when a native took the name. The import and the playground read it to find the tool a
+// bundle or a saved mock still names by the old name. `toolId` is the row's id in the table `kind`
+// names ("http" or "code"); the row's current name is read from there, not from `toName`.
+model ToolRename {
+  id        BigInt   @id @default(autoincrement())
+  tenantId  BigInt   @map("tenant_id")
+  kind      String
+  toolId    BigInt   @map("tool_id")
+  fromName  String   @map("from_name")
+  toName    String   @map("to_name")
+  // "console" or "upgrade".
+  reason    String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, fromName])
+  @@map("tool_renames")
+}
+
+// A native tool name this tenant's custom tools were moved off (src/modules/tool-definitions/reserve-native-names.ts).
+// Written once per tenant and name, at boot.
+model NativeToolNameReservation {
+  tenantId  BigInt   @map("tenant_id")
+  name      String
+  appliedAt DateTime @default(now()) @map("applied_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, name])
+  @@map("native_tool_name_reservations")
+}
+
 model CodeToolDefinition {
   id                     BigInt   @id @default(autoincrement())
   tenantId               BigInt   @map("tenant_id")
@@ -3063,23 +3099,23 @@ model FullDetailRef {
 // encryptJson blob (a Discord URL embeds a token) — never stored or returned in the clear.
 // An alert channel of the INSTANCE (docs/logs.md, instance alerts): no tenant, fleet-only RLS.
 model InstanceAlertChannel {
-  id        BigInt   @id @default(autoincrement())
-  name      String
+  id         BigInt   @id @default(autoincrement())
+  name       String
   // discord|webhook, the same types as a tenant channel.
-  type      String
+  type       String
   // encryptJson blob, masked in every DTO, decrypted only at delivery.
   // Null for a channel created over MCP and still waiting for its URL in the console (fillAt).
-  url       String?
-  enabled   Boolean  @default(true)
+  url        String?
+  enabled    Boolean  @default(true)
   // What the channel alerts on: a signal is taken when its category (src/modules/instance-health/categories.ts)
   // is in `categories` or its key is in `signals`. Both empty = all signals.
   categories String[] @default([])
   signals    String[] @default([])
   // encryptJson blob of the HMAC signing secret (webhook type only). Kept on the row because the
   // vault is per tenant and this channel has none.
-  secret    String?
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  secret     String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
 
   deliveries InstanceAlertDelivery[]
 

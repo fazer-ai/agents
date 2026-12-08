@@ -1,0 +1,23 @@
+// Refuses writing a custom tool row's name outside src/modules/tool-definitions/rename.ts (scoped in
+// biome.jsonc): a `name` in an update or upsert of `toolDefinition` or `codeToolDefinition`, or the
+// Prisma update input types that carry one. A tool's name is what every agent setting refers to it
+// by, and `renameCustomTool` is what moves those references with it.
+language js;
+
+or {
+    JsCallExpression(callee = $callee, arguments = $args) as $site where {
+        $callee <: r"(?:[\s\S]*\.)?(?:toolDefinition|codeToolDefinition)\s*\.\s*(?:update|updateMany|updateManyAndReturn|upsert)",
+        $args <: contains or {
+            JsPropertyObjectMember(name = r"name"),
+            JsShorthandPropertyObjectMember() as $short where { $short <: r"name" }
+        } as $member where {
+            not $member <: within JsPropertyObjectMember(name = r"where"),
+            not $member <: within JsPropertyObjectMember(name = r"select")
+        }
+    },
+    TsReferenceType() as $site where {
+        $site <: r"Prisma\s*\.\s*(?:Code)?ToolDefinition(?:Unchecked)?Update(?:Many)?(?:Mutation)?Input"
+    }
+} where {
+    register_diagnostic(span = $site, message = "Rename a custom tool through renameCustomTool (src/modules/tool-definitions/rename.ts), which moves every reference to its name with it.")
+}

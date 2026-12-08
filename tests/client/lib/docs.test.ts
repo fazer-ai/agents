@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DOCS_PATHS, docsUrl } from "@/client/lib/docs";
 
-// NOTE: fazer-ai/agents#1992. The docs serve Portuguese with no prefix (their default language) and
+// NOTE: the docs serve Portuguese with no prefix (their default language) and
 // English under /en, so a link opens the page in the interface's language.
 describe("docsUrl", () => {
   test("Portuguese opens the page with no prefix", () => {

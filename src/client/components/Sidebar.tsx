@@ -191,7 +191,7 @@ function SidebarFooter({
   showCollapseToggle = false,
 }: SidebarFooterProps) {
   const { t, i18n } = useTranslation();
-  const { config: branding } = useBranding();
+  const { config: branding, ready: brandingReady } = useBranding();
   const supportModal = useModalController();
 
   if (!SUPPORT_LINK && SECONDARY_LINKS.length === 0 && !showCollapseToggle)
@@ -206,7 +206,9 @@ function SidebarFooter({
       ? branding.siteUrl
       : null;
   const customSupportEmail = branding?.supportEmail?.trim() || null;
-  const hideGithub = branding?.hideGithubLink === true;
+  // Until the branding settles (a cold first load with no cache), the product links stay out: an
+  // install that hides them must not show them while its config is still on the way.
+  const hideProductLinks = !brandingReady || branding?.hideGithubLink === true;
 
   const supportEmail = SUPPORT_LINK
     ? (customSupportEmail ??
@@ -262,7 +264,8 @@ function SidebarFooter({
   }
 
   const secondaryItems = SECONDARY_LINKS.filter(
-    (link) => !((link.id === "github" || link.id === "docs") && hideGithub),
+    (link) =>
+      !((link.id === "github" || link.id === "docs") && hideProductLinks),
   ).map((link) => {
     const isCustomSite = link.id === "website" && customSiteUrl !== null;
     const defaultHref =

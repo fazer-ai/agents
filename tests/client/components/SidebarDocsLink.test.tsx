@@ -26,13 +26,14 @@ stubExports(ThemeModule, {
 });
 
 let branding: Record<string, unknown> | null = null;
+let brandingReady = true;
 stubExports(BrandingModule, {
   useBranding: () => ({
     config: branding,
     logoUrl: null,
     markUrl: null,
     brandName: "fazer.ai agents",
-    ready: true,
+    ready: brandingReady,
     refresh: async () => {},
   }),
 });
@@ -61,10 +62,11 @@ function docsLink() {
 beforeEach(() => {
   localStorage.clear();
   branding = null;
+  brandingReady = true;
 });
 afterEach(() => cleanup());
 
-// NOTE: fazer-ai/agents#1992. The product documentation is a footer link, next to fazer.ai and
+// NOTE: the product documentation is a footer link, next to fazer.ai and
 // GitHub, in the interface's language and in a new tab.
 describe("sidebar documentation link", () => {
   test("opens the English agents docs in a new tab", () => {
@@ -90,6 +92,13 @@ describe("sidebar documentation link", () => {
 
   test("hides with the GitHub link under the white-label switch", () => {
     branding = { hideGithubLink: true, siteUrl: null };
+    renderSidebar(createTestI18n("en"));
+    expect(docsLink()).toBeNull();
+    expect(screen.queryByRole("link", { name: /github/i })).toBeNull();
+  });
+
+  test("waits for the branding before showing the product links", () => {
+    brandingReady = false;
     renderSidebar(createTestI18n("en"));
     expect(docsLink()).toBeNull();
     expect(screen.queryByRole("link", { name: /github/i })).toBeNull();

@@ -1,6 +1,11 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import type { PrismaClient, UserRole } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
-import { asPrincipalOn, type TenantContext } from "@/lib/tenancy";
+import {
+  asPrincipalOn,
+  type ScopedDb,
+  type TenantContext,
+} from "@/lib/tenancy";
+import { roleIn } from "@/lib/tenancy/role-in";
 import { auditMutationOn } from "@/modules/audit/service";
 
 // Self-service view of a user's OWN MCP connections (the apps they approved via OAuth) and the
@@ -97,43 +102,106 @@ export async function disconnectClient(
     const approval = await db.mcpOAuthClientApproval.deleteMany({
       where: { userId, clientId },
     });
-    const access = await db.mcpOAuthAccessToken.updateMany({
+    // The tenant of every grant this revokes, and whether it was still live: the trails the
+    // disconnect is filed under, each with its own tenant's counts.
+    const access = await db.mcpOAuthAccessToken.updateManyAndReturn({
       where: { userId, clientId, revokedAt: null },
       data: { revokedAt: now },
+      select: { tenantId: true, expiresAt: true, role: true },
     });
-    const refresh = await db.mcpOAuthRefreshToken.updateMany({
+    const refresh = await db.mcpOAuthRefreshToken.updateManyAndReturn({
       where: { userId, clientId, revokedAt: null },
       data: { revokedAt: now },
+      select: { tenantId: true, expiresAt: true },
     });
     // NOTE: Recorded only when something actually went. The route is idempotent and the console
     // offers it on a connection that may already be gone, so an unconditional row would append one
     // per click.
-    if (approval.count > 0 || access.count > 0 || refresh.count > 0) {
-      // The trail this joins is the ACTOR's own tenant, and `ctx.tenantId` is not that for the one
-      // principal who has none: a SUPER_ADMIN carries whichever tenant the console had selected, so
-      // keyed on it, a fleet admin disconnecting their own app would be filed under a tenant that
-      // had nothing to do with it. `mcp_oauth_client_approvals` carries no tenant of its own to
-      // follow, so the actor is the only thing that answers for which trail this belongs to.
-      await auditMutationOn(
-        db,
-        ctx,
-        ctx.role === "SUPER_ADMIN" ? null : ctx.tenantId,
-        {
+    if (approval.count > 0 || access.length > 0 || refresh.length > 0) {
+      const live = (t: { expiresAt: Date }) => t.expiresAt > now;
+      const trails = await disconnectTrails(db, ctx, [
+        ...access.filter(live),
+        ...refresh.filter(live),
+      ]);
+      const inTrail =
+        (trail: bigint | null) => (t: { tenantId: bigint | null }) =>
+          t.tenantId === trail;
+      for (const trail of trails) {
+        await auditInTrail(db, ctx, trail, {
           action: "mcp_client.disconnect",
           target: `client:${clientId}`,
           after: {
             clientId,
             removedApproval: approval.count > 0,
-            revokedAccessTokens: access.count,
-            revokedRefreshTokens: refresh.count,
+            revokedAccessTokens: access.filter(inTrail(trail)).length,
+            revokedRefreshTokens: refresh.filter(inTrail(trail)).length,
           },
-        },
-      );
+        });
+      }
     }
     return {
       removedApproval: approval.count > 0,
-      revokedAccessTokens: access.count,
-      revokedRefreshTokens: refresh.count,
+      revokedAccessTokens: access.length,
+      revokedRefreshTokens: refresh.length,
     };
   });
+}
+
+// The trails a disconnect is filed under: every tenant the connection had a live (unexpired) grant
+// in, since the disconnect cut access there. A fleet grant (no tenant) is filed under the fleet trail,
+// which only a SUPER_ADMIN writes. Each row counts only the tokens of its own tenant, so a tenant's
+// trail never shows another tenant's grants. With no live grant (only the remembered approval went,
+// or what was revoked had already expired) the row joins the ACTOR's own trail, and `ctx.tenantId` is
+// not that for the one principal who has none: a SUPER_ADMIN carries whichever tenant the console had
+// selected, so keyed on it, a fleet admin disconnecting their own app would be filed under a tenant
+// that had nothing to do with it.
+async function disconnectTrails(
+  db: ScopedDb,
+  ctx: TenantContext & { userId: bigint },
+  grants: { tenantId: bigint | null; role?: UserRole }[],
+): Promise<(bigint | null)[]> {
+  // Only a fleet transaction can write the fleet trail.
+  const fleet = ctx.role === "SUPER_ADMIN";
+  // A grant reaches a tenant only while it still authorizes there, which is what the token paths
+  // check: the OWNER's current role there (`roleIn`), and for an access token that it is still the
+  // role it was issued under. The caller's role is not the owner's: an API key keeps a fixed role
+  // after its creator is demoted or leaves, so it never stands in for this check. A tenant the person
+  // has left keeps unexpired rows that no longer work, and filing the disconnect there would show
+  // that tenant's admins a connection it never had.
+  const roles = new Map<string, UserRole | null>();
+  const reached = new Map<string, bigint | null>();
+  for (const { tenantId, role } of grants) {
+    if (tenantId === null && !fleet) continue;
+    const key = String(tenantId);
+    if (!roles.has(key)) roles.set(key, await roleIn(db, ctx.userId, tenantId));
+    const current = roles.get(key);
+    if (current === null || current === undefined) continue;
+    if (role !== undefined && role !== current) continue;
+    reached.set(key, tenantId);
+  }
+  if (reached.size > 0) return [...reached.values()];
+  return [fleet ? null : ctx.tenantId];
+}
+
+// A person's transaction is scoped to the tenant they acted in, and the audit trail is under RLS on
+// `app.tenant_id`. A row for another tenant the connection reached is written with the scope moved to
+// that tenant for the one statement, then moved back, in the same transaction, so the revocation and
+// every row commit or roll back together. A SUPER_ADMIN's transaction runs as the fleet role and
+// writes any trail as it is.
+async function auditInTrail(
+  db: ScopedDb,
+  ctx: TenantContext,
+  trail: bigint | null,
+  entry: Parameters<typeof auditMutationOn>[3],
+): Promise<void> {
+  if (ctx.role === "SUPER_ADMIN" || trail === ctx.tenantId || trail === null) {
+    await auditMutationOn(db, ctx, trail, entry);
+    return;
+  }
+  await db.$executeRaw`SELECT set_config('app.tenant_id', ${String(trail)}, true)`;
+  await auditMutationOn(db, ctx, trail, entry);
+  // NOTE: restored only after the insert succeeded. A failed insert aborts the transaction, a
+  // `set_config` there would fail too and hide the original error, and the rollback resets the
+  // transaction-local setting anyway.
+  await db.$executeRaw`SELECT set_config('app.tenant_id', ${String(ctx.tenantId)}, true)`;
 }

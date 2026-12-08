@@ -160,7 +160,7 @@ Pre-registering a client by hand (`POST /v1/mcp/admin/clients`) does **not** res
 Any authenticated role can authorize an MCP client (`/authorize` is only `requireAuth`), so any role can revoke. `/v1/mcp/me` is the per-user surface, everything fenced to `tenantContext.userId` on the global tables:
 
 - `GET /connections` — the caller's connected apps (their remembered approvals enriched with the client name, trust/provenance flags, live-token count).
-- `DELETE /connections/:clientId` — **disconnect**: forgets the approval AND revokes the caller's live access + refresh tokens for that client, so existing sessions die immediately (not just future consent). Idempotent and strictly `userId`-scoped — disconnecting a client another user connected is a no-op for them.
+- `DELETE /connections/:clientId` — **disconnect**: forgets the approval AND revokes the caller's live access + refresh tokens for that client, so existing sessions die immediately (not just future consent). Idempotent and strictly `userId`-scoped — disconnecting a client another user connected is a no-op for them. Audited in the trail of every tenant whose live grant it revoked, each row with that tenant's counts, or in the actor's own trail when no live grant went.
 - `GET /info` — how to connect this account: the MCP URL, the scopes the caller's role can hold, and whether DCR is open.
 
 ## One page for everyone (`/mcp`, role-aware)

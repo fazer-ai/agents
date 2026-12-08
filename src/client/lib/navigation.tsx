@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Bot,
   ClipboardCheck,
   ClipboardList,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import type { ElementType, SVGProps } from "react";
 import { GithubIcon } from "@/client/components/icons/GithubIcon";
+import { DOCS_PATHS, docsUrl } from "@/client/lib/docs";
 import { isAdminRole } from "@/client/lib/roles";
 
 // ElementType (not ComponentType) so it fits lucide's ForwardRefExotic
@@ -196,9 +198,10 @@ export function filterNavItems(
 
 export interface FooterLink {
   // Stable identity so the sidebar can white-label per entry (swap the website
-  // href/label from the branding config; hide the GitHub entry).
-  id: "website" | "github";
-  href: string;
+  // href/label from the branding config; hide the GitHub and documentation entries).
+  id: "docs" | "website" | "github";
+  // A function when the destination depends on the interface language (the docs).
+  href: string | ((language: string) => string);
   labelKey: string;
   defaultLabel: string;
   icon: ElementType<SVGProps<SVGSVGElement>>;
@@ -227,6 +230,7 @@ export const SUPPORT_LINK: SupportContact | null = {
   icon: LifeBuoy,
 };
 
+// t('nav.docs', 'Documentation')
 // t('nav.website', 'fazer.ai')
 // t('nav.github', 'GitHub')
 // Always the public open-source repo — even in Pro/Full (whose own repo is private): the user can
@@ -235,6 +239,13 @@ export const SUPPORT_LINK: SupportContact | null = {
 export const AGENTS_REPO_URL = "https://github.com/fazer-ai/agents";
 
 export const SECONDARY_LINKS: FooterLink[] = [
+  {
+    id: "docs",
+    href: (language) => docsUrl(DOCS_PATHS.agents, language),
+    labelKey: "nav.docs",
+    defaultLabel: "Documentation",
+    icon: BookOpen,
+  },
   {
     id: "website",
     href: "https://fazer.ai",

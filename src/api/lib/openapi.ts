@@ -343,6 +343,56 @@ export const SESSION_ONLY: DocumentDecoration = {
   security: [{ sessionCookie: [] }],
 };
 
+// The security scheme of the MCP transport: its own Bearer, apart from the REST API's `bearerToken`,
+// because REST reads only an API key while the transport also takes an MCP OAuth access token.
+export const MCP_SECURITY_SCHEME = "mcpBearer";
+
+// Header parameters a route declares for the spec alone. Elysia replaces `detail.parameters` with
+// the ones its schemas generate, and a `headers` schema would drop every other header from the
+// context, so the route names them under this vendor key and `declareHeaderParameters` moves them
+// into the operation's parameters.
+export const HEADER_PARAMETERS_KEY = "x-header-parameters";
+
+export type HeaderParameter = {
+  name: string;
+  required: boolean;
+  description: string;
+};
+
+export function headerParameters(
+  list: readonly HeaderParameter[],
+): DocumentDecoration {
+  return { [HEADER_PARAMETERS_KEY]: list } as unknown as DocumentDecoration;
+}
+
+// Returns a copy of the document with each operation's `headerParameters` written into its
+// parameters, after the ones its schemas generate, and the vendor key removed everywhere.
+export function declareHeaderParameters<T>(spec: T): T {
+  const doc = structuredClone(spec) as SpecDocument;
+  for (const item of Object.values(doc.paths ?? {})) {
+    for (const raw of Object.values(item)) {
+      if (raw === null || typeof raw !== "object") continue;
+      const op = raw as SpecOperation & {
+        [HEADER_PARAMETERS_KEY]?: HeaderParameter[];
+      };
+      const declared = op[HEADER_PARAMETERS_KEY];
+      delete op[HEADER_PARAMETERS_KEY];
+      if (!Array.isArray(declared)) continue;
+      op.parameters = [
+        ...(op.parameters ?? []),
+        ...declared.map(({ name, required, description }) => ({
+          name,
+          in: "header",
+          required,
+          description,
+          schema: { type: "string" },
+        })),
+      ];
+    }
+  }
+  return doc as T;
+}
+
 // Sent by `bun openapi:generate` (scripts/build-openapi.ts) to read the document as it is
 // published, without the development prefill of the tenant header.
 export const OPENAPI_PUBLISH_HEADER = "x-openapi-publish";
@@ -636,7 +686,8 @@ export function inlinedComponents<T>(spec: T): T {
   return doc as T;
 }
 
-// The document the spec route serves: the success responses merged, the tenant header declared, a
+// The document the spec route serves: the success responses merged, the routes' own headers and the
+// tenant header declared, a
 // file body as multipart only, and the shared errors and tenant header as components.
 // The development server (Scalar) and `bun openapi:generate` read the same thing, the prefill apart.
 export function servedDocument<T>(
@@ -645,7 +696,10 @@ export function servedDocument<T>(
 ): T {
   return sharedComponents(
     fileBodiesAsMultipart(
-      declareTenantHeader(withSuccessResponses(spec, success), { prefill }),
+      declareTenantHeader(
+        declareHeaderParameters(withSuccessResponses(spec, success)),
+        { prefill },
+      ),
     ),
   ) as T;
 }

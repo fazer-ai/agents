@@ -1,11 +1,21 @@
 import { Elysia, t } from "elysia";
-import { doc, errorResponse, jsonResponse } from "@/api/lib/openapi";
+import {
+  doc,
+  errorResponse,
+  headerParameters,
+  jsonResponse,
+} from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
 import {
   admissionHolds,
   admitChatwootDelivery,
   queueOverflowHandoff,
 } from "@/modules/chatwoot/delivery-queue";
+import {
+  CHATWOOT_DELIVERY_HEADER,
+  CHATWOOT_SIGNATURE_HEADER,
+  CHATWOOT_TIMESTAMP_HEADER,
+} from "@/modules/chatwoot/signing";
 import {
   handToRecovery,
   processRecordedChatwootDelivery,
@@ -101,6 +111,46 @@ export const chatwootController = new Elysia({
         "Public Agent Bot webhook receiver, authenticated by the route token and the HMAC signature header, never by a session or a bearer. It records the delivery, acks within 5 seconds and processes it asynchronously.",
       ),
       security: [],
+      ...headerParameters([
+        {
+          name: CHATWOOT_SIGNATURE_HEADER,
+          required: true,
+          description:
+            "`sha256=` and the hex HMAC-SHA256, keyed by the Agent Bot's secret, of the timestamp header, a dot and the raw body.",
+        },
+        {
+          name: CHATWOOT_TIMESTAMP_HEADER,
+          required: true,
+          description:
+            "Unix time in seconds when the event was signed. One more than 300 seconds away from the server's clock is refused.",
+        },
+        {
+          name: CHATWOOT_DELIVERY_HEADER,
+          required: false,
+          description:
+            "The delivery id, the idempotency key of the event. Without it, a digest of the body is the key.",
+        },
+      ]),
+      requestBody: {
+        required: true,
+        description:
+          "The Agent Bot event exactly as Chatwoot sends it. The signature covers these bytes, so a client signs the body it sends and never a re-serialization.",
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["event"],
+              properties: {
+                event: {
+                  type: "string",
+                  description:
+                    "The event name, such as `message_created`, `message_updated` or `conversation_status_changed`. The rest of the body is the subject of that event.",
+                },
+              },
+            },
+          },
+        },
+      },
       responses: {
         200: jsonResponse(
           "Returned once the caller is authenticated and the delivery is recorded; `outcome` says what happened to the event.",

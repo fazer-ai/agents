@@ -77,7 +77,7 @@ export interface GlobalBrandingDto {
   // The square symbol the collapsed sidebar shows in place of the logo.
   mark: { dark: boolean; light: boolean };
   // Sidebar-footer links (white-label): the operator's own site and support inbox, plus the
-  // option to drop the GitHub entry. null = use the built-in defaults.
+  // option to drop the GitHub and documentation entries. null = use the built-in defaults.
   siteUrl: string | null;
   supportEmail: string | null;
   hideGithubLink: boolean;

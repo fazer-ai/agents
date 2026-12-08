@@ -67,6 +67,7 @@ function renderEditor(
                 attributeInstructions: null,
                 labelInstructions: null,
                 updateKanbanInstructions: null,
+                priorityInstructions: null,
               }}
               catalog={CATALOG as never}
               // The four tools a rule can fire, granted.
@@ -118,6 +119,8 @@ function renderEditor(
               setSendImage={noop}
               resolveConversation={{ assignLabels: [] }}
               setResolveConversation={noop}
+              conversationPriority={{ instructions: "", allowed: [] }}
+              setConversationPriority={noop}
               setCustomAttributeInstructions={noop}
               labelInstructions=""
               protectedLabels=""

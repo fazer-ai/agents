@@ -109,6 +109,7 @@ function renderEditor() {
                 attributeInstructions: null,
                 labelInstructions: null,
                 updateKanbanInstructions: null,
+                priorityInstructions: null,
               }}
               catalog={CATALOG as never}
               grants={[]}
@@ -146,6 +147,8 @@ function renderEditor() {
               setSendImage={noop}
               resolveConversation={{ assignLabels: [] }}
               setResolveConversation={noop}
+              conversationPriority={{ instructions: "", allowed: [] }}
+              setConversationPriority={noop}
               setCustomAttributeInstructions={noop}
               labelInstructions=""
               protectedLabels=""

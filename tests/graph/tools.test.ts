@@ -3802,6 +3802,7 @@ describe("the fence rule, over every native tool", () => {
     "sendMessage",
     "sendPrivateNote",
     "toggleStatus",
+    "togglePriority",
     "assignConversation",
     "setConversationCustomAttributes",
     "setContactCustomAttributes",
@@ -4117,6 +4118,16 @@ describe("the fence rule, over every native tool", () => {
       },
     },
     { tool: "update_kanban_task", label: "", args: { title: "outro" } },
+    {
+      tool: "set_conversation_priority",
+      label: "",
+      args: { priority: "urgent" },
+      // One write and no wait before it, so the ask at dispatch is its cover.
+      verify: ({ trace, calls }) => {
+        expect(trace).toEqual(["client:write:togglePriority"]);
+        expect(calls).toEqual([["togglePriority", [7, "urgent"]]]);
+      },
+    },
     {
       tool: "set_voice_preference",
       label: "",

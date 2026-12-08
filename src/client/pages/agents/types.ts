@@ -122,4 +122,5 @@ export interface ToolRefusals {
   attributeInstructions: string | null;
   labelInstructions: string | null;
   updateKanbanInstructions: string | null;
+  priorityInstructions: string | null;
 }

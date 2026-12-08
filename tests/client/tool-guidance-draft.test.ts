@@ -15,6 +15,7 @@ const STORED: ToolGuidance = {
   updateKanbanTaskInstructions: "",
   transferWithSummary: true,
   resolveConversation: { assignLabels: ["vip"] },
+  conversationPriority: { instructions: "", allowed: [] },
   crossInboxCase: {
     targetInboxId: "",
     targetInstanceId: "",

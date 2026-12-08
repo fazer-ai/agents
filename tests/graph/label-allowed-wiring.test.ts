@@ -69,6 +69,7 @@ function config(): AgentConfig {
     outsideAllowedLabels: "accept",
     labelRemoval: "allowed",
     writableAttributes: [{ scope: "contact", key: "nome" }],
+    allowedPriorities: ["urgent", "none"],
   } as unknown as AgentConfig;
 }
 
@@ -217,6 +218,65 @@ describe.skipIf(!dbUp)("the allowed list reaches set_labels", () => {
           phase: "attribute_refused",
           scope: "conversation",
           rule: "not_allowed",
+        },
+      },
+    ]);
+  });
+  test("buildToolset hands the allowed priorities on, and each call becomes a tool line with its value", async () => {
+    let seen: Record<string, unknown> | undefined;
+    const turnId = `priority-1985-${process.pid}`;
+    await buildToolset(
+      config(),
+      {
+        tenantId,
+        instanceId: 1n,
+        base: app as PrismaClient,
+        client: {} as unknown as ChatwootClient,
+        conversationId: 77,
+        threadId: `t-${process.pid}`,
+      },
+      {
+        flow: { tenantId, turnId, source: "inbox", base: app as PrismaClient },
+        buildNativeTools: (native) => {
+          seen = native as unknown as Record<string, unknown>;
+          return [];
+        },
+      },
+    );
+    expect(seen?.allowedPriorities).toEqual(["urgent", "none"]);
+    const report = seen?.onPriorityCall as (c: unknown) => void;
+    report({ priority: "urgent", outcome: "set" });
+    report({ priority: "high", outcome: "refused" });
+    const rows = await flowLogRows(su as PrismaClient, {
+      orderBy: { id: "asc" },
+      where: { tenantId, turnId },
+    });
+    // The writes are not awaited in call order, so the rows are compared by value, not by id.
+    const lines = rows
+      .map((r) => ({
+        status: r.status,
+        detail: r.detail as Record<string, unknown>,
+      }))
+      .sort((a, b) =>
+        String(a.detail.priority).localeCompare(String(b.detail.priority)),
+      );
+    expect(lines).toEqual([
+      {
+        status: "skipped",
+        detail: {
+          tool: "set_conversation_priority",
+          phase: "priority",
+          priority: "high",
+          outcome: "refused",
+        },
+      },
+      {
+        status: "ok",
+        detail: {
+          tool: "set_conversation_priority",
+          phase: "priority",
+          priority: "urgent",
+          outcome: "set",
         },
       },
     ]);

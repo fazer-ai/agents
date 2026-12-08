@@ -154,6 +154,11 @@ import {
 } from "./ChannelRedirectTab";
 import { ChannelsTab } from "./ChannelsTab";
 import {
+  type ConversationPriorityState,
+  readConversationPriorityState,
+  serializeAllowedPriorities,
+} from "./ConversationPriorityFields";
+import {
   type CrossInboxCaseState,
   invalidCaseAttributeKey,
   readCrossInboxCaseState,
@@ -568,6 +573,7 @@ function guidanceOf(b: ReturnType<typeof readBehaviorState>): ToolGuidance {
     resolveConversation: b.resolveConversation,
     crossInboxCase: b.crossInboxCase,
     sendImage: b.sendImage,
+    conversationPriority: b.conversationPriority,
   };
 }
 
@@ -706,6 +712,7 @@ function readBehaviorState(a: Agent) {
     },
     contactFields: readContactFieldsConfig(s),
     sendImage: readSendImageState(s.sendImage),
+    conversationPriority: readConversationPriorityState(s),
     resolveConversation: readResolveConversationState(s.resolveConversation),
     crossInboxCase: readCrossInboxCaseState(s.crossInboxCase),
     otherInboxes: readOtherInboxesState(s),
@@ -1194,6 +1201,10 @@ function AgentEditor() {
   const [sendImage, setSendImage] = useState<SendImageState>({
     allowedHosts: "",
   });
+  // set_conversation_priority's note and the priorities it may set (toolGuidance and
+  // agent.settings.setConversationPriority), edited on the tool's card.
+  const [conversationPriority, setConversationPriority] =
+    useState<ConversationPriorityState>({ instructions: "", allowed: [] });
   // The labels resolve_conversation writes before it closes. Mirrors
   // agent.settings.resolveConversation (modules/agents/resolve-labels).
   const [resolveConversation, setResolveConversation] =
@@ -1550,6 +1561,8 @@ function AgentEditor() {
     "toolGuidance.set_custom_attribute": customAttributeInstructions.trim(),
     "toolGuidance.set_labels": labelInstructions.trim(),
     "toolGuidance.update_kanban_task": updateKanbanTaskInstructions.trim(),
+    "toolGuidance.set_conversation_priority":
+      conversationPriority.instructions.trim(),
     // NOTE: Through the writer itself: `followUpToStored` trims each note, and a second spelling of that
     // here is the drift this whole block is against.
     ...Object.fromEntries(
@@ -1764,6 +1777,7 @@ function AgentEditor() {
       setCrossInboxCase(b.crossInboxCase);
       setSendImage(b.sendImage);
       setResolveConversation(b.resolveConversation);
+      setConversationPriority(b.conversationPriority);
     }
   }, []);
 
@@ -2313,6 +2327,7 @@ function AgentEditor() {
     resolveConversation,
     crossInboxCase,
     sendImage,
+    conversationPriority,
   };
   const storedGuidance: ToolGuidance | null =
     decides && syncedForChat
@@ -2580,6 +2595,12 @@ function AgentEditor() {
         crossInboxCase: guidance.crossInboxCase,
         sendImage: guidance.sendImage,
         resolveConversation: guidance.resolveConversation,
+        conversationPriority: {
+          instructions: guidance.conversationPriority.instructions,
+          allowed: serializeAllowedPriorities(
+            guidance.conversationPriority.allowed,
+          ),
+        },
       }),
       // NOTE: The grant set and the reviewer model, the two halves the Knowledge save writes.
       knowledge: JSON.stringify({
@@ -3726,6 +3747,8 @@ function AgentEditor() {
       const labelNote = savedGuidance.labelInstructions.trim();
       const updateKanbanNote =
         savedGuidance.updateKanbanTaskInstructions.trim();
+      const priorityNote =
+        savedGuidance.conversationPriority.instructions.trim();
       if (attrNote) toolGuidanceJson.set_custom_attribute = attrNote;
       else delete toolGuidanceJson.set_custom_attribute;
       if (labelNote) toolGuidanceJson.set_labels = labelNote;
@@ -3733,6 +3756,9 @@ function AgentEditor() {
       if (updateKanbanNote)
         toolGuidanceJson.update_kanban_task = updateKanbanNote;
       else delete toolGuidanceJson.update_kanban_task;
+      if (priorityNote)
+        toolGuidanceJson.set_conversation_priority = priorityNote;
+      else delete toolGuidanceJson.set_conversation_priority;
     }
     const toolPreconditionsJson = serializeToolPreconditions(
       toolPreconditions,
@@ -3778,6 +3804,15 @@ function AgentEditor() {
       crossInboxCase: crossInboxCaseJson,
       sendImage: sendImageJson,
       resolveConversation: resolveConversationJson,
+      setConversationPriority: {
+        ...((syncedSettings.setConversationPriority ?? {}) as Record<
+          string,
+          unknown
+        >),
+        allowed: serializeAllowedPriorities(
+          savedGuidance.conversationPriority.allowed,
+        ),
+      },
     };
     return { toolsSettings, protectedList, allowedList };
   }
@@ -3793,6 +3828,7 @@ function AgentEditor() {
         g.customAttributeInstructions,
         g.labelInstructions,
         g.updateKanbanTaskInstructions,
+        g.conversationPriority.instructions,
       ],
       toolPreconditions: src.toolPreconditions,
       choiceCheck: src.choiceCheck,
@@ -3806,6 +3842,9 @@ function AgentEditor() {
       crossInboxCase: g.crossInboxCase,
       sendImage: g.sendImage,
       resolveConversation: g.resolveConversation,
+      setConversationPriority: serializeAllowedPriorities(
+        g.conversationPriority.allowed,
+      ),
     };
   }
 
@@ -3857,6 +3896,8 @@ function AgentEditor() {
       const attrNote = src.guidance.customAttributeInstructions.trim();
       const labelNote = src.guidance.labelInstructions.trim();
       const updateKanbanNote = src.guidance.updateKanbanTaskInstructions.trim();
+      const priorityNote =
+        src.guidance.conversationPriority.instructions.trim();
       if (attrNote) toolGuidanceJson.set_custom_attribute = attrNote;
       else delete toolGuidanceJson.set_custom_attribute;
       if (labelNote) toolGuidanceJson.set_labels = labelNote;
@@ -3864,6 +3905,9 @@ function AgentEditor() {
       if (updateKanbanNote)
         toolGuidanceJson.update_kanban_task = updateKanbanNote;
       else delete toolGuidanceJson.update_kanban_task;
+      if (priorityNote)
+        toolGuidanceJson.set_conversation_priority = priorityNote;
+      else delete toolGuidanceJson.set_conversation_priority;
     }
     const toolPreconditionsJson = serializeToolPreconditions(
       src.toolPreconditions,
@@ -3908,6 +3952,15 @@ function AgentEditor() {
       crossInboxCase: crossInboxCaseJson,
       sendImage: sendImageJson,
       resolveConversation: resolveConversationJson,
+      setConversationPriority: {
+        ...((syncedSettings.setConversationPriority ?? {}) as Record<
+          string,
+          unknown
+        >),
+        allowed: serializeAllowedPriorities(
+          src.guidance.conversationPriority.allowed,
+        ),
+      },
     };
     return { blocks, protectedList, allowedList };
   }
@@ -5294,6 +5347,8 @@ function AgentEditor() {
                   setCrossInboxCase={setCrossInboxCase}
                   sendImage={sendImage}
                   setSendImage={setSendImage}
+                  conversationPriority={conversationPriority}
+                  setConversationPriority={setConversationPriority}
                   resolveConversation={resolveConversation}
                   setResolveConversation={setResolveConversation}
                   labelInstructions={labelInstructions}
@@ -5358,6 +5413,12 @@ function AgentEditor() {
                     updateKanbanInstructions: refusal.at(
                       "toolGuidance.update_kanban_task",
                       currentRef.current["toolGuidance.update_kanban_task"],
+                    ),
+                    priorityInstructions: refusal.at(
+                      "toolGuidance.set_conversation_priority",
+                      currentRef.current[
+                        "toolGuidance.set_conversation_priority"
+                      ],
                     ),
                   }}
                   dirty={dirty.tools}

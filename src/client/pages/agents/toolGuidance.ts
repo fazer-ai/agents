@@ -1,3 +1,4 @@
+import type { ConversationPriorityState } from "./ConversationPriorityFields";
 import type { CrossInboxCaseState } from "./CrossInboxCaseFields";
 import type { ResolveConversationState } from "./ResolveConversationFields";
 import type { SendImageState } from "./SendImageFields";
@@ -17,6 +18,7 @@ export interface ToolGuidance {
   resolveConversation: ResolveConversationState;
   crossInboxCase: CrossInboxCaseState;
   sendImage: SendImageState;
+  conversationPriority: ConversationPriorityState;
 }
 
 // What a Tools save writes: the form's guidance, or the stored one when `stored` is given (the

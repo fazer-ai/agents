@@ -7,13 +7,18 @@ import { SETTINGS_CREDENTIAL_PATHS } from "@/modules/agents/credential-paths";
 // two clicks away. The credential half is not restated: `SETTINGS_CREDENTIAL_PATHS` already carries
 // the editor location beside each path, and a copy here would drift from it.
 
-// The native-tool notes the console draws no control for. `toolGuidance` takes one for all thirteen
-// tools in NATIVE_TOOL_NAMES and the editor renders three, so this set is closed and derivable,
+// The native-tool notes the console draws no control for. `toolGuidance` takes one for every tool
+// in NATIVE_TOOL_NAMES and the editor renders four, so this set is closed and derivable,
 // which is what makes it safe to TELL the operator a value can only be changed through the API.
 // Absence from the target map proves nothing about the console, so that claim is never read off it.
 export const UNDRAWN_TOOL_NOTES: readonly string[] = NATIVE_TOOL_NAMES.filter(
   (n) =>
-    !["set_custom_attribute", "set_labels", "update_kanban_task"].includes(n),
+    ![
+      "set_custom_attribute",
+      "set_conversation_priority",
+      "set_labels",
+      "update_kanban_task",
+    ].includes(n),
 ).map((n) => `toolGuidance.${n}`);
 
 // Whether the console really has no control for a value the server named, said only where it can be
@@ -47,15 +52,15 @@ const SETTINGS_PREFIX = "settings.";
 
 // Matched by pattern, because three of these families are open-ended: a guardrails direction holds
 // two capped fields, and a follow-up step is one of ten. A path with no entry has no control in the
-// editor at all — `toolGuidance` accepts a note for all thirteen native tools and the console draws
-// three — and those must keep answering "there is nowhere to send you" rather than offering a jump
+// editor at all — `toolGuidance` accepts a note for every native tool and the console draws
+// four — and those must keep answering "there is nowhere to send you" rather than offering a jump
 // to a section that will not scroll.
 const TEXT_TARGETS: ReadonlyArray<{ match: RegExp } & EditorTarget> = [
   { match: /^handoff\.instructions$/, tab: "tools", sectionId: "tools-native" },
   { match: /^kanban\.instructions$/, tab: "tools", sectionId: "tools-native" },
   {
     match:
-      /^toolGuidance\.(set_custom_attribute|set_labels|update_kanban_task)$/,
+      /^toolGuidance\.(set_custom_attribute|set_conversation_priority|set_labels|update_kanban_task)$/,
     tab: "tools",
     sectionId: "tools-native",
   },
@@ -364,6 +369,7 @@ const OWNED_FIELDS: readonly OwnedField[] = [
   { field: "handoff.instructions", tab: "tools" },
   { field: "kanban.instructions", tab: "tools" },
   { field: "toolGuidance.set_custom_attribute", tab: "tools" },
+  { field: "toolGuidance.set_conversation_priority", tab: "tools" },
   { field: "toolGuidance.set_labels", tab: "tools" },
   { field: "toolGuidance.update_kanban_task", tab: "tools" },
 ];

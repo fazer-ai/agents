@@ -121,6 +121,7 @@ describe("field sizes on the agent editor", () => {
       // The notes left empty still show their line, at zero.
       "0 → part of this tool's description (counted in its tokens per call)",
       "0 → part of this tool's description (counted in its tokens per call)",
+      "0 → part of this tool's description (counted in its tokens per call)",
       "19 → part of this tool's description (counted in its tokens per call)",
       "26 → part of this tool's description (counted in its tokens per call)",
       "39 → part of this tool's description (counted in its tokens per call)",

@@ -627,6 +627,16 @@ export interface RecentMessage {
   }>;
 }
 
+// The values Chatwoot's conversation `priority` enum takes.
+export const CHATWOOT_CONVERSATION_PRIORITIES = [
+  "urgent",
+  "high",
+  "medium",
+  "low",
+] as const;
+export type ChatwootConversationPriority =
+  (typeof CHATWOOT_CONVERSATION_PRIORITIES)[number];
+
 export class ChatwootClient {
   private readonly fetchImpl: typeof fetch;
   private readonly accountBase: string;
@@ -1119,6 +1129,19 @@ export class ChatwootClient {
       }
       throw err;
     }
+  }
+
+  // `null` clears the priority: Chatwoot stores `priority.presence`, so an empty value is "none".
+  async togglePriority(
+    conversationId: number,
+    priority: ChatwootConversationPriority | null,
+  ): Promise<void> {
+    await this.request(
+      this.config.botToken,
+      "POST",
+      `/conversations/${conversationId}/toggle_priority`,
+      { priority },
+    );
   }
 
   // Both custom-attribute endpoints ASSIGN the hash they are given (a plain

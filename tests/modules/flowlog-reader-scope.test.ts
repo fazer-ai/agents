@@ -160,7 +160,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/graph/ingest.test.ts": 2,
   // NOTE: Type checks only: the function holding these reads is never called.
   "tests/utils/flowlog-order-type.test.ts": 4,
-  "tests/graph/label-allowed-wiring.test.ts": 2,
+  "tests/graph/label-allowed-wiring.test.ts": 3,
   // NOTE: A turn a gate stopped writes no closing line, which only a read can show.
   "tests/graph/nudge.test.ts": 15,
   "tests/graph/nudge-waits-for-turn.test.ts": 2,

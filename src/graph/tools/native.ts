@@ -102,7 +102,11 @@ import {
   partsInTimezone,
 } from "../time";
 import { CalculatorError, evaluateExpression } from "./calculator";
-import type { NativeToolName } from "./catalog";
+import type {
+  ConversationPriorityValue,
+  NativeToolName,
+  PriorityCallReporter,
+} from "./catalog";
 import {
   INBOX_NATIVES,
   isUnsupported,
@@ -126,6 +130,7 @@ import {
   type Outcome,
 } from "./call-scope";
 import {
+  CONVERSATION_PRIORITY_VALUES,
   HANDOFF_DONE_PREFIX,
   HANDOFF_TOOL_NAME,
   OPEN_CASE_HANDED_MARK,
@@ -585,6 +590,9 @@ export interface ToolCtx {
   // WHICH LABELS IT MAY REMOVE, from `settings.setLabels.removal`: `allowed` limits removal to the
   // list above (an empty list removes nothing). Absent ⇒ `any`. See applyLabelDelta.
   labelRemoval?: "any" | "allowed";
+  // THE PRIORITIES `set_conversation_priority` MAY SET, from
+  // `settings.setConversationPriority.allowed`; empty or absent ⇒ every priority.
+  allowedPriorities?: readonly ConversationPriorityValue[];
   // THE ATTRIBUTES `set_custom_attribute` MAY WRITE, from `settings.setCustomAttribute.allowed`;
   // empty or absent ⇒ any key. Each key is also held to its Chatwoot definition (attribute-rules.ts).
   writableAttributes?: Array<{
@@ -685,6 +693,9 @@ export interface ToolCtx {
   // Threaded beside `onNoEffect` because it is the same kind of fact arriving from the same place:
   // what the call did, told by the handler that knows, rather than parsed out of its sentence.
   onLabelsWritten?: LabelWriteReporter;
+  // Called by `set_conversation_priority` with the priority a call asked for and whether it was
+  // written or refused by the allowed list. prepare.ts binds it to a `tool` line carrying the value.
+  onPriorityCall?: PriorityCallReporter;
   // Called by `set_custom_attribute` when it refused a write, before anything reached Chatwoot.
   // prepare.ts binds it to an info `tool` line; the value never travels, only the rule it broke.
   onAttributeRefused?: AttributeRefusalReporter;
@@ -2336,6 +2347,56 @@ function reportResolveLabels(ctx: ToolCtx, result: ResolveLabelsResult) {
       ...(result.outcome !== "failed" ? { level: "info" as const } : {}),
     });
   }
+}
+
+// Sets the current conversation's Chatwoot priority, the field the team sorts and filters its queue
+// by. `none` clears it. The allowed list is stated in the description and enforced here, since the
+// schema stays the whole enum: a refusal tells the model which values it may use.
+function setConversationPriorityTool(ctx: ToolCtx) {
+  const allowed = ctx.allowedPriorities?.length ? ctx.allowedPriorities : null;
+  const base = `Set this conversation's priority in the support inbox, which the human team sees as an icon in the conversation list and can sort and filter by. One of urgent, high, medium, low, or none to clear it. Typical use: mark a case urgent right before handing it off, so the team sees it first.${
+    allowed
+      ? ` The only priorities you may set are: ${allowed.join(", ")}. Any other value is refused and nothing changes.`
+      : ""
+  }`;
+  return nativeTool(
+    async (
+      { priority }: { priority: ConversationPriorityValue },
+      config?: ToolRunnableConfig,
+    ) => {
+      if (allowed && !allowed.includes(priority)) {
+        ctx.onPriorityCall?.({ priority, outcome: "refused" });
+        ctx.onNoEffect?.("set_conversation_priority");
+        fenceReporterOf(config)?.({
+          fence: "allowed_priorities",
+          partial: false,
+        });
+        return didNothing(
+          `Priority not changed: "${priority}" is not one this agent may set. Allowed: ${allowed.join(", ")}.`,
+        );
+      }
+      await ctx.client.togglePriority(
+        ctx.conversationId,
+        priority === "none" ? null : priority,
+      );
+      fenceReporterOf(config)?.({ committed: true });
+      ctx.onPriorityCall?.({ priority, outcome: "set" });
+      return acted(
+        priority === "none"
+          ? "Conversation priority cleared."
+          : `Conversation priority set to ${priority}.`,
+      );
+    },
+    {
+      name: "set_conversation_priority",
+      description: withOperatorNote(base, ctx, "set_conversation_priority"),
+      schema: z.object({
+        priority: z
+          .enum(CONVERSATION_PRIORITY_VALUES)
+          .describe("urgent, high, medium or low; none clears the priority"),
+      }),
+    },
+  );
 }
 
 function resolveConversationTool(ctx: ToolCtx) {
@@ -4117,6 +4178,7 @@ export function buildChannelNativeTools(
     privateNoteTool(ctx),
     setCustomAttributeTool(ctx),
     setLabelsTool(ctx),
+    setConversationPriorityTool(ctx),
     resolveConversationTool(ctx),
     kanbanMoveTool(ctx),
     updateKanbanTaskTool(ctx),

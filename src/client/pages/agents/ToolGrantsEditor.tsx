@@ -65,6 +65,10 @@ import { TOOL_INSTRUCTIONS_MAX } from "@/modules/agents/text-caps";
 import { DECISION_ACTION_TOOLS } from "@/modules/decisions/config";
 import { FieldSize, SourceTokens, ToolTokens } from "./CallFloor";
 import {
+  ConversationPriorityFields,
+  type ConversationPriorityState,
+} from "./ConversationPriorityFields";
+import {
   CrossInboxCaseFields,
   type CrossInboxCaseState,
 } from "./CrossInboxCaseFields";
@@ -142,6 +146,8 @@ const OPEN_CASE_TOOL = "open_case_in_inbox";
 const SEND_IMAGE_TOOL = "send_image";
 // resolve_conversation can write the operator's labels on close.
 const RESOLVE_TOOL = "resolve_conversation";
+// set_conversation_priority takes a note and a list of the priorities it may set.
+const PRIORITY_TOOL = "set_conversation_priority";
 
 interface Props {
   // The agent being edited: scopes the handoff target picker to the accounts it serves.
@@ -189,6 +195,9 @@ interface Props {
   // The labels resolve_conversation writes before it closes (agent.settings.resolveConversation).
   resolveConversation: ResolveConversationState;
   setResolveConversation: (v: ResolveConversationState) => void;
+  // set_conversation_priority's note and allowed priorities (toolGuidance, setConversationPriority).
+  conversationPriority: ConversationPriorityState;
+  setConversationPriority: (v: ConversationPriorityState) => void;
   // The refused note this editor draws, if the standing refusal is about one -- see ToolRefusals.
   refusals: ToolRefusals;
   setCustomAttributeInstructions: (v: string) => void;
@@ -588,6 +597,8 @@ export function ToolGrantsEditor({
   setSendImage,
   resolveConversation,
   setResolveConversation,
+  conversationPriority,
+  setConversationPriority,
   refusals,
   setCustomAttributeInstructions,
   labelInstructions,
@@ -723,6 +734,13 @@ export function ToolGrantsEditor({
   const resolveEntry = offeredToRules(RESOLVE_TOOL)
     ? catalog.native.find((n) => n.name === RESOLVE_TOOL)
     : undefined;
+  const priorityEnabled = selectedNative.has(PRIORITY_TOOL);
+  const priorityEntry = offeredToRules(PRIORITY_TOOL)
+    ? catalog.native.find((n) => n.name === PRIORITY_TOOL)
+    : undefined;
+  const priorityConfigured =
+    (!decides && conversationPriority.instructions.trim() !== "") ||
+    conversationPriority.allowed.length > 0;
 
   // True when any ENABLED configurable native tool holds non-default config: surfaces a dot on the
   // collapsed section header so the operator knows hidden settings are in play. Mirrors each card's
@@ -742,7 +760,8 @@ export function ToolGrantsEditor({
     (updateKanbanEnabled && updateKanbanTaskInstructions.trim() !== "") ||
     (openCaseEnabled && crossInboxCase.targetInboxId !== "") ||
     (sendImageEnabled && !sendImageNoHost) ||
-    (resolveEnabled && resolveConversation.assignLabels.length > 0);
+    (resolveEnabled && resolveConversation.assignLabels.length > 0) ||
+    (priorityEnabled && priorityConfigured);
 
   // Agents/teams + the accounts the agent serves, for the "pinned" handoff target picker. Scoped to
   // the agent (by its bound inboxes): a pinned target is account-scoped, so it is only offered when the
@@ -1782,7 +1801,8 @@ export function ToolGrantsEditor({
                 n.name !== UPDATE_KANBAN_TOOL &&
                 n.name !== OPEN_CASE_TOOL &&
                 n.name !== SEND_IMAGE_TOOL &&
-                n.name !== RESOLVE_TOOL,
+                n.name !== RESOLVE_TOOL &&
+                n.name !== PRIORITY_TOOL,
             )
             .map((n) => {
               const meta = nativeToolMeta(n.name, t);
@@ -2207,6 +2227,25 @@ export function ToolGrantsEditor({
               agentId={agentId}
               value={resolveConversation}
               onChange={setResolveConversation}
+            />
+          </ConfigurableToolCard>
+        )}
+        {priorityEntry && (
+          <ConfigurableToolCard
+            selected={priorityEnabled}
+            id={nativeToolAnchor(PRIORITY_TOOL)}
+            onToggle={() => toggleNative(PRIORITY_TOOL)}
+            icon={nativeToolMeta(PRIORITY_TOOL, t).icon}
+            title={nativeToolMeta(PRIORITY_TOOL, t).label}
+            meta={<ToolTokens tool={{ name: PRIORITY_TOOL, kind: "native" }} />}
+            description={nativeToolMeta(PRIORITY_TOOL, t).description}
+            configured={priorityConfigured}
+          >
+            <ConversationPriorityFields
+              conversationPriority={conversationPriority}
+              setConversationPriority={setConversationPriority}
+              showInstructions={!decides}
+              instructionsError={refusals.priorityInstructions}
             />
           </ConfigurableToolCard>
         )}

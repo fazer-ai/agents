@@ -13,6 +13,7 @@ import {
   ChoiceCheckModelField,
   choiceCheckBlocksSave,
 } from "./ChoiceCheckModelField";
+import type { ConversationPriorityState } from "./ConversationPriorityFields";
 import type { CrossInboxCaseState } from "./CrossInboxCaseFields";
 import type { ChoiceCheckState } from "./choiceCheckFormState";
 import { assembledToolNames, guardableToolsOf } from "./guardableTools";
@@ -57,6 +58,8 @@ interface ToolsTabProps {
   setCrossInboxCase: React.Dispatch<React.SetStateAction<CrossInboxCaseState>>;
   sendImage: SendImageState;
   setSendImage: React.Dispatch<React.SetStateAction<SendImageState>>;
+  conversationPriority: ConversationPriorityState;
+  setConversationPriority: (v: ConversationPriorityState) => void;
   resolveConversation: ResolveConversationState;
   setResolveConversation: React.Dispatch<
     React.SetStateAction<ResolveConversationState>
@@ -136,6 +139,8 @@ export function ToolsTab({
   setCrossInboxCase,
   sendImage,
   setSendImage,
+  conversationPriority,
+  setConversationPriority,
   resolveConversation,
   setResolveConversation,
   refusals,
@@ -276,6 +281,8 @@ export function ToolsTab({
             setCrossInboxCase={setCrossInboxCase}
             sendImage={sendImage}
             setSendImage={setSendImage}
+            conversationPriority={conversationPriority}
+            setConversationPriority={setConversationPriority}
             resolveConversation={resolveConversation}
             setResolveConversation={setResolveConversation}
             refusals={refusals}

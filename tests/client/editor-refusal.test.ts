@@ -47,12 +47,12 @@ function everyCappedPath(): string[] {
   return collectOversizedTextChanges(bag, undefined).map((o) => o.path);
 }
 
-// The thirteen native tools accept a note and the console draws three. The other ten can only have
+// Every native tool accepts a note and the console draws four. The others can only have
 // been written through REST or MCP, so a refusal about one has nowhere to send anybody, and saying
 // "go to the Tools tab" about a control that is not there is worse than saying nothing.
 
 describe("editorTargetFor", () => {
-  test("every capped field either has a place in the editor or is one of the ten with no control", () => {
+  test("every capped field either has a place in the editor or is one of the notes with no control", () => {
     // Every capped field with a textarea must be mapped, e.g. `availability.awayMessage` and
     // `contactAuth.denyMessage` on the Behavior tab; otherwise the warning says the console has no
     // field for it.
@@ -195,13 +195,13 @@ describe("hasNoConsoleControl", () => {
     // NOTE: the claim has to be DERIVABLE, not inferred from this map having no entry: an absent
     // target would say `settings.modelFallback.model` or `observability.fullDetailUntil` can only be
     // changed through the API, about pickers that are on screen. `toolGuidance` is the one closed
-    // set: thirteen names in NATIVE_TOOL_NAMES, three drawn.
+    // set: every name in NATIVE_TOOL_NAMES, four drawn.
     for (const f of UNDRAWN_TOOL_NOTES) {
       expect(hasNoConsoleControl(f), f).toBe(true);
       // Both wire spellings, since the credential producer prefixes and the text one does not.
       expect(hasNoConsoleControl(`settings.${f}`), f).toBe(true);
     }
-    expect(UNDRAWN_TOOL_NOTES.length).toBe(NATIVE_TOOL_NAMES.length - 3);
+    expect(UNDRAWN_TOOL_NOTES.length).toBe(NATIVE_TOOL_NAMES.length - 4);
   });
 
   test("never for a value the console draws, mapped or not", () => {

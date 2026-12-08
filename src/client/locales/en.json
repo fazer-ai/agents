@@ -2049,6 +2049,24 @@
     "conversationNotesHelp": "Notes and messages the agent leaves in the Chatwoot conversation for your team. The customer never sees them, and the agent does not read them back on later turns.",
     "conversationNotesToolsUsed": "Tools used in each turn",
     "conversationNotesToolsUsedHelp": "One message per turn that used a tool, with the tool names only. What each tool was given and returned stays out, since it can carry the customer's data; the Logs page shows it.",
+    "conversationPriority": {
+      "allowed": "Priorities it may set",
+      "allowedHint": "Optional. Another value is refused and the agent is told which ones it may use.",
+      "any": "Any priority",
+      "anyHint": "Optional. With no priority picked, the agent may set any of them.",
+      "canClear": "May clear the priority",
+      "canClearHelp": "Lets the agent remove the conversation's priority. With no priority picked above it may set any, clearing included.",
+      "high": "High",
+      "instructions": "Usage guidance",
+      "instructionsHint": "Optional. When the agent should raise or clear the conversation's priority.",
+      "instructionsPlaceholder": "e.g. Set urgent right before handing off a clinical case or an emergency.",
+      "low": "Low",
+      "medium": "Medium",
+      "none": "None (clear)",
+      "onlyClear": "Only clearing",
+      "onlyClearHelp": "Only clearing: setting a priority is refused. Turn this off to allow any priority again.",
+      "urgent": "Urgent"
+    },
     "credential": "API key",
     "crossInboxCase": {
       "attributeKey": "Case number attribute",
@@ -4235,6 +4253,10 @@
     "send_image": {
       "desc": "Deliver an image to the customer from its URL, limited to the hosts you allow.",
       "label": "Send image"
+    },
+    "set_conversation_priority": {
+      "desc": "Mark the conversation urgent, high, medium or low (or clear it), so the team can sort and filter its queue by priority.",
+      "label": "Set conversation priority"
     },
     "set_custom_attribute": {
       "desc": "Set a custom attribute on the conversation, the contact, or the kanban card (e.g. lead stage, qualification flag).",

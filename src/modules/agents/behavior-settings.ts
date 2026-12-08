@@ -5,6 +5,7 @@ import { GROUNDING_RANGES } from "@/modules/agents/number-ranges";
 import { readResolveConversationConfig } from "@/modules/agents/resolve-labels";
 import {
   readAllowedLabels,
+  readAllowedPriorities,
   readLabelRemoval,
   readOutsideAllowedLabels,
   readProtectedLabels,
@@ -121,6 +122,9 @@ export interface BehaviorSettings {
   setCustomAttribute: {
     allowed: ReturnType<typeof readWritableAttributes>;
   };
+  setConversationPriority: {
+    allowed: ReturnType<typeof readAllowedPriorities>;
+  };
   toolPreconditions: ReturnType<typeof readToolPreconditionsForDisplay>;
   // NOTE: All four fields null is the agent's own model, as for the reviewer.
   choiceCheck: ReturnType<typeof readChoiceCheckConfig>;
@@ -163,6 +167,7 @@ export const BEHAVIOR_SETTINGS_KEYS = [
   "toolGuidance",
   "setLabels",
   "setCustomAttribute",
+  "setConversationPriority",
   "toolPreconditions",
   "choiceCheck",
   "monitoring",
@@ -215,6 +220,7 @@ export function readBehaviorSettings(
       removal: readLabelRemoval(settings),
     },
     setCustomAttribute: { allowed: readWritableAttributes(settings) },
+    setConversationPriority: { allowed: readAllowedPriorities(settings) },
     toolPreconditions: readToolPreconditionsForDisplay(settings),
     choiceCheck: readChoiceCheckConfig(settings),
     monitoring: readMonitoringConfig(settings),
@@ -257,6 +263,7 @@ export interface BehaviorSettingsPatch {
   toolGuidance?: Record<string, unknown>;
   setLabels?: Record<string, unknown>;
   setCustomAttribute?: Record<string, unknown>;
+  setConversationPriority?: Record<string, unknown>;
   toolPreconditions?: Record<string, unknown>;
   choiceCheck?: Record<string, unknown>;
   monitoring?: Record<string, unknown>;

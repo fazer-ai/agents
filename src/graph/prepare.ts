@@ -38,6 +38,7 @@ import { isMonitoring } from "@/modules/agents/mode";
 import { readResolveLabels } from "@/modules/agents/resolve-labels";
 import {
   readAllowedLabels,
+  readAllowedPriorities,
   readLabelRemoval,
   readOutsideAllowedLabels,
   readProtectedLabels,
@@ -228,7 +229,12 @@ import {
   loadToolSelections,
   type RagConfig,
 } from "./tools/assemble";
-import { NATIVE_TOOL_NAMES, type NativeToolName } from "./tools/catalog";
+import {
+  type ConversationPriorityValue,
+  NATIVE_TOOL_NAMES,
+  type NativeToolName,
+  type PriorityCallReporter,
+} from "./tools/catalog";
 import { buildCodeTools } from "./tools/code";
 import { buildDocumentTools, type DocumentSelection } from "./tools/documents";
 import { sanitizeToolName } from "./tools/http";
@@ -418,6 +424,8 @@ export interface AgentConfig {
   outsideAllowedLabels: "refuse" | "accept";
   // Which labels set_labels may remove: `allowed` limits it to the list above. See readLabelRemoval.
   labelRemoval: "any" | "allowed";
+  // The priorities set_conversation_priority may set. Empty ⇒ any. See readAllowedPriorities.
+  allowedPriorities: ConversationPriorityValue[];
   // The attributes set_custom_attribute may write. Empty ⇒ any key. See readWritableAttributes.
   writableAttributes: WritableAttribute[];
   // Operator-declared preconditions, keyed by TOOL NAME. Native or custom: the seam
@@ -1211,6 +1219,7 @@ export async function loadAgentConfig(
     allowedLabels: readAllowedLabels(effSettings),
     outsideAllowedLabels: readOutsideAllowedLabels(effSettings),
     labelRemoval: readLabelRemoval(effSettings),
+    allowedPriorities: readAllowedPriorities(effSettings),
     writableAttributes: readWritableAttributes(effSettings),
     toolPreconditions: readToolPreconditions(effSettings),
     httpToolContext: {
@@ -1494,6 +1503,8 @@ export interface ToolBuildDeps {
       allowedLabels?: string[];
       outsideAllowedLabels?: "refuse" | "accept";
       labelRemoval?: "any" | "allowed";
+      allowedPriorities?: ConversationPriorityValue[];
+      onPriorityCall?: PriorityCallReporter;
       writableAttributes?: WritableAttribute[];
       onAttributeRefused?: AttributeRefusalReporter;
       vocabUnavailable?: boolean;
@@ -1915,6 +1926,24 @@ export async function buildToolset(
       allowedLabels: cfg.allowedLabels,
       outsideAllowedLabels: cfg.outsideAllowedLabels,
       labelRemoval: cfg.labelRemoval,
+      allowedPriorities: cfg.allowedPriorities,
+      // NOTE: The value always travels: it is one of five fixed words, never customer text.
+      ...(flow
+        ? {
+            onPriorityCall: (c: Parameters<PriorityCallReporter>[0]) =>
+              emitFlowEvent(flow, {
+                stage: "tool",
+                level: "info",
+                status: c.outcome === "set" ? "ok" : "skipped",
+                detail: {
+                  tool: "set_conversation_priority",
+                  phase: "priority",
+                  priority: c.priority,
+                  outcome: c.outcome,
+                },
+              }),
+          }
+        : {}),
       writableAttributes: cfg.writableAttributes,
       // NOTE: A refused attribute write is its own `tool` line at info: the model is told and asks
       // again, and the operator sees which rule held the value back. The rule, never the value.

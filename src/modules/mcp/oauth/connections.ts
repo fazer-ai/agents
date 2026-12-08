@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@/../generated/prisma/client";
+import type { PrismaClient, UserRole } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import {
   asPrincipalOn,
@@ -107,7 +107,7 @@ export async function disconnectClient(
     const access = await db.mcpOAuthAccessToken.updateManyAndReturn({
       where: { userId, clientId, revokedAt: null },
       data: { revokedAt: now },
-      select: { tenantId: true, expiresAt: true },
+      select: { tenantId: true, expiresAt: true, role: true },
     });
     const refresh = await db.mcpOAuthRefreshToken.updateManyAndReturn({
       where: { userId, clientId, revokedAt: null },
@@ -158,25 +158,28 @@ export async function disconnectClient(
 async function disconnectTrails(
   db: ScopedDb,
   ctx: TenantContext & { userId: bigint },
-  grants: { tenantId: bigint | null }[],
+  grants: { tenantId: bigint | null; role?: UserRole }[],
 ): Promise<(bigint | null)[]> {
+  // Only a fleet transaction can write the fleet trail.
   const fleet = ctx.role === "SUPER_ADMIN";
-  const trails = new Map<string, bigint | null>();
-  for (const { tenantId } of grants) {
+  // A grant reaches a tenant only while it still authorizes there, which is what the token paths
+  // check: the OWNER's current role there (`roleIn`), and for an access token that it is still the
+  // role it was issued under. The caller's role is not the owner's: an API key keeps a fixed role
+  // after its creator is demoted or leaves, so it never stands in for this check. A tenant the person
+  // has left keeps unexpired rows that no longer work, and filing the disconnect there would show
+  // that tenant's admins a connection it never had.
+  const roles = new Map<string, UserRole | null>();
+  const reached = new Map<string, bigint | null>();
+  for (const { tenantId, role } of grants) {
     if (tenantId === null && !fleet) continue;
-    trails.set(String(tenantId), tenantId);
+    const key = String(tenantId);
+    if (!roles.has(key)) roles.set(key, await roleIn(db, ctx.userId, tenantId));
+    const current = roles.get(key);
+    if (current === null || current === undefined) continue;
+    if (role !== undefined && role !== current) continue;
+    reached.set(key, tenantId);
   }
-  // A grant reaches a tenant only while it still authorizes there, which is the check the token
-  // paths make (`roleIn`): a tenant the person has left keeps unexpired rows that no longer work, and
-  // filing the disconnect there would show that tenant's admins a connection it never had. A
-  // SUPER_ADMIN holds every tenant, so for one the answer is always yes.
-  const reached: (bigint | null)[] = [];
-  for (const trail of trails.values()) {
-    if (fleet || (await roleIn(db, ctx.userId, trail)) !== null) {
-      reached.push(trail);
-    }
-  }
-  if (reached.length > 0) return reached;
+  if (reached.size > 0) return [...reached.values()];
   return [fleet ? null : ctx.tenantId];
 }
 

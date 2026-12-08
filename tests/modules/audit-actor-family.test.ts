@@ -584,27 +584,87 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
   // A SUPER_ADMIN with a fleet grant and a grant in a tenant: the fleet trail and that tenant's.
   test("a SUPER_ADMIN's fleet and tenant grants are recorded in both trails", async () => {
     const client = await newClient("FleetAndTenant");
-    await upsertApproval(FLEET_ACTOR, client.clientId, ["mcp:read"], appDb);
-    await newRefresh(client.clientId, FLEET_ACTOR, null);
-    await newRefresh(client.clientId, FLEET_ACTOR, otherTenantId);
+    const admin = await newUser(null, "SUPER_ADMIN");
+    await upsertApproval(admin.id, client.clientId, ["mcp:read"], appDb);
+    await newRefresh(client.clientId, admin.id, null);
+    await newRefresh(client.clientId, admin.id, otherTenantId);
     await clearAudit();
     await disconnectClient(
-      { ...fleetAdmin, tenantId, userId: FLEET_ACTOR },
+      { ...fleetAdmin, tenantId, userId: admin.id },
       client.clientId,
       appDb,
     );
-    expect((await fleetRows("mcp_client.disconnect")).length).toBe(1);
+    const mine = (r: { actorId: bigint | null }) => r.actorId === admin.id;
     expect(
-      (await tenantRows(otherTenantId, "mcp_client.disconnect")).filter(
-        (r) => r.actorId === FLEET_ACTOR,
-      ).length,
+      await suDb.auditLog.count({
+        where: {
+          tenantId: null,
+          actorId: admin.id,
+          action: "mcp_client.disconnect",
+        },
+      }),
     ).toBe(1);
     expect(
-      (await tenantRows(tenantId, "mcp_client.disconnect")).filter(
-        (r) => r.actorId === FLEET_ACTOR,
+      (await tenantRows(otherTenantId, "mcp_client.disconnect")).filter(mine)
+        .length,
+    ).toBe(1);
+    expect(
+      (await tenantRows(tenantId, "mcp_client.disconnect")).filter(mine),
+    ).toEqual([]);
+  });
+
+  // Bug it catches: reach decided by the CALLER's role. A fleet API key keeps its role after its
+  // creator is demoted, and a grant in a tenant the creator no longer belongs to would still be
+  // filed there.
+  test("a fleet key whose creator left a tenant does not reach it", async () => {
+    const client = await newClient("DemotedKey");
+    const user = await newUser(tenantId);
+    await upsertApproval(user.id, client.clientId, ["mcp:read"], appDb);
+    await newRefresh(client.clientId, user.id, otherTenantId);
+    await clearAudit();
+    await disconnectClient(
+      { ...fleetAdmin, tenantId, userId: user.id },
+      client.clientId,
+      appDb,
+    );
+    expect(
+      (await tenantRows(otherTenantId, "mcp_client.disconnect")).filter(
+        (r) => r.actorId === user.id,
       ),
     ).toEqual([]);
     await clearAudit();
+  });
+
+  // Bug it catches: an access token whose issued role no longer matches the membership, which token
+  // verification already refuses, read as live access in that tenant.
+  test("an access token issued under a role the person no longer holds does not reach", async () => {
+    const client = await newClient("RoleChanged");
+    const user = await newUser(tenantId);
+    await suDb.tenantUser.create({
+      data: { tenantId: otherTenantId, userId: user.id, role: "AGENT" },
+    });
+    await upsertApproval(user.id, client.clientId, ["mcp:read"], appDb);
+    await issueAccessToken({
+      clientId: client.clientId,
+      userId: user.id,
+      tenantId: otherTenantId,
+      role: "AGENT",
+      scopes: ["mcp:read"],
+      base: appDb,
+    });
+    await suDb.tenantUser.update({
+      where: { tenantId_userId: { tenantId: otherTenantId, userId: user.id } },
+      data: { role: "TENANT_ADMIN" },
+    });
+    const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
+    await disconnectClient(ctx, client.clientId, appDb);
+    expect(
+      (await tenantRows(otherTenantId, "mcp_client.disconnect")).filter(
+        (r) => r.actorId === user.id,
+      ),
+    ).toEqual([]);
+    const own = await tenantRows(tenantId, "mcp_client.disconnect");
+    expect(own.filter((r) => r.actorId === user.id).length).toBe(1);
   });
 
   // ── users and invitations: the SUBJECT's trail ────────────────────────────

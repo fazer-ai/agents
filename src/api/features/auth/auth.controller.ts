@@ -430,9 +430,11 @@ const baseAuthController = new Elysia({
           "Current session and auth state",
           "Returns the authenticated user (or null when anonymous) plus auth state flags: setupRequired, setupTokenRequired, signupEnabled, providers, and the default tenant id. Safe to call without a session. For a person in several tenants, `x-tenant-id` picks the membership whose tenant, name and role it returns.",
         ),
-        // Optional authentication: anonymous, the session or an API key. The tenant header is
-        // declared because it picks the membership the answer describes.
-        security: [{}, { sessionCookie: [] }, { bearerToken: [] }],
+        // Optional authentication: anonymous or the session. The tenant header is declared because
+        // it picks the membership the answer describes. `getAuthUser` also takes an API key here,
+        // but the header picks nothing for one (a tenant key keeps its tenant, a fleet key reports
+        // none), so Bearer is not offered.
+        security: [{}, { sessionCookie: [] }],
         responses: {
           200: jsonResponse(
             "Session and auth state. `user` is null when anonymous; the flags describe setup, signup and provider availability.",

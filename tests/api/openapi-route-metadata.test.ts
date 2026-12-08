@@ -217,11 +217,9 @@ describe("the published OpenAPI document", () => {
   test("GET /auth/me is optionally authenticated and takes the tenant header", async () => {
     const routes = await routesWithOperations();
     const op = routes.find((r) => r.label === "GET /auth/me");
-    expect(op?.security).toEqual([
-      {},
-      { sessionCookie: [] },
-      { bearerToken: [] },
-    ]);
+    // anonymous or the session: the header picks nothing for an API key (a tenant key keeps its
+    // tenant, a fleet key reports none), so Bearer is not offered next to it
+    expect(op?.security).toEqual([{}, { sessionCookie: [] }]);
     expect(hasTenantHeader(op?.op ?? {})).toBe(true);
   });
 
@@ -303,6 +301,21 @@ describe("the published OpenAPI document", () => {
     expect(JSON.stringify(header?.schema)).toBe(
       JSON.stringify({ type: "string" }),
     );
+  });
+
+  // Bug it catches: the development spec requiring x-tenant-id (prefilled with 1) on an operation
+  // whose path already names the tenant, against the header's own description.
+  test("the development spec leaves the tenant header unset where the path names the tenant", async () => {
+    const paths = (await spec(false)).paths;
+    for (const method of ["get", "patch"] as const) {
+      const op = paths["/v1/tenants/{id}"]?.[method];
+      const header = (op?.parameters ?? []).find(
+        (p) => p.name === "x-tenant-id",
+      ) as Record<string, unknown> | undefined;
+      expect(header).toBeDefined();
+      expect(header?.required).toBe(false);
+      expect(header && "example" in header).toBe(false);
+    }
   });
 
   // Both documents: the one Scalar shows in development and the published one.

@@ -331,6 +331,12 @@ export const NO_TENANT_SELECTOR = {
   [TENANT_SELECTOR_KEY]: false,
 } as unknown as DocumentDecoration;
 
+// An operation whose path names the tenant itself (`/v1/tenants/{id}`) keeps the header optional,
+// with no value, in the development spec too: a prefilled "1" would contradict its description.
+export const TENANT_IN_PATH = {
+  [TENANT_SELECTOR_KEY]: "path",
+} as unknown as DocumentDecoration;
+
 // The routes that refuse an API key (`requireSession`, src/api/lib/step-up.ts) say so in the spec,
 // instead of inheriting the global bearer-or-cookie default.
 export const SESSION_ONLY: DocumentDecoration = {
@@ -387,6 +393,7 @@ export function declareTenantHeader<T>(
       if (raw === null || typeof raw !== "object") continue;
       const op = raw as SpecOperation;
       const optedOut = op[TENANT_SELECTOR_KEY] === false;
+      const tenantInPath = op[TENANT_SELECTOR_KEY] === "path";
       // removed from every entry, the WebSocket routes' `ws` included, before the method check
       delete op[TENANT_SELECTOR_KEY];
       if (!OPENAPI_OPERATION_METHODS.has(method)) continue;
@@ -407,7 +414,7 @@ export function declareTenantHeader<T>(
           s !== null && typeof s === "object" && Object.keys(s).length === 0,
       );
       op.parameters.push(
-        prefill && !anonymousAllowed
+        prefill && !anonymousAllowed && !tenantInPath
           ? {
               name: "x-tenant-id",
               in: "header",

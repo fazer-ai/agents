@@ -13516,9 +13516,6 @@
           {},
           {
             "sessionCookie": []
-          },
-          {
-            "bearerToken": []
           }
         ],
         "responses": {

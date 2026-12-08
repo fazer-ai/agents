@@ -59,6 +59,7 @@ import {
   runRecoveryJob,
 } from "@/modules/chatwoot/recover-delivery";
 import * as webhookModule from "@/modules/chatwoot/webhook";
+import * as contactAuthService from "@/modules/contact-auth/service";
 import * as failureNoteModule from "@/modules/conversations/failure-note";
 import * as watermarkModule from "@/modules/debounce/watermark";
 import { claimReplyBurst } from "@/modules/debounce/watermark";
@@ -3193,6 +3194,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     timedOutBefore?: boolean;
     // The database the replay writes through, for a write that has to fail.
     base?: PrismaClient;
+    // How many recoveries run one after the other on the row; the outcome is the last one's.
+    runs?: number;
+    mode?: "test" | "monitoring";
+    // A conversation the bot holds and /teste activated, where a test responder reads.
+    activated?: boolean;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3206,9 +3212,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         tenantId,
         chatwootInstanceId: instanceId,
         chatwootConversationId: convId,
-        status: "open",
-        assigneeType: "User",
-        assigneeId: 9,
+        ...(over.activated
+          ? { status: "pending", testActivatedAt: new Date() }
+          : { status: "open", assigneeType: "User", assigneeId: 9 }),
         inboxId: inboxDbId,
         threadId: threadOf(convId),
         lastEventAt: new Date((SENT_AT - 600) * 1000),
@@ -3226,7 +3232,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     });
     const before = await suDb.agent.findUniqueOrThrow({
       where: { id: agentDbId },
-      select: { settings: true },
+      select: { settings: true, mode: true },
     });
     const cred = await suDb.vaultEntry.create({
       data: {
@@ -3240,6 +3246,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     await suDb.agent.update({
       where: { id: agentDbId },
       data: {
+        ...(over.mode ? { mode: over.mode } : {}),
         settings: {
           ...(before.settings as Record<string, unknown>),
           ...(over.gate ?? {}),
@@ -3257,7 +3264,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     });
     try {
       const stub = stubChatwoot({
-        conv: { status: "open", assigneeType: "User", assigneeId: 9 },
+        conv: over.activated
+          ? { status: "pending", assigneeType: null, assigneeId: null }
+          : { status: "open", assigneeType: "User", assigneeId: 9 },
         page: {
           payload: [
             {
@@ -3288,6 +3297,25 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         updateAttachmentMeta: async () => ({}),
       });
       let sttCalls = 0;
+      const sttFetch = (async () => {
+        sttCalls += 1;
+        return over.stt === "fails"
+          ? new Response("upstream down", { status: 503 })
+          : new Response(JSON.stringify({ text: "quero trocar o horário" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+      }) as unknown as typeof fetch;
+      const outcomes: unknown[] = [];
+      for (let i = 1; i < (over.runs ?? 1); i++)
+        outcomes.push(
+          await recoverStrandedDelivery({
+            tenantId,
+            deliveryRowId: rowId,
+            base: over.base ?? appDb,
+            deps: { ...depsWith(stub), sttFetch },
+          }).catch((e: unknown) => e),
+        );
       const { result: outcome, seen } = await statusesOf(rowId, () =>
         recoverStrandedDelivery({
           tenantId,
@@ -3335,6 +3363,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       });
       return {
         outcome,
+        outcomes: [...outcomes, outcome],
         statuses: seen.map((x) => x.status),
         sttCalls,
         sent: stub.sent,
@@ -3350,7 +3379,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     } finally {
       await suDb.agent.update({
         where: { id: agentDbId },
-        data: { settings: before.settings as never },
+        data: { settings: before.settings as never, mode: before.mode },
       });
       await suDb.vaultEntry.delete({ where: { id: cred.id } });
     }
@@ -3435,6 +3464,183 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       expect(r.armed).toEqual([]);
       expect(r.row.status).toBe("DEAD");
       expect(r.row.routeRemembers).toBeNull();
+    } finally {
+      election.mockRestore();
+    }
+  });
+
+  // The gate's endpoint that fails to answer (a timeout) gives a recovery no answer: no mark, the row
+  // back to DEAD with nothing stated, and the next attempt asks again and reads on its allow. Only an
+  // explicit refusal keeps the note out for good.
+  const endpointSays = (outcome: "error" | "allowed" | "denied") => ({
+    outcome,
+    ...(outcome === "error" ? { reason: "timeout" } : {}),
+    stage: "endpoint" as const,
+    shared: false,
+  });
+  const endpointGate = {
+    contactAuth: {
+      enabled: true,
+      url: "https://203.0.113.9:9443/check",
+      credentialRef: "vault:1",
+    },
+  };
+  test("a gate endpoint that times out on a recovery is asked again, and its allow reads the note", async () => {
+    const answers = [endpointSays("error"), endpointSays("allowed")];
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockImplementation(async () => answers.shift() as never);
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7809,
+        gate: endpointGate,
+        runs: 2,
+      });
+      expect(r.outcomes).toEqual(["unreachable", "recovered"]);
+      expect(r.sttCalls).toBe(1);
+      expect(r.refusedThrough).toBeNull();
+      expect(r.armed).toHaveLength(1);
+      expect(r.armed[0]).toContain("quero trocar o horário");
+      expect(r.row.status).toBe("PROCESSED");
+      expect(r.row.attempts).toBe(2);
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  test("a gate endpoint that times out on a recovery writes no mark and leaves the row owed", async () => {
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("error") as never);
+    try {
+      const r = await recoverUnreadNote({ convId: 7810, gate: endpointGate });
+      expect(r.outcome).toBe("unreachable");
+      expect(r.statuses).toEqual(["PROCESSING", "DEAD"]);
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBeNull();
+      expect(r.row.routeRemembers).toBeNull();
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  test("a gate endpoint that refuses on a recovery keeps the refusal and closes", async () => {
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("denied") as never);
+    try {
+      const r = await recoverUnreadNote({ convId: 7811, gate: endpointGate });
+      expect(r.outcome).toBe("recovered");
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBe(BigInt(r.messageId));
+      expect(r.row.status).toBe("PROCESSED");
+      expect(r.row.routeRemembers).toBe(false);
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  test("a bound watcher's gate endpoint that times out on a recovery writes no mark either", async () => {
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("error") as never);
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7815,
+        gate: endpointGate,
+        mode: "monitoring",
+      });
+      expect(r.outcome).toBe("unreachable");
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBeNull();
+      expect(r.row.status).toBe("DEAD");
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  test("a bound watcher's gate endpoint that refuses on a recovery keeps the refusal and closes", async () => {
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("denied") as never);
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7816,
+        gate: endpointGate,
+        mode: "monitoring",
+      });
+      expect(r.outcome).toBe("recovered");
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBe(BigInt(r.messageId));
+      expect(r.row.status).toBe("PROCESSED");
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  // A test responder outside a /teste activation reads no late voice note, on purpose: the replay says
+  // so, and the row closes instead of spending every attempt on work the route never does.
+  test("a test responder outside an activation closes a stranded unread update", async () => {
+    const r = await recoverUnreadNote({ convId: 7812, mode: "test" });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(0);
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.row.routeRemembers).toBe(false);
+  });
+
+  test("a test responder in an activated conversation reads a stranded unread update", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7814,
+      mode: "test",
+      activated: true,
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(1);
+    expect(r.row.status).toBe("PROCESSED");
+  });
+
+  test("a test responder in an activated conversation that cannot tell who reads the note leaves it owed", async () => {
+    const election = spyOn(
+      mediaReaderModule,
+      "mediaReaderFor",
+    ).mockRejectedValue(new Error("injected: election unreadable"));
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7813,
+        mode: "test",
+        activated: true,
+      });
+      expect(r.outcome).toBe("unreachable");
+      expect(r.sttCalls).toBe(0);
+      expect(r.statuses).toEqual(["PROCESSING", "DEAD"]);
+    } finally {
+      election.mockRestore();
+    }
+  });
+
+  // The last attempt has no marker to fold in for a route that remembers nothing, so it does not
+  // close as if one were: the row stays on the loss list.
+  test("a test responder's last attempt that cannot tell who reads the note does not close the row", async () => {
+    const election = spyOn(
+      mediaReaderModule,
+      "mediaReaderFor",
+    ).mockRejectedValue(new Error("injected: election unreadable"));
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7817,
+        mode: "test",
+        activated: true,
+        attempts: 2,
+      });
+      expect(r.outcome).toBe("unreachable");
+      expect(r.sttCalls).toBe(0);
+      expect(r.row.status).toBe("DEAD");
     } finally {
       election.mockRestore();
     }

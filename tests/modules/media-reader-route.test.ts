@@ -2936,6 +2936,84 @@ describe.skipIf(!dbUp)(
       expect((await mirrorOf(93)).mediaRefusedThroughMessageId).toBeNull();
     });
 
+    // An endpoint that failed to answer refuses live, where nothing comes after. A recovery's replay
+    // is followed by another attempt: no answer, no mark, and the next attempt asks again.
+    const endpointFailed = {
+      outcome: "error",
+      reason: "timeout",
+      stage: "endpoint",
+      shared: false,
+    } as const;
+    test("a replay whose watcher gate endpoint fails leaves the note undecided and unmarked", async () => {
+      const gate = spyOn(
+        contactAuthService,
+        "authorizeContact",
+      ).mockResolvedValue(endpointFailed as never);
+      const readings: string[] = [];
+      try {
+        await deliver({
+          convId: 94,
+          messageId: 94_001,
+          chatwootInboxId: INBOX_PICKY_READER,
+          bot: PICKY_READER_BOT,
+          human: true,
+          ledger: true,
+          event: "message_updated",
+          lateMediaUndecided: "hold",
+          onLateMediaReading: (r) => readings.push(r),
+        });
+      } finally {
+        gate.mockRestore();
+      }
+      expect(readings).toEqual(["undecided"]);
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(94)).mediaRefusedThroughMessageId).toBeNull();
+    });
+
+    test("a live update whose watcher gate endpoint fails keeps the refusal", async () => {
+      const gate = spyOn(
+        contactAuthService,
+        "authorizeContact",
+      ).mockResolvedValue(endpointFailed as never);
+      try {
+        await deliver({
+          convId: 95,
+          messageId: 95_001,
+          chatwootInboxId: INBOX_PICKY_READER,
+          bot: PICKY_READER_BOT,
+          human: true,
+          ledger: true,
+          event: "message_updated",
+        });
+      } finally {
+        gate.mockRestore();
+      }
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBe(95_001n);
+    });
+
+    test("a live update whose responder gate endpoint fails keeps the refusal", async () => {
+      const gate = spyOn(
+        contactAuthService,
+        "authorizeContact",
+      ).mockResolvedValue(endpointFailed as never);
+      try {
+        await deliver({
+          convId: 96,
+          messageId: 96_001,
+          chatwootInboxId: INBOX_PICKY_PROD,
+          bot: PICKY_PROD_BOT,
+          human: true,
+          ledger: true,
+          event: "message_updated",
+        });
+      } finally {
+        gate.mockRestore();
+      }
+      expect(providers).toEqual({ stt: 0, vision: 0 });
+      expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBe(96_001n);
+    });
+
     // A production responder bound a moment ago whose delivery has not landed yet: the observer's
     // route elects the observer, whose gate refuses. That refusal is the watcher's own and marks
     // nothing, so the responder, which received the message, reads it under its own gate.

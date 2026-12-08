@@ -882,6 +882,198 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
     );
   });
 
+  // A refused voice note leaves memory as the live route leaves it: the refusal settles the update
+  // without words, and a watcher's copy of the same update (its unread marker) waiting for that
+  // owner does not land after it.
+  test("a watcher's fallback of a refused update does not append after the refusal", async () => {
+    const messageId = 6017;
+    const convId = 9751;
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        inboxId: inboxDbId,
+        chatwootConversationId: convId,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:${convId}`,
+        lastEventAt: new Date(Date.now() - 60_000),
+        mediaRefusedThroughMessageId: BigInt(messageId),
+      },
+    });
+    const watcherBot = 9_080;
+    const contactInboxId = 70_000 + convId;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    await armIngest({
+      tenantId,
+      instanceId,
+      conversationId: convId,
+      contactInboxId,
+      graphThreadId,
+      messageId,
+      text: "a cópia não lida do vigia",
+      role: "customer",
+      agentId,
+      compactionEnabled: false,
+      fallbackAfterMs: 10 * 60_000,
+      event: "message_updated",
+      routes: { owner: AGENT_BOT_ID, watcher: watcherBot },
+      base: appDb,
+    });
+    const deliveryId = `late-media-refused-${process.pid}-${crypto.randomUUID()}`;
+    await suDb.chatwootWebhookDelivery.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        deliveryId: `${deliveryId}-watcher`,
+        event: "message_updated",
+        conversationId: convId,
+        inboundMessageId: messageId,
+        routeAgentBotId: watcherBot,
+        routeRemembers: false,
+        status: "PROCESSED",
+      },
+    });
+    const n = lateAudio(messageId, {
+      transcribed: false,
+      conversationId: convId,
+    });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+    await recordAndProcessChatwootDelivery({
+      tenantId,
+      instanceId,
+      deliveryId,
+      agentBotId: AGENT_BOT_ID,
+      normalized: n,
+      base: appDb,
+      deps: {
+        makeClient: (async () =>
+          ({
+            downloadAttachment: async () => {
+              throw new Error("a refused audio must not be downloaded");
+            },
+            sendMessage: async () => ({}),
+            sendPrivateNote: async () => ({}),
+          }) as unknown as ChatwootClient) as never,
+        makeModel: () => {
+          throw new Error("a late-media update must not run a turn");
+        },
+      },
+    });
+    const job = (
+      await claimDueTrafficJobs(
+        50,
+        appDb,
+        new Date(Date.now() + 11 * 60_000),
+        tenantId,
+      )
+    ).find((j) => j.dedupeKey === ingestFallbackKey(graphThreadId, messageId));
+    if (!job) throw new Error("the fallback was not claimed once due");
+    const saver = new MemorySaver();
+    await fallbackHandler(job, appDb, saver);
+    const held = await saver.get({
+      configurable: { thread_id: graphThreadId },
+    });
+    expect(JSON.stringify(held?.channel_values ?? null)).not.toContain(
+      "a cópia não lida do vigia",
+    );
+  });
+
+  // The mark refuses media, not the customer's text: a creation's fallback still lands. And an update
+  // whose owner never settled it is the owner's absence the fallback exists for.
+  test.each([
+    ["a creation's fallback", "message_created", true],
+    [
+      "an update's fallback whose owner never delivered",
+      "message_updated",
+      false,
+    ],
+  ] as const)(
+    "%s under the refusal mark still appends",
+    async (_label, event, ownerSettled) => {
+      const messageId = event === "message_created" ? 6018 : 6019;
+      const convId = event === "message_created" ? 9752 : 9753;
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          inboxId: inboxDbId,
+          chatwootConversationId: convId,
+          status: "open",
+          threadId: `${tenantId}:${instanceId}:${convId}`,
+          lastEventAt: new Date(Date.now() - 60_000),
+          mediaRefusedThroughMessageId: BigInt(messageId),
+        },
+      });
+      const watcherBot = 9_081;
+      const contactInboxId = 70_000 + convId;
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxId,
+      );
+      await armIngest({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        contactInboxId,
+        graphThreadId,
+        messageId,
+        text: "o texto que o cliente escreveu",
+        role: "customer",
+        agentId,
+        compactionEnabled: false,
+        fallbackAfterMs: 10 * 60_000,
+        event,
+        routes: { owner: AGENT_BOT_ID, watcher: watcherBot },
+        base: appDb,
+      });
+      // NOTE: A creation's owner settled the update Chatwoot follows it with, under the refusal: that
+      // settles the media, never the text the creation carries.
+      for (const [bot, remembers, rowEvent] of [
+        [watcherBot, false, event],
+        ...(ownerSettled
+          ? [[AGENT_BOT_ID, false, "message_updated"] as const]
+          : []),
+      ] as const)
+        await suDb.chatwootWebhookDelivery.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            deliveryId: `late-media-mark-${process.pid}-${crypto.randomUUID()}`,
+            event: rowEvent,
+            conversationId: convId,
+            inboundMessageId: messageId,
+            routeAgentBotId: bot,
+            routeRemembers: remembers,
+            status: "PROCESSED",
+          },
+        });
+      const job = (
+        await claimDueTrafficJobs(
+          50,
+          appDb,
+          new Date(Date.now() + 11 * 60_000),
+          tenantId,
+        )
+      ).find(
+        (j) => j.dedupeKey === ingestFallbackKey(graphThreadId, messageId),
+      );
+      if (!job) throw new Error("the fallback was not claimed once due");
+      const saver = new MemorySaver();
+      await fallbackHandler(job, appDb, saver);
+      const held = await saver.get({
+        configurable: { thread_id: graphThreadId },
+      });
+      expect(JSON.stringify(held?.channel_values ?? null)).toContain(
+        "o texto que o cliente escreveu",
+      );
+    },
+  );
+
   // NOTE: WHEN THE WORDS ARE OURS, NOT THE WIRE'S. The insert names an update still waiting to be read, but
   // a row an older build wrote names nothing. The pass pays a provider for the words and stashes them on the event, and from that instant
   // this delivery owes an append that only the row could name. So the row learns it there, and these are

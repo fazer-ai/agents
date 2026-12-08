@@ -1807,7 +1807,7 @@ export interface ProcessChatwootParams {
   onIngest?: (outcome: IngestOutcome | "covered" | "no-reader") => void;
   // What this route's reading made of a voice note the update brought unread; not called where the
   // route read nothing. Only a recovery listens, since a strand it cannot settle goes back to DEAD.
-  onLateMediaReading?: (reading: AudioReading) => void;
+  onLateMediaReading?: (outcome: LateMediaOutcome) => void;
   // What an undecided reading of that note does, only from a recovery. `hold`: nothing is folded in
   // and the ingestion is not asked, so the row goes back for another attempt with no provisional
   // marker. `mark`: the attempts are spent, and the unread-audio marker is folded in. A live delivery
@@ -1924,14 +1924,29 @@ export interface EagerMediaOwner {
   arriving?: MediaArrivingHold;
   // What became of a voice note the pass found unread, for a caller that settles on it (a recovery).
   onAudio?: (reading: AudioReading) => void;
-  // Read again a voice note whose provider timed out earlier in this process: a recovery's attempt
-  // is a fresh budget, and the stashed timeout would otherwise answer for it.
-  rereadTimedOut?: boolean;
+  // A recovery's attempt, which a later attempt follows: it reads again a voice note whose provider
+  // timed out earlier in this process (a fresh budget), and a gate that gave no answer (an endpoint
+  // error or timeout) is undecided rather than a refusal, so it writes no mark.
+  recovery?: boolean;
 }
 
 // `undecided` is a reading that could not finish (file not served, provider down, gate or mark
 // unreadable), which a later attempt may still decide; `off` is no configuration able to read it.
 export type AudioReading = "read" | "refused" | "off" | "undecided";
+
+// What a late update's reading settled, the one fact a recovery acts on: words to fold in, a decision
+// with nothing to fold (refused, nobody configured to read it, silence heard), or nothing decided.
+// Only the first two may close the row: an undecided one goes back to DEAD, and the last attempt
+// folds in the unread-audio marker instead.
+export type LateMediaOutcome = "words" | "no_words" | "undecided";
+
+export function lateMediaOutcome(
+  reading: AudioReading,
+  hasWords: boolean,
+): LateMediaOutcome {
+  if (reading === "undecided") return "undecided";
+  return hasWords ? "words" : "no_words";
+}
 
 // Whether this pass may send the message's media to a provider: the same gate, agent and request key
 // the turn would use. Fail-closed, with null for a gate or mark that could not be read at all.
@@ -2102,6 +2117,9 @@ async function mediaAdmitted(
       },
       contactAuthFlowEvent(verdict),
     );
+    // NOTE: An endpoint that failed to answer refuses live, where nothing comes after; a recovery's
+    // attempt is followed by another, which asks it again.
+    if (verdict.outcome === "error" && owner.recovery) return null;
     if (verdict.outcome !== "allowed") {
       await recordMediaRefusal(
         tenantId,
@@ -2278,7 +2296,7 @@ export async function runEagerMedia(
               makeClient: owner.deps?.makeClient,
               fetchImpl: owner.deps?.sttFetch,
             },
-            ...(owner.rereadTimedOut ? { rereadTimedOut: true } : {}),
+            ...(owner.recovery ? { rereadTimedOut: true } : {}),
           });
           // No words is still an answer when the provider heard silence, or when no configuration
           // could run. A timeout reused from the stash is not.
@@ -5911,7 +5929,10 @@ async function processDelivery(
     n.conversationId !== null &&
     (await reader().then(
       (r) => r?.agentId === rt.agentId,
-      () => false,
+      () => {
+        readerUnreadable = true;
+        return false;
+      },
     ));
   const readsHere = async (): Promise<boolean> =>
     rt !== null &&
@@ -5926,8 +5947,9 @@ async function processDelivery(
     string,
     Promise<{ askedAt: number } | null>
   >();
-  // The watchers whose gate could not be read at all, which is no answer: a recovery retries the note.
-  const watcherGateUnreadable = new Set<string>();
+  // The watchers whose gate gave no answer (a read that failed, an endpoint error or timeout): a
+  // recovery retries the note.
+  const watcherGateUndecided = new Set<string>();
   const observerMayObserve = (
     watcher: { agentId: bigint },
     settings: unknown,
@@ -5951,7 +5973,7 @@ async function processDelivery(
               ? { id: n.message.id, text: n.message.content ?? null }
               : null,
         },
-        { onUnreadable: () => watcherGateUnreadable.add(key) },
+        { onUndecided: () => watcherGateUndecided.add(key) },
       );
       observeVerdicts.set(key, verdict);
     }
@@ -6044,7 +6066,7 @@ async function processDelivery(
     const onAudio = (reading: AudioReading) => {
       if (hasLateMedia) lateReading = markUnreadable ? "undecided" : reading;
     };
-    const rereadTimedOut = params.lateMediaUndecided !== undefined;
+    const recovery = params.lateMediaUndecided !== undefined;
     if (refused) {
       // Nothing goes to a provider: the pass only carries over what the attachment already holds.
       await runEagerMedia(params.tenantId, params.instanceId, n, base, {
@@ -6082,10 +6104,10 @@ async function processDelivery(
           (r) => r !== null && r.agentId !== rt.agentId,
           () => false,
         ));
-      // A recovery does not take a gate it could not read for a refusal: the note goes back for the
+      // A recovery does not take a gate that gave no answer for a refusal: the note goes back for the
       // next attempt, with nothing sent to a provider and no mark written.
       const gateUnread =
-        rereadTimedOut && watcherGateUnreadable.has(String(rt.agentId));
+        recovery && watcherGateUndecided.has(String(rt.agentId));
       onAudio(gateUnread ? "undecided" : "refused");
       if (gateUnread) {
         // NOTE: Nothing recorded: the next attempt asks the gate again.
@@ -6134,7 +6156,7 @@ async function processDelivery(
             ? "allowed"
             : "unverified",
         onAudio,
-        rereadTimedOut,
+        recovery,
       });
     } else if (firstAudioAttachment(n) !== null) {
       // A watcher that cannot tell whether it reads leaves the note for a later reading.
@@ -6144,7 +6166,11 @@ async function processDelivery(
   // An election that could not be read leaves the note unread with nobody having decided it.
   if (hasLateMedia && lateReading === null && readerUnreadable)
     lateReading = "undecided";
-  if (lateReading !== null) params.onLateMediaReading?.(lateReading);
+  const lateOutcome =
+    lateReading === null
+      ? null
+      : lateMediaOutcome(lateReading, Boolean(n.message?.transcribedText));
+  if (lateOutcome !== null) params.onLateMediaReading?.(lateOutcome);
 
   // NOTE: A new customer message makes a pending inactivity follow-up moot, so it is cancelled
   // regardless of the bot gate, best-effort. RETIRED, not cancelled: a cancel reaches PENDING rows,
@@ -7170,7 +7196,7 @@ async function processDelivery(
   // A recovery's last attempt that still could not read the note folds in its marker, under the same
   // retry and failure guard as the words.
   const unreadLateAudio =
-    lateReading === "undecided" && params.lateMediaUndecided === "mark";
+    lateOutcome === "undecided" && params.lateMediaUndecided === "mark";
   let ingested: IngestOutcome = "nothing";
   // The media's reader owns the message's memory: beside a responder that does not remember but whose
   // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
@@ -7219,7 +7245,7 @@ async function processDelivery(
   // A recovery's attempt whose reading decided nothing asks no ingestion, so the row goes back for
   // the next one with nothing provisional in memory.
   const holdLateMedia =
-    lateReading === "undecided" && params.lateMediaUndecided === "hold";
+    lateOutcome === "undecided" && params.lateMediaUndecided === "hold";
   const routeIngests =
     rt !== null &&
     !holdLateMedia &&
@@ -7364,7 +7390,7 @@ async function processDelivery(
     // unconfigured note is decided (`false`), a reading that could not finish goes back to null.
     // Guarded to move only `true`, best-effort like its twin above.
     const lateNothing = hasLateMedia && ingested === "nothing";
-    const lateUndecided = lateNothing && lateReading === "undecided";
+    const lateUndecided = lateNothing && lateOutcome === "undecided";
     if (ingested === "failed" || ingested === "no-thread" || lateNothing) {
       await runScopedOn(base, sysCtx(params.tenantId), (db) =>
         db.chatwootWebhookDelivery.updateMany({
@@ -7393,6 +7419,18 @@ async function processDelivery(
     // reason, or every replay would read "no route asked" and return to DEAD. A switched-off observer
     // stays silent: the message waits for its switch.
     params.onIngest?.("no-reader");
+  } else if (
+    hasLateMedia &&
+    rt?.enabled === true &&
+    rt.mode === "test" &&
+    observer === null &&
+    lateOutcome !== "undecided"
+  ) {
+    // NOTE: A test responder remembers nothing of a late voice note, on purpose: outside a /teste
+    // activation it does not read it, inside one its reading only serves the next turn. Its claim
+    // already stated `routeRemembers = false`; the decision is reported so a recovery closes the row
+    // instead of retrying it. An undecided reading reports nothing, and stays owed.
+    params.onIngest?.("nothing");
   }
   // NOTE: A colleague's reply nobody could remember (`failed`: retries spent; `no-thread`: nowhere to
   // hold it, permanent) is reported as an `error` line on the conversation, on EVERY route: this is the

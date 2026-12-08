@@ -56,8 +56,8 @@ import {
 import { reconcileMirrorFromLive } from "./reconcile";
 import { buildRecoveryPayload } from "./recover-payload";
 import {
-  type AudioReading,
   hasPendingInboundMediaUpdate,
+  type LateMediaOutcome,
   processChatwootDelivery,
 } from "./webhook";
 
@@ -1170,7 +1170,7 @@ async function runRecovery(params: {
     : row.attempts + 1 >= MAX_RECOVERY_ATTEMPTS
       ? ("mark" as const)
       : ("hold" as const);
-  let lateReading = null as AudioReading | null;
+  let lateOutcome = null as LateMediaOutcome | null;
   if (!rebuiltInbound) {
     logger.warn(
       "chatwoot recovery: %s rebuilt as a %s message with nothing to replay, not the %s it was; the REST read is degraded",
@@ -1348,8 +1348,8 @@ async function runRecovery(params: {
         ? {}
         : {
             lateMediaUndecided,
-            onLateMediaReading: (r: AudioReading) => {
-              lateReading = r;
+            onLateMediaReading: (o: LateMediaOutcome) => {
+              lateOutcome = o;
             },
           }),
       onDirectTurn: (r) => {
@@ -1451,7 +1451,7 @@ async function runRecovery(params: {
     (replayPosts && turnOutcome === null && ingestOutcome === "no-thread");
   // The delivery path already put the row back to DEAD for an undecided reading: the attempt stays
   // spent, and the next one reads the note again.
-  if (lateReading === "undecided" && lateMediaUndecided === "hold") {
+  if (lateOutcome === "undecided" && lateMediaUndecided === "hold") {
     logger.warn(
       "chatwoot recovery: %s (conversation %d) could not read the voice note the update brought; row %s, the next attempt reads it again",
       row.deliveryId,
@@ -1590,7 +1590,7 @@ async function runRecovery(params: {
   // NOTE: Every attempt failed to read the voice note, so memory holds the unread-audio marker in its
   // place. Durable and at `error`, where an operator reads: the words are gone for the agent, and only
   // a person reading the conversation (or the customer resending) brings them back.
-  if (lateReading === "undecided" && lateMediaUndecided === "mark") {
+  if (lateOutcome === "undecided" && lateMediaUndecided === "mark") {
     await writeFlowEvent(
       {
         tenantId: params.tenantId,

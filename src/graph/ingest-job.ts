@@ -6,6 +6,10 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  mediaRefusedThrough,
+  refusedCovers,
+} from "@/modules/contact-auth/media-refusal";
 import { armCompaction } from "@/modules/memory/compact";
 import {
   type ClaimedJob,
@@ -531,6 +535,7 @@ async function fallbackCovered(
     routeRemembers: true,
     status: "PROCESSED" as const,
   };
+  if (await refusedUpdateSettled(tenantId, p, ofMessage, base)) return true;
   if (typeof p.ownerBotId === "number" && typeof p.watcherBotId === "number") {
     const ownerBotId = p.ownerBotId;
     const watcherBotId = p.watcherBotId;
@@ -562,6 +567,63 @@ async function fallbackCovered(
     }),
   );
   return stated !== null;
+}
+
+// A voice note's update the conversation's media refusal mark covers, which the owner's route already
+// settled: that route folded nothing under the refusal (`route_remembers = false`), and a watcher's
+// copy of the same update, its unread marker, would put the note back in memory after the refusal.
+// Only an update: a creation's fallback carries the customer's text, which the mark does not refuse.
+async function refusedUpdateSettled(
+  tenantId: bigint,
+  p: Record<string, unknown>,
+  ofMessage: {
+    tenantId: bigint;
+    chatwootInstanceId: bigint;
+    conversationId: number;
+    inboundMessageId: number;
+  },
+  base: PrismaClient,
+): Promise<boolean> {
+  if (p.event !== "message_updated") return false;
+  const conv = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId,
+          chatwootInstanceId: ofMessage.chatwootInstanceId,
+          chatwootConversationId: ofMessage.conversationId,
+        },
+      },
+      select: { id: true, mediaRefusedThroughMessageId: true },
+    }),
+  );
+  if (
+    !conv ||
+    !refusedCovers(
+      await mediaRefusedThrough(
+        tenantId,
+        conv.id,
+        base,
+        conv.mediaRefusedThroughMessageId,
+      ),
+      ofMessage.inboundMessageId,
+    )
+  )
+    return false;
+  const settled = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootWebhookDelivery.findFirst({
+      where: {
+        ...ofMessage,
+        event: "message_updated",
+        status: "PROCESSED",
+        ...(typeof p.ownerBotId === "number"
+          ? { routeAgentBotId: p.ownerBotId }
+          : {}),
+      },
+      select: { id: true },
+    }),
+  );
+  return settled !== null;
 }
 
 // A thread's PENDING fallbacks, by the key prefix the tenant policy lets reach an index

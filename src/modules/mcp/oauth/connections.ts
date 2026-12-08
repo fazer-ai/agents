@@ -101,33 +101,41 @@ export async function disconnectClient(
     const approval = await db.mcpOAuthClientApproval.deleteMany({
       where: { userId, clientId },
     });
-    // The tenant of every grant this revokes: the trails the disconnect is filed under.
+    // The tenant of every grant this revokes, and whether it was still live: the trails the
+    // disconnect is filed under, each with its own tenant's counts.
     const access = await db.mcpOAuthAccessToken.updateManyAndReturn({
       where: { userId, clientId, revokedAt: null },
       data: { revokedAt: now },
-      select: { tenantId: true },
+      select: { tenantId: true, expiresAt: true },
     });
     const refresh = await db.mcpOAuthRefreshToken.updateManyAndReturn({
       where: { userId, clientId, revokedAt: null },
       data: { revokedAt: now },
-      select: { tenantId: true },
+      select: { tenantId: true, expiresAt: true },
     });
     // NOTE: Recorded only when something actually went. The route is idempotent and the console
     // offers it on a connection that may already be gone, so an unconditional row would append one
     // per click.
     if (approval.count > 0 || access.length > 0 || refresh.length > 0) {
-      const entry = {
-        action: "mcp_client.disconnect",
-        target: `client:${clientId}`,
-        after: {
-          clientId,
-          removedApproval: approval.count > 0,
-          revokedAccessTokens: access.length,
-          revokedRefreshTokens: refresh.length,
-        },
-      } as const;
-      for (const trail of disconnectTrails(ctx, [...access, ...refresh])) {
-        await auditInTrail(db, ctx, trail, entry);
+      const live = (t: { expiresAt: Date }) => t.expiresAt > now;
+      const trails = disconnectTrails(ctx, [
+        ...access.filter(live),
+        ...refresh.filter(live),
+      ]);
+      const inTrail =
+        (trail: bigint | null) => (t: { tenantId: bigint | null }) =>
+          t.tenantId === trail;
+      for (const trail of trails) {
+        await auditInTrail(db, ctx, trail, {
+          action: "mcp_client.disconnect",
+          target: `client:${clientId}`,
+          after: {
+            clientId,
+            removedApproval: approval.count > 0,
+            revokedAccessTokens: access.filter(inTrail(trail)).length,
+            revokedRefreshTokens: refresh.filter(inTrail(trail)).length,
+          },
+        });
       }
     }
     return {
@@ -138,12 +146,14 @@ export async function disconnectClient(
   });
 }
 
-// The trails a disconnect is filed under: every tenant the connection had a live grant in, since
-// the disconnect cut access there. A fleet grant (no tenant) is filed under the fleet trail, which
-// only a SUPER_ADMIN writes. With no live grant (only the remembered approval went) the row joins the
-// ACTOR's own trail, and `ctx.tenantId` is not that for the one principal who has none: a SUPER_ADMIN
-// carries whichever tenant the console had selected, so keyed on it, a fleet admin disconnecting their
-// own app would be filed under a tenant that had nothing to do with it.
+// The trails a disconnect is filed under: every tenant the connection had a live (unexpired) grant
+// in, since the disconnect cut access there. A fleet grant (no tenant) is filed under the fleet trail,
+// which only a SUPER_ADMIN writes. Each row counts only the tokens of its own tenant, so a tenant's
+// trail never shows another tenant's grants. With no live grant (only the remembered approval went,
+// or what was revoked had already expired) the row joins the ACTOR's own trail, and `ctx.tenantId` is
+// not that for the one principal who has none: a SUPER_ADMIN carries whichever tenant the console had
+// selected, so keyed on it, a fleet admin disconnecting their own app would be filed under a tenant
+// that had nothing to do with it.
 function disconnectTrails(
   ctx: TenantContext,
   grants: { tenantId: bigint | null }[],

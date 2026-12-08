@@ -479,13 +479,18 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
     await newRefresh(client.clientId, user.id, tenantId);
     const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
     await disconnectClient(ctx, client.clientId, appDb);
-    for (const of of [tenantId, otherTenantId]) {
+    // each trail counts only its own tenant's grants, never another tenant's
+    const counts = new Map([
+      [tenantId, { revokedAccessTokens: 1, revokedRefreshTokens: 1 }],
+      [otherTenantId, { revokedAccessTokens: 1, revokedRefreshTokens: 0 }],
+    ]);
+    for (const [of, expected] of counts) {
       const rows = await tenantRows(of, "mcp_client.disconnect");
       expect(rows.filter((r) => r.actorId === user.id).length).toBe(1);
       expect(rows.at(-1)?.after).toMatchObject({
         clientId: client.clientId,
-        revokedAccessTokens: 2,
-        revokedRefreshTokens: 1,
+        removedApproval: true,
+        ...expected,
       });
     }
     // idempotent in every trail
@@ -512,6 +517,36 @@ describe.skipIf(!dbUp)("the actor family records its own changes", () => {
     expect(other.filter((r) => r.actorId === user.id).length).toBe(1);
     const selected = await tenantRows(tenantId, "mcp_client.disconnect");
     expect(selected.filter((r) => r.actorId === user.id)).toEqual([]);
+  });
+
+  // Bug it catches: an expired grant read as reach, filing the disconnect under a tenant whose
+  // access had already ended and leaving the actor's trail without the approval that went.
+  test("an expired grant does not reach its tenant, the actor's trail records the disconnect", async () => {
+    const client = await newClient("ExpiredOnly");
+    const user = await newUser(tenantId);
+    await suDb.tenantUser.create({
+      data: { tenantId: otherTenantId, userId: user.id, role: "AGENT" },
+    });
+    await upsertApproval(user.id, client.clientId, ["mcp:read"], appDb);
+    const expired = await issueAccessToken({
+      clientId: client.clientId,
+      userId: user.id,
+      tenantId: otherTenantId,
+      role: "AGENT",
+      scopes: ["mcp:read"],
+      base: appDb,
+    });
+    await suDb.mcpOAuthAccessToken.update({
+      where: { jti: expired.jti },
+      data: { expiresAt: new Date(Date.now() - 1_000) },
+    });
+    const ctx = { ...tenantAdmin({ role: "AGENT" }), userId: user.id };
+    await disconnectClient(ctx, client.clientId, appDb);
+    const other = await tenantRows(otherTenantId, "mcp_client.disconnect");
+    expect(other.filter((r) => r.actorId === user.id)).toEqual([]);
+    const own = await tenantRows(tenantId, "mcp_client.disconnect");
+    expect(own.filter((r) => r.actorId === user.id).length).toBe(1);
+    expect(own.at(-1)?.after).toMatchObject({ removedApproval: true });
   });
 
   // A SUPER_ADMIN with a fleet grant and a grant in a tenant: the fleet trail and that tenant's.

@@ -1,4 +1,5 @@
 import {
+  gotNoResponse,
   isTransientProviderStatus,
   providerFailure,
   statusOf,
@@ -30,7 +31,13 @@ export const PRIMARY_MAX_RETRIES = 0;
 // `modelFallback.timeoutMs` replaces it (`fallbackDeadlineMs`).
 export const PRIMARY_TIMEOUT_MS = MODEL_FALLBACK_TIMEOUT_DEFAULT_MS;
 
-export function isFallbackWorthy(err: unknown): boolean {
+// `vendorHost` is whether the primary dials its vendor's fixed host (`dialsVendorHost`): only there
+// does a call that got no response mean the provider is unreachable. On an address the operator
+// typed it is as likely a wrong one, which a fallback would cover on every turn.
+export function isFallbackWorthy(
+  err: unknown,
+  { vendorHost }: { vendorHost: boolean },
+): boolean {
   // NOTE: a 200 carrying no completion is a PROVIDER fault, and the only one here already retried:
   // `runModelCall` retries it once on the same model, since it is intermittent. Once that fails
   // too, another provider is what is left.
@@ -38,6 +45,7 @@ export function isFallbackWorthy(err: unknown): boolean {
   // NOTE: "was this a timeout?" has an owner (`provider-failure`): both vendor SDKs raise a CLASS
   // and leave `name` at "Error", so a second opinion written here would get it wrong.
   if (providerFailure(err) === "timeout") return true;
+  if (vendorHost && gotNoResponse(err)) return true;
   const status = statusOf(err);
   return status !== null && isTransientProviderStatus(status);
 }

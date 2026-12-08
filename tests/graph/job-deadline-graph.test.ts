@@ -231,6 +231,7 @@ describe("a job's deadline inside the graph (issue #811)", () => {
       },
       primary: { provider: "openai", model: "test-model" },
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback as unknown as BaseChatModel,
         provider: "anthropic",
         modelId: "claude-haiku-4-5",
@@ -290,6 +291,7 @@ describe("a job's deadline inside the graph (issue #811)", () => {
       systemPrompt: "s",
       primary: { provider: "openai", model: "test-model" },
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback as unknown as BaseChatModel,
         provider: "anthropic",
         modelId: "claude-haiku-4-5",

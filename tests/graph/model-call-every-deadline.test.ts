@@ -121,6 +121,7 @@ describe("every call through runModelCall ends at its deadline", () => {
           deadlineMs: 60_000,
           primary: { provider: "openai", model: "p" },
           fallback: {
+            primaryOnVendorHost: true,
             labels: { provider: "google", model: "f" },
             deadlineMs: DEADLINE_MS,
             run: () => {
@@ -204,6 +205,7 @@ describe("the agent turn bounds both models, fallback or not", () => {
       primary: PRIMARY,
       primaryDeadlineMs: DEADLINE_MS,
       fallback: {
+        primaryOnVendorHost: true,
         model: new DeafModel(10, "do fallback"),
         provider: "openai",
         modelId: "gpt-test",
@@ -228,6 +230,7 @@ describe("the agent turn bounds both models, fallback or not", () => {
       primary: PRIMARY,
       primaryDeadlineMs: DEADLINE_MS,
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback,
         provider: "google",
         modelId: "gemini-fallback",

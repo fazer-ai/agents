@@ -33,8 +33,9 @@ import {
 // WHICH failures are worth asking a DIFFERENT provider, as a table.
 //
 // The rows are the shapes the real SDK stack raises: a local openai-compatible endpoint answering
-// each status, plus a hang and a refused connection, driven through `createChatModel` +
-// `runModelCall`. The `status` column is what `statusOf` reads off the error the SDK raises, so
+// each status, plus a hang, driven through `createChatModel` + `runModelCall`. Each row holds on
+// either kind of host; a call that got no response, the one class that depends on it, is in
+// tests/lib/provider-no-response.test.ts. The `status` column is what `statusOf` reads off the error the SDK raises, so
 // every row here is a shape production can actually produce.
 const TABLE: Array<{
   name: string;
@@ -172,14 +173,6 @@ const TABLE: Array<{
     why: "about what we sent",
   },
   {
-    name: "a connection that never opened",
-    err: Object.assign(new Error("fetch failed"), {
-      name: "APIConnectionError",
-    }),
-    worthy: false,
-    why: "far more often a wrong address than a down vendor, and a wrong address is PERMANENT; a vendor that is actually down answers 503",
-  },
-  {
     name: "525 SSL handshake failed",
     err: Object.assign(new Error("x"), { status: 525 }),
     worthy: false,
@@ -202,7 +195,8 @@ const TABLE: Array<{
 describe("isFallbackWorthy", () => {
   for (const row of TABLE) {
     test(`${row.name} → ${row.worthy ? "falls over" : "stays"} (${row.why})`, () => {
-      expect(isFallbackWorthy(row.err)).toBe(row.worthy);
+      expect(isFallbackWorthy(row.err, { vendorHost: true })).toBe(row.worthy);
+      expect(isFallbackWorthy(row.err, { vendorHost: false })).toBe(row.worthy);
     });
   }
 
@@ -246,6 +240,7 @@ describe("runModelCall with something behind the primary", () => {
     const reply = await runModelCall<string>(primary.fn, {
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         labels: FALLBACK_LABELS,
         deadlineMs: 5_000,
         run: () => {
@@ -270,6 +265,7 @@ describe("runModelCall with something behind the primary", () => {
     const err = (await runModelCall<string>(primary.fn, {
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         labels: FALLBACK_LABELS,
         deadlineMs: 5_000,
         run: () => {
@@ -302,6 +298,7 @@ describe("runModelCall with something behind the primary", () => {
       {
         primary: PRIMARY,
         fallback: {
+          primaryOnVendorHost: true,
           labels: FALLBACK_LABELS,
           deadlineMs: 5_000,
           // The SAME return type as the primary, which is the type system holding the design: the
@@ -331,6 +328,7 @@ describe("runModelCall with something behind the primary", () => {
       primary: PRIMARY,
       onRetry: ({ provider, model }) => retries.push({ provider, model }),
       fallback: {
+        primaryOnVendorHost: true,
         labels: FALLBACK_LABELS,
         deadlineMs: 5_000,
         run: () => fallbackModel.invoke([{ role: "user", content: "oi" }]),
@@ -366,6 +364,7 @@ describe("runModelCall with something behind the primary", () => {
     const err = (await runModelCall<string>(primary.fn, {
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         labels: FALLBACK_LABELS,
         deadlineMs: 5_000,
         run: () =>
@@ -399,6 +398,7 @@ describe("when the fallback is told it took the turn", () => {
     const out = await runModelCall<string>(primary.fn, {
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         labels: FALLBACK_LABELS,
         deadlineMs: 5_000,
         run: async () => {
@@ -436,6 +436,7 @@ describe("the fallback is asked the same question the primary was", () => {
       tools: [tool],
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback,
         provider: "anthropic",
         modelId: "claude-haiku-4-5",
@@ -475,6 +476,7 @@ describe("the fallback keeps the turn once it has it", () => {
       tools: [peek()],
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback,
         provider: "anthropic",
         modelId: "claude-haiku-4-5",
@@ -504,6 +506,7 @@ describe("the fallback keeps the turn once it has it", () => {
       tools: [peek()],
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback,
         provider: "anthropic",
         modelId: "claude-haiku-4-5",
@@ -529,6 +532,7 @@ describe("the fallback keeps the turn once it has it", () => {
         tools: [peek()],
         primary: PRIMARY,
         fallback: {
+          primaryOnVendorHost: true,
           model: fallback,
           provider: "anthropic",
           modelId: "claude-haiku-4-5",
@@ -572,6 +576,7 @@ describe("the fallback keeps the turn once it has it", () => {
       tools: [peek()],
       primary: PRIMARY,
       fallback: {
+        primaryOnVendorHost: true,
         model: fallback,
         provider: "anthropic",
         modelId: "claude-haiku-4-5",
@@ -629,6 +634,7 @@ describe("a later round's fallback account failure and the job's retries", () =>
         tools: [peek()],
         primary: PRIMARY,
         fallback: {
+          primaryOnVendorHost: true,
           model: fallback,
           provider: "anthropic",
           modelId: "claude-haiku-4-5",
@@ -866,6 +872,7 @@ describe("a fallback's account failure and the job's retries", () => {
       const err = await runModelCall(failing(primary), {
         primary: PRIMARY,
         fallback: {
+          primaryOnVendorHost: true,
           labels: FALLBACK_LABELS,
           deadlineMs: 5_000,
           run: failing(fallback) as () => Promise<never>,

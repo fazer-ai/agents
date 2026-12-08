@@ -117,6 +117,9 @@ export interface ModelFallback<T> {
   deadlineMs: number;
   // What it runs on, for the lines this module writes about it.
   labels: ModelLabels;
+  // Whether the primary it stands behind dials its vendor's fixed host (`dialsVendorHost`), which
+  // decides whether a primary that got no response hands it the turn (`isFallbackWorthy`).
+  primaryOnVendorHost: boolean;
   // Fired once the fallback ANSWERED, so the runtime can leave a warn on the trail; never before the
   // outcome is known, or a fallback that fails a moment later reads as having taken the turn.
   // `reason` is the primary's, already the redacted word: the request carried the whole conversation,
@@ -293,7 +296,13 @@ export async function runModelCall<T>(
         // "Error", so a predicate asking the SDK's question would answer no to the case it exists for.
         const failed = async (err: unknown): Promise<T> => {
           const described = describeProviderFault(err);
-          if (!fallback || !isFallbackWorthy(err)) throw described;
+          if (
+            !fallback ||
+            !isFallbackWorthy(err, {
+              vendorHost: fallback.primaryOnVendorHost,
+            })
+          )
+            throw described;
           const reason =
             described instanceof Error ? described.message : "provider error";
           logger.warn(

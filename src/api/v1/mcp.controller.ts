@@ -1,8 +1,9 @@
-import { Elysia, t } from "elysia";
+import { type DocumentDecoration, Elysia, t } from "elysia";
 import {
   doc,
   errors,
   jsonResponse,
+  MCP_SECURITY_SCHEME,
   NO_TENANT_SELECTOR,
   successResponses,
 } from "@/api/lib/openapi";
@@ -53,6 +54,33 @@ const JsonRpcResponse = t.Object(
   { description: "A JSON-RPC 2.0 response." },
 );
 
+// What a client posts: a request (with `id`) or a notification (without), published in the spec
+// only. The transport validates the message itself, so the route declares no body schema.
+const JsonRpcMessage = t.Object(
+  {
+    jsonrpc: t.Literal("2.0"),
+    id: t.Optional(t.Union([t.String(), t.Number(), t.Null()])),
+    method: t.String({
+      description:
+        "The MCP method, such as `initialize`, `tools/list` or `tools/call`.",
+    }),
+    params: t.Optional(
+      t.Union([t.Record(t.String(), t.Unknown()), t.Array(t.Unknown())]),
+    ),
+  },
+  {
+    description:
+      "A JSON-RPC 2.0 request, or a notification when `id` is absent.",
+  },
+);
+
+// The schema slot of a request body in Elysia's types, which are OpenAPI 3.0's. The published
+// document is 3.1 (src/api/lib/openapi-document.ts), where `const` and `type: "null"` are legal.
+type BodySchema = Extract<
+  NonNullable<DocumentDecoration["requestBody"]>,
+  { content: unknown }
+>["content"][string]["schema"];
+
 export const mcpController = new Elysia({
   prefix: "/v1/mcp",
   tags: ["MCP"],
@@ -79,11 +107,25 @@ export const mcpController = new Elysia({
       detail: {
         ...doc(
           "MCP transport endpoint",
-          "Model Context Protocol transport, authenticated by its own OAuth Bearer token, not the app cookie. A missing or invalid token returns 401 with the RFC 9728 resource-metadata pointer. The tenant comes from the token, and a fleet principal picks it per call in a tool's `tenant` argument, not with `x-tenant-id`.",
+          "Model Context Protocol transport (Streamable HTTP, stateless), authenticated by its own Bearer token, not the app cookie. A missing or invalid token returns 401 with the RFC 9728 resource-metadata pointer. A principal bound to a tenant acts in it, and a fleet principal, key or OAuth grant, names the tenant in a tool's `tenant` argument.",
         ),
-        // A Bearer token (an MCP OAuth access token or an API key), never the cookie. The tenant
-        // comes from the token, or from the `tenant` argument of a tool for a fleet key.
-        security: [{ bearerToken: [] }],
+        // The transport's own Bearer scheme (an MCP OAuth access token or an API key), never the
+        // cookie and never the REST scheme, which reads only an API key.
+        security: [{ [MCP_SECURITY_SCHEME]: [] }],
+        requestBody: {
+          required: true,
+          description:
+            "A JSON-RPC 2.0 message, or a batch of them, as the MCP client sends it. `Accept` must list both `application/json` and `text/event-stream`, or the transport answers 406.",
+          content: {
+            "application/json": {
+              schema: t.Union([
+                JsonRpcMessage,
+                t.Array(JsonRpcMessage),
+              ]) as unknown as BodySchema,
+              example: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+            },
+          },
+        },
         ...NO_TENANT_SELECTOR,
         ...successResponses({
           200: jsonResponse(

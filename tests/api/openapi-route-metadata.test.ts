@@ -1,13 +1,25 @@
 import { describe, expect, test } from "bun:test";
+import Ajv2020 from "ajv/dist/2020";
 import {
   declareTenantHeader,
   fileBodiesAsMultipart,
+  HEADER_PARAMETERS_KEY,
   inlinedComponents,
+  MCP_SECURITY_SCHEME,
   NO_TENANT_SELECTOR,
   OPENAPI_PUBLISH_HEADER,
   servedSpecResponse,
   TENANT_SELECTOR_KEY,
 } from "@/api/lib/openapi";
+import {
+  CHATWOOT_DELIVERY_HEADER,
+  CHATWOOT_SIGNATURE_HEADER,
+  CHATWOOT_TIMESTAMP_HEADER,
+} from "@/modules/chatwoot/signing";
+import {
+  DEFAULT_SIGNATURE_HEADER,
+  DEFAULT_STATIC_HEADER,
+} from "@/modules/webhooks/inbound/auth";
 import { setupPrismaMock } from "@/tests/utils/prisma-mock";
 
 // What the spec says about who can call an operation and how: the session-only routes, the tenant
@@ -20,10 +32,11 @@ const app = (await import("@/app")).default;
 type Operation = {
   security?: unknown[];
   parameters?: { name?: string; in?: string; required?: boolean }[];
-  requestBody?: { content?: Record<string, unknown> };
+  requestBody?: { required?: boolean; content?: Record<string, unknown> };
 };
 type Spec = {
   security?: unknown[];
+  components?: { securitySchemes?: Record<string, unknown> };
   paths: Record<string, Record<string, Operation>>;
 };
 
@@ -270,12 +283,87 @@ describe("the published OpenAPI document", () => {
     }
   });
 
-  // Bug it catches: the MCP transport published as unauthenticated, so a reader sends no token.
-  test("the MCP transport takes a Bearer token and not the cookie", async () => {
+  // Bug it catches: the MCP transport published as unauthenticated, or under the REST API key's
+  // scheme, so a reference reader is offered no token or the wrong one, and a REST client is told
+  // an MCP OAuth token works there (REST only reads API keys).
+  test("the MCP transport takes its own Bearer scheme, which no REST operation takes", async () => {
     const doc = await spec(true);
     const op = (doc.paths["/v1/mcp/"] ?? doc.paths["/v1/mcp"])?.post;
-    expect(op?.security).toEqual([{ bearerToken: [] }]);
+    expect(op?.security).toEqual([{ [MCP_SECURITY_SCHEME]: [] }]);
     expect(hasTenantHeader(op as Operation)).toBe(false);
+    expect(
+      doc.components?.securitySchemes?.[MCP_SECURITY_SCHEME],
+    ).toMatchObject({ type: "http", scheme: "bearer" });
+    const others = Object.entries(doc.paths).flatMap(([path, item]) =>
+      Object.values(item)
+        .filter((o) =>
+          (o.security ?? []).some(
+            (r) =>
+              typeof r === "object" &&
+              r !== null &&
+              MCP_SECURITY_SCHEME in (r as object),
+          ),
+        )
+        .map(() => path),
+    );
+    expect(others.filter((p) => !p.startsWith("/v1/mcp"))).toEqual([]);
+  });
+
+  // Bug it catches: the transport with no request body, so a generated client or curl sends
+  // nothing a JSON-RPC server can answer.
+  test("the MCP transport declares the JSON-RPC body it reads", async () => {
+    const doc = await spec(true);
+    const op = (doc.paths["/v1/mcp/"] ?? doc.paths["/v1/mcp"])?.post;
+    const media = op?.requestBody?.content?.["application/json"] as
+      | { schema?: Record<string, unknown>; example?: unknown }
+      | undefined;
+    expect(op?.requestBody?.required).toBe(true);
+    const validate = new Ajv2020({ strict: false }).compile(
+      media?.schema ?? {},
+    );
+    expect(media?.example).toBeDefined();
+    expect(validate(media?.example)).toBe(true);
+    expect(validate({ jsonrpc: "2.0", id: 1, method: "tools/list" })).toBe(
+      true,
+    );
+    expect(
+      validate([
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+      ]),
+    ).toBe(true);
+    expect(validate({ jsonrpc: "1.0", id: 1, method: "tools/list" })).toBe(
+      false,
+    );
+    expect(validate({ jsonrpc: "2.0", id: 1 })).toBe(false);
+  });
+
+  // Bug it catches: a signed webhook published with only its route token, so the reference offers
+  // no field for the signature and every request it builds answers 401; or a header published
+  // under a name the verifier does not read.
+  test("the signed webhooks declare the headers their verifiers read, and a body", async () => {
+    const doc = await spec(true);
+    const header = (op: Operation | undefined, name: string) =>
+      (op?.parameters ?? []).find((p) => p.in === "header" && p.name === name);
+    const chatwoot = doc.paths["/v1/chatwoot/webhook/{routeToken}"]?.post;
+    expect(header(chatwoot, CHATWOOT_SIGNATURE_HEADER)?.required).toBe(true);
+    expect(header(chatwoot, CHATWOOT_TIMESTAMP_HEADER)?.required).toBe(true);
+    expect(header(chatwoot, CHATWOOT_DELIVERY_HEADER)?.required).toBe(false);
+    expect(chatwoot?.requestBody?.required).toBe(true);
+    expect(chatwoot?.requestBody?.content?.["application/json"]).toBeDefined();
+
+    const inbound = doc.paths["/v1/integrations/inbound/{routeToken}"]?.post;
+    expect(header(inbound, DEFAULT_SIGNATURE_HEADER)?.required).toBe(false);
+    expect(header(inbound, DEFAULT_STATIC_HEADER)?.required).toBe(false);
+
+    for (const op of [chatwoot, inbound]) {
+      expect(
+        (op?.parameters ?? []).some(
+          (p) => p.in === "path" && p.name === "routeToken",
+        ),
+      ).toBe(true);
+    }
+    expect(JSON.stringify(doc)).not.toContain(HEADER_PARAMETERS_KEY);
   });
 });
 

@@ -1,7 +1,16 @@
 import { Elysia, t } from "elysia";
 import logger from "@/api/lib/logger";
-import { doc, errorResponse, jsonResponse } from "@/api/lib/openapi";
+import {
+  doc,
+  errorResponse,
+  headerParameters,
+  jsonResponse,
+} from "@/api/lib/openapi";
 import { trackWork } from "@/lib/shutdown";
+import {
+  DEFAULT_SIGNATURE_HEADER,
+  DEFAULT_STATIC_HEADER,
+} from "@/modules/webhooks/inbound/auth";
 import {
   processInboundDelivery,
   receiveInbound,
@@ -62,6 +71,20 @@ export const integrationsController = new Elysia({
         "Public receptor for an integration's events, authenticated by the route token and the instance's strategy (an HMAC signature, a static header, or the token alone for an Asaas instance set to `NONE`). It acks within 5 seconds and dispatches asynchronously. An unknown token and a failed authentication answer the same 401, so a probe cannot tell which routes are live.",
       ),
       security: [],
+      ...headerParameters([
+        {
+          name: DEFAULT_SIGNATURE_HEADER,
+          required: false,
+          description:
+            "With HMAC_SHA256: the hex signature of the signed message, optionally prefixed `sha256=`. An instance can name another header.",
+        },
+        {
+          name: DEFAULT_STATIC_HEADER,
+          required: false,
+          description:
+            "With STATIC_HEADER: the instance's secret token. An instance can name another header, and Asaas sends `asaas-access-token`.",
+        },
+      ]),
       requestBody: {
         required: true,
         description:

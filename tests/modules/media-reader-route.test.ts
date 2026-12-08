@@ -262,6 +262,24 @@ let seq = 0;
 let stamp = Math.floor(Date.now() / 1000);
 // One message with a voice note and a PDF, delivered on `bot`'s route. A customer's by default,
 // held by a person when `human` (the bot's answer path is not reached), or an attendant's reply.
+// Whether the update's row of this conversation went to the recovery: DEAD, with its job armed.
+async function recoveryArmedFor(convId: number): Promise<boolean> {
+  const rows = await suDb.chatwootWebhookDelivery.findMany({
+    where: { tenantId, conversationId: convId, event: "message_updated" },
+    select: { id: true, status: true },
+  });
+  const jobs = await suDb.schedulerJob.findMany({
+    where: { tenantId, kind: "DELIVERY_RECOVERY" },
+    select: { payload: true },
+  });
+  const armed = new Set(
+    jobs.map((j) =>
+      String((j.payload as { deliveryRowId?: string }).deliveryRowId),
+    ),
+  );
+  return rows.some((r) => r.status === "DEAD" && armed.has(String(r.id)));
+}
+
 async function deliver(p: {
   convId: number;
   chatwootInboxId: number;
@@ -1717,8 +1735,8 @@ describe.skipIf(!dbUp)(
     });
     // A late voice note on a test responder's route asks the strict election: an activation the
     // sibling read could not answer reads nothing, hands the note to nobody else, and does not fail
-    // the delivery.
-    test("a late voice note whose episode cannot be read is read by nobody, and the delivery ends", async () => {
+    // the delivery. Nothing was decided, so the row goes to the recovery.
+    test("a late voice note whose episode cannot be read is read by nobody, and its row goes to the recovery", async () => {
       await deliver({
         convId: 18,
         chatwootInboxId: INBOX_REDIRECT,
@@ -1755,7 +1773,7 @@ describe.skipIf(!dbUp)(
         },
         select: { status: true },
       });
-      expect(row.status).toBe("PROCESSED");
+      expect(row.status).toBe("DEAD");
     });
     // The memory owner is elected from the same routed watchers as the reader.
     test("a watcher with no route owns no memory: the inbox's watchers list only routed ones", async () => {
@@ -3091,8 +3109,9 @@ describe.skipIf(!dbUp)(
     });
 
     // A reading that could not finish (the provider failed) decides nothing, so the update's row goes
-    // back to stating nothing rather than claiming the route chose to put nothing in memory.
-    test("a late update whose reading fails leaves its route's answer open", async () => {
+    // back to stating nothing rather than claiming the route chose to put nothing in memory, and to the
+    // recovery, armed in the same write, instead of closing.
+    test("a late update whose reading fails leaves its route's answer open, for the recovery", async () => {
       onProvider = async () => {
         throw new Error("provider down");
       };
@@ -3115,7 +3134,58 @@ describe.skipIf(!dbUp)(
           where: { tenantId, conversationId: 92, event: "message_updated" },
           select: { status: true, routeRemembers: true },
         }),
-      ).toEqual({ status: "PROCESSED", routeRemembers: null });
+      ).toEqual({ status: "DEAD", routeRemembers: null });
+      expect(await recoveryArmedFor(92)).toBe(true);
+    });
+
+    // The put-back is a CAS on this attempt's own claim: one that lost (the row moved under it) arms
+    // nothing, or the row someone else took would get a recovery of its own.
+    test("a late update whose put-back lost its claim arms no recovery", async () => {
+      onProvider = async () => {
+        throw new Error("provider down");
+      };
+      const lost = appDb.$extends({
+        query: {
+          chatwootWebhookDelivery: {
+            async updateMany({ args, query }) {
+              const data = args.data as { status?: string };
+              const where = args.where as { claimedAt?: unknown };
+              if (data?.status === "DEAD" && where?.claimedAt !== undefined)
+                return { count: 0 };
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      try {
+        await deliver({
+          convId: 103,
+          messageId: 103_001,
+          chatwootInboxId: INBOX_PROD,
+          bot: PROD_BOT,
+          human: true,
+          ledger: true,
+          event: "message_updated",
+          base: lost,
+        });
+      } finally {
+        onProvider = null;
+      }
+      expect(providers.stt).toBeGreaterThan(0);
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: { tenantId, conversationId: 103, event: "message_updated" },
+        select: { id: true, status: true },
+      });
+      expect(row.status).toBe("PROCESSING");
+      expect(
+        await suDb.schedulerJob.count({
+          where: {
+            tenantId,
+            kind: "DELIVERY_RECOVERY",
+            payload: { path: ["deliveryRowId"], equals: String(row.id) },
+          },
+        }),
+      ).toBe(0);
     });
 
     // A watcher reader whose gate cannot be read at all, on a recovery's replay: no answer, so the note
@@ -3146,8 +3216,8 @@ describe.skipIf(!dbUp)(
       expect((await mirrorOf(93)).mediaRefusedThroughMessageId).toBeNull();
     });
 
-    // An endpoint that failed to answer refuses live, where nothing comes after. A recovery's replay
-    // is followed by another attempt: no answer, no mark, and the next attempt asks again.
+    // An endpoint that failed to answer decides nothing, live or on a replay: no mark, and the next
+    // attempt (the recovery's, for a live update) asks again.
     const endpointFailed = {
       outcome: "error",
       reason: "timeout",
@@ -3180,7 +3250,7 @@ describe.skipIf(!dbUp)(
       expect((await mirrorOf(94)).mediaRefusedThroughMessageId).toBeNull();
     });
 
-    test("a live update whose watcher gate endpoint fails keeps the refusal", async () => {
+    test("a live update whose watcher gate endpoint fails writes no mark and goes to the recovery", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3199,10 +3269,11 @@ describe.skipIf(!dbUp)(
         gate.mockRestore();
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBe(95_001n);
+      expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBeNull();
+      expect(await recoveryArmedFor(95)).toBe(true);
     });
 
-    test("a live update whose responder gate endpoint fails keeps the refusal", async () => {
+    test("a live update whose responder gate endpoint fails writes no mark and goes to the recovery", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3221,7 +3292,8 @@ describe.skipIf(!dbUp)(
         gate.mockRestore();
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBe(96_001n);
+      expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBeNull();
+      expect(await recoveryArmedFor(96)).toBe(true);
     });
 
     // The watcher's own gate answered no: that is a decision even when the mark could not be read,

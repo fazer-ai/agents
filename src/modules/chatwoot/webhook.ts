@@ -1234,21 +1234,26 @@ export class TurnOwedToRecovery extends Error {
 // armed, and the line that says so (the sweep's own, `stranded`, at `info` since a recovery is
 // coming). The write retries a full pool. Losing the CAS means something else took the row; failing
 // the write leaves it where it was, to the next drain or the sweep. True when this call handed it over.
-// A recovery's replay whose voice note could not be read, back to DEAD from this attempt's own claim.
-// A restore of the verdict the sweep already announced, so it writes no line of its own.
+// A delivery whose voice note could not be read, back to DEAD from this attempt's own claim. A
+// recovery's replay restores the verdict the sweep already announced, so it writes no line of its own.
+// A first reading (live, or the drain's from the stored body) arms the recovery in the same
+// transaction: a DEAD row with no recovery job is one nothing revisits.
 async function returnUndecidedReplay(
   tenantId: bigint,
   deliveryRowId: bigint,
   claimedAt: Date,
   base: PrismaClient,
+  armRecovery: boolean,
 ): Promise<boolean> {
-  const { count } = await runScopedOn(base, sysCtx(tenantId), (db) =>
-    db.chatwootWebhookDelivery.updateMany({
+  return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    const { count } = await db.chatwootWebhookDelivery.updateMany({
       where: { id: deliveryRowId, status: "PROCESSING", claimedAt },
       data: { status: "DEAD" },
-    }),
-  );
-  return count === 1;
+    });
+    if (count !== 1) return false;
+    if (armRecovery) await armDeliveryRecoveryOn(db, tenantId, deliveryRowId);
+    return true;
+  });
 }
 
 export async function handToRecovery(
@@ -6097,7 +6102,9 @@ async function processDelivery(
     };
     const onAudio = (reading: AudioReading) =>
       settleLate(markUnreadable ? "undecided" : reading);
-    const recovery = params.lateMediaUndecided !== undefined;
+    // A late update's reading is always followed by another when it decides nothing (the
+    // recovery's), so a gate that gave no answer is undecided on every path and writes no mark.
+    const recovery = params.lateMediaUndecided !== undefined || hasLateMedia;
     if (refused) {
       // Nothing goes to a provider: the pass only carries over what the attachment already holds.
       await runEagerMedia(params.tenantId, params.instanceId, n, base, {
@@ -7290,9 +7297,12 @@ async function processDelivery(
   // the next one with nothing provisional in memory. So does the last attempt on a route that cannot
   // fold in the unread-audio marker (an observer with no responder, a test responder): nothing was
   // decided and nothing would be remembered, so the row stays on the loss list.
+  // A first reading (live, or the drain's from the stored body) that decided nothing is held the same
+  // way, and the row goes to the recovery, which owns the attempts and the marker at their end.
   const holdLateMedia =
     lateOutcome === "undecided" &&
-    (params.lateMediaUndecided === "hold" ||
+    (params.lateMediaUndecided === undefined ||
+      params.lateMediaUndecided === "hold" ||
       (params.lateMediaUndecided === "mark" && !routeCouldIngest));
   const routeIngests = routeCouldIngest && !holdLateMedia;
   // An unread copy appended because the election could not be read is a fallback, not the append
@@ -7758,15 +7768,25 @@ async function processDelivery(
   // through PROCESSED: a death between that close and the recovery's put-back would leave a row
   // nothing revisits, with the note unread.
   if (holdLateMedia) {
+    const firstReading = params.lateMediaUndecided === undefined;
     if (
       await returnUndecidedReplay(
         params.tenantId,
         params.deliveryRowId,
         claimedAt,
         base,
+        firstReading,
       )
-    )
-      params.onReplayReturned?.();
+    ) {
+      if (firstReading)
+        logger.warn(
+          "chatwoot: the voice note of message %s could not be read (conv=%s); delivery row %s handed to the recovery",
+          String(n.message?.id ?? "?"),
+          convLabel,
+          String(params.deliveryRowId),
+        );
+      else params.onReplayReturned?.();
+    }
     return "processed";
   }
 

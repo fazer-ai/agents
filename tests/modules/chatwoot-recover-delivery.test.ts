@@ -35,8 +35,12 @@ import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import * as speaksModule from "@/modules/agents/speaks";
 import { followUpDedupeKey } from "@/modules/channel-redirect/followup";
 import { stashMediaAnnotation } from "@/modules/chatwoot/annotations";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import {
+  ChatwootApiError,
+  type ChatwootClient,
+} from "@/modules/chatwoot/client";
 import { CHATWOOT_PLATFORM_SENT_KEY } from "@/modules/chatwoot/constants";
+import { drainStoredChatwootDeliveries } from "@/modules/chatwoot/delivery-queue";
 import * as deliverySweepModule from "@/modules/chatwoot/delivery-sweep";
 import {
   decideDoubtfulRows,
@@ -3216,6 +3220,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     restTranscript?: string;
     // The creation's delivery settled by a turn that had the message.
     turnCovered?: boolean;
+    // The process died before the claim: the row is PENDING with its body, and the drain processes it
+    // first, with its reading failing this way (the file not served, the provider down, or the gate's
+    // endpoint timing out). Undefined: the row is already DEAD, as the sweep leaves it.
+    stored?: "404" | "503" | "gate-timeout" | "read";
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3317,6 +3325,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         },
       },
     });
+    let afterDrain: {
+      status: string;
+      recoveryArmed: boolean;
+      refusedThrough: bigint | null;
+      armed: number;
+    } | null = null;
     try {
       const stub = stubChatwoot({
         conv: over.activated
@@ -3355,6 +3369,120 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         updateAttachmentMeta: async () => ({}),
       });
       let sttCalls = 0;
+      if (over.stored) {
+        const body = JSON.stringify({
+          event: "message_updated",
+          id: messageId,
+          content: "",
+          message_type: "incoming",
+          private: false,
+          created_at: SENT_AT,
+          sender: { id: 77, name: "Cliente", type: "contact" },
+          attachments: [
+            {
+              id: 5000 + messageId,
+              file_type: "audio",
+              data_url: "https://chat.recover.example/audio.ogg",
+            },
+          ],
+          conversation: {
+            id: convId,
+            inbox_id: CHATWOOT_INBOX_ID,
+            status: "open",
+            contact_inbox: { id: 71_000 + convId },
+            meta: { assignee_type: "User", assignee: { id: 9 } },
+          },
+        });
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: rowId },
+          data: {
+            status: "PENDING",
+            claimedAt: null,
+            payload: encryptJson(body),
+          },
+        });
+        const served = client.downloadAttachment;
+        if (over.stored === "404")
+          Object.assign(client, {
+            downloadAttachment: async () => {
+              throw new ChatwootApiError(404, "GET attachment");
+            },
+          });
+        try {
+          await drainStoredChatwootDeliveries({
+            base: over.base ?? appDb,
+            tenantId,
+            minAgeMs: 0,
+            deps: {
+              ...depsWith(stub),
+              sttFetch: (async () => {
+                sttCalls += 1;
+                return over.stored === "503"
+                  ? new Response("upstream down", { status: 503 })
+                  : new Response(
+                      JSON.stringify({ text: "quero trocar o horário" }),
+                      {
+                        status: 200,
+                        headers: { "content-type": "application/json" },
+                      },
+                    );
+              }) as unknown as typeof fetch,
+            },
+          });
+          let drained = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: rowId },
+            select: { status: true },
+          });
+          for (
+            let i = 0;
+            i < 200 &&
+            (drained.status === "PENDING" || drained.status === "PROCESSING");
+            i++
+          ) {
+            await Bun.sleep(25);
+            drained = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+              where: { id: rowId },
+              select: { status: true },
+            });
+          }
+          const jobs = await suDb.schedulerJob.findMany({
+            where: { tenantId, kind: "DELIVERY_RECOVERY" },
+            select: { payload: true },
+          });
+          const mirrored = await suDb.conversation.findFirstOrThrow({
+            where: { tenantId, chatwootConversationId: convId },
+            select: { mediaRefusedThroughMessageId: true },
+          });
+          const appends = await suDb.schedulerJob.count({
+            where: {
+              tenantId,
+              kind: { in: ["INGEST_MESSAGE", "INGEST_FALLBACK"] },
+              payload: { path: ["messageId"], equals: messageId },
+            },
+          });
+          afterDrain = {
+            status: drained.status,
+            recoveryArmed: jobs.some(
+              (j) =>
+                (j.payload as { deliveryRowId?: string }).deliveryRowId ===
+                String(rowId),
+            ),
+            refusedThrough: mirrored.mediaRefusedThroughMessageId,
+            armed: appends,
+          };
+        } finally {
+          Object.assign(client, { downloadAttachment: served });
+        }
+        // The recovery job the drain armed is the next attempt, run below; left queued, it would
+        // run again in a later test's claim.
+        await suDb.schedulerJob.deleteMany({
+          where: {
+            tenantId,
+            kind: "DELIVERY_RECOVERY",
+            payload: { path: ["deliveryRowId"], equals: String(rowId) },
+          },
+        });
+      }
       const sttFetch = (async () => {
         sttCalls += 1;
         return over.stt === "fails"
@@ -3436,7 +3564,16 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         where: { tenantId, conversationId: conv.id, stage: "memory" },
         select: { level: true, detail: true, agentId: true },
       });
+      const recoveryJobs = await suDb.schedulerJob.count({
+        where: {
+          tenantId,
+          kind: "DELIVERY_RECOVERY",
+          payload: { path: ["deliveryRowId"], equals: String(rowId) },
+        },
+      });
       return {
+        afterDrain,
+        recoveryJobs,
         outcome,
         outcomes: [...outcomes, outcome],
         statuses: seen.map((x) => x.status),
@@ -3715,6 +3852,76 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   // so, and the row closes instead of spending every attempt on work the route never does.
   // The words another delivery wrote back since change nothing of that decision: the replay rebuilt
   // with them says so too, instead of reporting nothing and spending the attempts.
+  // The process died before the claim, so the row is PENDING with its body and the drain reads the
+  // note first. A reading that decides nothing there (the file not served, the provider down, the
+  // gate's endpoint silent) is no decision: the row goes to the recovery, armed with it, with no words,
+  // no marker and no refusal mark, and the recovery's attempt reads the note.
+  test.each([
+    ["the file is not served", "404", 7826],
+    ["the provider is down", "503", 7827],
+    ["the gate's endpoint times out", "gate-timeout", 7828],
+  ] as const)(
+    "a stored unread update whose first reading fails because %s goes to the recovery, which reads it",
+    async (_label, stored, convId) => {
+      const answers =
+        stored === "gate-timeout"
+          ? [endpointSays("error"), endpointSays("allowed")]
+          : [endpointSays("allowed"), endpointSays("allowed")];
+      const gate = spyOn(
+        contactAuthService,
+        "authorizeContact",
+      ).mockImplementation(async () => answers.shift() as never);
+      try {
+        const r = await recoverUnreadNote({
+          convId,
+          stored,
+          gate: endpointGate,
+        });
+        expect(r.afterDrain).toEqual({
+          status: "DEAD",
+          recoveryArmed: true,
+          refusedThrough: null,
+          armed: 0,
+        });
+        expect(r.outcome).toBe("recovered");
+        expect(r.armed).toHaveLength(1);
+        expect(r.armed[0]).toContain("quero trocar o horário");
+        expect(r.refusedThrough).toBeNull();
+        expect(r.row.status).toBe("PROCESSED");
+      } finally {
+        gate.mockRestore();
+      }
+    },
+  );
+
+  // A provider timeout this process holds for the note from an earlier reading is no answer either:
+  // the drain's reading sends the note again instead of taking the stashed timeout as the reading.
+  test("a stored unread update whose provider timed out earlier in the process is read again by the drain", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7829,
+      stored: "read",
+      timedOutBefore: true,
+    });
+    expect(r.afterDrain).toMatchObject({
+      status: "PROCESSED",
+      recoveryArmed: false,
+      armed: 1,
+    });
+    expect(r.sttCalls).toBe(1);
+  });
+
+  // The recovery's own put-back arms nothing: the job that ran the attempt carries its count, and a
+  // re-arm would reset it, so a note that never reads would be retried without end.
+  test("a recovery's attempt that decides nothing arms no recovery of its own", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7830,
+      stt: "fails",
+      viaJob: true,
+    });
+    expect(r.row.status).toBe("DEAD");
+    expect(r.recoveryJobs).toBe(0);
+  });
+
   test("a test responder outside an activation closes a stranded unread update rebuilt with its words", async () => {
     const r = await recoverUnreadNote({
       convId: 7824,

@@ -1865,6 +1865,12 @@ export interface ProcessChatwootParams {
   // Told when a recovery's replay left a late voice note owed (no proof, row back on DEAD), whatever
   // the reading said: the recovery then spends the attempt instead of reporting the row recovered.
   onLateNoteOwed?: () => void;
+  // Told when a late voice note closes on the ledger's word that a turn covered its message: nothing
+  // was lost, so the recovery closes the row without the line that counts toward its rate.
+  onLateCovered?: () => void;
+  // Told when a late voice note closes on the last attempt's marker: the words are lost, so the
+  // recovery's closing line names that loss instead of a recovery.
+  onLateMarked?: () => void;
   // The role the route had WHEN THE DELIVERY ARRIVED, from the ledger's `routeObserved`; only a
   // recovery passes it. Bindings move, and re-deriving could replay a watcher's delivery as the
   // responder, which answers. A live delivery leaves it undefined.
@@ -7355,7 +7361,7 @@ async function processDelivery(
   let ingested: IngestOutcome = "nothing";
   // Why the ingestion answered "nothing", and which deliberate stand-down this route reported: the
   // two halves of a late voice note's proof that are not an append (see `lateProof`).
-  let nothingWhy: LateNothing | null = null;
+  let nothingWhy = null as LateNothing | null;
   let standDown: "stand-down" | "no-reader" | "test" | "reader" | null = null;
   // The media's reader owns the message's memory: beside a responder that does not remember but whose
   // turn reads this message (a test responder in a conversation /teste activated), that turn writes it
@@ -7979,6 +7985,8 @@ async function processDelivery(
     }
     return "processed";
   }
+  if (lateProof === "turn") params.onLateCovered?.();
+  if (lateProof === "marker") params.onLateMarked?.();
 
   // tx2: mark processed. NOTE: a crash between tx1 and tx2 strands the row in PROCESSING; the stranded
   // delivery sweep (./delivery-sweep.ts) reports it and arms a recovery, which comes back through this

@@ -67,6 +67,7 @@ import * as contactAuthService from "@/modules/contact-auth/service";
 import * as failureNoteModule from "@/modules/conversations/failure-note";
 import * as watermarkModule from "@/modules/debounce/watermark";
 import { claimReplyBurst } from "@/modules/debounce/watermark";
+import { recoverySubjectOf } from "@/modules/flowlog/alerts";
 import * as flowlogModule from "@/modules/flowlog/service";
 import { JOB_DEATH_LEVEL } from "@/modules/scheduler/lanes";
 import type { ClaimedJob } from "@/modules/scheduler/service";
@@ -3220,6 +3221,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     restTranscript?: string;
     // The creation's delivery settled by a turn that had the message.
     turnCovered?: boolean;
+    // The same, settled only after the drain read the stored update live.
+    turnCoveredLater?: boolean;
     // The process died before the claim: the row is PENDING with its body, and the drain processes it
     // first, with its reading failing this way (the file not served, the provider down, or the gate's
     // endpoint timing out). Undefined: the row is already DEAD, as the sweep leaves it.
@@ -3302,7 +3305,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           ),
         },
       });
-    if (over.turnCovered) {
+    const coverByTurn = async () => {
       const sibling = await seedDeadDelivery({
         conversationId: convId,
         inboundMessageId: messageId,
@@ -3313,7 +3316,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         where: { id: sibling },
         data: { turnCovered: true },
       });
-    }
+    };
+    if (over.turnCovered) await coverByTurn();
     const before = await suDb.agent.findUniqueOrThrow({
       where: { id: agentDbId },
       select: { settings: true, mode: true },
@@ -3438,9 +3442,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           conversation: {
             id: convId,
             inbox_id: CHATWOOT_INBOX_ID,
-            status: "open",
             contact_inbox: { id: 71_000 + convId },
-            meta: { assignee_type: "User", assignee: { id: 9 } },
+            ...(over.activated
+              ? { status: "pending", meta: {} }
+              : {
+                  status: "open",
+                  meta: { assignee_type: "User", assignee: { id: 9 } },
+                }),
           },
         });
         await suDb.chatwootWebhookDelivery.update({
@@ -3535,6 +3543,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           },
         });
       }
+      if (over.turnCoveredLater) await coverByTurn();
       if (over.offAfterDrain)
         await suDb.agent.update({
           where: { id: agentDbId },
@@ -3672,6 +3681,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         where: { tenantId, conversationId: conv.id, stage: "memory" },
         select: { level: true, detail: true, agentId: true },
       });
+      const deliveryLines = await flowLogRows(suDb, {
+        orderBy: { id: "asc" },
+        where: { tenantId, conversationId: conv.id, stage: "delivery" },
+        select: { stage: true, level: true, status: true, detail: true },
+      });
       const recoveryJobs = await suDb.schedulerJob.count({
         where: {
           tenantId,
@@ -3698,6 +3712,12 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           reason: (l.detail as { reason?: string } | null)?.reason ?? null,
         })),
         memoryLineAgents: memoryLines.map((l) => l.agentId),
+        // Each delivery line's outcome and level, and whether it counts toward the recovery rate.
+        deliveryLines: deliveryLines.map((l) => ({
+          outcome: (l.detail as { outcome?: string } | null)?.outcome ?? null,
+          level: l.level,
+          counted: recoverySubjectOf(l as never),
+        })),
         convDbId: conv.id,
       };
     } finally {
@@ -4104,6 +4124,24 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.row.status).toBe("PROCESSED");
   });
 
+  // A live note on a conversation the bot holds goes to the recovery, and a turn covers the message
+  // before it runs: nothing was lost, so the recovery closes the row without the warn line that
+  // counts toward its rate.
+  test("a stranded note a turn covered after the live reading closes without counting as recovered", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7858,
+      stored: "read",
+      activated: true,
+      turnCoveredLater: true,
+      viaJob: true,
+    });
+    expect(r.afterDrain).toMatchObject({ status: "DEAD", recoveryArmed: true });
+    expect(r.outcome).toEqual({ outcome: "done" });
+    expect(r.row.status).toBe("PROCESSED");
+    expect(r.armed).toEqual([]);
+    expect(r.deliveryLines).toEqual([]);
+  });
+
   // An attempt before the last whose reading decided nothing stays spent, even where a turn already
   // had the message: the hold keeps the row for the next attempt rather than closing on that proof.
   test("an attempt before the last that cannot read a note a turn had keeps the row owed", async () => {
@@ -4146,6 +4184,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.armed).toHaveLength(1);
     expect(r.armed[0]).toContain("quero trocar o horário");
     expect(r.row.status).toBe("PROCESSED");
+    expect(r.deliveryLines).toEqual([
+      { outcome: "recovered", level: "warn", counted: true },
+    ]);
   });
 
   // The update was the conversation's first event and the process died after the claim, before the
@@ -4210,13 +4251,17 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       urlFromRun: 99,
       attempts: 2,
     });
-    expect(r.outcome).toBe("recovered");
+    expect(r.outcome).toBe("media_unread");
     expect(r.sttCalls).toBe(0);
     expect(r.armed).toHaveLength(1);
     expect(r.armed[0]).toContain("mensagem de áudio não audível");
     expect(r.row.status).toBe("PROCESSED");
     expect(r.memoryLines).toEqual([
       { level: "error", reason: "media_recovery_undecidable" },
+    ]);
+    // The words are lost: the closing line names that loss, and it is no recovery the rate counts.
+    expect(r.deliveryLines).toEqual([
+      { outcome: "media_unread", level: "warn", counted: false },
     ]);
   });
 
@@ -4393,7 +4438,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       stt: "fails",
       attempts: 2,
     });
-    expect(r.outcome).toBe("recovered");
+    expect(r.outcome).toBe("media_unread");
     expect(r.armed).toHaveLength(1);
     expect(r.armed[0]).toContain("mensagem de áudio não audível");
     expect(r.row.status).toBe("PROCESSED");
@@ -4412,7 +4457,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       attempts: 2,
       activated: true,
     });
-    expect(r.outcome).toBe("recovered");
+    expect(r.outcome).toBe("media_unread");
     expect(r.armed).toHaveLength(1);
     expect(r.armed[0]).toContain("mensagem de áudio não audível");
     expect(r.row.status).toBe("PROCESSED");

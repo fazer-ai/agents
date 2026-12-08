@@ -121,6 +121,12 @@ export type RecoveryOutcome =
   // The delivery path ran. Whether it ANSWERED is the delivery path's business: the gates it applies
   // may consume the message deliberately, and that is a recovery that worked.
   | "recovered"
+  // The delivery path closed a late voice note because a turn already covered its message: no loss
+  // to close, so no closing line and no count toward the recovery rate. Done, like `recovered`.
+  | "covered"
+  // The last attempt closed a late voice note on its marker, the words lost: done, with a closing
+  // line that names the loss (the memory line beside it pages) instead of a recovery.
+  | "media_unread"
   // The row is not ours to recover: it is no longer DEAD, or another pass won the claim between the
   // read and the CAS. Somebody else is doing this work, so there is nothing to retry.
   | "superseded"
@@ -1322,6 +1328,8 @@ async function runRecovery(params: {
   let returned = false;
   // Whether that put-back was a late voice note left owed, whatever the reading said.
   let lateOwed = false;
+  let lateCovered = false;
+  let lateMarked = false;
   // What the ingestion answered; null means it never ran. A memory-only replay reports no turn,
   // so `turnOutcome` stays null and passes every settlement test below, which is wrong for one that
   // also remembered nobody: an inbox unbound, switched off or flipped to test mode during the wait
@@ -1370,6 +1378,12 @@ async function runRecovery(params: {
       },
       onLateNoteOwed: () => {
         lateOwed = true;
+      },
+      onLateCovered: () => {
+        lateCovered = true;
+      },
+      onLateMarked: () => {
+        lateMarked = true;
       },
       // NOTE: handed to the direct turn, whose end-of-turn rewrites of the channel do not count it
       // as another invoke; every other reader still does.
@@ -1568,6 +1582,14 @@ async function runRecovery(params: {
     return turnThrew || memoryUnsettled ? "unreachable" : "superseded";
   }
 
+  if (lateCovered) {
+    logger.info(
+      "chatwoot recovery: %s (conversation %d) closed, a turn had already covered the voice note's message",
+      row.deliveryId,
+      conversationId,
+    );
+    return "covered";
+  }
   // The line that closes the loss, written HERE: `retireCoveredDeliveries` corrects only rows
   // it moves out of `DEAD` itself, and this row left `DEAD` at the claim, so without this it leaves
   // the worklist with the operator's page about it still open. "recovered" rather than "answered" or
@@ -1604,9 +1626,10 @@ async function runRecovery(params: {
     {
       stage: "delivery",
       level: "warn",
-      status: "ok",
+      status: lateMarked ? "error" : "ok",
       detail: {
-        outcome: "recovered",
+        // A note whose words never came closes on its marker: a loss, kept out of the recovery rate.
+        outcome: lateMarked ? "media_unread" : "recovered",
         deliveryEvent: row.event,
         // The three the sweep's own loss line carries, so the two can be read as one story, plus
         // the delivery id its log line named.
@@ -1627,7 +1650,7 @@ async function runRecovery(params: {
       conversationId,
     );
   }
-  return "recovered";
+  return lateMarked ? "media_unread" : "recovered";
 }
 
 // The contact's pairing a stored webhook body names (`conversation.contact_inbox.id`), or null for a

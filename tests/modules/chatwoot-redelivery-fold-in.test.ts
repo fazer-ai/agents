@@ -14,8 +14,17 @@ import { armIngest, ingestDedupeKey } from "@/graph/ingest-job";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
-import { claimDueTrafficJobs } from "@/modules/scheduler/service";
-import { runClaimed } from "@/modules/scheduler/worker";
+import { flushDebounceJob } from "@/modules/debounce/handler";
+import {
+  claimDueDebounceJobs,
+  claimDueTrafficJobs,
+} from "@/modules/scheduler/service";
+import {
+  getJobHandler,
+  registerJobHandler,
+  runClaimed,
+  unregisterJobHandler,
+} from "@/modules/scheduler/worker";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 
@@ -77,7 +86,20 @@ const pdf = (id: number): Attachment => ({
 describe.skipIf(!dbUp)(
   "a redelivery that stands down keeps what only it carries (issue #1929)",
   () => {
+    const previousDebounce = getJobHandler("DEBOUNCE");
     beforeAll(async () => {
+      // The flush with this file's model and Chatwoot double, put back in `afterAll`.
+      registerJobHandler("DEBOUNCE", (job, base) =>
+        flushDebounceJob({
+          job,
+          base,
+          deps: {
+            makeModel: makeModel as never,
+            makeClient: async () => client,
+            sleep: async () => {},
+          },
+        }),
+      );
       globalThis.fetch = (async () =>
         new Response(JSON.stringify({}), {
           status: 200,
@@ -131,10 +153,12 @@ describe.skipIf(!dbUp)(
 
     afterAll(async () => {
       globalThis.fetch = realFetch;
+      if (previousDebounce) registerJobHandler("DEBOUNCE", previousDebounce);
+      else unregisterJobHandler("DEBOUNCE");
       if (!dbUp) return;
       const cp = await getCheckpointer();
       for (const conv of [
-        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810,
+        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812,
       ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
@@ -168,14 +192,13 @@ describe.skipIf(!dbUp)(
       await appDb.$disconnect();
     });
 
-    async function drainJobs(): Promise<void> {
+    // `at` past the debounce window runs the flush too.
+    async function drainJobs(at = new Date()): Promise<void> {
       for (let pass = 0; pass < 10; pass++) {
-        const claimed = await claimDueTrafficJobs(
-          50,
-          appDb,
-          new Date(),
-          tenantId,
-        );
+        const claimed = [
+          ...(await claimDueTrafficJobs(50, appDb, at, tenantId)),
+          ...(await claimDueDebounceJobs(50, appDb, at, tenantId)),
+        ];
         if (claimed.length === 0) return;
         for (const job of claimed) await runClaimed(job, appDb);
       }
@@ -259,6 +282,8 @@ describe.skipIf(!dbUp)(
       onRow?: (id: bigint) => void;
       // A payload that names no contact-inbox, so the conversation keys its own thread.
       noContactInbox?: boolean;
+      // The row carries the conversation and message columns the receiver writes.
+      realRow?: boolean;
     }): Promise<string | null> {
       stamp += 1;
       const page = pages.get(args.conv) ?? [];
@@ -302,6 +327,10 @@ describe.skipIf(!dbUp)(
           deliveryId: `fi-${process.pid}-${deliverySeq}`,
           event: args.event ?? "message_created",
           status: "PENDING",
+          // A real row names its conversation and message, which is what a turn's settlement finds.
+          ...(args.realRow
+            ? { conversationId: args.conv, inboundMessageId: args.messageId }
+            : {}),
         },
         select: { id: true },
       });
@@ -318,7 +347,7 @@ describe.skipIf(!dbUp)(
           seen.outcome = r.kind === "outcome" ? r.outcome : "error";
         },
         deps: {
-          makeModel,
+          makeModel: makeModel as never,
           makeClient: async () => client,
           sleep: async () => {},
         },
@@ -688,46 +717,72 @@ describe.skipIf(!dbUp)(
       });
     });
 
-    test("on a conversation with no contact-inbox thread, a message a dispensal range covers is still read into that thread", async () => {
-      expect(
-        await deliver({
-          conv: 9809,
-          messageId: 90,
-          heldByPerson: false,
-          content: "primeira",
-          noContactInbox: true,
-        }),
-      ).toBe("posted");
-      const conv = await suDb.conversation.findFirstOrThrow({
-        where: { tenantId, chatwootConversationId: 9809 },
-        select: { id: true },
+    // A conversation-keyed thread has no ingestion, so the only way to read a decided message into it
+    // is a model run, whose tools act on a message nobody is to answer. It stands down instead, with
+    // debounce on and off alike, and the message stays out of that thread.
+    for (const [conv, debounce] of [
+      [9809, false],
+      [9812, true],
+    ] as const) {
+      test(`on a conversation with no contact-inbox thread, a message a dispensal range covers runs no model and no tool (debounce ${debounce ? "on" : "off"})`, async () => {
+        expect(
+          await deliver({
+            conv,
+            messageId: 90,
+            heldByPerson: false,
+            content: "primeira",
+            noContactInbox: true,
+          }),
+        ).toBe("posted");
+        const row = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: conv },
+          select: { id: true },
+        });
+        await suDb.replyDispensal.create({
+          data: {
+            tenantId,
+            conversationId: row.id,
+            fromMessageId: 90,
+            toMessageId: 95,
+          },
+        });
+        const before = snapshot();
+        let ledger = 0n;
+        await setDebounce(debounce);
+        try {
+          await deliver({
+            conv,
+            messageId: 91,
+            heldByPerson: false,
+            content: `tardia-${conv}`,
+            noContactInbox: true,
+            realRow: true,
+            onRow: (id) => {
+              ledger = id;
+            },
+          });
+        } finally {
+          await setDebounce(false);
+        }
+        expect(snapshot()).toEqual(before);
+        const cp = await getCheckpointer();
+        const thread = `${tenantId}:${instanceId}:${conv}`;
+        const state = await cp.get({ configurable: { thread_id: thread } });
+        const fallback = ((
+          state?.channel_values as { messages?: BaseMessage[] }
+        )?.messages ?? []) as BaseMessage[];
+        expect(
+          fallback.filter((m) => String(m.content).includes(`tardia-${conv}`))
+            .length,
+        ).toBe(0);
+        const settled = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+          where: { id: ledger },
+          select: { status: true },
+        });
+        expect(settled.status).toBe("PROCESSED");
+        await cp.deleteThread(thread);
       });
-      await suDb.replyDispensal.create({
-        data: {
-          tenantId,
-          conversationId: conv.id,
-          fromMessageId: 90,
-          toMessageId: 95,
-        },
-      });
-      await deliver({
-        conv: 9809,
-        messageId: 91,
-        heldByPerson: false,
-        content: "tardia-h",
-        noContactInbox: true,
-      });
-      const cp = await getCheckpointer();
-      const state = await cp.get({
-        configurable: { thread_id: `${tenantId}:${instanceId}:9809` },
-      });
-      const fallback = ((state?.channel_values as { messages?: BaseMessage[] })
-        ?.messages ?? []) as BaseMessage[];
-      expect(
-        fallback.filter((m) => String(m.content).includes("tardia-h")).length,
-      ).toBe(1);
-      await cp.deleteThread(`${tenantId}:${instanceId}:9809`);
-    });
+    }
 
     test("a placeholder armed after the words for the same message does not replace them in the queue", async () => {
       const graphThreadId = contactInboxThreadId(

@@ -5,9 +5,14 @@ import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
+import config from "@/config";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestHandler } from "@/graph/ingest-job";
 import { buildThreadStateGraph } from "@/graph/thread-state";
+import {
+  clearMediaAnnotations,
+  mediaAnnotationFor,
+} from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { recoverStrandedDelivery } from "@/modules/chatwoot/recover-delivery";
@@ -48,6 +53,7 @@ const WORDS = "quero trocar o horário da consulta";
 const SENT_AT = Math.floor(Date.now() / 1000) - 600;
 let tenantId = 0n;
 let instanceId = 0n;
+let agentId = 0n;
 
 function audioMessage(id: number, restWords = true) {
   return {
@@ -148,7 +154,7 @@ describe.skipIf(!dbUp)(
           },
         },
       });
-      const agentId = agent.id;
+      agentId = agent.id;
       await suDb.chatwootAgentBot.create({
         data: {
           tenantId,
@@ -394,6 +400,92 @@ describe.skipIf(!dbUp)(
       expect(sent).toEqual([[convId, "Entendi."]]);
     });
 
+    // A process that drains no flush (its debounce worker off) does not wait for one: the replay reads
+    // the note now.
+    test("a replay does not wait for a flush when this process drains none", async () => {
+      const convId = 9803;
+      const messageId = 9903;
+      const contactInboxId = 81_000 + convId;
+      const webhook = (event: string) =>
+        normalizeChatwootEvent({
+          event,
+          id: messageId,
+          content: "",
+          message_type: "incoming",
+          private: false,
+          created_at: SENT_AT,
+          sender: { id: 77, name: "Cliente", type: "contact" },
+          inbox: { id: INBOX, name: "Suporte" },
+          attachments: [
+            {
+              id: 5000 + messageId,
+              file_type: "audio",
+              data_url: "https://chat.repro.example/audio.ogg",
+            },
+          ],
+          conversation: {
+            id: convId,
+            inbox_id: INBOX,
+            status: "pending",
+            contact_inbox: { id: contactInboxId },
+            meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+          },
+        });
+      const memory = new MemorySaver();
+      const sent: Array<[number, string]> = [];
+      let sttOk = false;
+      const deps = {
+        makeClient: client(messageId, sent),
+        makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+        checkpointer: memory,
+        sleep: async () => {},
+        sttFetch: (async () =>
+          sttOk
+            ? new Response(JSON.stringify({ text: WORDS }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              })
+            : new Response("down", { status: 503 })) as unknown as typeof fetch,
+      };
+      for (const event of ["message_created", "message_updated"]) {
+        const n = webhook(event);
+        if (!n) throw new Error("the webhook did not normalize");
+        await recordAndProcessChatwootDelivery({
+          tenantId,
+          instanceId,
+          deliveryId: `rdl-${process.pid}-${messageId}-${event}`,
+          agentBotId: BOT,
+          normalized: n,
+          base: appDb,
+          deps,
+        });
+        sttOk = true;
+      }
+      expect(
+        await suDb.schedulerJob.count({
+          where: { tenantId, kind: "DEBOUNCE", status: "PENDING" },
+        }),
+      ).toBeGreaterThan(0);
+      const lateRow = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: { tenantId, conversationId: convId, event: "message_updated" },
+        select: { id: true },
+      });
+      const saved = config.debounceWorker.enabled;
+      config.debounceWorker.enabled = false;
+      try {
+        expect(
+          await recoverStrandedDelivery({
+            tenantId,
+            deliveryRowId: lateRow.id,
+            base: appDb,
+            deps,
+          }),
+        ).not.toBe("deferred");
+      } finally {
+        config.debounceWorker.enabled = saved;
+      }
+    });
+
     // The update brings the words on the wire while the creation's flush is queued, and Chatwoot's page
     // does not carry them yet: the flush reads the update's words, with no provider call.
     test("a live update's words reach a queued flush", async () => {
@@ -500,6 +592,80 @@ describe.skipIf(!dbUp)(
         1,
       );
       expect(sttCalls).toBe(0);
+    });
+
+    // A /teste responder queues its turn but remembers nothing between turns, so the update with the
+    // words reaches no memory of its own: the words still go where that turn's flush reads them.
+    test("a live update's words are kept for a test responder's queued flush", async () => {
+      const convId = 9804;
+      const messageId = 9904;
+      clearMediaAnnotations();
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "test" },
+      });
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "pending",
+          testActivatedAt: new Date(),
+          threadId: `rdl-${process.pid}-${convId}`,
+          lastEventAt: new Date(SENT_AT * 1000),
+          contactInboxId: 81_000 + convId,
+        },
+      });
+      try {
+        const n = normalizeChatwootEvent({
+          event: "message_updated",
+          id: messageId,
+          content: "",
+          message_type: "incoming",
+          private: false,
+          created_at: SENT_AT,
+          sender: { id: 77, name: "Cliente", type: "contact" },
+          inbox: { id: INBOX, name: "Suporte" },
+          attachments: [
+            {
+              id: 5000 + messageId,
+              file_type: "audio",
+              data_url: "https://chat.repro.example/audio.ogg",
+              transcribed_text: WORDS,
+            },
+          ],
+          conversation: {
+            id: convId,
+            inbox_id: INBOX,
+            status: "pending",
+            contact_inbox: { id: 81_000 + convId },
+            meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+          },
+        });
+        if (!n) throw new Error("the webhook did not normalize");
+        await recordAndProcessChatwootDelivery({
+          tenantId,
+          instanceId,
+          deliveryId: `rdl-${process.pid}-${messageId}-updated`,
+          agentBotId: BOT,
+          normalized: n,
+          base: appDb,
+          deps: {
+            makeClient: client(messageId, [], false),
+            makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+            checkpointer: new MemorySaver(),
+            sleep: async () => {},
+          },
+        });
+        expect(
+          mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
+        ).toBe(WORDS);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { mode: "production" },
+        });
+      }
     });
   },
 );

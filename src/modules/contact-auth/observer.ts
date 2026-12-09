@@ -85,9 +85,6 @@ async function observerGateVerdict(
     stage: "rule" | "both";
     // Told when the endpoint question behind the verdict was asked, for a caller that joined it.
     onAskedAt?: (askedAt: number) => void;
-    // Told when the endpoint failed to answer (a timeout, an error status), which the verdict files
-    // with its refusals.
-    onEndpointError?: () => void;
   },
 ): Promise<"allowed" | "refused" | "endpoint_refused" | "unreadable"> {
   const cfg = readContactAuthConfig(p.settings);
@@ -148,7 +145,6 @@ async function observerGateVerdict(
     }
     if (verdict.askedAt !== undefined) opts.onAskedAt?.(verdict.askedAt);
     if (verdict.outcome === "allowed") return "allowed";
-    if (verdict.outcome === "error") opts.onEndpointError?.();
     // Only a refusal by the conditions is one the tick can reach again; the endpoint's, and one
     // reached before either stage (a conversation with no contact yet), are not.
     return verdict.stage === "rule" ? "refused" : "endpoint_refused";
@@ -185,9 +181,6 @@ export function observerRuleVerdict(
 // refusal needs no such step, the tick asks them again. A tick already running is not stopped.
 export async function observerArmPermit(
   p: ObserverRuleParams,
-  // Told when the gate gave no answer (a read that failed, an endpoint that failed to answer), which
-  // the null below does not say apart from a no.
-  opts?: { onUndecided?: () => void },
 ): Promise<ObserverPermit | null> {
   // When the endpoint question was asked, the same for every caller of one flight; this call's own
   // time only for a verdict no endpoint question stands behind.
@@ -200,7 +193,6 @@ export async function observerArmPermit(
       askedAt = t;
       endpointAsked = true;
     },
-    onEndpointError: () => opts?.onUndecided?.(),
   });
   if (verdict === "allowed") {
     const key = refusalKey(p);
@@ -211,7 +203,6 @@ export async function observerArmPermit(
     }
     return { askedAt, ...(endpointAsked ? { endpointAsked: true } : {}) };
   }
-  if (verdict === "unreadable") opts?.onUndecided?.();
   // A gate that could not be read on one that asks an endpoint is taken as the endpoint's no: the
   // tick will not ask it, so an earlier allow's observation would otherwise run on a verdict nobody
   // could confirm.

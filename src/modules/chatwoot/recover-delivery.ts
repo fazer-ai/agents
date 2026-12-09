@@ -11,6 +11,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
+import config from "@/config";
 import { chatwootThreadId, resolveGraphThreadId } from "@/graph/checkpointer";
 import { isTurnInFlight, reserveTurn } from "@/graph/inflight";
 import type { RuntimeDeps } from "@/graph/runtime";
@@ -147,9 +148,9 @@ export type RecoveryOutcome =
   // Repairable by an operator, and durable until they do it, which is what makes it a different
   // answer from `deferred`: one is waited out, the other has to be given up on eventually.
   | "unreachable"
-  // A late voice note's reading gave no answer (the provider, the file, the gate's endpoint, the reader
-  // election or the refusal mark): retried like `unreachable`, under its own reason, since the account
-  // itself was read.
+  // A late voice note's reading gave no answer (the provider, the file, the reader election or the
+  // refusal mark): retried like `unreachable`, under its own reason, since the account itself was
+  // read.
   | "media_undecided"
   // The row cannot be recovered, ever, and stays DEAD. Its message remains in the operator's
   // worklist, which is the honest place for it.
@@ -1343,9 +1344,10 @@ async function runRecovery(params: {
   }
   // NOTE: A queued flush is a turn still coming for this conversation, and it reads the note's words
   // in with the message: a replay that folded them in first would leave them twice in memory. The
-  // ledger answers after the flush, so the replay waits for it.
+  // ledger answers after the flush, so the replay waits for it, while this process drains flushes.
   if (
     replaysUnreadNote &&
+    config.debounceWorker.enabled &&
     (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.schedulerJob.findFirst({
         where: {
@@ -2482,7 +2484,11 @@ export async function announceUnanswered(
     // Asked before the line, of the conversation and not the row (`supersededLive`). Where it
     // moved on, the line is `info` with `outcome: "superseded"`, which pages nobody: both outcomes
     // below describe a conversation that is still waiting on this message, and this one is not.
+    // A voice note owed to memory is no customer waiting: a person's reply or a resolve answers the
+    // customer, never the memory, so its loss is said whatever the conversation did since.
+    const noteLost = !reply && row.lateMediaUnread === true;
     const supersededBy =
+      !noteLost &&
       opts.readConversation !== false &&
       row.conversationId !== null &&
       row.inboundMessageId !== null

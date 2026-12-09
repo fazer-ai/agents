@@ -267,7 +267,12 @@ import {
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
+import {
+  armDeliveryRecoveryOn,
+  deliveryRecoveryDedupeKey,
+  isRecoverableStrand,
+  MAX_RECOVERY_AGE_MS,
+} from "./recover-delivery";
 import {
   cleanTranscription,
   lateParts,
@@ -1268,9 +1273,9 @@ async function returnUndecidedReplay(
     // NOTE: The conversation's mirror lock, so two rows of one note cannot both record the debt.
     if (note.conversationId !== null)
       await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${chatwootThreadId(tenantId, note.instanceId, note.conversationId)})::bigint)`;
-    const sibling =
+    const owing =
       readerConfirmed && note.messageId !== null
-        ? await db.chatwootWebhookDelivery.findFirst({
+        ? await db.chatwootWebhookDelivery.findMany({
             where: {
               tenantId,
               chatwootInstanceId: note.instanceId,
@@ -1278,10 +1283,32 @@ async function returnUndecidedReplay(
               lateMediaOwed: true,
               status: { in: ["DEAD", "PROCESSING"] },
               id: { not: deliveryRowId },
+              receivedAt: { gt: new Date(Date.now() - MAX_RECOVERY_AGE_MS) },
             },
-            select: { id: true },
+            select: { id: true, status: true },
           })
-        : null;
+        : [];
+    // A sibling holds the debt only while its recovery can still run: one in flight, or one whose job
+    // is still queued. One whose job died is a recovery that has ended.
+    const queued =
+      owing.length === 0
+        ? []
+        : await db.schedulerJob.findMany({
+            where: {
+              kind: "DELIVERY_RECOVERY",
+              dedupeKey: {
+                in: owing.map((r) => deliveryRecoveryDedupeKey(r.id)),
+              },
+              status: { in: ["PENDING", "CLAIMED"] },
+            },
+            select: { dedupeKey: true },
+          });
+    const sibling =
+      owing.find(
+        (r) =>
+          r.status === "PROCESSING" ||
+          queued.some((j) => j.dedupeKey === deliveryRecoveryDedupeKey(r.id)),
+      ) ?? null;
     const { count } = await db.chatwootWebhookDelivery.updateMany({
       where: { id: deliveryRowId, status: "PROCESSING", claimedAt },
       // NOTE: Only a row that owes its note is put back. Its debt is recorded only for a reader the
@@ -2032,8 +2059,7 @@ export interface EagerMediaOwner {
   // What became of a voice note the pass found unread, for a caller that settles on it (a recovery).
   onAudio?: (reading: AudioReading) => void;
   // A recovery's attempt, which a later attempt follows: it reads again a voice note whose provider
-  // timed out earlier in this process (a fresh budget), and a gate that gave no answer (an endpoint
-  // error or timeout) is undecided rather than a refusal, so it writes no mark.
+  // timed out earlier in this process (a fresh budget). A gate that gave no answer refuses, as live.
   recovery?: boolean;
 }
 
@@ -2250,9 +2276,6 @@ async function mediaAdmitted(
       },
       contactAuthFlowEvent(verdict),
     );
-    // NOTE: An endpoint that failed to answer refuses live, where nothing comes after; a recovery's
-    // attempt is followed by another, which asks it again.
-    if (verdict.outcome === "error" && owner.recovery) return null;
     if (verdict.outcome !== "allowed") return refuse();
     // Re-read after the round trip: a newer message may have been refused meanwhile.
     const afterVerdict = await markAdmits();
@@ -2752,13 +2775,6 @@ async function ingestUnhandledMessage(args: {
   if (lateTranscription && n.message && !n.message.transcribedText) {
     n.message.transcribedText = lateTranscription;
   }
-  // NOTE: A queued flush renders the note from Chatwoot's page, which can lag the update that
-  // carries the words, so the words go where the flush overlays its page from.
-  if (lateTranscription)
-    stashMediaAnnotation(
-      { tenantId, instanceId, messageId },
-      { transcribedText: lateTranscription },
-    );
   const lateMediaAnalyzed =
     lateTranscription !== null || args.unreadLateAudio === true;
   // A late update of a message older than the ledger keeps is not taken up: its verdict, and the
@@ -5157,7 +5173,19 @@ async function processDelivery(
   // debounce, follow-up cancel and redirect arm all need `isNewIncoming` (or `hasLateMedia`); the
   // takeover needs a human reply; what is left is the ingestion, which `armIngest` dedupes by
   // (thread, message). The wire's answer is right here; later readers re-ask (`carriesTranscription`).
-  const transcriptionOnTheWire = inboundTranscriptionOnUpdate(n) !== null;
+  const wireTranscription = inboundTranscriptionOnUpdate(n);
+  const transcriptionOnTheWire = wireTranscription !== null;
+  // NOTE: A queued flush renders the note from Chatwoot's page, which can lag the update that carries
+  // the words, so the words go where the flush overlays its page from, whatever this route does next.
+  if (wireTranscription !== null && n.message?.id != null)
+    stashMediaAnnotation(
+      {
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        messageId: n.message.id,
+      },
+      { transcribedText: wireTranscription },
+    );
   // A late voice note as the route's decisions about one read it: unread on the wire, or recorded as
   // arriving unread and rebuilt with the words written back since.
   const lateVoiceNote =
@@ -6135,9 +6163,6 @@ async function processDelivery(
     string,
     Promise<{ askedAt: number } | null>
   >();
-  // The watchers whose gate gave no answer (a read that failed, an endpoint error or timeout): a
-  // recovery retries the note.
-  const watcherGateUndecided = new Set<string>();
   const observerMayObserve = (
     watcher: { agentId: bigint },
     settings: unknown,
@@ -6147,22 +6172,19 @@ async function processDelivery(
     const key = String(watcher.agentId);
     let verdict = observeVerdicts.get(key);
     if (!verdict) {
-      verdict = observerArmPermit(
-        {
-          tenantId: params.tenantId,
-          instanceId: params.instanceId,
-          conversationId: n.conversationId,
-          agentId: watcher.agentId,
-          settings,
-          base,
-          fetchImpl: params.deps?.contactAuthFetch,
-          message:
-            n.message?.id != null
-              ? { id: n.message.id, text: n.message.content ?? null }
-              : null,
-        },
-        { onUndecided: () => watcherGateUndecided.add(key) },
-      );
+      verdict = observerArmPermit({
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        conversationId: n.conversationId,
+        agentId: watcher.agentId,
+        settings,
+        base,
+        fetchImpl: params.deps?.contactAuthFetch,
+        message:
+          n.message?.id != null
+            ? { id: n.message.id, text: n.message.content ?? null }
+            : null,
+      });
       observeVerdicts.set(key, verdict);
     }
     return verdict;
@@ -6266,7 +6288,7 @@ async function processDelivery(
     const onAudio = (reading: AudioReading) =>
       settleLate(markUnreadable ? "undecided" : reading);
     // A late update's reading is always followed by another when it decides nothing (the
-    // recovery's), so a gate that gave no answer is undecided on every path and writes no mark.
+    // recovery's), so it reads again a voice note whose provider timed out earlier in this process.
     const recovery = params.lateMediaUndecided !== undefined || hasLateMedia;
     if (refused) {
       // Nothing goes to a provider: the pass only carries over what the attachment already holds.
@@ -6305,16 +6327,9 @@ async function processDelivery(
           (r) => r !== null && r.agentId !== rt.agentId,
           () => false,
         ));
-      // A recovery does not take a gate that gave no answer for a refusal: the note goes back for the
-      // next attempt, with nothing sent to a provider and no mark written.
-      const gateUnread =
-        recovery && watcherGateUndecided.has(String(rt.agentId));
       // NOTE: The watcher's own gate answered here, so its no stands even with the mark unread. The
       // conversation's refusal settles a late note only once its mark is written (`lateNoteFact`).
-      if (gateUnread) {
-        // NOTE: Nothing recorded: the next attempt asks the gate again.
-        settleLate("undecided");
-      } else if (contested) {
+      if (contested) {
         recordWatcherMediaRefusal(
           params.tenantId,
           mirror.conversationRowId,
@@ -7944,12 +7959,19 @@ async function processDelivery(
   // The reading that fixes the debt: the first one this row actually gets, which for a row that died
   // before its reading is a recovery's replay.
   const decidesDebt = firstReading || params.lateMediaOwed !== true;
+  // A replay that is the row's first reading, on a route switched off since that the election still
+  // names: it cannot read, so the note goes back undecided, with no debt recorded, until it is on.
+  const offOnFirstReplay =
+    !firstReading &&
+    decidesDebt &&
+    rt?.enabled === false &&
+    (await isReader(true));
   // An election that cannot be read owes: a replay that reads twice is deduplicated, a note left
   // unread is not.
   const lateOwed =
     lateVoiceNote &&
     (decidesDebt
-      ? routeCouldIngest && (await isReader(true))
+      ? offOnFirstReplay || (routeCouldIngest && (await isReader(true)))
       : !(rt?.enabled === true && !routeCouldIngest));
   let lossLine = false;
   if (lateVoiceNote && unreadLateAudio && ingested === "queued" && rt !== null)
@@ -8003,7 +8025,10 @@ async function processDelivery(
       claimedAt,
       base,
       firstReading,
-      lateNoteFact.readerConfirmed(lateOwed, readerUnreadable),
+      lateNoteFact.readerConfirmed(
+        lateOwed && !offOnFirstReplay,
+        readerUnreadable,
+      ),
       {
         instanceId: params.instanceId,
         conversationId: n.conversationId,

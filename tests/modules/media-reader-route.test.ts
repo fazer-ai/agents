@@ -1601,19 +1601,15 @@ describe.skipIf(!dbUp)(
         });
         expect(ownerSaid).toEqual([]);
       }
-      // A switched-off route reads nothing, so the election's failure decides nothing here: its first
-      // actual reading, live or a recovery's replay of a row never read, closes as any delivery to it
-      // does. A replay of a row already decided owed stays owed.
+      // A switched-off route reads nothing, so the election's failure decides nothing live: the row
+      // closes as any delivery to it does. A recovery's replay, of a row never read or one already
+      // decided owed, keeps the note owed until the route is on again.
       const rows = await suDb.chatwootWebhookDelivery.findMany({
         where: { tenantId, conversationId: convId, event: "message_updated" },
         select: { status: true },
         orderBy: { id: "asc" },
       });
-      expect(rows.map((r) => r.status)).toEqual([
-        "PROCESSED",
-        "PROCESSED",
-        "DEAD",
-      ]);
+      expect(rows.map((r) => r.status)).toEqual(["PROCESSED", "DEAD", "DEAD"]);
     });
 
     test("a switched-off responder with no reader in its inbox states nothing on a late voice note", async () => {
@@ -1643,18 +1639,14 @@ describe.skipIf(!dbUp)(
         });
         expect(said).toEqual([]);
       }
-      // The first actual reading closes as any delivery to a switched-off route does, live or a
-      // recovery's replay of a row never read. A replay of a row already decided owed stays owed.
+      // The live reading closes as any delivery to a switched-off route does. A recovery's replay, of a
+      // row never read or one already decided owed, keeps the note owed until the route is on again.
       const rows = await suDb.chatwootWebhookDelivery.findMany({
         where: { tenantId, conversationId: convId, event: "message_updated" },
         select: { status: true },
         orderBy: { id: "asc" },
       });
-      expect(rows.map((r) => r.status)).toEqual([
-        "PROCESSED",
-        "PROCESSED",
-        "DEAD",
-      ]);
+      expect(rows.map((r) => r.status)).toEqual(["PROCESSED", "DEAD", "DEAD"]);
     });
 
     // The reader's refusal is the conversation's: nobody reads, its late update included.
@@ -3451,9 +3443,9 @@ describe.skipIf(!dbUp)(
       ).toBe(0);
     });
 
-    // A watcher reader whose gate cannot be read at all, on a recovery's replay: no answer, so the note
-    // goes back for the next attempt, with nothing sent to a provider and no refusal written.
-    test("a replay whose watcher gate cannot be read leaves the note undecided and unmarked", async () => {
+    // A watcher reader whose gate cannot be read at all, on a recovery's replay: the gate fails closed,
+    // so nothing goes to a provider and the refusal is written, as on a live reading.
+    test("a replay whose watcher gate cannot be read refuses with the mark", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3474,20 +3466,20 @@ describe.skipIf(!dbUp)(
       } finally {
         gate.mockRestore();
       }
-      expect(readings).toEqual(["undecided"]);
+      expect(readings).toEqual(["no_words"]);
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(93)).mediaRefusedThroughMessageId).toBeNull();
+      expect((await mirrorOf(93)).mediaRefusedThroughMessageId).toBe(93_001n);
     });
 
-    // An endpoint that failed to answer decides nothing, live or on a replay: no mark, and the next
-    // attempt (the recovery's, for a live update) asks again.
+    // An endpoint that failed to answer refuses, live or on a replay: the mark is written, and the note
+    // is not read when the endpoint comes back.
     const endpointFailed = {
       outcome: "error",
       reason: "timeout",
       stage: "endpoint",
       shared: false,
     } as const;
-    test("a replay whose watcher gate endpoint fails leaves the note undecided and unmarked", async () => {
+    test("a replay whose watcher gate endpoint fails refuses with the mark", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3508,14 +3500,14 @@ describe.skipIf(!dbUp)(
       } finally {
         gate.mockRestore();
       }
-      expect(readings).toEqual(["undecided"]);
+      expect(readings).toEqual(["no_words"]);
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(94)).mediaRefusedThroughMessageId).toBeNull();
+      expect((await mirrorOf(94)).mediaRefusedThroughMessageId).toBe(94_001n);
     });
 
     // The reader here is an observer on an inbox with no responder: it remembers nothing, so its row
     // owes nothing and closes, as before this debt existed.
-    test("a live update whose observer gate endpoint fails writes no mark and owes nothing", async () => {
+    test("a live update whose observer gate endpoint fails writes the mark and owes nothing", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3534,11 +3526,12 @@ describe.skipIf(!dbUp)(
         gate.mockRestore();
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBeNull();
+      expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBe(95_001n);
       expect(await recoveryArmedFor(95)).toBe(false);
     });
 
-    test("a live update whose responder gate endpoint fails writes no mark and goes to the recovery", async () => {
+    // An endpoint that fails to answer refuses with the mark, as on a creation: the gate fails closed.
+    test("a live update whose responder gate endpoint fails writes the mark and arms no recovery", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3557,8 +3550,8 @@ describe.skipIf(!dbUp)(
         gate.mockRestore();
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBeNull();
-      expect(await recoveryArmedFor(96)).toBe(true);
+      expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBe(96_001n);
+      expect(await recoveryArmedFor(96)).toBe(false);
     });
 
     // The watcher's own gate answered no: that is a decision even when the mark could not be read,

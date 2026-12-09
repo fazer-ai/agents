@@ -16,6 +16,7 @@ import {
   type CustomToolKind,
   carryToolRenamesInRules,
   freeToolName,
+  lockAgents,
   moveRuleActionsOffBuiltIns,
   moveRuleState,
   renameCustomTool,
@@ -150,7 +151,8 @@ const RULES_MOVED_BY_MIGRATION: ReadonlySet<string> = new Set([
 ]);
 
 // What a rename made by an earlier migration left behind, for the renames it recorded off `name`:
-// each agent's rules on the row it grants (the migration put every rule on the first row), and the
+// each agent's rules on the row it grants (the migration put every rule on the first row, so only a
+// rule still on that row's name is its doing; one on another row was chosen since), and the
 // trigger state of the moved rules under their new keys. Runs once per tenant and name, with the
 // reservation; a deployment that has observed a conversation since that migration has already
 // dropped the old keys, and finds nothing to move.
@@ -203,9 +205,10 @@ async function repairEarlierRenames(
       ) ?? rows[0];
     if (!owner) continue;
     const ownerName = normalizeToolName(owner.name);
+    const written = current[0];
     const retarget = new Map(
-      retargets
-        ? current.filter((n) => n !== ownerName).map((n) => [n, ownerName])
+      retargets && written !== undefined && written !== ownerName
+        ? [[written, ownerName]]
         : [],
     );
     const settled = carryToolRenamesInRules(agent.settings, retarget);
@@ -234,6 +237,7 @@ export async function reserveTenantNativeNames(
   const ctx = sysCtx(tenantId);
   await runScopedOn(base, ctx, async (db) => {
     await lockToolNames(db);
+    await lockAgents(db);
     const done = new Set(
       (
         await db.nativeToolNameReservation.findMany({ select: { name: true } })

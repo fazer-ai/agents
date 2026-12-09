@@ -2387,6 +2387,20 @@ describe.skipIf(!dbUp)("the decisions engine of a monitoring agent", () => {
         }
       });
 
+      test("rules that changed between the read and the claim send the tick back to read them again", async () => {
+        const chatwoot = fakeChatwoot({ labels: [], attributes: {} });
+        const read = spyOn(triggerState, "claimTriggerState").mockResolvedValue(
+          "rules_changed",
+        );
+        try {
+          const d = await observeWith(chatwoot, [note("Supervisor")], true);
+          expect(d.failed).toBe("rules_changed");
+          expect(notesOf(chatwoot, "Supervisor")).toBe(0);
+        } finally {
+          read.mockRestore();
+        }
+      });
+
       test("a final write a newer observation superseded is said on the line, not as a failure", async () => {
         const chatwoot = fakeChatwoot({ labels: [], attributes: {} });
         const write = spyOn(

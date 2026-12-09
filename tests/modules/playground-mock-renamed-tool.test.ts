@@ -180,5 +180,39 @@ describe.skipIf(!dbUp)(
       });
       expect(model.answers).toEqual([MOCK]);
     });
+
+    // Runs after the rename above. The old name now belongs to a tool this agent is not granted, so
+    // nothing in this playground answers to it, and the mock still belongs to the renamed tool.
+    test("and still when a tool this agent is not granted takes the old name", async () => {
+      const ctx: TenantContext = {
+        tenantId,
+        userId: null,
+        role: "TENANT_ADMIN",
+      };
+      await suDb.toolDefinition.create({
+        data: {
+          tenantId,
+          name: "abrir_ticket",
+          label: "Outro",
+          description: "Outra ferramenta.",
+          method: "POST",
+          urlTemplate: "https://api.example.invalid/outro",
+          allowedHosts: ["api.example.invalid"],
+        },
+      });
+      const model = new Scripted();
+      await runPlaygroundTurn({
+        ctx,
+        agentId,
+        message: "abre um chamado pra mim",
+        base: appDb,
+        deps: {
+          makeModel: () => model as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+        },
+        overrides: { toolMocks: { abrir_ticket: MOCK } },
+      });
+      expect(model.answers).toEqual([MOCK]);
+    });
   },
 );

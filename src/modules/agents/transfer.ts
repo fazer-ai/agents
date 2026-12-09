@@ -2163,8 +2163,11 @@ async function storedToolName(
     claimed.has(n) ||
     (await heldByOtherKind(n));
   if (!(await mustMove(base))) return base;
+  // The name this kind was stored under before, unless THIS bundle carries it for another of its
+  // tools (`taken` holds them): that tool would then be pushed off its own name.
   const before = await renamedFrom(base);
-  if (before !== null && !(await mustMove(before))) return before;
+  if (before !== null && !taken.has(before) && !(await mustMove(before)))
+    return before;
   let name = base;
   while (
     isNativeToolName(name) ||

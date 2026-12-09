@@ -126,7 +126,10 @@ import { attachSignature, signatureFor } from "@/modules/signature/service";
 import { assertPlaygroundSpendCeiling } from "@/modules/spend-ceiling/service";
 import { transcribePlaygroundAudio } from "@/modules/stt/service";
 import { normalizeAudioUpload } from "@/modules/stt/upload";
-import { mocksUnderCurrentNames } from "@/modules/tool-definitions/rename";
+import {
+  mocksUnderCurrentNames,
+  renamedMockTargets,
+} from "@/modules/tool-definitions/rename";
 import { plannedReplyIsAudio, spokenNoticeFor } from "@/modules/tts/modality";
 import { synthesizeReply } from "@/modules/tts/service";
 import { shouldReplyWithAudio } from "@/modules/tts/settings";
@@ -536,12 +539,12 @@ async function buildPlaygroundGraph(params: {
     }));
   // A mock saved under a name the tool has since been renamed off keeps standing in for that tool:
   // the browser keeps mocks by name, and a mock that stopped matching would let the real call out.
+  // Whether the old name is still answered is asked of this turn's toolset, once it is assembled.
   const savedMocks = params.overrides?.toolMocks;
-  const toolMocks = savedMocks
-    ? await runScopedOn(base, ctx, (db) =>
-        mocksUnderCurrentNames(db, savedMocks),
-      )
-    : undefined;
+  const mockTargets = savedMocks
+    ? await runScopedOn(base, ctx, (db) => renamedMockTargets(db, savedMocks))
+    : new Map<string, string>();
+  let toolMocks = savedMocks;
   // Which names are OURS in this turn's toolset rather than the operator's — the question every rule
   // below asks, and the one a name alone cannot answer.
   const protocol = inertToolsFor(loaded);
@@ -555,7 +558,16 @@ async function buildPlaygroundGraph(params: {
     mcp: params.deps?.mcp,
     flow: params.flow,
     makeModel: params.deps?.makeModel,
-    replaceTools: (assembled) => applyToolMocks(assembled, toolMocks, protocol),
+    replaceTools: (assembled) => {
+      toolMocks = savedMocks
+        ? mocksUnderCurrentNames(
+            savedMocks,
+            mockTargets,
+            new Set(assembled.map((tl) => tl.name)),
+          )
+        : undefined;
+      return applyToolMocks(assembled, toolMocks, protocol);
+    },
     replyChoice: params.replyChoice,
     natives: PLAYGROUND_NATIVES,
     // NOTE: simulated, so the operator sees the agent choose a document, which is what they came to see.

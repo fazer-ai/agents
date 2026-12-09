@@ -461,6 +461,26 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
     ).toBe(true);
   });
 
+  // Two servers named alike expose names either may own, which the engine refuses and the editor does
+  // not offer: they are not granted, so the server-side health check reports a rule on one.
+  test("an MCP name two servers may answer to is not granted", () => {
+    const sel = {
+      documentSelections: [],
+      httpToolDefs: [],
+      codeToolDefs: [],
+      mcpSelections: [
+        { connId: 1n, name: "Agenda", enabledTools: ["buscar"] },
+        { connId: 2n, name: "agenda", enabledTools: ["buscar"] },
+        { connId: 3n, name: "Estoque", enabledTools: ["consultar"] },
+      ],
+      integrationSelections: [],
+      ragConfig: null,
+    } as unknown as Parameters<typeof grantedToolNames>[0];
+    const granted = grantedToolNames(sel);
+    expect(granted.has("mcp__agenda__buscar")).toBe(false);
+    expect(granted.has("mcp__estoque__consultar")).toBe(true);
+  });
+
   // With nothing answering to the name, the row the agent grants is the one its references mean,
   // ahead of a row it does not grant that comes first.
   test("a name nothing answers to means the row the agent grants", () => {

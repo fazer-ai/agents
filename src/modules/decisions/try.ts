@@ -89,6 +89,9 @@ export async function tryDecisionsAgent(
   conversationId: bigint,
   deps: DecisionsTryDeps = {},
   base: PrismaClient = basePrisma,
+  // Runs the test again from the start, once, when the saved block changed while it gathered
+  // evidence (see `loaded` below).
+  attempt = 0,
 ): Promise<DecisionTick> {
   const tenantId = ctx.tenantId;
   if (tenantId === null) throw new TenantTargetRequiredError();
@@ -189,8 +192,9 @@ export async function tryDecisionsAgent(
   // The values a rule fills its tool's arguments from, built as the tick builds them: without them a
   // filled argument is dropped, and two rules that differ only by what they fill would read as one.
   // And what a rule's tool name resolves to, read with them, which keys the rule's trigger state
-  // (`customToolKeying`) as the tick keys it. The rules are read again in the same snapshot, as the
-  // tick reads them: a rename commits them and the tool's name together.
+  // (`customToolKeying`) as the tick keys it. The block is read again in the same snapshot: when a
+  // save or a rename changed it since the test began, the questions asked, the credential and the
+  // rules would come from two versions, so the test starts over on the one saved now.
   const loaded = await runScopedOn(
     base,
     ctx,
@@ -199,9 +203,9 @@ export async function tryDecisionsAgent(
         where: { id: agentId },
         select: { settings: true },
       });
-      const now = readDecisionsConfig({
-        decisions: readMonitoringConfig(row?.settings).decisions,
-      });
+      const block = readMonitoringConfig(row?.settings).decisions;
+      if (JSON.stringify(block) !== JSON.stringify(mon.decisions))
+        return "changed" as const;
       const cfg = await loadAgentConfig(
         db,
         {
@@ -222,14 +226,18 @@ export async function tryDecisionsAgent(
         ? {
             cfg,
             identities: await loadToolIdentities(db, agentId, cfg),
-            rules: now.ok ? now.config.rules : config.rules,
           }
         : null;
     },
     SCOPED_SNAPSHOT_TX_OPTIONS,
   );
+  if (loaded === "changed" && attempt === 0)
+    return tryDecisionsAgent(ctx, agentId, conversationId, deps, base, 1);
+  // Saved again during the second run too: no one version to answer from.
+  if (loaded === "changed")
+    return line({ failed: "decisions_config_changed" }, "error");
   const cfg = loaded?.cfg ?? null;
-  const rules = loaded?.rules ?? config.rules;
+  const rules = config.rules;
   const logValues = readDebugModes(agent.settings, null).logToolValues;
   const latched = await readLatchedRules(base, {
     tenantId,

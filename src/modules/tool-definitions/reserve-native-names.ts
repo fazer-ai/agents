@@ -219,19 +219,65 @@ async function tenantsWithWork(
     });
 }
 
-// Boot. One tenant failing does not stop the others; it is retried on the next boot.
+// One pass over the tenants with work. One tenant failing does not stop the others. Answers whether
+// every tenant was settled, so the caller knows to try again.
 export async function reserveNativeToolNames(
   base: PrismaClient = basePrisma,
   names: readonly string[] = NATIVE_TOOL_NAMES,
-): Promise<void> {
+): Promise<boolean> {
+  let settled = true;
   for (const tenantId of await tenantsWithWork(base, names)) {
     try {
       await reserveTenantNativeNames(base, tenantId, names);
     } catch (err) {
+      settled = false;
       logger.warn(
         { tenantId: String(tenantId), err },
-        "native tool name reservation failed for tenant; retried on the next boot",
+        "native tool name reservation failed for tenant; retrying",
       );
     }
   }
+  return settled;
+}
+
+// The waits between passes after one leaves a tenant unsettled: a lock timeout or a database that
+// did not answer is transient, and the next boot can be days away.
+export const RESERVATION_RETRY_MS = { first: 5_000, max: 300_000 };
+
+// Boot. A first pass before the port is bound, then, while a tenant is left unsettled or the fleet
+// scan itself failed, another pass after a wait that doubles up to the ceiling, until every tenant
+// is marked. Never stops the boot: a tenant's other agents keep serving meanwhile. Returns a stop
+// for shutdown and tests.
+export async function keepReservingNativeToolNames(
+  base: PrismaClient = basePrisma,
+  names: readonly string[] = NATIVE_TOOL_NAMES,
+  waits: { first: number; max: number } = RESERVATION_RETRY_MS,
+): Promise<() => void> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+  const pass = async (): Promise<boolean> => {
+    try {
+      return await reserveNativeToolNames(base, names);
+    } catch (err) {
+      logger.warn(
+        { err },
+        "native tool name reservation pass failed; retrying",
+      );
+      return false;
+    }
+  };
+  const schedule = (wait: number) => {
+    if (stopped) return;
+    timer = setTimeout(async () => {
+      timer = null;
+      if (stopped || (await pass())) return;
+      schedule(Math.min(wait * 2, waits.max));
+    }, wait);
+    timer.unref?.();
+  };
+  if (!(await pass())) schedule(waits.first);
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  };
 }

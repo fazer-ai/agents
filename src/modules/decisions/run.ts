@@ -168,7 +168,8 @@ export async function applyDecisions(
   // changes, and every writer adds the key by the name the rule has at that moment
   // (`withCurrentNameKeys`). It is held by either, and also by a key under a name the row had
   // before, which an earlier release left state under, released and kept with it but never written,
-  // unless a rule here has that key as its own: a tool that took the old name does not inherit it.
+  // unless a rule here has that key as its own or another row that bore the name has its key beside
+  // it: a tool does not inherit state from the tool that took its old name.
   const ownNames = new Set(config.rules.map((r) => ruleStateKey(r)));
   const identityKeys = config.rules.map((r) => {
     const identity = identityOf(r.action.tool);
@@ -176,10 +177,17 @@ export async function applyDecisions(
       ? ruleStateKey(r)
       : ruleStateKey(r, identity.row);
   });
+  // A key under a former name is this row's only when no other row that bore the name has its own
+  // key beside it: this release writes a row key with every name key, and an earlier release wrote
+  // the name key alone, so a name key with a rival's row key next to it is the rival's state.
   const formerKeys = config.rules.map((r) =>
     (identityOf(r.action.tool)?.former ?? [])
-      .map((name) =>
-        ruleStateKey({ ...r, action: { ...r.action, tool: name } }),
+      .filter(
+        (was) =>
+          !was.rivals.some((rival) => latched.has(ruleStateKey(r, rival))),
+      )
+      .map((was) =>
+        ruleStateKey({ ...r, action: { ...r.action, tool: was.name } }),
       )
       .filter((k) => !ownNames.has(k)),
   );

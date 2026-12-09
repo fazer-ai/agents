@@ -17,6 +17,7 @@ import { tryDecisionsAgent } from "@/modules/decisions/try";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
+import { until } from "../utils/poll";
 import { renameMidRead } from "../utils/rename-mid-read";
 
 // Testing a "Questions and rules" observer on one conversation from the conversation page
@@ -429,6 +430,44 @@ describe.skipIf(!dbUp)("testing a decisions agent on a conversation", () => {
       }
     });
   }
+
+  // A save committing while the test gathers evidence: the questions, the credential and the rules
+  // come from one version, the one saved now, and the classifier is paid once.
+  test("a block saved while the test reads the conversation runs from the start on the saved one", async () => {
+    await setSettings(
+      monitoring([
+        {
+          when: [{ question: "pede_reembolso", minProbability: 0.7 }],
+          action: { tool: "registrar_caso", args: {} },
+        },
+      ]),
+    );
+    const llm = classifier(yes);
+    let testing: ReturnType<typeof runTest> | undefined;
+    await suDb.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        `LOCK TABLE "vault_entries" IN ACCESS EXCLUSIVE MODE`,
+      );
+      testing = runTest(llm.fetchImpl);
+      await until("the test to wait on vault_entries", async () => {
+        const [w] = await suDb.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'
+             AND query ILIKE '%vault_entries%'`;
+        return (w?.n ?? 0n) > 0n;
+      });
+      await tx.agent.update({
+        where: { id: agentId },
+        data: { settings: monitoring([RULE]) as never },
+      });
+    });
+    if (!testing) throw new Error("no test");
+    const { tick } = await testing;
+    expect(tick.actions).toEqual([
+      { rule: 0, tool: "set_labels", outcome: "decided" },
+    ]);
+    expect(llm.calls.n).toBe(1);
+  });
 
   // The bug: the dry run drops what a rule FILLS its tool's arguments from, so two rules that call
   // one custom tool with different filled values read as one action, unlike the real tick.

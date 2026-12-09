@@ -32,14 +32,17 @@ import {
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { agentConfigHealth } from "@/modules/mcp/read";
 import { agentSettingsSet } from "@/modules/mcp/write";
+import { lockToolNames } from "@/modules/tool-definitions/namespace";
 import {
   carryToolRenames,
   lockAgents,
   mocksUnderCurrentNames,
+  renameCustomTool,
   renamedMockTargets,
   toolRenamedFrom,
 } from "@/modules/tool-definitions/rename";
 import {
+  keepReservingNativeToolNames,
   reserveNativeToolNames,
   reserveTenantNativeNames,
 } from "@/modules/tool-definitions/reserve-native-names";
@@ -652,6 +655,36 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toEqual(["agendar_externo"]);
     });
 
+    test("a rule on a tool the agent does not grant stays on the old name when a toolpack of the agent answers to the new one", async () => {
+      const id = await httpRow(tenantId, "agendar_externo");
+      const inst = await suDb.integrationInstance.create({
+        data: { tenantId, catalogType: "GOOGLE_CALENDAR", name: "Agenda" },
+      });
+      const c = await agent(tenantId, "C", settingsNaming("agendar_externo"));
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId,
+          agentId: c,
+          source: "INTEGRATION",
+          integrationInstanceId: inst.id,
+          knowledgeBaseIds: [],
+          enabledTools: ["calendar_create_event"],
+        },
+      });
+      const d = await agent(tenantId, "D", settingsNaming("agendar_externo"));
+      await grant(tenantId, d, { http: id });
+      const cBefore = await settingsOf(c);
+      await updateToolDefinition(
+        ctx(),
+        id,
+        { name: "calendar_create_event" } as never,
+        appDb,
+      );
+      // The rule would now call the calendar: it stays on a name that calls nothing.
+      expect(await settingsOf(c)).toEqual(cBefore);
+      expect(ruleTools(await settingsOf(d))).toEqual(["calendar_create_event"]);
+    });
+
     test("a disabled tool the agent grants beside a toolpack answering the same name leaves the guard on the toolpack", async () => {
       const id = await httpRow(tenantId, "calendar_create_event");
       await suDb.toolDefinition.update({
@@ -995,6 +1028,55 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       }).toEqual(after);
     });
 
+    for (const [what, from] of [
+      ["the fleet scan", 1],
+      ["the tenant's reservation", 2],
+    ] as const) {
+      test(`${what} failing at boot is tried again until it settles, and the boot goes on`, async () => {
+        const id = await httpRow(tenantId, NATIVE);
+        // Every transaction from the \`from\`-th on fails while the database is "down".
+        let down = true;
+        let calls = 0;
+        // The scan runs on the client, each tenant on the client \`runScopedOn\` extends from it.
+        const flakyOf = <T extends object>(client: T): T =>
+          new Proxy(client, {
+            get(target, prop) {
+              const value = Reflect.get(target, prop, target);
+              if (typeof value !== "function") return value;
+              if (prop === "$extends")
+                return (...args: unknown[]) =>
+                  flakyOf(value.apply(target, args));
+              if (prop !== "$transaction") return value.bind(target);
+              return (...args: unknown[]) => {
+                calls += 1;
+                if (down && calls >= from)
+                  return Promise.reject(new Error("lock timeout"));
+                return value.apply(target, args);
+              };
+            },
+          });
+        const flaky = flakyOf(appDb);
+        const stop = await keepReservingNativeToolNames(flaky, [NATIVE], {
+          first: 20,
+          max: 40,
+        });
+        try {
+          const name = async () =>
+            (await suDb.toolDefinition.findUniqueOrThrow({ where: { id } }))
+              .name;
+          expect(await name()).toBe(NATIVE);
+          down = false;
+          await until(
+            "the reservation to settle",
+            async () => (await name()) !== NATIVE,
+          );
+          expect(await name()).toBe(`${NATIVE}_2`);
+        } finally {
+          stop();
+        }
+      });
+    }
+
     test("a tool restored under the native after the tenant was marked still moves", async () => {
       await reserveNativeToolNames(appDb, [NATIVE]);
       const id = await httpRow(tenantId, NATIVE);
@@ -1105,14 +1187,12 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       });
       const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
       await grant(tenantId, a, { http: id });
-      await suDb.decisionRuleState.create({
-        data: {
-          tenantId,
-          agentId: a,
-          conversationId: convRowId,
-          ruleKey: keyNaming("abrir"),
-        },
-      });
+      // The key by name an earlier release left, beside the row's own key: both are this row's.
+      for (const ruleKey of [keyNaming("abrir"), keyOfRow("http", id)]) {
+        await suDb.decisionRuleState.create({
+          data: { tenantId, agentId: a, conversationId: convRowId, ruleKey },
+        });
+      }
       expect(await observe(a, false, { holds: false })).toEqual({
         fired: [],
         held: [],
@@ -1197,6 +1277,25 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       await grant(tenantId, a, { http: taker });
       await setRules(a, ["abrir_ticket", "abrir"]);
       expect(await observe(a)).toEqual({ fired: [1], held: [0] });
+    });
+
+    test("a rule moved onto a renamed tool does not take the latch of the tool that took its old name", async () => {
+      const first = await httpRow(tenantId, "abrir");
+      await updateToolDefinition(
+        ctx(),
+        first,
+        { name: "abrir_ticket" } as never,
+        appDb,
+      );
+      const taker = await httpRow(tenantId, "abrir");
+      const a = await agent(tenantId, "A", settingsNaming("abrir"));
+      await grant(tenantId, a, { http: first });
+      await grant(tenantId, a, { http: taker });
+      // The rule acts on the tool that took the name, which latches it by that row and that name.
+      expect(await observe(a)).toEqual({ fired: [0], held: [] });
+      // The operator points the rule at the renamed tool: that latch is the other row's.
+      await setRules(a, ["abrir_ticket"]);
+      expect(await observe(a)).toEqual({ fired: [0], held: [] });
     });
 
     test("a worker of the release before, keying by name alone, does not act again after a rename", async () => {
@@ -1560,6 +1659,53 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       expect(ruleTools(got.settings)).toEqual([moved]);
       expect(Object.keys(got.settings.toolPreconditions as object)).toEqual([
         moved,
+      ]);
+    });
+
+    test("without components, a guard on a tool renamed here to a name a native once had stays on that tool", async () => {
+      const bundle = await bundleNaming("tag_ticket", false);
+      const row = await httpRow(tenantId, "tag_ticket");
+      await updateToolDefinition(
+        ctx(),
+        row,
+        { name: "assign_label" } as never,
+        appDb,
+      );
+      const got = await importedAgent(bundle);
+      expect(got.grants).toEqual([row]);
+      expect(ruleTools(got.settings)).toEqual(["assign_label"]);
+      expect(Object.keys(got.settings.toolPreconditions as object)).toEqual([
+        "assign_label",
+      ]);
+    });
+
+    test("without components, an import waits for a rename in flight and lands with it", async () => {
+      const bundle = await bundleNaming("abrir", false);
+      const row = await httpRow(tenantId, "abrir");
+      let importing: ReturnType<typeof importedAgent> | undefined;
+      await runScopedOn(appDb, ctx(), async (db) => {
+        await lockToolNames(db);
+        importing = importedAgent(bundle);
+        await until("the import to wait on the tool names", async () => {
+          const [w] = await suDb.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event = 'advisory'`;
+          return (w?.n ?? 0n) > 0n;
+        });
+        await renameCustomTool(db, {
+          kind: "http",
+          id: row,
+          from: "abrir",
+          to: "abrir_ticket",
+          reason: "console",
+        });
+      });
+      if (!importing) throw new Error("no import");
+      const got = await importing;
+      expect(got.grants).toEqual([row]);
+      expect(ruleTools(got.settings)).toEqual(["abrir_ticket"]);
+      expect(Object.keys(got.settings.toolPreconditions as object)).toEqual([
+        "abrir_ticket",
       ]);
     });
 

@@ -12,7 +12,7 @@ import { getToolpackToolNames } from "@/modules/integrations/toolpacks/types";
 import { type AgentToolSelections, loadToolSelections } from "./assemble";
 import { NATIVE_TOOL_NAMES } from "./catalog";
 import { mcpServerSlug } from "./mcp";
-import { mcpRuntimeBase } from "./mcp-names";
+import { ambiguousMcpNames, mcpRuntimeBase } from "./mcp-names";
 import { normalizeToolName } from "./toolName";
 
 export const TOOL_SOURCE_PRECEDENCE = [
@@ -86,11 +86,20 @@ export function toolNameOwners(
 
 // The names the agent is granted, which is what a Decisions rule finds or reports as `not_granted`:
 // every name a granted source owns, and the natives its allowlist allows (all with no NATIVE row).
+// An MCP name that may be another server's tool is left out, as the engine refuses it
+// (`ambiguous_tool`) and the editor does not offer it.
 export function grantedToolNames(sel: AgentToolSelections): Set<string> {
   const allow =
     sel.nativeToolsAllow === undefined ? null : new Set(sel.nativeToolsAllow);
+  const ambiguous = ambiguousMcpNames(
+    sel.mcpSelections.map((m) => ({
+      slug: mcpServerSlug(m.name),
+      tools: m.enabledTools,
+    })),
+  );
   const out = new Set<string>();
   for (const [name, owner] of toolNameOwners(sel)) {
+    if (owner.source === "mcp" && ambiguous.has(name)) continue;
     if (owner.source !== "native" || allow === null || allow.has(name))
       out.add(name);
   }
@@ -115,10 +124,18 @@ export interface ToolIdentities {
   formerNames: ReadonlyMap<string, readonly string[]>;
 }
 
+// A name a row had before a recorded rename, with every row that carries or carried it. State under
+// that name with one of those rows' keys beside it is that row's. With this row's own key beside it the
+// rule is held by that key already, and the tick drops the key by name as one no rule keeps.
+export interface FormerName {
+  name: string;
+  rivals: readonly string[];
+}
+
 // What keys a rule's trigger state when its tool is a custom one: the row, and the row's former names.
 export interface CustomToolKeying {
   row: string;
-  former: readonly string[];
+  former: readonly FormerName[];
 }
 
 const rowKey = (r: { kind: string; id: bigint }) => `${r.kind}:${r.id}`;
@@ -152,26 +169,36 @@ export function customToolIdentity(
   return row ? rowKey(row) : undefined;
 }
 
-// `customToolIdentity` with every name the row was renamed off. One it holds again is left in: its
-// key is the rule's own, which the engine leaves out of the former keys with every other rule's.
+// `customToolIdentity` with every name the row was renamed off, and the other rows each of those names
+// belongs or belonged to. One it holds again is left in: its key is the rule's own, which the engine
+// leaves out of the former keys with every other rule's.
 export function customToolKeying(
   ids: ToolIdentities,
   name: string,
 ): CustomToolKeying | undefined {
   const row = customToolFor(ids, name);
   if (!row) return undefined;
-  return { row: rowKey(row), former: ids.formerNames.get(rowKey(row)) ?? [] };
+  const own = rowKey(row);
+  const former = (ids.formerNames.get(own) ?? []).map((was) => ({
+    name: was,
+    rivals: [
+      ...ids.rows.filter((r) => normalizeToolName(r.name) === was).map(rowKey),
+      ...[...ids.formerNames]
+        .filter(([, names]) => names.includes(was))
+        .map(([key]) => key),
+    ].filter((key, at, all) => all.indexOf(key) === at),
+  }));
+  return { row: own, former };
 }
 
-// Reads what `customToolFor` needs for one agent. `sel` is the agent's loaded grants when the caller
-// already has them (a turn's AgentConfig carries them), and `natives` is as in `toolNameOwners`.
-export async function loadToolIdentities(
-  db: ScopedDb,
-  agentId: bigint,
-  sel?: AgentToolSelections,
-  natives?: readonly string[],
-): Promise<ToolIdentities> {
-  const selections = sel ?? (await loadToolSelections(db, agentId));
+// The tenant-wide half of `ToolIdentities`: every custom row and every recorded rename. A caller
+// resolving names for several agents reads it once and hands it to each `loadToolIdentities`.
+export interface TenantTools {
+  rows: readonly CustomToolRow[];
+  formerNames: ReadonlyMap<string, readonly string[]>;
+}
+
+export async function loadTenantTools(db: ScopedDb): Promise<TenantTools> {
   // One after another: these run on the scoped transaction's single connection.
   const http = await db.toolDefinition.findMany({
     select: { id: true, name: true },
@@ -181,16 +208,6 @@ export async function loadToolIdentities(
     select: { id: true, name: true },
     orderBy: { id: "asc" },
   });
-  const grants = await db.agentToolSelection.findMany({
-    where: { agentId },
-    select: { toolDefinitionId: true, codeToolDefinitionId: true },
-  });
-  const granted = new Set<string>();
-  for (const g of grants) {
-    if (g.toolDefinitionId != null) granted.add(`http:${g.toolDefinitionId}`);
-    if (g.codeToolDefinitionId != null)
-      granted.add(`code:${g.codeToolDefinitionId}`);
-  }
   const renames = await db.toolRename.findMany({
     select: { kind: true, toolId: true, fromName: true },
     orderBy: { id: "asc" },
@@ -204,12 +221,40 @@ export async function loadToolIdentities(
     formerNames.set(key, list);
   }
   return {
-    owners: toolNameOwners(selections, natives),
     rows: [
       ...http.map((r) => ({ kind: "http" as const, ...r })),
       ...code.map((r) => ({ kind: "code" as const, ...r })),
     ],
-    granted,
     formerNames,
+  };
+}
+
+// Reads what `customToolFor` needs for one agent. `sel` is the agent's loaded grants when the caller
+// already has them (a turn's AgentConfig carries them), `natives` is as in `toolNameOwners`, and
+// `tenant` the tenant-wide half when the caller already read it.
+export async function loadToolIdentities(
+  db: ScopedDb,
+  agentId: bigint,
+  sel?: AgentToolSelections,
+  natives?: readonly string[],
+  tenant?: TenantTools,
+): Promise<ToolIdentities> {
+  const selections = sel ?? (await loadToolSelections(db, agentId));
+  const shared = tenant ?? (await loadTenantTools(db));
+  const grants = await db.agentToolSelection.findMany({
+    where: { agentId },
+    select: { toolDefinitionId: true, codeToolDefinitionId: true },
+  });
+  const granted = new Set<string>();
+  for (const g of grants) {
+    if (g.toolDefinitionId != null) granted.add(`http:${g.toolDefinitionId}`);
+    if (g.codeToolDefinitionId != null)
+      granted.add(`code:${g.codeToolDefinitionId}`);
+  }
+  return {
+    owners: toolNameOwners(selections, natives),
+    rows: shared.rows,
+    granted,
+    formerNames: shared.formerNames,
   };
 }

@@ -7,7 +7,9 @@ import {
 } from "@/graph/tools/catalog";
 import {
   customToolFor,
+  loadTenantTools,
   loadToolIdentities,
+  type TenantTools,
   type ToolIdentities,
 } from "@/graph/tools/name-owners";
 import { normalizeToolName } from "@/graph/tools/toolName";
@@ -285,14 +287,34 @@ export async function renameCustomTool(
       input.reason === "upgrade"
         ? NATIVE_TOOL_NAMES.filter((n) => n !== fromName)
         : undefined;
+    // Read once for every agent below, and only once an agent has a reference to move.
+    let tenant: TenantTools | undefined;
     for (const agent of agents) {
-      const target = customToolFor(
-        await loadToolIdentities(db, agent.id, undefined, natives),
-        fromName,
-      );
-      if (target?.kind !== input.kind || target.id !== input.id) continue;
       const next = carryToolRenames(agent.settings, renames);
       if (next === agent.settings) continue;
+      tenant ??= await loadTenantTools(db);
+      const ids = await loadToolIdentities(
+        db,
+        agent.id,
+        undefined,
+        natives,
+        tenant,
+      );
+      const target = customToolFor(ids, fromName);
+      if (target?.kind !== input.kind || target.id !== input.id) continue;
+      // Where another source of this agent's toolset answers to the new name (a toolpack action, an
+      // MCP tool), its references would reach that source and not this row: they stay on the old
+      // name, which calls nothing, and the agent's health check reports them.
+      const holder = ids.owners.get(toName);
+      if (
+        holder &&
+        !(
+          (holder.source === "http" || holder.source === "code") &&
+          holder.source === input.kind &&
+          holder.id === input.id
+        )
+      )
+        continue;
       const saved = await db.agent.update({
         where: { id: agent.id },
         data: { settings: next as Prisma.InputJsonValue },

@@ -97,6 +97,7 @@ import {
   documentHoldingToolName,
   isRagToolName,
   lockToolNames,
+  lockToolNamesShared,
   toolHoldingName,
   toolsUnderModelName,
   toolUnderModelName,
@@ -1622,6 +1623,10 @@ export async function importAgent(
     // and every setting naming it go to the row now holding it. Not when the bundle names that row's
     // current name for a grant of its own, or another grant already went there: two distinct tools
     // would land on one row, and the grant stays unresolved instead, which the import reports.
+    // The rename takes this lock before it reads the agents whose references it moves, so it either
+    // commits before the names below are resolved or waits for this agent to be stored and moves its
+    // references too. Shared, so imports do not queue behind each other.
+    await lockToolNamesShared(db);
     const bundledNames = (source: string) =>
       new Set(
         exp.tools.flatMap((t) =>
@@ -3328,8 +3333,13 @@ function renameNativeToolKeys(
   for (const m of [renamed.httpTools, renamed.codeTools])
     for (const [from, to] of m) if (from !== to) stored.set(from, to);
   const bag = carryToolRenames(settings, stored) as Record<string, unknown>;
+  // A key the move above just settled on a custom row means that row, even when its name is one a
+  // native carried in an older release: moving it again would leave the row unguarded.
+  const settled = new Set([...stored.values()].map(normalizeToolName));
   const legacy = (name: string): string =>
-    customToolNames.has(name) ? name : currentNativeToolName(name);
+    customToolNames.has(name) || settled.has(name)
+      ? name
+      : currentNativeToolName(name);
   let out = bag;
   for (const key of ["toolGuidance", "toolPreconditions"] as const) {
     const map = bag[key];

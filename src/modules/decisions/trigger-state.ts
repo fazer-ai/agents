@@ -7,7 +7,17 @@
 // transaction), and otherwise deletes only rows it wrote itself for actions that never wrote.
 
 import type { PrismaClient } from "@/../generated/prisma/client";
+import {
+  customToolKeying,
+  loadToolIdentities,
+} from "@/graph/tools/name-owners";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { readMonitoringConfig } from "@/modules/observe/settings";
+import {
+  isNativeDecisionTool,
+  readDecisionsConfig,
+  ruleStateKey,
+} from "./config";
 import type { TriggerStateChange } from "./run";
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -79,6 +89,44 @@ export async function claimTriggerState(
   });
 }
 
+// THE ONE PLACE A RULE'S KEY BY NAME IS DERIVED FOR A WRITE. A tick names a rule on a custom tool by
+// its row key, and every writer of the state (latch, release, undo, keep) passes its keys through
+// here, inside its own transaction, to get the key by name the rule has NOW added next to it. A tick
+// that read the rules before a rename and writes after it then writes, releases and keeps the pair
+// the rename left, not the old name (docs/decisions.md, "Trigger state across a rename"). Read again
+// here because the tick's own read is from before whatever committed since. Other keys pass as given.
+// Read once per transaction: the expander it returns serves every list that transaction writes.
+export async function withCurrentNameKeys(
+  db: ScopedDb,
+  agentId: bigint,
+): Promise<(keys: readonly string[]) => string[]> {
+  const agent = await db.agent.findUnique({
+    where: { id: agentId },
+    select: { settings: true },
+  });
+  const read = readDecisionsConfig({
+    decisions: readMonitoringConfig(agent?.settings).decisions,
+  });
+  const rules = read.ok
+    ? read.config.rules.filter((r) => !isNativeDecisionTool(r.action.tool))
+    : [];
+  if (rules.length === 0) return (keys) => [...new Set(keys)];
+  const ids = await loadToolIdentities(db, agentId);
+  const byRow = new Map<string, string>();
+  for (const r of rules) {
+    const keying = customToolKeying(ids, r.action.tool);
+    if (keying) byRow.set(ruleStateKey(r, keying.row), ruleStateKey(r));
+  }
+  return (keys) => [
+    ...new Set(
+      keys.flatMap((k) => {
+        const name = byRow.get(k);
+        return name === undefined ? [k] : [k, name];
+      }),
+    ),
+  ];
+}
+
 // Runs `write` only while `generation` is still the current one; false when a newer observation
 // has read the state since.
 async function owned(
@@ -111,16 +159,18 @@ export async function latchRules(
   generation: Generation,
   keys: string[],
 ): Promise<boolean> {
-  return owned(base, scope, generation, (db) =>
+  return owned(base, scope, generation, async (db) =>
     db.decisionRuleState.createMany({
-      data: keys.map((ruleKey) => ({
-        tenantId: scope.tenantId,
-        agentId: scope.agentId,
-        conversationId: scope.conversationId,
-        ruleKey,
-        jobId: generation.jobId,
-        generation: generation.seq,
-      })),
+      data: (await withCurrentNameKeys(db, scope.agentId))(keys).map(
+        (ruleKey) => ({
+          tenantId: scope.tenantId,
+          agentId: scope.agentId,
+          conversationId: scope.conversationId,
+          ruleKey,
+          jobId: generation.jobId,
+          generation: generation.seq,
+        }),
+      ),
       skipDuplicates: true,
     }),
   );
@@ -139,7 +189,7 @@ async function undoOwn(
     where: {
       agentId: scope.agentId,
       conversationId: scope.conversationId,
-      ruleKey: { in: keys },
+      ruleKey: { in: (await withCurrentNameKeys(db, scope.agentId))(keys) },
       jobId: generation.jobId,
       generation: generation.seq,
     },
@@ -156,20 +206,21 @@ export async function writeTriggerState(
   generation: Generation,
   change: Pick<TriggerStateChange, "release" | "undo"> & { keep?: string[] },
 ): Promise<boolean> {
-  const held = await owned(base, scope, generation, (db) =>
-    db.decisionRuleState.deleteMany({
+  const held = await owned(base, scope, generation, async (db) => {
+    const pairs = await withCurrentNameKeys(db, scope.agentId);
+    const keep = change.keep ? pairs(change.keep) : null;
+    const drop = pairs([...change.release, ...change.undo]);
+    return db.decisionRuleState.deleteMany({
       where: {
         agentId: scope.agentId,
         conversationId: scope.conversationId,
         OR: [
-          ...(change.keep ? [{ ruleKey: { notIn: change.keep } }] : []),
-          ...(change.release.length + change.undo.length > 0
-            ? [{ ruleKey: { in: [...change.release, ...change.undo] } }]
-            : []),
+          ...(keep ? [{ ruleKey: { notIn: keep } }] : []),
+          ...(drop.length > 0 ? [{ ruleKey: { in: drop } }] : []),
         ],
       },
-    }),
-  );
+    });
+  });
   if (!held) {
     await runScopedOn(base, sysCtx(scope.tenantId), (db) =>
       undoOwn(db, scope, generation, change.undo),

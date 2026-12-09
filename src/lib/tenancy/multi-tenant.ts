@@ -199,11 +199,19 @@ export interface TxBudget {
   // connection), the instant it runs out: each statement of the transaction then gets only what is
   // left until it (./deadline.ts), rather than a fresh `timeout`.
   deadline?: number;
+  // Every statement reads one snapshot (REPEATABLE READ), for a reader that pairs rows written by one
+  // commit elsewhere (an agent's rules and its tools' names) and must not see half of it.
+  snapshot?: boolean;
 }
 
 export const SCOPED_TX_OPTIONS: TxBudget = {
   maxWait: config.dbTx.maxWaitMs,
   timeout: config.dbTx.timeoutMs,
+};
+
+export const SCOPED_SNAPSHOT_TX_OPTIONS: TxBudget = {
+  ...SCOPED_TX_OPTIONS,
+  snapshot: true,
 };
 
 // Prisma checks `timeout` only when a statement returns, so a statement that runs or waits on a lock
@@ -282,14 +290,16 @@ export function setScopedTxMaxWaitForTest(ms: number | undefined): void {
   maxWaitForTest = ms;
 }
 
-// What Prisma is handed: the two budgets alone (a deadline is this module's, not Prisma's option).
+// What Prisma is handed: the two budgets and the isolation (a deadline is this module's, not Prisma's).
 function scopedTxOptions(budget: TxBudget): {
   maxWait: number;
   timeout: number;
+  isolationLevel?: "RepeatableRead";
 } {
   return {
     maxWait: maxWaitForTest ?? budget.maxWait,
     timeout: budget.timeout,
+    ...(budget.snapshot ? { isolationLevel: "RepeatableRead" as const } : {}),
   };
 }
 

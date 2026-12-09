@@ -24,7 +24,9 @@ import {
   normalizeToolShapes,
 } from "@/modules/tool-definitions/normalize";
 import {
+  announceFollowedAgents,
   type CodeToolRowPatch,
+  type RenameToolResult,
   renameCustomTool,
 } from "@/modules/tool-definitions/rename";
 import {
@@ -373,6 +375,7 @@ export async function updateCodeTool(
   const data = assertCodeToolPatchValid(patch);
   const warnings =
     data.code !== undefined ? await checkCodeToolSyntax(data.code) : [];
+  let followed: RenameToolResult["agents"] = [];
   const tool = await runScopedOn(base, ctx, async (db) => {
     // The namespace lock before the row lock, for the ordering reason `updateToolDefinition` in
     // tool-definitions/service.ts spells out.
@@ -399,16 +402,19 @@ export async function updateCodeTool(
     if (data.silenceTruncationAlert !== undefined)
       patchData.silenceTruncationAlert = data.silenceTruncationAlert;
     if (data.sensitive !== undefined) patchData.sensitive = data.sensitive;
-    await db.codeToolDefinition.update({ where: { id }, data: patchData });
+    // NOTE: The rename first, against the row as it was (updateToolDefinition says why).
     if (data.name !== undefined && data.name !== current.name) {
-      await renameCustomTool(db, {
-        kind: "code",
-        id,
-        from: current.name,
-        to: data.name,
-        reason: "console",
-      });
+      followed = (
+        await renameCustomTool(db, {
+          kind: "code",
+          id,
+          from: current.name,
+          to: data.name,
+          reason: "console",
+        })
+      ).agents;
     }
+    await db.codeToolDefinition.update({ where: { id }, data: patchData });
     const row = await db.codeToolDefinition.findUniqueOrThrow({
       where: { id },
       select: SELECT,
@@ -426,6 +432,7 @@ export async function updateCodeTool(
     }
     return toDto(row);
   });
+  announceFollowedAgents(ctx, followed);
   return { tool, warnings };
 }
 

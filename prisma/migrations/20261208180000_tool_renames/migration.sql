@@ -1,8 +1,8 @@
 -- Custom tool renames and the boot's data fixes (src/modules/tool-definitions/rename.ts and
 -- reserve-native-names.ts). `tool_renames` is what the import and the playground resolve an old name
--- through, and `tenant_boot_fixes` marks, per tenant, what the boot has already applied: each native name
--- whose custom tools it moved, so adding a native to the catalog needs no migration, and the re-keying
--- of the Decisions trigger state by custom tool row.
+-- through, and the Decisions engine reads a rule's former keys by, and `tenant_boot_fixes` marks, per
+-- tenant, each native name whose custom tools the boot moved, so adding a native to the catalog needs
+-- no migration.
 --
 -- The renames the earlier `*_rename_http_tools_named_after_natives` migrations made are copied from
 -- the audit lines they wrote (`tool.renamed_by_upgrade`), with the names as stored then. No

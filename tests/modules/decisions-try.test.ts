@@ -17,6 +17,7 @@ import { tryDecisionsAgent } from "@/modules/decisions/try";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
+import { renameMidRead } from "../utils/rename-mid-read";
 
 // Testing a "Questions and rules" observer on one conversation from the conversation page
 // (docs/decisions.md, "Testing an agent on a conversation"): the saved block runs once on the
@@ -387,6 +388,47 @@ describe.skipIf(!dbUp)("testing a decisions agent on a conversation", () => {
     expect(tick.actions).toEqual([]);
     expect(tick.held).toHaveLength(1);
   });
+
+  // The rules and the tool's name are read in one snapshot: a rename committing between them would
+  // key the rule by its old name alone, which the rename moved, and report it as about to act.
+  for (const [when, table] of [
+    ["between the rules and the tool's name", "tool_definitions"],
+    ["between the first read of the rules and the snapshot", "vault_entries"],
+  ] as const) {
+    test(`a rename committing ${when} keeps the rule held`, async () => {
+      const rule = {
+        when: [{ question: "pede_reembolso", minProbability: 0.7 }],
+        action: { tool: "registrar_caso", args: {} },
+      };
+      await setSettings(monitoring([rule]));
+      for (const ruleKey of [
+        ruleStateKey(rule as never, `http:${caseToolId}`),
+        ruleStateKey(rule as never),
+      ]) {
+        await suDb.decisionRuleState.create({
+          data: { tenantId, agentId, conversationId: convRowId, ruleKey },
+        });
+      }
+      try {
+        const { tick } = await renameMidRead(
+          appDb,
+          suDb,
+          tenantId,
+          { id: caseToolId, from: "registrar_caso", to: "registrar_caso_v2" },
+          () => runTest(classifier(yes).fetchImpl),
+          table,
+        );
+        expect(tick.actions).toEqual([]);
+        expect(tick.held).toHaveLength(1);
+      } finally {
+        await suDb.toolDefinition.update({
+          where: { id: caseToolId },
+          data: { name: "registrar_caso" },
+        });
+        await suDb.toolRename.deleteMany({ where: { tenantId } });
+      }
+    });
+  }
 
   // The bug: the dry run drops what a rule FILLS its tool's arguments from, so two rules that call
   // one custom tool with different filled values read as one action, unlike the real tick.

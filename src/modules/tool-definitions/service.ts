@@ -38,7 +38,12 @@ import {
   toolsUnderModelName,
 } from "./namespace";
 import { normalizeToolShapes, renderedVariableNames } from "./normalize";
-import { renameCustomTool, type ToolRowPatch } from "./rename";
+import {
+  announceFollowedAgents,
+  type RenameToolResult,
+  renameCustomTool,
+  type ToolRowPatch,
+} from "./rename";
 import {
   isSecretName,
   PLACEHOLDER_NAME_SOURCE,
@@ -894,7 +899,8 @@ export async function updateToolDefinition(
   base: PrismaClient = basePrisma,
 ): Promise<ToolDefinitionDto> {
   const data = assertToolDefinitionPatchValid(patch);
-  return runScopedOn(base, ctx, async (db) => {
+  let followed: RenameToolResult["agents"] = [];
+  const dto = await runScopedOn(base, ctx, async (db) => {
     // NOTE: the row is locked before the snapshot the audit trail compares against, or two
     // concurrent PATCHes at READ COMMITTED file a row attributing one's change to the other.
     // The NAMESPACE lock comes first, unconditionally: an agent import takes it before any tool row
@@ -1045,16 +1051,20 @@ export async function updateToolDefinition(
         nextRefIntegration,
       );
     }
-    await db.toolDefinition.update({ where: { id }, data: patchData });
+    // NOTE: The rename first, so it resolves who owns the old name against the row as it was: an
+    // `enabled` in the same patch would otherwise make this row the owner of a name it did not hold.
     if (data.name !== undefined && data.name !== current.name) {
-      await renameCustomTool(db, {
-        kind: "http",
-        id,
-        from: current.name,
-        to: data.name,
-        reason: "console",
-      });
+      followed = (
+        await renameCustomTool(db, {
+          kind: "http",
+          id,
+          from: current.name,
+          to: data.name,
+          reason: "console",
+        })
+      ).agents;
     }
+    await db.toolDefinition.update({ where: { id }, data: patchData });
     const row = await db.toolDefinition.findUniqueOrThrow({
       where: { id },
       select: SELECT,
@@ -1074,6 +1084,8 @@ export async function updateToolDefinition(
     }
     return toDto(row);
   });
+  announceFollowedAgents(ctx, followed);
+  return dto;
 }
 
 export async function deleteToolDefinition(

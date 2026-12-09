@@ -111,6 +111,14 @@ export interface ToolIdentities {
   owners: ReadonlyMap<string, ToolOwner>;
   rows: readonly CustomToolRow[];
   granted: ReadonlySet<string>;
+  // The names each row (`http:<id>`) had before a recorded rename, normalized, oldest first.
+  formerNames: ReadonlyMap<string, readonly string[]>;
+}
+
+// What keys a rule's trigger state when its tool is a custom one: the row, and the row's former names.
+export interface CustomToolKeying {
+  row: string;
+  former: readonly string[];
 }
 
 const rowKey = (r: { kind: string; id: bigint }) => `${r.kind}:${r.id}`;
@@ -144,6 +152,17 @@ export function customToolIdentity(
   return row ? rowKey(row) : undefined;
 }
 
+// `customToolIdentity` with every name the row was renamed off. One it holds again is left in: its
+// key is the rule's own, which the engine leaves out of the former keys with every other rule's.
+export function customToolKeying(
+  ids: ToolIdentities,
+  name: string,
+): CustomToolKeying | undefined {
+  const row = customToolFor(ids, name);
+  if (!row) return undefined;
+  return { row: rowKey(row), former: ids.formerNames.get(rowKey(row)) ?? [] };
+}
+
 // Reads what `customToolFor` needs for one agent. `sel` is the agent's loaded grants when the caller
 // already has them (a turn's AgentConfig carries them), and `natives` is as in `toolNameOwners`.
 export async function loadToolIdentities(
@@ -172,6 +191,18 @@ export async function loadToolIdentities(
     if (g.codeToolDefinitionId != null)
       granted.add(`code:${g.codeToolDefinitionId}`);
   }
+  const renames = await db.toolRename.findMany({
+    select: { kind: true, toolId: true, fromName: true },
+    orderBy: { id: "asc" },
+  });
+  const formerNames = new Map<string, string[]>();
+  for (const r of renames) {
+    const key = `${r.kind}:${r.toolId}`;
+    const name = normalizeToolName(r.fromName);
+    const list = formerNames.get(key) ?? [];
+    if (!list.includes(name)) list.push(name);
+    formerNames.set(key, list);
+  }
   return {
     owners: toolNameOwners(selections, natives),
     rows: [
@@ -179,5 +210,6 @@ export async function loadToolIdentities(
       ...code.map((r) => ({ kind: "code" as const, ...r })),
     ],
     granted,
+    formerNames,
   };
 }

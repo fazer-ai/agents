@@ -30,6 +30,7 @@ import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
 import { outboundUrl } from "../utils/outbound";
+import { renameMidRead } from "../utils/rename-mid-read";
 
 // The `decisions` engine of a monitoring agent (docs/decisions.md): the tick reads the
 // conversation as it always has, asks a classification API typed questions instead of running the
@@ -2264,6 +2265,80 @@ describe.skipIf(!dbUp)("the decisions engine of a monitoring agent", () => {
         } finally {
           await suDb.agentToolSelection.delete({ where: { id: granted.id } });
           await suDb.toolDefinition.delete({ where: { id: td.id } });
+        }
+      });
+
+      // The tick reads the rules and the tool's name in one snapshot: a rename committing between
+      // them would key the rule by its old name alone, which the rename moved, and act again.
+      test("a rename committing while the tick reads its rules keeps the rule held", async () => {
+        const chatwoot = fakeChatwoot({ labels: [], attributes: {} });
+        const td = await suDb.toolDefinition.create({
+          data: {
+            tenantId,
+            name: "abrir_caso",
+            label: "Abrir caso",
+            method: "POST",
+            urlTemplate: outboundUrl("/casos"),
+            allowedHosts: [new URL(outboundUrl()).hostname],
+          },
+        });
+        const granted = await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId,
+            source: "HTTP",
+            toolDefinitionId: td.id,
+            knowledgeBaseIds: [],
+            enabledTools: [],
+          },
+        });
+        let calls = 0;
+        const outboundFetch = (async () => {
+          calls += 1;
+          return json({ ok: true });
+        }) as unknown as typeof fetch;
+        try {
+          const rules = [
+            { when: yes, action: { tool: "abrir_caso", args: {} } },
+          ];
+          await observeWith(chatwoot, rules, true, {}, { outboundFetch });
+          expect(calls).toBe(1);
+          const p = providerDouble(() =>
+            typesafeAnswer({ pede_reembolso: { type: "noul", noul: 0.95 } }),
+          );
+          await renameMidRead(
+            appDb,
+            suDb,
+            tenantId,
+            { id: td.id, from: "abrir_caso", to: "abrir_chamado" },
+            () =>
+              runObserve(
+                tenantId,
+                {
+                  instanceId,
+                  conversationId: CONV,
+                  agentId,
+                  reason: "burst",
+                  atMessageId: null,
+                },
+                appDb,
+                {
+                  makeClient: async (cfg) =>
+                    new ChatwootClient(cfg, chatwoot.fetchImpl),
+                  makeModel: () => new CountingModel() as never,
+                  decisionFetch: p.fetchImpl,
+                  outboundFetch,
+                },
+              ),
+          );
+          expect((await detail()).held).toEqual([
+            { rule: 0, trigger: "on_start" },
+          ]);
+          expect(calls).toBe(1);
+        } finally {
+          await suDb.agentToolSelection.delete({ where: { id: granted.id } });
+          await suDb.toolDefinition.delete({ where: { id: td.id } });
+          await suDb.toolRename.deleteMany({ where: { tenantId } });
         }
       });
 

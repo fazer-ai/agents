@@ -20,6 +20,7 @@ import {
 import { buildNativeTools } from "@/graph/tools/native";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { updateCodeTool } from "@/modules/code-tools/service";
 import { CONTACT_AUTH_DEFAULTS } from "@/modules/contact-auth/settings";
 import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
 import { HANDOFF_DEFAULTS } from "@/modules/handoff/settings";
@@ -101,6 +102,8 @@ interface Case {
   // When the mock stays where the guard follows: the old name still answers to another tool, which
   // a mock under it stands in for.
   mockFollows?: boolean;
+  // More of the same PATCH as the rename: who owns the old name is asked of the row as it was.
+  patch?: Record<string, unknown>;
 }
 
 const grantRow = (agentId: bigint, data: Record<string, unknown>) =>
@@ -142,6 +145,15 @@ const CASES: Case[] = [
     setup: (a) => calendar(a, true),
     winner: "toolpack",
     follows: false,
+  },
+  {
+    name: "a disabled HTTP tool beside a toolpack, enabled and renamed in one call: the toolpack's",
+    tool: "calendar_create_event",
+    httpEnabled: false,
+    setup: (a) => calendar(a, true),
+    winner: "toolpack",
+    follows: false,
+    patch: { enabled: true },
   },
   {
     name: "a disabled toolpack beside an HTTP tool: the HTTP tool",
@@ -327,7 +339,7 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
       await updateToolDefinition(
         ctx(),
         http,
-        { name: RENAMED } as never,
+        { ...c.patch, name: RENAMED } as never,
         appDb,
       );
       const guards = Object.keys(
@@ -359,6 +371,54 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
     });
   }
 
+  // The code tool service asks the same of the row as it was.
+  test("a disabled code tool beside a toolpack, enabled and renamed in one call: the guard stays", async () => {
+    const code = await suDb.codeToolDefinition.create({
+      data: {
+        tenantId,
+        name: "calendar_create_event",
+        label: "x",
+        description: "row:code",
+        code: "return 1;",
+        enabled: false,
+      },
+    });
+    const a = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "A",
+        systemPrompt: "x",
+        modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+        settings: {
+          toolPreconditions: {
+            calendar_create_event: {
+              kind: "attribute",
+              scope: "contact",
+              key: "cpf",
+            },
+          },
+        } as never,
+      },
+    });
+    await grantRow(a.id, { source: "CODE", codeToolDefinitionId: code.id });
+    await calendar(a.id, true);
+    await updateCodeTool(
+      ctx(),
+      code.id,
+      { enabled: true, name: RENAMED } as never,
+      appDb,
+    );
+    const settings = (
+      await suDb.agent.findUniqueOrThrow({
+        where: { id: a.id },
+        select: { settings: true },
+      })
+    ).settings as { toolPreconditions: object };
+    expect(Object.keys(settings.toolPreconditions)).toEqual([
+      "calendar_create_event",
+    ]);
+  });
+
   // A tool renamed onto a name a document template publishes later (`send_<slug>`, which the
   // assembly binds ahead of HTTP): a mock saved under the old name would stand in for the template.
   test("a mock does not follow a tool whose new name another source answers to", () => {
@@ -372,6 +432,7 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
         ]),
         rows: [row],
         granted: new Set(["http:1"]),
+        formerNames: new Map(),
       },
       new Set(["send_orcamento"]),
     );
@@ -411,6 +472,7 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
           { kind: "code", id: 2n, name: "consultar" },
         ],
         granted: new Set(["code:2"]),
+        formerNames: new Map(),
       },
       "consultar",
     );

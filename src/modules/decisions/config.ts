@@ -673,10 +673,9 @@ function markOf(value: unknown): string {
 
 // WHICH RULE A TRIGGER'S STATE BELONGS TO (decision_rule_states): its conditions, its action and
 // its trigger, not its index. Editing any of them is a different rule whose state starts empty, a
-// reorder keeps every rule's state, and editing one rule leaves the others' alone. A rule on a custom
-// tool is keyed by the tool's row (`identity`, `http:<id>` or `code:<id>`, from `customToolIdentity`)
-// in place of its name, so renaming the tool is not editing the rule: the key, and the state under
-// it, stay where they are. Every other tool is keyed by its name.
+// reorder keeps every rule's state, and editing one rule leaves the others' alone. With `identity`
+// (`http:<id>` or `code:<id>`), the key of a rule on a custom tool by the tool's row, which no rename
+// changes. The engine writes it next to the key by name (docs/decisions.md).
 export function ruleStateKey(rule: DecisionRule, identity?: string): string {
   const action =
     identity === undefined ? rule.action : { ...rule.action, tool: identity };

@@ -1619,7 +1619,19 @@ export async function importAgent(
     }
     // A granted tool the bundle names but the tenant no longer has under that name, because it was
     // renamed here since the export (by an operator, or off a name that became native): the grant
-    // and every setting naming it go to the row now holding it.
+    // and every setting naming it go to the row now holding it. Not when the bundle names that row's
+    // current name for a grant of its own, or another grant already went there: two distinct tools
+    // would land on one row, and the grant stays unresolved instead, which the import reports.
+    const bundledNames = (source: string) =>
+      new Set(
+        exp.tools.flatMap((t) =>
+          t &&
+          (t.source === "HTTP" || t.source === "CODE") &&
+          t.source === source
+            ? [normalizeToolName(t.tool)]
+            : [],
+        ),
+      );
     for (const g of exp.tools) {
       if (!g || (g.source !== "HTTP" && g.source !== "CODE")) continue;
       const kind = g.source === "HTTP" ? "http" : "code";
@@ -1628,7 +1640,13 @@ export async function importAgent(
       if ((await toolUnderModelName(db, g.tool, kind)).kind !== "none")
         continue;
       const row = await toolRenamedFrom(db, g.tool, kind);
-      if (row) map.set(g.tool, row.name);
+      if (!row) continue;
+      const target = normalizeToolName(row.name);
+      const aliased = [...map.values()].some(
+        (n) => normalizeToolName(n) === target,
+      );
+      if (aliased || bundledNames(g.source).has(target)) continue;
+      map.set(g.tool, row.name);
     }
 
     // Import DISABLED and in TEST mode — the operator reviews, re-links any missing references +
@@ -2152,6 +2170,15 @@ async function storedToolName(
   // Normalized to the identifier the console derives from a label, which is also what makes it
   // reportable: a name that moves here moves through the same rename machinery as any other.
   const base = normalizeToolName(bundled);
+  // The row of this kind a recorded rename moved off the name, unless THIS bundle carries its current
+  // name for another of its tools (`taken` holds them): that tool would then be pushed off its own
+  // name. Reusing it is what keeps a tool renamed here since the export on one row.
+  const renamedHere = async (): Promise<string | null> => {
+    const before = await renamedFrom(base);
+    return before !== null && !taken.has(before) && !(await mustMove(before))
+      ? before
+      : null;
+  };
   // ONE loop over every kind that owns a name, because they are the same question: a name the model
   // would answer with someone else's tool. Natives and RAG are built-ins (RAG's exist whenever a
   // knowledge base is granted, and both services refuse them where a name is typed);
@@ -2162,12 +2189,14 @@ async function storedToolName(
     isRagToolName(n) ||
     claimed.has(n) ||
     (await heldByOtherKind(n));
-  if (!(await mustMove(base))) return base;
-  // The name this kind was stored under before, unless THIS bundle carries it for another of its
-  // tools (`taken` holds them): that tool would then be pushed off its own name.
-  const before = await renamedFrom(base);
-  if (before !== null && !taken.has(before) && !(await mustMove(before)))
-    return before;
+  if (!(await mustMove(base))) {
+    // A same-kind row under the name is reused by the caller. With none, the name was left by a
+    // rename here, and the row now under its new name is the bundled tool, not a new copy of it.
+    if (await heldBySameKind(base)) return base;
+    return (await renamedHere()) ?? base;
+  }
+  const before = await renamedHere();
+  if (before !== null) return before;
   let name = base;
   while (
     isNativeToolName(name) ||

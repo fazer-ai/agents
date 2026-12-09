@@ -9,7 +9,7 @@ import basePrisma from "@/api/lib/prisma";
 import { buildToolset, loadAgentConfig } from "@/graph/prepare";
 import type { McpLoadDeps } from "@/graph/tools/mcp";
 import {
-  customToolIdentity,
+  customToolKeying,
   loadToolIdentities,
 } from "@/graph/tools/name-owners";
 import { applyLabelDelta, buildNativeTools } from "@/graph/tools/native";
@@ -21,7 +21,11 @@ import {
   TenantTargetRequiredError,
 } from "@/lib/errors";
 import { providerFailure } from "@/lib/provider-failure";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  runScopedOn,
+  SCOPED_SNAPSHOT_TX_OPTIONS,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { getAgent } from "@/modules/agents/service";
@@ -185,29 +189,47 @@ export async function tryDecisionsAgent(
   // The values a rule fills its tool's arguments from, built as the tick builds them: without them a
   // filled argument is dropped, and two rules that differ only by what they fill would read as one.
   // And what a rule's tool name resolves to, read with them, which keys the rule's trigger state
-  // (`customToolIdentity`) as the tick keys it.
-  const loaded = await runScopedOn(base, ctx, async (db) => {
-    const cfg = await loadAgentConfig(
-      db,
-      {
-        tenantId,
-        instanceId,
-        conversationId: conv.chatwootConversationId,
-        agentId,
-        threadId: conv.threadId,
-      },
-      {
-        ignoreDisabled: true,
-        ignoreMode: true,
-        skipExperiment: true,
-        chatModelUnused: true,
-      },
-    );
-    return cfg
-      ? { cfg, identities: await loadToolIdentities(db, agentId, cfg) }
-      : null;
-  });
+  // (`customToolKeying`) as the tick keys it. The rules are read again in the same snapshot, as the
+  // tick reads them: a rename commits them and the tool's name together.
+  const loaded = await runScopedOn(
+    base,
+    ctx,
+    async (db) => {
+      const row = await db.agent.findUnique({
+        where: { id: agentId },
+        select: { settings: true },
+      });
+      const now = readDecisionsConfig({
+        decisions: readMonitoringConfig(row?.settings).decisions,
+      });
+      const cfg = await loadAgentConfig(
+        db,
+        {
+          tenantId,
+          instanceId,
+          conversationId: conv.chatwootConversationId,
+          agentId,
+          threadId: conv.threadId,
+        },
+        {
+          ignoreDisabled: true,
+          ignoreMode: true,
+          skipExperiment: true,
+          chatModelUnused: true,
+        },
+      );
+      return cfg
+        ? {
+            cfg,
+            identities: await loadToolIdentities(db, agentId, cfg),
+            rules: now.ok ? now.config.rules : config.rules,
+          }
+        : null;
+    },
+    SCOPED_SNAPSHOT_TX_OPTIONS,
+  );
   const cfg = loaded?.cfg ?? null;
+  const rules = loaded?.rules ?? config.rules;
   const logValues = readDebugModes(agent.settings, null).logToolValues;
   const latched = await readLatchedRules(base, {
     tenantId,
@@ -314,7 +336,7 @@ export async function tryDecisionsAgent(
   });
 
   const report = await applyDecisions(
-    config,
+    { rules },
     result.answers,
     tools,
     [],
@@ -336,10 +358,9 @@ export async function tryDecisionsAgent(
       questions: config.questions,
       logValues,
     },
-    (tool) =>
-      loaded ? customToolIdentity(loaded.identities, tool) : undefined,
+    (tool) => (loaded ? customToolKeying(loaded.identities, tool) : undefined),
   );
-  const actions = await withFences(report.actions, config.rules, {
+  const actions = await withFences(report.actions, rules, {
     preconditions: cfg.toolPreconditions,
     loadAttributes: preconditionStateLoader({
       base,

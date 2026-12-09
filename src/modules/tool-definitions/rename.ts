@@ -1,4 +1,5 @@
 import type { Prisma } from "@/../generated/prisma/client";
+import { broadcastAgentConfigEvent } from "@/api/features/realtime/realtime.service";
 import {
   isNativeToolName,
   NATIVE_TOOL_NAMES,
@@ -10,9 +11,14 @@ import {
   type ToolIdentities,
 } from "@/graph/tools/name-owners";
 import { normalizeToolName } from "@/graph/tools/toolName";
-import type { ScopedDb } from "@/lib/tenancy";
-import { isNativeDecisionTool } from "@/modules/decisions/config";
+import type { ScopedDb, TenantContext } from "@/lib/tenancy";
+import {
+  isNativeDecisionTool,
+  readDecisionsConfig,
+  ruleStateKey,
+} from "@/modules/decisions/config";
 import { documentToolName } from "@/modules/documents/slug";
+import { readMonitoringConfig } from "@/modules/observe/settings";
 import {
   isRagToolName,
   lockToolNames,
@@ -20,12 +26,54 @@ import {
 
 // THE ONE PLACE A CUSTOM TOOL'S NAME MOVES, and every reference an agent keeps by that name moves
 // with it: a Decisions rule's action, the factual grounding sources, and the `toolPreconditions` and
-// `toolGuidance` keys. A rule's trigger state is keyed by the tool's row, not its name
-// (`ruleStateKey`), so it has nothing to move. The console rename, the import and
+// `toolGuidance` keys, and the key by name a rule's trigger state also carries next to the
+// one by the tool's row (docs/decisions.md). The console rename, the import and
 // the boot's native reservation all go through here, so a reference added later is added once.
 // `biome-plugins/no-tool-rename-outside-owner.grit` refuses a tool row's name written anywhere else.
 
 export type CustomToolKind = "http" | "code";
+
+// Moves one agent's trigger state from rule keys to others, in place. Where the conversation already
+// holds the target the source goes, since both mean the rule acted there.
+async function moveRuleStateKeys(
+  db: ScopedDb,
+  agentId: bigint,
+  moves: ReadonlyArray<readonly [string, string]>,
+): Promise<void> {
+  for (const [from, to] of moves) {
+    if (from === to) continue;
+    await db.$executeRaw`
+      DELETE FROM "decision_rule_states" d
+       WHERE d."agent_id" = ${agentId} AND d."rule_key" = ${from}
+         AND EXISTS (
+           SELECT 1 FROM "decision_rule_states" n
+            WHERE n."agent_id" = d."agent_id" AND n."conversation_id" = d."conversation_id"
+              AND n."rule_key" = ${to})`;
+    await db.decisionRuleState.updateMany({
+      where: { agentId, ruleKey: from },
+      data: { ruleKey: to },
+    });
+  }
+}
+
+// The key by name of each rule on `to`, from the one it had on `from`: what the rename moves, so the
+// name a tool leaves holds no state another tool taking it would read.
+function nameKeyMoves(
+  settings: unknown,
+  from: string,
+  to: string,
+): Array<[string, string]> {
+  const read = readDecisionsConfig({
+    decisions: readMonitoringConfig(settings).decisions,
+  });
+  if (!read.ok) return [];
+  return read.config.rules
+    .filter((r) => r.action.tool === to)
+    .map((r) => [
+      ruleStateKey({ ...r, action: { ...r.action, tool: from } }),
+      ruleStateKey(r),
+    ]);
+}
 export type ToolRenameReason = "console" | "upgrade" | "import";
 
 // A tool row's patch without its name, the only shape the services may write.
@@ -190,8 +238,23 @@ export interface RenameToolInput {
 }
 
 export interface RenameToolResult {
-  // The agents whose settings followed the tool.
-  agentIds: bigint[];
+  // The agents whose settings followed the tool, with the version each write gave them.
+  agents: Array<{ id: bigint; updatedAt: Date }>;
+}
+
+// After the rename's transaction commits: each agent whose settings followed the tool gets the
+// changed-elsewhere notice an editor shows for any other write, so an open editor offers a reload.
+export function announceFollowedAgents(
+  ctx: TenantContext,
+  agents: RenameToolResult["agents"],
+): void {
+  if (ctx.tenantId === null) return;
+  for (const a of agents) {
+    broadcastAgentConfigEvent(ctx.tenantId, {
+      agentId: a.id.toString(),
+      updatedAt: a.updatedAt.toISOString(),
+    });
+  }
 }
 
 // Renames a custom tool row and carries every reference the tenant's agents keep by its old
@@ -207,7 +270,7 @@ export async function renameCustomTool(
   const fromName = normalizeToolName(input.from);
   const toName = normalizeToolName(input.to);
   const moving = fromName !== toName;
-  const agentIds: bigint[] = [];
+  const followed: Array<{ id: bigint; updatedAt: Date }> = [];
 
   if (moving) {
     await lockAgents(db);
@@ -230,11 +293,17 @@ export async function renameCustomTool(
       if (target?.kind !== input.kind || target.id !== input.id) continue;
       const next = carryToolRenames(agent.settings, renames);
       if (next === agent.settings) continue;
-      await db.agent.update({
+      const saved = await db.agent.update({
         where: { id: agent.id },
         data: { settings: next as Prisma.InputJsonValue },
+        select: { updatedAt: true },
       });
-      agentIds.push(agent.id);
+      await moveRuleStateKeys(
+        db,
+        agent.id,
+        nameKeyMoves(next, fromName, toName),
+      );
+      followed.push({ id: agent.id, updatedAt: saved.updatedAt });
     }
   }
 
@@ -260,7 +329,7 @@ export async function renameCustomTool(
       },
     });
   }
-  return { agentIds };
+  return { agents: followed };
 }
 
 async function tenantOf(db: ScopedDb): Promise<bigint> {

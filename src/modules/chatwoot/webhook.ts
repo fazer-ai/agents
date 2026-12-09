@@ -2752,6 +2752,13 @@ async function ingestUnhandledMessage(args: {
   if (lateTranscription && n.message && !n.message.transcribedText) {
     n.message.transcribedText = lateTranscription;
   }
+  // NOTE: A queued flush renders the note from Chatwoot's page, which can lag the update that
+  // carries the words, so the words go where the flush overlays its page from.
+  if (lateTranscription)
+    stashMediaAnnotation(
+      { tenantId, instanceId, messageId },
+      { transcribedText: lateTranscription },
+    );
   const lateMediaAnalyzed =
     lateTranscription !== null || args.unreadLateAudio === true;
   // A late update of a message older than the ledger keeps is not taken up: its verdict, and the

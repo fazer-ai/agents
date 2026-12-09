@@ -49,7 +49,7 @@ const SENT_AT = Math.floor(Date.now() / 1000) - 600;
 let tenantId = 0n;
 let instanceId = 0n;
 
-function audioMessage(id: number) {
+function audioMessage(id: number, restWords = true) {
   return {
     id,
     content: "",
@@ -63,13 +63,17 @@ function audioMessage(id: number) {
         id: 5000 + id,
         file_type: "audio",
         data_url: "https://chat.repro.example/audio.ogg",
-        meta: { transcribed_text: WORDS },
+        meta: restWords ? { transcribed_text: WORDS } : {},
       },
     ],
   };
 }
 
-function client(messageId: number, sent: Array<[number, string]>) {
+function client(
+  messageId: number,
+  sent: Array<[number, string]>,
+  restWords = true,
+) {
   const c = {
     getConversation: async (conversationId: number) => ({
       id: conversationId,
@@ -82,7 +86,7 @@ function client(messageId: number, sent: Array<[number, string]>) {
     getMessages: async (_c: number, o?: { after?: number }) =>
       o?.after !== undefined
         ? { payload: [] }
-        : { payload: [audioMessage(messageId)] },
+        : { payload: [audioMessage(messageId, restWords)] },
     downloadAttachment: async () => ({
       bytes: new ArrayBuffer(64),
       contentType: "audio/ogg",
@@ -388,6 +392,114 @@ describe.skipIf(!dbUp)(
         1,
       );
       expect(sent).toEqual([[convId, "Entendi."]]);
+    });
+
+    // The update brings the words on the wire while the creation's flush is queued, and Chatwoot's page
+    // does not carry them yet: the flush reads the update's words, with no provider call.
+    test("a live update's words reach a queued flush", async () => {
+      const convId = 9802;
+      const messageId = 9902;
+      const contactInboxId = 81_000 + convId;
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxId,
+      );
+      const webhook = (event: string, words: boolean) =>
+        normalizeChatwootEvent({
+          event,
+          id: messageId,
+          content: "",
+          message_type: "incoming",
+          private: false,
+          created_at: SENT_AT,
+          sender: { id: 77, name: "Cliente", type: "contact" },
+          inbox: { id: INBOX, name: "Suporte" },
+          attachments: [
+            {
+              id: 5000 + messageId,
+              file_type: "audio",
+              ...(words
+                ? {
+                    data_url: "https://chat.repro.example/audio.ogg",
+                    transcribed_text: WORDS,
+                  }
+                : {}),
+            },
+          ],
+          conversation: {
+            id: convId,
+            inbox_id: INBOX,
+            status: "pending",
+            contact_inbox: { id: contactInboxId },
+            meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+          },
+        });
+      const memory = new MemorySaver();
+      const sent: Array<[number, string]> = [];
+      const makeClient = client(messageId, sent, false);
+      let sttCalls = 0;
+      const deps = {
+        makeClient,
+        makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+        checkpointer: memory,
+        sleep: async () => {},
+        sttFetch: (async () => {
+          sttCalls += 1;
+          return new Response(JSON.stringify({ text: WORDS }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }) as unknown as typeof fetch,
+      };
+      for (const [event, words] of [
+        ["message_created", false],
+        ["message_updated", true],
+      ] as const) {
+        const n = webhook(event, words);
+        if (!n) throw new Error("the webhook did not normalize");
+        await recordAndProcessChatwootDelivery({
+          tenantId,
+          instanceId,
+          deliveryId: `rdl-${process.pid}-${messageId}-${event}`,
+          agentBotId: BOT,
+          normalized: n,
+          base: appDb,
+          deps,
+        });
+      }
+      const debounceJob = await suDb.schedulerJob.findFirstOrThrow({
+        where: { tenantId, kind: "DEBOUNCE", status: "PENDING" },
+        select: { id: true, claimSeq: true, payload: true },
+      });
+      await suDb.schedulerJob.update({
+        where: { id: debounceJob.id },
+        data: { status: "CLAIMED", runAt: new Date() },
+      });
+      await flushDebounceJob({
+        job: {
+          id: debounceJob.id,
+          tenantId,
+          kind: "DEBOUNCE",
+          payload: debounceJob.payload as Record<string, unknown>,
+          attempts: 0,
+          claimSeq: debounceJob.claimSeq,
+        },
+        base: appDb,
+        deps: { makeModel: deps.makeModel, makeClient, checkpointer: memory },
+      });
+      const state = await buildThreadStateGraph(memory).getState({
+        configurable: { thread_id: graphThreadId },
+      });
+      const messages =
+        (state.values as { messages?: BaseMessage[] } | undefined)?.messages ??
+        [];
+      const content = (m: BaseMessage) =>
+        typeof m.content === "string" ? m.content : JSON.stringify(m.content);
+      expect(messages.filter((m) => content(m).includes(WORDS))).toHaveLength(
+        1,
+      );
+      expect(sttCalls).toBe(0);
     });
   },
 );

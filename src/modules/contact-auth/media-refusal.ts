@@ -17,15 +17,16 @@ function sysCtx(tenantId: bigint): TenantContext {
 }
 
 // Raises the conversation's media refusal mark to this message. Message ids are a per-account
-// sequence, so everything at or below the mark arrived before that refusal. Retried; a write that still fails is kept in this process.
+// sequence, so everything at or below the mark arrived before that refusal. Retried, and a write that
+// still fails is kept in this process. True only when the mark was written.
 export async function recordMediaRefusal(
   tenantId: bigint,
   conversationDbId: bigint | null,
   messageId: number | null | undefined,
   base: PrismaClient,
   sleep?: (ms: number) => Promise<void>,
-): Promise<void> {
-  if (conversationDbId === null || messageId == null) return;
+): Promise<boolean> {
+  if (conversationDbId === null || messageId == null) return false;
   const nap = sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const key = mediaRefusalKey(tenantId, conversationDbId);
   rememberMediaRefusal(key, messageId);
@@ -40,7 +41,7 @@ export async function recordMediaRefusal(
           SET media_refused_through_message_id = GREATEST(COALESCE(media_refused_through_message_id, 0), ${messageId}::bigint)
           WHERE id = ${conversationDbId} AND tenant_id = ${tenantId}`,
       );
-      return;
+      return true;
     } catch (err) {
       lastErr = err;
       if (attempt < WRITE_ATTEMPTS) await nap(WRITE_BACKOFF_MS * attempt);
@@ -53,6 +54,7 @@ export async function recordMediaRefusal(
     WRITE_ATTEMPTS,
     lastErr instanceof Error ? lastErr.message : String(lastErr),
   );
+  return false;
 }
 
 export function mediaRefusalKey(
@@ -62,8 +64,9 @@ export function mediaRefusalKey(
   return `${tenantId}:${conversationDbId}`;
 }
 
-// The conversation's media refusal mark: the column, or the refusal this process could not write.
-export async function mediaRefusedThrough(
+// The conversation's media refusal mark as written on the column only, without a refusal this process
+// could not write.
+export async function recordedMediaRefusedThrough(
   tenantId: bigint,
   conversationDbId: bigint,
   base: PrismaClient,
@@ -80,11 +83,27 @@ export async function mediaRefusedThrough(
             }),
           )
         )?.mediaRefusedThroughMessageId ?? null);
+  return column === null ? null : Number(column);
+}
+
+// The conversation's media refusal mark: the column, or the refusal this process could not write.
+export async function mediaRefusedThrough(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  base: PrismaClient,
+  stored?: bigint | null,
+): Promise<number | null> {
+  const column = await recordedMediaRefusedThrough(
+    tenantId,
+    conversationDbId,
+    base,
+    stored,
+  );
   const here = mediaRefusedHereThrough(
     mediaRefusalKey(tenantId, conversationDbId),
   );
   if (column === null) return here;
-  return Math.max(Number(column), here ?? 0);
+  return Math.max(column, here ?? 0);
 }
 
 // A WATCHER's refusal (a monitoring agent's gate keeping it out of a conversation), kept apart from

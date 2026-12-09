@@ -106,6 +106,7 @@ import {
 import type { AuthContext } from "@/modules/contact-auth/check";
 import {
   mediaRefusedThrough,
+  recordedMediaRefusedThrough,
   recordMediaRefusal,
   recordWatcherMediaRefusal,
   refusedCovers,
@@ -235,6 +236,7 @@ import {
   loadChatwootClient,
 } from "./instance";
 import { withConversationLabels } from "./labels";
+import { lateNoteFact } from "./late-note-fact";
 import { LEDGER_READ_HORIZON_MS } from "./ledger-retention";
 import { mediaReaderFor } from "./media-reader";
 import { mirrorOncePerEvent } from "./mirror-once";
@@ -1248,15 +1250,37 @@ async function returnUndecidedReplay(
   claimedAt: Date,
   base: PrismaClient,
   armRecovery: boolean,
+  readerConfirmed: boolean,
+  named: { conversationId: number | null; messageId: number | null },
 ): Promise<boolean> {
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
     const { count } = await db.chatwootWebhookDelivery.updateMany({
       where: { id: deliveryRowId, status: "PROCESSING", claimedAt },
-      // NOTE: Only a row that owes its note is put back, so the debt its reading decided is written
-      // with it, and no replay asks the election again.
-      data: { status: "DEAD", lateMediaOwed: true },
+      // NOTE: Only a row that owes its note is put back. Its debt is recorded only for a reader the
+      // election confirmed, so no replay of it asks again: one owed on an unreadable election stays
+      // unrecorded, and the next attempt asks (`lateNoteFact`).
+      data: {
+        status: "DEAD",
+        ...(readerConfirmed ? { lateMediaOwed: true } : {}),
+      },
     });
     if (count !== 1) return false;
+    // NOTE: A row an older build acknowledged names neither the message nor how it arrived, and the
+    // recovery replays only a row that does: filled from the body this reading read, never overwritten.
+    if (named.conversationId !== null)
+      await db.chatwootWebhookDelivery.updateMany({
+        where: { id: deliveryRowId, conversationId: null },
+        data: { conversationId: named.conversationId },
+      });
+    if (named.messageId !== null)
+      await db.chatwootWebhookDelivery.updateMany({
+        where: { id: deliveryRowId, inboundMessageId: null },
+        data: { inboundMessageId: named.messageId },
+      });
+    await db.chatwootWebhookDelivery.updateMany({
+      where: { id: deliveryRowId, lateMediaUnread: null },
+      data: { lateMediaUnread: true },
+    });
     if (armRecovery) await armDeliveryRecoveryOn(db, tenantId, deliveryRowId);
     return true;
   });
@@ -2004,6 +2028,29 @@ export function lateMediaOutcome(
 
 // Whether this pass may send the message's media to a provider: the same gate, agent and request key
 // the turn would use. Fail-closed, with null for a gate or mark that could not be read at all.
+// Whether the conversation's refusal mark covers this message: `refused` when the column says so,
+// `undecided` when only a refusal this process could not write covers it (which a late note's rule
+// does not count, `lateNoteFact`), null when nothing covers it.
+async function refusalCovering(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  messageId: number | null | undefined,
+  base: PrismaClient,
+  stored?: bigint | null,
+): Promise<"refused" | "undecided" | null> {
+  if (
+    !refusedCovers(
+      await mediaRefusedThrough(tenantId, conversationDbId, base, stored),
+      messageId,
+    )
+  )
+    return null;
+  return lateNoteFact.refusal(
+    messageId,
+    await recordedMediaRefusedThrough(tenantId, conversationDbId, base, stored),
+  );
+}
+
 async function mediaAdmitted(
   tenantId: bigint,
   instanceId: bigint,
@@ -2047,20 +2094,39 @@ async function mediaAdmitted(
     // before it.
     const messageId = n.message?.id;
     const convDbId = ctx.conv?.id ?? null;
-    if (
-      convDbId !== null &&
-      refusedCovers(
-        await mediaRefusedThrough(
-          tenantId,
-          convDbId,
-          base,
-          ctx.conv?.mediaRefusedThroughMessageId ?? null,
-        ),
+    // A late note's refusal counts only once written: one kept in this process leaves it undecided.
+    const lateNote = hasPendingInboundMediaUpdate(n);
+    const markAdmits = async (
+      stored?: bigint | null,
+    ): Promise<boolean | null> => {
+      if (convDbId === null) return true;
+      const cover = await refusalCovering(
+        tenantId,
+        convDbId,
         messageId,
-      )
-    ) {
-      return false;
-    }
+        base,
+        stored,
+      );
+      return cover === null
+        ? true
+        : lateNote && cover === "undecided"
+          ? null
+          : false;
+    };
+    const refuse = async (): Promise<false | null> =>
+      (await recordMediaRefusal(
+        tenantId,
+        convDbId,
+        n.message?.id,
+        base,
+        owner.sleep,
+      )) || !lateNote
+        ? false
+        : null;
+    const markLets = await markAdmits(
+      ctx.conv?.mediaRefusedThroughMessageId ?? null,
+    );
+    if (markLets !== true) return markLets;
     // NOTE: A message of ours (an attendant's reply) is not the contact's to authorize: only the
     // conversation's mark and a refusal the reader itself recorded keep it unread.
     if (owner.admission === "mark") {
@@ -2114,25 +2180,9 @@ async function mediaAdmitted(
                 ? { id: messageId, text: n.message?.content ?? null }
                 : null,
           }));
-      if (!(await permitOf(agentId, ctx.settings))) {
-        await recordMediaRefusal(
-          tenantId,
-          convDbId,
-          n.message?.id,
-          base,
-          owner.sleep,
-        );
-        return false;
-      }
-      if (
-        convDbId !== null &&
-        refusedCovers(
-          await mediaRefusedThrough(tenantId, convDbId, base),
-          messageId,
-        )
-      ) {
-        return false;
-      }
+      if (!(await permitOf(agentId, ctx.settings))) return refuse();
+      const afterPermit = await markAdmits();
+      if (afterPermit !== true) return afterPermit;
       if (messageId != null) {
         rememberMediaAdmission(
           mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
@@ -2174,25 +2224,11 @@ async function mediaAdmitted(
     // NOTE: An endpoint that failed to answer refuses live, where nothing comes after; a recovery's
     // attempt is followed by another, which asks it again.
     if (verdict.outcome === "error" && owner.recovery) return null;
-    if (verdict.outcome !== "allowed") {
-      await recordMediaRefusal(
-        tenantId,
-        convDbId,
-        n.message?.id,
-        base,
-        owner.sleep,
-      );
-      return false;
-    }
-    // NOTE: Re-read after the round trip: a newer message may have been refused meanwhile.
-    if (
-      convDbId !== null &&
-      refusedCovers(
-        await mediaRefusedThrough(tenantId, convDbId, base),
-        messageId,
-      )
-    ) {
-      return false;
+    if (verdict.outcome !== "allowed") return refuse();
+    // Re-read after the round trip: a newer message may have been refused meanwhile.
+    const afterVerdict = await markAdmits();
+    if (afterVerdict !== true) {
+      return afterVerdict;
     }
     if (messageId != null) {
       rememberMediaAdmission(
@@ -6114,17 +6150,26 @@ async function processDelivery(
           n.message?.id,
         )) ||
       (mirror.conversationRowId !== null &&
-        refusedCovers(
-          await mediaRefusedThrough(
-            params.tenantId,
-            mirror.conversationRowId,
-            base,
-          ).catch(() => {
-            markUnreadable = true;
-            return null;
-          }),
+        // NOTE: A late note's mark kept only in this process is read as an unreadable one: no refusal,
+        // and nothing to a provider (`lateNoteFact`).
+        (await refusalCovering(
+          params.tenantId,
+          mirror.conversationRowId,
           n.message?.id,
-        ));
+          base,
+        ).then(
+          (cover) => {
+            if (cover === "undecided" && hasLateMedia) {
+              markUnreadable = true;
+              return false;
+            }
+            return cover !== null;
+          },
+          () => {
+            markUnreadable = true;
+            return false;
+          },
+        )));
     // The endpoint's answer is what is reused; the conditions are asked again, since a label
     // removed since then takes the conversation out of scope.
     const lateAdmitted =
@@ -6203,24 +6248,30 @@ async function processDelivery(
       // next attempt, with nothing sent to a provider and no mark written.
       const gateUnread =
         recovery && watcherGateUndecided.has(String(rt.agentId));
-      // NOTE: The watcher's own gate answered here, so its no stands even with the mark unread.
-      settleLate(gateUnread ? "undecided" : "refused");
+      // NOTE: The watcher's own gate answered here, so its no stands even with the mark unread. The
+      // conversation's refusal settles a late note only once its mark is written (`lateNoteFact`).
       if (gateUnread) {
         // NOTE: Nothing recorded: the next attempt asks the gate again.
-      } else if (contested)
+        settleLate("undecided");
+      } else if (contested) {
         recordWatcherMediaRefusal(
           params.tenantId,
           mirror.conversationRowId,
           rt.agentId,
           n.message?.id,
         );
-      else
-        await recordMediaRefusal(
-          params.tenantId,
-          mirror.conversationRowId,
-          n.message?.id,
-          base,
-          params.deps?.sleep,
+        settleLate("refused");
+      } else
+        settleLate(
+          (await recordMediaRefusal(
+            params.tenantId,
+            mirror.conversationRowId,
+            n.message?.id,
+            base,
+            params.deps?.sleep,
+          ))
+            ? "refused"
+            : "undecided",
         );
     } else if (!readerUnreadable) {
       if (
@@ -7891,6 +7942,11 @@ async function processDelivery(
         claimedAt,
         base,
         firstReading,
+        lateNoteFact.readerConfirmed(lateOwed, readerUnreadable),
+        {
+          conversationId: n.conversationId,
+          messageId: n.message?.id ?? null,
+        },
       )
     ) {
       if (firstReading)

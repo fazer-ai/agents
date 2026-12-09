@@ -1394,7 +1394,11 @@ async function runRecovery(params: {
         ingestOutcome = o;
       },
       ...(row.lateMediaUnread === true ? { arrivedUnread: true } : {}),
-      ...(row.lateMediaOwed === true ? { lateMediaOwed: true } : {}),
+      // NOTE: The recorded debt lets the replay skip the election only on the binding that decided it:
+      // a rebind may have handed the route to an agent that is not that reader.
+      ...(row.lateMediaOwed === true && !bindingMovedSinceReceipt
+        ? { lateMediaOwed: true }
+        : {}),
       ...(lateMediaUndecided === undefined
         ? {}
         : {

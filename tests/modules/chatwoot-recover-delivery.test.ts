@@ -64,7 +64,9 @@ import {
   runRecoveryJob,
 } from "@/modules/chatwoot/recover-delivery";
 import * as webhookModule from "@/modules/chatwoot/webhook";
+import { mediaRefusalKey } from "@/modules/contact-auth/media-refusal";
 import * as contactAuthService from "@/modules/contact-auth/service";
+import { rememberMediaRefusal } from "@/modules/contact-auth/state";
 import * as failureNoteModule from "@/modules/conversations/failure-note";
 import * as watermarkModule from "@/modules/debounce/watermark";
 import { claimReplyBurst } from "@/modules/debounce/watermark";
@@ -3259,6 +3261,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // The row's first actual reading already decided it owes the note. Undefined: the row died
     // before its reading, so the recovery's replay is that reading.
     owedBefore?: boolean;
+    // The inbox's binding moved after the row was received (a rebind since).
+    bindingMoved?: boolean;
+    // REST serves the message degraded: without its audio attachment, or without its message type.
+    restDegraded?: "no-audio" | "no-type";
+    // The row an older build wrote: it names neither the message nor how it arrived.
+    preUpgrade?: boolean;
+    // A refusal of this message this process holds but could not write on the conversation.
+    refusedInMemory?: boolean;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3267,24 +3277,27 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         { tenantId, instanceId, messageId },
         { transcriptionTimedOut: true },
       );
-    if (!over.noConversation)
-      await suDb.conversation.create({
-        data: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootConversationId: convId,
-          ...(over.activated
-            ? { status: "pending", testActivatedAt: new Date() }
-            : { status: "open", assigneeType: "User", assigneeId: 9 }),
-          inboxId: over.observerOnly ? observedInboxDbId : inboxDbId,
-          threadId: threadOf(convId),
-          lastEventAt: new Date((SENT_AT - 600) * 1000),
-          ...(over.mirrorPairing === null
-            ? {}
-            : { contactInboxId: over.mirrorPairing ?? 71_000 + convId }),
-        },
-        select: { id: true },
-      });
+    const mirrored = over.noConversation
+      ? null
+      : await suDb.conversation.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: convId,
+            ...(over.activated
+              ? { status: "pending", testActivatedAt: new Date() }
+              : { status: "open", assigneeType: "User", assigneeId: 9 }),
+            inboxId: over.observerOnly ? observedInboxDbId : inboxDbId,
+            threadId: threadOf(convId),
+            lastEventAt: new Date((SENT_AT - 600) * 1000),
+            ...(over.mirrorPairing === null
+              ? {}
+              : { contactInboxId: over.mirrorPairing ?? 71_000 + convId }),
+          },
+          select: { id: true },
+        });
+    if (over.refusedInMemory && mirrored)
+      rememberMediaRefusal(mediaRefusalKey(tenantId, mirrored.id), messageId);
     const rowId = await seedDeadDelivery({
       conversationId: convId,
       inboundMessageId: messageId,
@@ -3305,11 +3318,27 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       lateMediaUnread:
         over.lateMediaUnread === undefined ? true : over.lateMediaUnread,
     });
-    if (over.owedBefore)
-      await suDb.chatwootWebhookDelivery.update({
-        where: { id: rowId },
-        data: { lateMediaOwed: true },
-      });
+    // The binding the receiver stamps at insert, which a recorded debt is read against.
+    const stamped = await suDb.inbox.findUniqueOrThrow({
+      where: { id: over.observerOnly ? observedInboxDbId : inboxDbId },
+      select: { bindingGeneration: true },
+    });
+    await suDb.chatwootWebhookDelivery.update({
+      where: { id: rowId },
+      data: {
+        bindingGeneration: over.bindingMoved
+          ? stamped.bindingGeneration - 1
+          : stamped.bindingGeneration,
+        ...(over.owedBefore ? { lateMediaOwed: true } : {}),
+        ...(over.preUpgrade
+          ? {
+              conversationId: null,
+              inboundMessageId: null,
+              lateMediaUnread: null,
+            }
+          : {}),
+      },
+    });
     if (over.ownTurnCovered)
       await suDb.chatwootWebhookDelivery.update({
         where: { id: rowId },
@@ -3447,7 +3476,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             {
               id: messageId,
               content: "",
-              message_type: 0,
+              ...(over.restDegraded === "no-type" ? {} : { message_type: 0 }),
               private: false,
               inbox_id: over.observerOnly ? OBSERVED_INBOX : CHATWOOT_INBOX_ID,
               created_at: over.sentAt ?? SENT_AT,
@@ -3456,7 +3485,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
                 name: "Cliente",
                 type: "contact",
               },
-              attachments: [restAudio],
+              attachments: over.restDegraded === "no-audio" ? [] : [restAudio],
             },
           ],
         },
@@ -4047,6 +4076,154 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     }
   });
 
+  // The recorded debt lets a replay skip the election only on the binding that decided it: after a
+  // rebind the replay asks again, and an election that cannot be read leaves the note unread.
+  test("a replay after a rebind asks the election again", async () => {
+    const election = spyOn(
+      mediaReaderModule,
+      "mediaReaderFor",
+    ).mockRejectedValue(new Error("injected: election unreadable"));
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7867,
+        owedBefore: true,
+        bindingMoved: true,
+      });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.sttCalls).toBe(0);
+      expect(r.armed).toEqual([]);
+      expect(r.row.status).toBe("DEAD");
+    } finally {
+      election.mockRestore();
+    }
+  });
+
+  // A REST read that lost the audio, or the message type, does not carry the note: the replay
+  // remembers nothing, so the row stays owed for the next attempt instead of closing as recovered.
+  test.each([
+    ["no-audio", 7868, false],
+    ["no-type", 7871, false],
+    ["no-audio", 7872, true],
+    ["no-type", 7873, true],
+  ] as const)(
+    "a rebuild that lost the note (%s, conv %d, bot holds it: %s) is degraded, not a recovered note",
+    async (restDegraded, convId, activated) => {
+      const r = await recoverUnreadNote({ convId, restDegraded, activated });
+      expect(r.outcome).toBe("unreachable");
+      expect(r.sttCalls).toBe(0);
+      expect(r.armed).toEqual([]);
+      expect(r.row.status).toBe("DEAD");
+    },
+  );
+
+  // A row an older build acknowledged, whose reading fails on the drain, is put back with what the
+  // recovery needs to replay it, and its recovery reads the note.
+  test("a row from before the upgrade whose reading fails on the drain is recovered", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7869,
+      preUpgrade: true,
+      stored: "503",
+    });
+    expect(r.afterDrain).toMatchObject({ status: "DEAD", recoveryArmed: true });
+    expect(r.outcome).toBe("recovered");
+    expect(r.sttCalls).toBe(2);
+    expect(r.armed).toHaveLength(1);
+    expect(r.row.status).toBe("PROCESSED");
+  });
+
+  // A refusal settles a late note only once its mark is written: one the conversation could not store
+  // leaves the row owed, and nothing goes to a provider.
+  // A refusal this process holds but could not write is no recorded fact: the note is neither read
+  // nor closed, and the row stays owed.
+  test("a refusal held only in this process does not close the note", async () => {
+    const r = await recoverUnreadNote({ convId: 7874, refusedInMemory: true });
+    expect(r.outcome).toBe("media_undecided");
+    expect(r.sttCalls).toBe(0);
+    expect(r.armed).toEqual([]);
+    expect(r.row.status).toBe("DEAD");
+  });
+
+  // The gate allows, but meanwhile a newer message was refused with a mark this process could not
+  // write: the re-read after the round trip leaves the note undecided rather than refused.
+  test("a newer refusal held only in this process during the gate leaves the note owed", async () => {
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockImplementation(async (p) => {
+      if (p.conversationDbId !== null)
+        rememberMediaRefusal(
+          mediaRefusalKey(p.tenantId, p.conversationDbId),
+          7875 + 501,
+        );
+      return endpointSays("allowed") as never;
+    });
+    try {
+      const r = await recoverUnreadNote({ convId: 7875, gate: endpointGate });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.sttCalls).toBe(0);
+      expect(r.row.status).toBe("DEAD");
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  // A bound watcher's refusal settles the note only once the conversation's mark is written.
+  test("a bound watcher's refusal whose mark could not be written does not close the note", async () => {
+    await suDb.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION rd_watch_refusal_fails() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'injected'; END $$ LANGUAGE plpgsql`);
+    await suDb.$executeRawUnsafe(`CREATE TRIGGER rd_watch_refusal_fails BEFORE UPDATE OF media_refused_through_message_id
+      ON conversations FOR EACH ROW WHEN (NEW.chatwoot_conversation_id = 7876) EXECUTE FUNCTION rd_watch_refusal_fails()`);
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("denied") as never);
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7876,
+        gate: endpointGate,
+        mode: "monitoring",
+      });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBeNull();
+      expect(r.row.status).toBe("DEAD");
+    } finally {
+      gate.mockRestore();
+      await suDb.$executeRawUnsafe(
+        "DROP TRIGGER IF EXISTS rd_watch_refusal_fails ON conversations",
+      );
+      await suDb.$executeRawUnsafe(
+        "DROP FUNCTION IF EXISTS rd_watch_refusal_fails()",
+      );
+    }
+  });
+
+  test("a refusal whose mark could not be written does not close the note", async () => {
+    await suDb.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION rd_refusal_fails() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'injected'; END $$ LANGUAGE plpgsql`);
+    await suDb.$executeRawUnsafe(`CREATE TRIGGER rd_refusal_fails BEFORE UPDATE OF media_refused_through_message_id
+      ON conversations FOR EACH ROW WHEN (NEW.chatwoot_conversation_id = 7870) EXECUTE FUNCTION rd_refusal_fails()`);
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("denied") as never);
+    try {
+      const r = await recoverUnreadNote({ convId: 7870, gate: endpointGate });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBeNull();
+      expect(r.row.status).toBe("DEAD");
+    } finally {
+      gate.mockRestore();
+      await suDb.$executeRawUnsafe(
+        "DROP TRIGGER IF EXISTS rd_refusal_fails ON conversations",
+      );
+      await suDb.$executeRawUnsafe(
+        "DROP FUNCTION IF EXISTS rd_refusal_fails()",
+      );
+    }
+  });
+
   test("a bound watcher's gate endpoint that times out on a recovery writes no mark either", async () => {
     const gate = spyOn(
       contactAuthService,
@@ -4384,9 +4561,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   });
 
   // A row that died before its reading gets its first reading from the recovery, which asks the
-  // election once: one that cannot be read owes, reads nothing, and the row goes back decided owed,
-  // so the next attempt reads without asking.
-  test("a replay of a row never read asks the election, and an unreadable one leaves it owed", async () => {
+  // election: one that cannot be read confirms no reader, so the row goes back owed but with no debt
+  // recorded, and the next attempt asks again instead of reading on this route's word.
+  test("a replay of a row never read asks the election, and an unreadable one leaves it owed unrecorded", async () => {
     const election = spyOn(
       mediaReaderModule,
       "mediaReaderFor",
@@ -4404,7 +4581,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             select: { lateMediaOwed: true },
           })
         ).lateMediaOwed,
-      ).toBe(true);
+      ).toBeNull();
     } finally {
       election.mockRestore();
     }

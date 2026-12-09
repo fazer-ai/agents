@@ -3241,6 +3241,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     mirrorPairing?: number | null;
     // The DEAD row still holds the update's encrypted body, naming this pairing.
     bodyPairing?: number;
+    // The stored body names the pairing as the flat `contact_inbox_id` scalar.
+    bodyPairingFlat?: boolean;
     // What the provider transcribes. Undefined: real words.
     sttText?: string;
     // The mirror has no row for the conversation: the update was its first event.
@@ -3266,6 +3268,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     owedBefore?: boolean;
     // An earlier delivery of the same note already settled, the debt it recorded closed with it.
     closedSiblingOwed?: boolean;
+    // The text the customer sent with the voice note.
+    caption?: string;
+    // Another delivery of the same note already owes it and waits for its own recovery.
+    owingSibling?: boolean;
     // The inbox's binding moved after the row was received (a rebind since).
     bindingMoved?: boolean;
     // REST serves the message degraded: without its audio attachment, or without its message type.
@@ -3353,13 +3359,13 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           : {}),
       },
     });
-    if (over.closedSiblingOwed) {
+    if (over.closedSiblingOwed || over.owingSibling) {
       const closed = await seedDeadDelivery({
         conversationId: convId,
         inboundMessageId: messageId,
         event: "message_updated",
         routeAgentBotId: AGENT_BOT_ID,
-        status: "PROCESSED",
+        status: over.owingSibling ? "DEAD" : "PROCESSED",
         lateMediaUnread: true,
       });
       await suDb.chatwootWebhookDelivery.update({
@@ -3384,7 +3390,9 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               conversation: {
                 id: convId,
                 inbox_id: CHATWOOT_INBOX_ID,
-                contact_inbox: { id: over.bodyPairing },
+                ...(over.bodyPairingFlat
+                  ? { contact_inbox_id: over.bodyPairing }
+                  : { contact_inbox: { id: over.bodyPairing } }),
               },
             }),
           ),
@@ -3496,7 +3504,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     };
     const restMessage: Record<string, unknown> = {
       id: messageId,
-      content: "",
+      content: over.caption ?? "",
       ...(over.restDegraded === "no-type" ? {} : { message_type: 0 }),
       private: false,
       inbox_id: over.observerOnly ? OBSERVED_INBOX : CHATWOOT_INBOX_ID,
@@ -3995,6 +4003,17 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.row.payload).toBeNull();
   });
 
+  test("a stranded unread note whose body names its pairing flat is remembered under it", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7888,
+      mirrorPairing: null,
+      bodyPairing: 88_888,
+      bodyPairingFlat: true,
+    });
+    expect(r.outcome).toBe("recovered");
+    expect(r.armedPairings).toEqual([88_888]);
+  });
+
   test("a stranded unread note keeps the mirror's pairing over its body's", async () => {
     const r = await recoverUnreadNote({ convId: 7842, bodyPairing: 88_842 });
     expect(r.outcome).toBe("recovered");
@@ -4228,21 +4247,33 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     }
   });
 
-  // A REST read that lost the audio, or the message type, does not carry the note: the replay
-  // remembers nothing, so the row stays owed for the next attempt instead of closing as recovered.
+  // A REST read that lost the audio, or the message type, does not carry the note: refused before
+  // the claim, so the row is never closed as an ordinary message and keeps its body and attempts.
   test.each([
     ["no-audio", 7868, false],
     ["no-type", 7871, false],
     ["no-audio", 7872, true],
     ["no-type", 7873, true],
   ] as const)(
-    "a rebuild that lost the note (%s, conv %d, bot holds it: %s) is degraded, not a recovered note",
+    "a rebuild that lost the note (%s, conv %d, bot holds it: %s) is refused before the claim",
     async (restDegraded, convId, activated) => {
-      const r = await recoverUnreadNote({ convId, restDegraded, activated });
-      expect(r.outcome).toBe("unreachable");
+      const r = await recoverUnreadNote({
+        convId,
+        restDegraded,
+        activated,
+        attempts: 1,
+        bodyPairing: 88_000 + convId,
+      });
+      expect(r.outcome).toBe("media_undecided");
       expect(r.sttCalls).toBe(0);
       expect(r.armed).toEqual([]);
       expect(r.row.status).toBe("DEAD");
+      const now = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: { tenantId, conversationId: convId, event: "message_updated" },
+        select: { attempts: true, payload: true },
+      });
+      expect(now.attempts).toBe(1);
+      expect(now.payload).not.toBeNull();
     },
   );
 
@@ -4400,6 +4431,116 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     } finally {
       gate.mockRestore();
       await drop();
+    }
+  });
+
+  // A delivery whose sibling already owes the note closes on it, and a denial this process could not
+  // write goes with that close: the sibling's recovery never reads a refused note.
+  test("a denial whose mark could not be written is written when its row closes beside an owing sibling", async () => {
+    const drop = await refusalFailsFirst(7884, 4);
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("denied") as never);
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7884,
+        stored: "read",
+        owingSibling: true,
+        gate: endpointGate,
+      });
+      expect(r.afterDrain).toMatchObject({
+        status: "PROCESSED",
+        refusedThrough: BigInt(r.messageId),
+      });
+      expect(r.sttCalls).toBe(0);
+    } finally {
+      gate.mockRestore();
+      await drop();
+      clearContactAuthState();
+    }
+  });
+
+  // The replay creates the conversation's mirror, the denial's mark cannot be written by the refusal
+  // nor by the put-back inside the delivery path, and the path throws: the recovery's own put-back
+  // reads the mirror the replay created and writes the mark with it.
+  test("a denial the replay held on a mirror it created is written by the put-back after a throw", async () => {
+    const drop = await refusalFailsFirst(7885, 5);
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("denied") as never);
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7885,
+        noConversation: true,
+        senderId: 7885,
+        bodyPairing: 88_885,
+        gate: endpointGate,
+      });
+      expect(r.outcome).toBeInstanceOf(Error);
+      expect(r.sttCalls).toBe(0);
+      expect(r.row.status).toBe("DEAD");
+      expect(r.refusedThrough).toBe(BigInt(r.messageId));
+    } finally {
+      gate.mockRestore();
+      await drop();
+      clearContactAuthState();
+    }
+  });
+
+  // A note REST keeps serving without its audio is never claimed, so it reaches no last attempt and no
+  // marker: when its job dies, the dead letter announces it as a lost note, like the marker's loss.
+  test("a note every rebuild lost is announced as a lost note when its job dies", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7886,
+      restDegraded: "no-audio",
+      bodyPairing: 88_886,
+    });
+    expect(r.outcome).toBe("media_undecided");
+    const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+      where: { tenantId, conversationId: 7886, event: "message_updated" },
+      select: { id: true },
+    });
+    await suDb.schedulerJob.deleteMany({
+      where: { tenantId, dedupeKey: deliveryRecoveryDedupeKey(row.id) },
+    });
+    const job = await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "DELIVERY_RECOVERY",
+        dedupeKey: deliveryRecoveryDedupeKey(row.id),
+        status: "DEAD",
+        runAt: new Date(),
+        payload: { deliveryRowId: String(row.id) },
+      },
+      select: { id: true, claimSeq: true, dedupeKey: true },
+    });
+    const hook = getDeadLetterHandler("DELIVERY_RECOVERY");
+    if (!hook)
+      throw new Error("the recovery's dead-letter hook is not registered");
+    try {
+      await hook(
+        {
+          id: job.id,
+          tenantId,
+          kind: "DELIVERY_RECOVERY",
+          payload: { deliveryRowId: String(row.id) },
+          dedupeKey: job.dedupeKey,
+          attempts: 5,
+          claimSeq: job.claimSeq,
+        },
+        "recovery: the voice note is still owed (it could not be read, or no route of this delivery could remember it)",
+        appDb,
+      );
+      expect(
+        (await deliveryLines(r.convDbId)).map((l) => [
+          l.level,
+          (l.detail as Record<string, unknown> | null)?.outcome,
+        ]),
+      ).toEqual([["error", "media_unread"]]);
+    } finally {
+      await suDb.schedulerJob.deleteMany({ where: { id: job.id } });
     }
   });
 
@@ -4973,6 +5114,21 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     expect(r.row.attempts).toBe(3);
   });
 
+  // A caption sent with an unread note is the customer's text beside the marker, never its words.
+  test("the last attempt that cannot read a captioned note keeps the caption apart", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7887,
+      stt: "fails",
+      attempts: 2,
+      caption: "ouve isso por favor",
+    });
+    expect(r.outcome).toBe("media_unread");
+    expect(r.armed).toHaveLength(1);
+    expect(r.armed[0]).toContain("ouve isso por favor");
+    expect(r.armed[0]).toContain("mensagem de áudio não audível");
+    expect(r.armed[0]).not.toContain("<mensagem-de-audio>");
+  });
+
   // The loss line belongs to the marker only: a last attempt that reads the words reports no loss.
   test("the last attempt that reads the note reports no loss", async () => {
     const r = await recoverUnreadNote({ convId: 7851, attempts: 2 });
@@ -5191,7 +5347,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           l.level,
           (l.detail as Record<string, unknown> | null)?.outcome,
         ]),
-      ).toEqual([["warn", "memory_unrecovered"]]);
+      ).toEqual([["error", "media_unread"]]);
     } finally {
       write.mockRestore();
     }

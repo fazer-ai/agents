@@ -26,6 +26,7 @@ import {
   announceFailedTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
+import { debounceDedupeKey } from "@/modules/debounce/service";
 import {
   foreignReplyBoundary,
   type ReplyIdentity,
@@ -61,6 +62,7 @@ import {
 import { reconcileMirrorFromLive } from "./reconcile";
 import { buildRecoveryPayload } from "./recover-payload";
 import {
+  hasPendingInboundMediaUpdate,
   type LateMediaOutcome,
   type LateProof,
   processChatwootDelivery,
@@ -1219,6 +1221,21 @@ async function runRecovery(params: {
     isNewIncomingMessage(normalized) ||
     inboundTranscriptionOnUpdate(normalized) !== null ||
     replaysUnreadNote;
+  // NOTE: An unread note is replayed only in the shape the delivery path reads as one (the audio
+  // unread, or its words). Any other rebuild would be claimed and closed as an ordinary message,
+  // its body dropped at the claim: refused before the claim, with the row untouched.
+  if (
+    replaysUnreadNote &&
+    !hasPendingInboundMediaUpdate(normalized) &&
+    inboundTranscriptionOnUpdate(normalized) === null
+  ) {
+    logger.warn(
+      "chatwoot recovery: %s rebuilt without its voice note (as a %s message); the REST read is degraded, row left DEAD for the next attempt",
+      row.deliveryId,
+      normalized.message?.messageType ?? "unknown",
+    );
+    return "media_undecided";
+  }
   // The replay reads that note, and a reading that decides nothing is held until the last attempt,
   // which folds in the unread-audio marker instead.
   const lateMediaUndecided = !replaysUnreadNote
@@ -1322,6 +1339,24 @@ async function runRecovery(params: {
       base,
     ));
   if (durablyHeld || isTurnInFlight(handoffKey) || isTurnInFlight(graphKey)) {
+    return "deferred";
+  }
+  // NOTE: A queued flush is a turn still coming for this conversation, and it reads the note's words
+  // in with the message: a replay that folded them in first would leave them twice in memory. The
+  // ledger answers after the flush, so the replay waits for it.
+  if (
+    replaysUnreadNote &&
+    (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.schedulerJob.findFirst({
+        where: {
+          kind: "DEBOUNCE",
+          dedupeKey: debounceDedupeKey(handoffKey),
+          status: { in: ["PENDING", "CLAIMED"] },
+        },
+        select: { id: true },
+      }),
+    )) !== null
+  ) {
     return "deferred";
   }
 
@@ -1458,6 +1493,17 @@ async function runRecovery(params: {
       );
       return "unconfirmed";
     }
+    // The mirror read before the replay may predate it: a replay that created the mirror is
+    // the one whose refusal is held under its id, so a missing one is read again.
+    const convDbId = !replaysUnreadNote
+      ? null
+      : (conv?.id ??
+        (await mirrorRowIdOf(
+          base,
+          params.tenantId,
+          instanceId,
+          conversationId,
+        ).catch(() => null)));
     // The row is on PROCESSING here, which the sweep revisits, so a write that cannot land is
     // recoverable without anyone: the row is declared stranded again thirty minutes later.
     const put = await putRowBack({
@@ -1467,10 +1513,9 @@ async function runRecovery(params: {
       from: "PROCESSING",
       sleep: params.deps?.sleep,
       heldRefusal:
-        replaysUnreadNote &&
-        conv?.id != null &&
-        heldMediaRefusalCovers(params.tenantId, conv.id, messageId)
-          ? { conversationDbId: conv.id, messageId }
+        convDbId !== null &&
+        heldMediaRefusalCovers(params.tenantId, convDbId, messageId)
+          ? { conversationDbId: convDbId, messageId }
           : null,
     });
     logger.error(
@@ -1710,21 +1755,41 @@ async function runRecovery(params: {
   return lateMarked ? "media_unread" : "recovered";
 }
 
-// The contact's pairing a stored webhook body names (`conversation.contact_inbox.id`), or null for a
-// body that is gone, no longer decrypts, or names none.
+// The contact's pairing a stored webhook body names, or null for a body that is gone, no longer
+// decrypts, or names none.
 function pairingInBody(payload: string | null): number | null {
   if (payload === null) return null;
   try {
-    const body: unknown = JSON.parse(decryptJson<string>(payload));
-    const conversation = isRecord(body) ? body.conversation : null;
-    const contactInbox = isRecord(conversation)
-      ? conversation.contact_inbox
-      : null;
-    const id = isRecord(contactInbox) ? contactInbox.id : null;
-    return typeof id === "number" && Number.isSafeInteger(id) ? id : null;
+    // NOTE: Read by the live normalizer, so every shape the receiver accepted is read the same way.
+    return (
+      normalizeChatwootEvent(JSON.parse(decryptJson<string>(payload)))
+        ?.contactInboxId ?? null
+    );
   } catch {
     return null;
   }
+}
+
+// The conversation mirror's row id, read now.
+async function mirrorRowIdOf(
+  base: PrismaClient,
+  tenantId: bigint,
+  instanceId: bigint,
+  conversationId: number,
+): Promise<bigint | null> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.conversation.findUnique({
+      where: {
+        tenantId_chatwootInstanceId_chatwootConversationId: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: conversationId,
+        },
+      },
+      select: { id: true },
+    }),
+  );
+  return row?.id ?? null;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -2284,6 +2349,7 @@ async function markedLocked(
 const DECIDING_OUTCOMES = [
   "unanswered",
   "memory_unrecovered",
+  "media_unread",
   "superseded",
   "unconfirmed",
 ];
@@ -2384,6 +2450,7 @@ export async function announceUnanswered(
           owesMemoryOnly: true,
           sendUnconfirmedAt: true,
           receivedAt: true,
+          lateMediaUnread: true,
         },
       }),
     );
@@ -2434,7 +2501,9 @@ export async function announceUnanswered(
         ? "superseded"
         : reply
           ? "unanswered"
-          : "memory_unrecovered";
+          : row.lateMediaUnread === true
+            ? "media_unread"
+            : "memory_unrecovered";
     // An observer's delivery belongs to the observer, named by the bot route the receiver recorded; the
     // inbox names the responder. A route bot no persona carries any more names nobody.
     const observerBotId =
@@ -2542,7 +2611,12 @@ export async function announceUnanswered(
       },
       {
         stage: "delivery",
-        level: supersededBy !== null ? "info" : reply ? "error" : "warn",
+        level:
+          supersededBy !== null
+            ? "info"
+            : reply || outcome === "media_unread"
+              ? "error"
+              : "warn",
         status: supersededBy !== null ? "ok" : "error",
         detail: {
           outcome,
@@ -2557,11 +2631,13 @@ export async function announceUnanswered(
         errorMessage:
           supersededBy !== null
             ? undefined
-            : !reply
-              ? "The message never reached the agent's memory: its recovery ended without replaying it. This delivery owed the memory only, not a reply."
-              : opts.leftProcessed
-                ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
-                : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
+            : outcome === "media_unread"
+              ? "The customer's voice note never reached the agent's memory, neither its words nor the unread-audio marker: its recovery ended without a reading it could use."
+              : !reply
+                ? "The message never reached the agent's memory: its recovery ended without replaying it. This delivery owed the memory only, not a reply."
+                : opts.leftProcessed
+                  ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
+                  : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
       },
       {
         // Once per ledger row (not `deliveryId`: Chatwoot's id is unique per instance only), checked

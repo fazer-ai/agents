@@ -273,6 +273,7 @@ import {
   lateParts,
   renderAttendantMessage,
   renderInboundMessage,
+  renderUnreadVoiceNote,
 } from "./render";
 import { isRepeatedMessageUpdate, recordOnSuccess } from "./repeated-update";
 import {
@@ -1294,8 +1295,8 @@ async function returnUndecidedReplay(
           },
     });
     if (count !== 1) return "lost";
-    if (sibling) return "sibling";
-    // NOTE: A refusal this process could not write goes with the put-back, or the row stays claimed.
+    // NOTE: A refusal this process could not write goes with either write, the close beside a
+    // sibling included, or the row stays claimed.
     if (note.heldRefusalOn !== null && note.messageId !== null)
       await writeMediaRefusalOn(
         db,
@@ -1303,6 +1304,7 @@ async function returnUndecidedReplay(
         note.heldRefusalOn,
         note.messageId,
       );
+    if (sibling) return "sibling";
     if (armRecovery) await armDeliveryRecoveryOn(db, tenantId, deliveryRowId);
     return "back";
   });
@@ -2819,9 +2821,11 @@ async function ingestUnhandledMessage(args: {
   const text =
     role === "human_agent"
       ? renderAttendantMessage(attendantRenderable(n))
-      : // NOTE: Asked of `incomingRenderable`, the one mapping every reader
-        // shares: a second copy drifts (it dropped subject-only emails).
-        renderInboundMessage(incomingRenderable(n));
+      : args.unreadLateAudio === true
+        ? renderUnreadVoiceNote(incomingRenderable(n))
+        : // NOTE: Asked of `incomingRenderable`, the one mapping every reader
+          // shares: a second copy drifts (it dropped subject-only emails).
+          renderInboundMessage(incomingRenderable(n));
   if (!text.trim()) return nothing("decided");
   // QUEUED, not appended: a turn owning the channel erases anything written beside it, and the
   // append can say "not now" (../../graph/ingest-job.ts). The webhook keeps the RENDERING, which reads

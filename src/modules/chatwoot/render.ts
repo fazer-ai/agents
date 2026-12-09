@@ -280,6 +280,14 @@ function locationMarker(
   return `<localização${coords}${title}>`;
 }
 
+// A voice note nobody could read: the unread-audio marker, with a caption beside it as the
+// customer's own text. `renderInboundMessage` reads a caption as the words while they may still come.
+export function renderUnreadVoiceNote(m: RenderableMessage): string {
+  const caption = (m.text ?? "").trim();
+  const marker = renderInboundMessage({ ...m, text: "" });
+  return caption ? `${caption}\n${marker}` : marker;
+}
+
 export function renderInboundMessage(
   m: RenderableMessage,
   ctx: {

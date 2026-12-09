@@ -6,6 +6,7 @@ import {
 import {
   type RenderableMessage,
   renderInboundMessage,
+  renderUnreadVoiceNote,
 } from "@/modules/chatwoot/render";
 
 const PLACEHOLDER =
@@ -203,5 +204,19 @@ describe("awaitsTranscription pergunta pelo TIPO do anexo", () => {
     );
     if (!n) throw new Error("payload did not normalize");
     expect(awaitsTranscription(n)).toBe(false);
+  });
+});
+
+// Uma nota de voz que ninguém conseguiu ler leva o aviso de áudio não lido, e a legenda que veio com
+// ela fica ao lado como texto do cliente, nunca dentro da tag de transcrição.
+describe("nota de voz não lida com legenda", () => {
+  test("a legenda não vira transcrição", () => {
+    const out = renderUnreadVoiceNote(msg({ text: "ouve isso por favor" }));
+    expect(out).toBe(`ouve isso por favor\n${PLACEHOLDER}`);
+    expect(out).not.toContain("<mensagem-de-audio>");
+  });
+
+  test("sem legenda, só o aviso", () => {
+    expect(renderUnreadVoiceNote(msg())).toBe(PLACEHOLDER);
   });
 });

@@ -764,11 +764,9 @@ stands:
   The pass asks the gate itself (`mediaAdmitted`), with the reader's agent and the same request key, so a
   stored grant answers under `mode: "once"`. It asks only when a provider call is about to happen: a
   text message, or media already read, costs the endpoint nothing. Fail-closed like the gate.
-- **the debounce flush's fill**: a voice note the flush would send to STT (one the arrival pass could
-  not read, or any unread one after a restart) asks its own gate for that message first, unless this
-  agent's gate already let it through in this process. The burst's yes answers for the turn, not for
-  the note: a late update whose gate endpoint timed out on its recovery writes no refusal mark, and
-  that note is read only on its own yes. No answer leaves it unread.
+- **the debounce flush's fill and the re-engage**: an image, document or voice note a fill would send to a provider (one the arrival pass could not read, any unread one after a restart, or the tail a person asked the re-engage to answer) asks that message's own admission first. The burst's yes, and the operator's click, answer for the turn and not for the contact's consent to each file: a late update whose gate endpoint timed out on its recovery writes no refusal mark, and that note is read only on its own yes.
+
+**One admission for every reader** (`admitCustomerMedia`, `src/modules/contact-auth/media-admission.ts`). The pass's `mediaAdmitted` and the fills ask the same function, for the message and the agent whose gate decides. It reads the mark, then admits on this agent's yes already held for the message (not on a message's creation, which is a new question) or on the gate's allow, and reads the mark again after the allow. An explicit no (a denial, or no identity to ask about) raises the mark. An endpoint that did not answer writes nothing and reads nothing, except on a live delivery, where nothing comes after it and the error refuses like the turn's gate does. Two readers stand outside it by construction: the snoozed reminder's fill and the occurrence monitor's recovery open nothing of a customer's message on a gated agent.
 
 **A refusal is remembered per conversation** (`conversations.media_refused_through_message_id`, the
 newest refused Chatwoot message id, only ever raised). The gate's own refusal and a refusal the pass

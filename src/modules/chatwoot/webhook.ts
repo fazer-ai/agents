@@ -105,6 +105,10 @@ import {
 } from "@/modules/chatwoot/gate-close";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import {
+  admitCustomerMedia,
+  customerMediaMarkLets,
+} from "@/modules/contact-auth/media-admission";
+import {
   heldMediaRefusalCovers,
   mediaRefusedThrough,
   recordedMediaRefusedThrough,
@@ -145,7 +149,6 @@ import {
   claimContactAuthNotice,
   contactAuthNoticeKey,
   mediaAdmissionKey,
-  mediaAlreadyAdmitted,
   releaseContactAuthNotice,
   rememberMediaAdmission,
 } from "@/modules/contact-auth/state";
@@ -1279,6 +1282,7 @@ async function returnUndecidedReplay(
             where: {
               tenantId,
               chatwootInstanceId: note.instanceId,
+              conversationId: note.conversationId,
               inboundMessageId: note.messageId,
               lateMediaOwed: true,
               status: { in: ["DEAD", "PROCESSING"] },
@@ -2152,34 +2156,8 @@ async function mediaAdmitted(
     const convDbId = ctx.conv?.id ?? null;
     // A late note's refusal counts only once written: one kept in this process leaves it undecided.
     const lateNote = hasPendingInboundMediaUpdate(n);
-    const markAdmits = async (
-      stored?: bigint | null,
-    ): Promise<boolean | null> => {
-      if (convDbId === null) return true;
-      const cover = await refusalCovering(
-        tenantId,
-        convDbId,
-        messageId,
-        base,
-        stored,
-      );
-      return cover === null
-        ? true
-        : lateNote && cover === "undecided"
-          ? null
-          : false;
-    };
-    const refuse = async (): Promise<false | null> =>
-      (await recordMediaRefusal(
-        tenantId,
-        convDbId,
-        n.message?.id,
-        base,
-        owner.sleep,
-      )) || !lateNote
-        ? false
-        : null;
-    const markLets = await markAdmits(
+    const markLets = await customerMediaMarkLets(
+      { tenantId, conversationDbId: convDbId, messageId, base, lateNote },
       ctx.conv?.mediaRefusedThroughMessageId ?? null,
     );
     if (markLets !== true) return markLets;
@@ -2199,17 +2177,6 @@ async function mediaAdmitted(
     const cfg = readContactAuthConfig(ctx.settings);
     if (!cfg.enabled) return true;
     if (owner.admission === "allowed") return true;
-    // NOTE: Chatwoot follows every voice note with a `message_updated`; the yes this agent's gate already
-    // gave for the message covers it. A creation is a new question and always asks.
-    if (
-      messageId != null &&
-      n.event === "message_updated" &&
-      mediaAlreadyAdmitted(
-        mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
-      )
-    ) {
-      return true;
-    }
     const watcherPass = isMonitoring(ctx.mode ?? "");
     // NOTE: Another watcher's route (several can observe one inbox): its own gate already let this
     // conversation through before the pass, and the bound watcher's verdict decides only what the
@@ -2217,81 +2184,52 @@ async function mediaAdmitted(
     if (watcherPass && owner.agentId !== null && owner.agentId !== agentId) {
       return true;
     }
-    if (watcherPass) {
-      // The watcher's whole gate, with the retirement bookkeeping an arm's ask does: the delivery's
-      // own ask when the caller shares it, asked once for both, or a fresh one. It leaves its own line.
-      const permitOf =
-        owner.watcherPermit ??
-        ((watcherId: bigint, settings: unknown) =>
-          observerArmPermit({
-            tenantId,
-            instanceId,
-            conversationId,
-            agentId: watcherId,
-            settings,
-            base,
-            fetchImpl: owner.deps?.contactAuthFetch,
-            message:
-              messageId != null
-                ? { id: messageId, text: n.message?.content ?? null }
-                : null,
-          }));
-      if (!(await permitOf(agentId, ctx.settings))) return refuse();
-      const afterPermit = await markAdmits();
-      if (afterPermit !== true) return afterPermit;
-      if (messageId != null) {
-        rememberMediaAdmission(
-          mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
-        );
-      }
-      return true;
-    }
-    const verdict = await authorizeContact({
+    // The watcher's whole gate, with the retirement bookkeeping an arm's ask does: the delivery's
+    // own ask when the caller shares it, asked once for both, or a fresh one. It leaves its own line.
+    const permitOf =
+      owner.watcherPermit ??
+      ((watcherId: bigint, settings: unknown) =>
+        observerArmPermit({
+          tenantId,
+          instanceId,
+          conversationId,
+          agentId: watcherId,
+          settings,
+          base,
+          fetchImpl: owner.deps?.contactAuthFetch,
+          message:
+            messageId != null
+              ? { id: messageId, text: n.message?.content ?? null }
+              : null,
+        }));
+    return await admitCustomerMedia({
       tenantId,
-      agentId,
+      instanceId,
+      chatwootConversationId: conversationId,
+      conversationDbId: convDbId,
       contactDbId: ctx.conv?.contactId ?? null,
-      conversationDbId: ctx.conv?.id ?? null,
-      conversationId,
-      inboxId: chatwootInboxId,
-      channelType: ctx.inbox.channelType,
+      messageId,
       messageText: n.message?.content ?? null,
-      requestKey: cfg.includeMessageText
-        ? `msg:${n.message?.id ?? "none"}`
-        : "inbox",
-      // The media pass asks at one place, so it asks the whole gate.
-      stage: "both",
+      agentId,
+      inboxDbId: ctx.inbox.id,
+      chatwootInboxId,
+      channelType: ctx.inbox.channelType,
       cfg,
       base,
       fetchImpl: owner.deps?.contactAuthFetch,
+      sleep: owner.sleep,
+      storedMark: ctx.conv?.mediaRefusedThroughMessageId ?? null,
+      // NOTE: Chatwoot follows every voice note with a `message_updated`, which this agent's yes for
+      // the message covers. A creation is a new question and always asks.
+      newQuestion: n.event !== "message_updated",
+      lateNote,
+      // NOTE: An endpoint that failed to answer refuses live, where nothing comes after. A recovery's
+      // attempt is followed by another, which asks it again.
+      errorRefuses: !owner.recovery,
+      permit: watcherPass
+        ? async () => Boolean(await permitOf(agentId, ctx.settings))
+        : undefined,
     });
-    emitFlowEvent(
-      {
-        tenantId,
-        turnId: crypto.randomUUID(),
-        source: "inbox",
-        conversationId: owner.conversationId,
-        agentId,
-        inboxId: ctx.inbox.id,
-        threadId: chatwootThreadId(tenantId, instanceId, conversationId),
-        base,
-      },
-      contactAuthFlowEvent(verdict),
-    );
-    // NOTE: An endpoint that failed to answer refuses live, where nothing comes after; a recovery's
-    // attempt is followed by another, which asks it again.
-    if (verdict.outcome === "error" && owner.recovery) return null;
-    if (verdict.outcome !== "allowed") return refuse();
-    // Re-read after the round trip: a newer message may have been refused meanwhile.
-    const afterVerdict = await markAdmits();
-    if (afterVerdict !== true) {
-      return afterVerdict;
-    }
-    if (messageId != null) {
-      rememberMediaAdmission(
-        mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
-      );
-    }
-    return true;
   } catch (err) {
     logger.warn(
       "chatwoot: media left unread, the contact authorization could not be asked (conv=%s): %s",

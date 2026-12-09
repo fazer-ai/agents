@@ -569,6 +569,7 @@ export async function reengageConversation(
         // chegou antes de o agente observar a caixa, então nenhum anexo dela tem extração, e sem isto
         // o turno diria que não conseguiu ler a imagem.
         fillMissingMedia: "all",
+        inboxChatwootId: resolved.inboxChatwootId,
         managedBotId: resolved.loaded.agentBotId,
         whatsappProvider: resolved.loaded.whatsappProvider,
         label: "reengage",

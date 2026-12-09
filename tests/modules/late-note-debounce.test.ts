@@ -686,11 +686,13 @@ describe.skipIf(!dbUp)(
     // After a restart the flush holds no yes for a voice note whose own gate gave no answer (its
     // endpoint timed out on the recovery, which writes no refusal): the burst's yes does not answer
     // for the note, so the fill asks the note's gate, reads it only on that gate's own yes, and
-    // keeps that yes. A yes this process still holds from the arrival pass is not asked again.
+    // keeps that yes. Its no raises the refusal mark. A yes this process still holds from the
+    // arrival pass is not asked again.
     test.each([
       ["the note's gate gives no answer", "error", 0, 9806],
       ["the note's gate allows", "allowed", 1, 9807],
       ["the arrival pass's yes is still held", "cached", 1, 9809],
+      ["the note's gate refuses", "denied", 0, 9810],
     ] as const)(
       "after a restart, a flush reads an unread note only on its own gate's yes: %s",
       async (_label, noteGate, expectedStt, convId) => {
@@ -722,15 +724,17 @@ describe.skipIf(!dbUp)(
             },
           },
         });
-        const answers: Array<"allowed" | "error"> = [];
+        const answers: Array<"allowed" | "error" | "denied"> = [];
         let authCalls = 0;
         const contactAuthFetch = (async () => {
           authCalls += 1;
-          return answers.shift() === "error"
+          const answer = answers.shift();
+          return answer === "error"
             ? new Response("down", { status: 500 })
-            : new Response(JSON.stringify({ authorized: true }), {
-                status: 200,
-              });
+            : new Response(
+                JSON.stringify({ authorized: answer !== "denied" }),
+                { status: 200 },
+              );
         }) as unknown as typeof fetch;
         let sttCalls = 0;
         let sttOk = false;
@@ -872,7 +876,15 @@ describe.skipIf(!dbUp)(
             mediaAlreadyAdmitted(
               mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
             ),
-          ).toBe(noteGate !== "error");
+          ).toBe(noteGate !== "error" && noteGate !== "denied");
+          expect(
+            (
+              await suDb.conversation.findFirstOrThrow({
+                where: { tenantId, chatwootConversationId: convId },
+                select: { mediaRefusedThroughMessageId: true },
+              })
+            ).mediaRefusedThroughMessageId,
+          ).toBe(noteGate === "denied" ? BigInt(messageId) : null);
         } finally {
           await suDb.agent.update({
             where: { id: agentId },

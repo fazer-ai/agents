@@ -670,6 +670,8 @@ const NO_LONG_STRING: Record<string, string> = {
   "modules/conversations/reengage.ts": "closed vocabulary",
   // The same `contactAuthFlowEvent`, on the observer's rule line.
   "modules/contact-auth/observer.ts": "closed vocabulary",
+  // The same `contactAuthFlowEvent`, on the line of a reader's per-message admission.
+  "modules/contact-auth/media-admission.ts": "closed vocabulary",
   // `{ coalesced: number }` and `GateCloseDetail` (`{ outcome, status }`, `gate-close.ts`).
   "modules/debounce/handler.ts": "closed vocabulary",
   // The same `GateCloseDetail`, on the gate's handoff lines.

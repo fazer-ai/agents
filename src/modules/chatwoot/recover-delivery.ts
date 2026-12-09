@@ -2666,7 +2666,7 @@ export async function announceUnanswered(
           supersededBy !== null
             ? undefined
             : outcome === "media_unread"
-              ? "The customer's voice note never reached the agent's memory, neither its words nor the unread-audio marker: its recovery ended without a reading it could use."
+              ? "The customer's voice note's words never reached the agent's memory: its recovery ended without a reading it could use. The unread-audio marker may still be queued for the memory, or lost with them."
               : !reply
                 ? "The message never reached the agent's memory: its recovery ended without replaying it. This delivery owed the memory only, not a reply."
                 : opts.leftProcessed

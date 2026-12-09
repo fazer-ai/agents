@@ -4418,8 +4418,17 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         restDegraded,
         restDegradedOnce: true,
         runs: 2,
+        viaJob: true,
       });
-      expect(r.outcomes).toEqual(["unreachable", "recovered"]);
+      // NOTE: The job names the note, not the account, which was read.
+      expect(r.outcomes).toEqual([
+        {
+          outcome: "fail",
+          error:
+            "recovery: the voice note is still owed (it could not be read, or no route of this delivery could remember it)",
+        },
+        { outcome: "done" },
+      ]);
       expect(r.sttCalls).toBe(1);
       expect(r.armed).toHaveLength(1);
       expect(r.row.status).toBe("PROCESSED");

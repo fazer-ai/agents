@@ -1513,10 +1513,10 @@ async function runRecovery(params: {
     );
     // NOTE: A doubtful send's mark keeps a row out of a replay's claim on purpose: superseded. A DEAD
     // row another pass already put back is retried too: the job is one per row, and the next pass
-    // reads it again from the start.
-    return now?.status === "DEAD" && now.sendUnconfirmedAt === null
-      ? "unreachable"
-      : "superseded";
+    // reads it again from the start. A late note's retry is told as the note, since the account was read.
+    if (now?.status !== "DEAD" || now.sendUnconfirmedAt !== null)
+      return "superseded";
+    return replaysUnreadNote ? "media_undecided" : "unreachable";
   }
 
   // The turn ran and left this message UNSETTLED unless its outcome is in `TURN_SETTLED`, a

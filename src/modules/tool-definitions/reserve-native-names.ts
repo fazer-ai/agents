@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
+import { customToolFor, loadToolIdentities } from "@/graph/tools/name-owners";
 import { normalizeToolName } from "@/graph/tools/toolName";
 import {
   asSuperAdminOn,
@@ -10,29 +11,33 @@ import {
   type TenantContext,
 } from "@/lib/tenancy";
 import { auditMutation } from "@/modules/audit/service";
-import { isNativeDecisionTool } from "@/modules/decisions/config";
+import {
+  isNativeDecisionTool,
+  readDecisionsConfig,
+  ruleStateKey,
+} from "@/modules/decisions/config";
+import { readMonitoringConfig } from "@/modules/observe/settings";
 import { lockToolNames } from "@/modules/tool-definitions/namespace";
 import {
   type CustomToolKind,
-  carryToolRenamesInRules,
   freeToolName,
   lockAgents,
   moveRuleActionsOffBuiltIns,
-  moveRuleState,
   renameCustomTool,
   rowsUnderModelName,
-  ruleStateKeyMoves,
   type ToolRow,
 } from "@/modules/tool-definitions/rename";
 
 // A NATIVE NAME IS RESERVED: the assembly drops any other tool that claims it, the tool services
-// refuse it and the import renames a bundled tool carrying it. None of those reaches a row a tenant
-// wrote before the name became native, so at boot, before the port is bound, every tenant's custom
-// tools under a native name move to the first free `<name>_N` through `renameCustomTool`, and the
-// tenant is marked for that name (`native_tool_name_reservations`). The catalog is the registry:
-// adding a native to NATIVE_TOOL_NAMES is the whole change. Per tenant, one transaction, under the
-// tool namespace lock, re-reading the marks inside it, so two replicas booting together apply each
-// name once.
+// refuse it and the import renames a bundled tool carrying it. None of those reaches a row written
+// before the name became native, so at boot every tenant's custom tool under a native name moves to
+// the first free `<name>_N` through `renameCustomTool`, marked per name in `tenant_boot_fixes`. The
+// same pass re-keys, once per tenant, the Decisions trigger state written by name before a custom
+// tool's rule was keyed by its row. One transaction per tenant, under the tool namespace lock and the
+// agents' rows, re-reading the marks inside it, so two booting replicas apply each fix once.
+
+const nativeMark = (name: string) => `native:${name}`;
+export const RULE_STATE_REKEY = "rule-state-keys:tool-id";
 
 const LABEL_MAX = 200;
 
@@ -144,91 +149,88 @@ async function moveOrphanRules(db: ScopedDb, name: string): Promise<void> {
   }
 }
 
-// The native names whose rename migration moved every Decisions rule onto the first row it renamed
-// (20261207160000). The earlier ones predate rules naming custom tools.
-const RULES_MOVED_BY_MIGRATION: ReadonlySet<string> = new Set([
-  "set_conversation_priority",
-]);
-
-// What a rename made by an earlier migration left behind, for the renames it recorded off `name`:
-// each agent's rules on the row it grants (the migration put every rule on the first row, so only a
-// rule still on that row's name is its doing; one on another row was chosen since), and the
-// trigger state of the moved rules under their new keys. Runs once per tenant and name, with the
-// reservation; a deployment that has observed a conversation since that migration has already
-// dropped the old keys, and finds nothing to move.
-async function repairEarlierRenames(
+// Moves one agent's trigger state from old rule keys to new ones, merging into a row the new key
+// already has. Every claim of the agent takes a new generation first, so an observation that read
+// the state under the old keys, in a process still running the previous release during a rolling
+// deploy, cannot latch under them after this (trigger-state.ts, `owned`): its latch is refused and
+// the tick withdrawn, and a latch it wrote before is moved with the rest.
+async function moveStateKeys(
   db: ScopedDb,
-  name: string,
-  recorded: Array<{ kind: string; toolId: bigint }>,
+  agentId: bigint,
+  moves: Array<[string, string]>,
 ): Promise<void> {
-  if (recorded.length === 0) return;
-  const retargets = RULES_MOVED_BY_MIGRATION.has(name);
-  const rows: ToolRow[] = [];
-  for (const r of recorded) {
-    const row =
-      r.kind === "http"
-        ? await db.toolDefinition.findUnique({
-            where: { id: r.toolId },
-            select: { id: true, name: true },
-          })
-        : await db.codeToolDefinition.findUnique({
-            where: { id: r.toolId },
-            select: { id: true, name: true },
-          });
-    if (row) rows.push({ kind: r.kind as CustomToolKind, ...row });
+  const real = moves.filter(([from, to]) => from !== to);
+  if (real.length === 0) return;
+  const held = await db.decisionRuleState.count({
+    where: { agentId, ruleKey: { in: real.map(([from]) => from) } },
+  });
+  if (held === 0) return;
+  await db.decisionRuleClaim.updateMany({
+    where: { agentId },
+    data: { generation: { increment: 1n } },
+  });
+  for (const [from, to] of real) {
+    await db.$executeRaw`
+      DELETE FROM "decision_rule_states" d
+       WHERE d."agent_id" = ${agentId} AND d."rule_key" = ${from}
+         AND EXISTS (
+           SELECT 1 FROM "decision_rule_states" n
+            WHERE n."agent_id" = d."agent_id" AND n."conversation_id" = d."conversation_id"
+              AND n."rule_key" = ${to})`;
+    await db.decisionRuleState.updateMany({
+      where: { agentId, ruleKey: from },
+      data: { ruleKey: to },
+    });
   }
-  rows.sort((a, b) =>
-    a.kind === b.kind ? Number(a.id - b.id) : a.kind === "http" ? -1 : 1,
-  );
-  if (rows.length === 0) return;
-  const current = rows.map((r) => normalizeToolName(r.name));
+}
+
+// The trigger state of every rule on a custom tool, from the keys it was written under (the tool's
+// name then: its name now, or a name a recorded rename moved it off) to the key by the tool's row
+// (`ruleStateKey` with `customToolIdentity`). A key one of the agent's rules has by its own name now
+// stays that rule's. Idempotent: a key by row is never a key by name, so a second pass finds nothing.
+async function rekeyRuleState(db: ScopedDb): Promise<void> {
   const agents = await db.agent.findMany({
     select: { id: true, settings: true },
     orderBy: { id: "asc" },
   });
-  const grants = await db.agentToolSelection.findMany({
-    select: {
-      agentId: true,
-      toolDefinitionId: true,
-      codeToolDefinitionId: true,
-    },
+  const renames = await db.toolRename.findMany({
+    select: { kind: true, toolId: true, fromName: true },
+    orderBy: { id: "asc" },
   });
   for (const agent of agents) {
-    const mine = grants.filter((g) => g.agentId === agent.id);
-    const owner =
-      rows.find((r) =>
-        mine.some((g) =>
-          r.kind === "http"
-            ? g.toolDefinitionId === r.id
-            : g.codeToolDefinitionId === r.id,
-        ),
-      ) ?? rows[0];
-    if (!owner) continue;
-    const ownerName = normalizeToolName(owner.name);
-    const written = current[0];
-    const retarget = new Map(
-      retargets && written !== undefined && written !== ownerName
-        ? [[written, ownerName]]
-        : [],
-    );
-    const settled = carryToolRenamesInRules(agent.settings, retarget);
-    const before = carryToolRenamesInRules(
-      settled,
-      new Map([[ownerName, name]]),
-    );
-    if (settled !== agent.settings) {
-      await db.agent.update({
-        where: { id: agent.id },
-        data: { settings: settled as Prisma.InputJsonValue },
-      });
+    const read = readDecisionsConfig({
+      decisions: readMonitoringConfig(agent.settings).decisions,
+    });
+    if (!read.ok || read.config.rules.length === 0) continue;
+    const ids = await loadToolIdentities(db, agent.id);
+    const own = new Set(read.config.rules.map((r) => ruleStateKey(r)));
+    const moves: Array<[string, string]> = [];
+    for (const rule of read.config.rules) {
+      const row = customToolFor(ids, rule.action.tool);
+      if (!row) continue;
+      const to = ruleStateKey(rule, `${row.kind}:${row.id}`);
+      const names = new Set([
+        rule.action.tool,
+        ...renames
+          .filter((r) => r.kind === row.kind && r.toolId === row.id)
+          .map((r) => normalizeToolName(r.fromName)),
+      ]);
+      for (const name of names) {
+        const from = ruleStateKey({
+          ...rule,
+          action: { ...rule.action, tool: name },
+        });
+        if (name !== rule.action.tool && own.has(from)) continue;
+        moves.push([from, to]);
+      }
     }
-    await moveRuleState(db, agent.id, ruleStateKeyMoves(before, settled));
+    await moveStateKeys(db, agent.id, moves);
   }
 }
 
 // Applies the reserved names to one tenant: moves whatever custom tool or orphan rule still holds
-// one (a restored backup can bring one back after the mark), and, the first time per name, repairs
-// what an earlier rename migration left and writes the mark. Exported for the test that adds a name.
+// one (a restored backup can bring one back after the mark), and writes the mark the first time per
+// name. Then, the first time, re-keys the trigger state by custom tool row. Exported for the tests.
 export async function reserveTenantNativeNames(
   base: PrismaClient,
   tenantId: bigint,
@@ -239,33 +241,29 @@ export async function reserveTenantNativeNames(
     await lockToolNames(db);
     await lockAgents(db);
     const done = new Set(
-      (
-        await db.nativeToolNameReservation.findMany({ select: { name: true } })
-      ).map((r) => r.name),
+      (await db.tenantBootFix.findMany({ select: { name: true } })).map(
+        (r) => r.name,
+      ),
     );
     for (const name of names) {
-      const recorded = done.has(name)
-        ? []
-        : (
-            await db.toolRename.findMany({
-              where: { reason: "upgrade" },
-              select: { kind: true, toolId: true, fromName: true },
-              orderBy: { id: "asc" },
-            })
-          ).filter((r) => normalizeToolName(r.fromName) === name);
       await moveRows(db, ctx, name);
       await moveOrphanRules(db, name);
-      if (done.has(name)) continue;
-      await repairEarlierRenames(db, name, recorded);
-      await db.nativeToolNameReservation.create({
-        data: { tenantId, name },
+      if (done.has(nativeMark(name))) continue;
+      await db.tenantBootFix.create({
+        data: { tenantId, name: nativeMark(name) },
+      });
+    }
+    if (!done.has(RULE_STATE_REKEY)) {
+      await rekeyRuleState(db);
+      await db.tenantBootFix.create({
+        data: { tenantId, name: RULE_STATE_REKEY },
       });
     }
   });
 }
 
-// The tenants with something to do: a name not marked yet, a custom tool under a reserved name, or
-// a rule calling one that is not a rule action. Read in one pass across tenants, so a boot with
+// The tenants with something to do: a fix not marked yet, a custom tool under a reserved name, or a
+// rule calling one that is not a rule action. Read in one pass across tenants, so a boot with
 // nothing to do opens no tenant transaction.
 async function tenantsWithWork(
   base: PrismaClient,
@@ -277,7 +275,7 @@ async function tenantsWithWork(
     (db) =>
       Promise.all([
         db.tenant.findMany({ select: { id: true }, orderBy: { id: "asc" } }),
-        db.nativeToolNameReservation.findMany({
+        db.tenantBootFix.findMany({
           select: { tenantId: true, name: true },
         }),
         db.toolDefinition.findMany({ select: { tenantId: true, name: true } }),
@@ -309,8 +307,12 @@ async function tenantsWithWork(
     .map((t) => t.id)
     .filter((id) => {
       if (busy.has(id)) return true;
-      const mine = marks.filter((m) => m.tenantId === id);
-      return !names.every((n) => mine.some((m) => m.name === n));
+      const mine = new Set(
+        marks.filter((m) => m.tenantId === id).map((m) => m.name),
+      );
+      return ![...names.map(nativeMark), RULE_STATE_REKEY].every((n) =>
+        mine.has(n),
+      );
     });
 }
 

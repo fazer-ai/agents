@@ -158,8 +158,13 @@ export async function applyDecisions(
   progress: DecisionProgress = {},
   latchAhead: LatchAhead = async () => true,
   fill: DecisionFill | null = null,
+  // The custom tool row a rule's tool name resolves to in this agent's toolset (`customToolIdentity`),
+  // which keys its trigger state. Undefined keys it by the name.
+  identityOf: (tool: string) => string | undefined = () => undefined,
 ): Promise<DecisionTickReport> {
-  const keys = config.rules.map(ruleStateKey);
+  const keys = config.rules.map((r) =>
+    ruleStateKey(r, identityOf(r.action.tool)),
+  );
   const triggers = config.rules.map(triggerOf);
   const { fired, missed, held } = evaluateRules(
     config.rules,

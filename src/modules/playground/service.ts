@@ -61,6 +61,7 @@ import {
   type McpLoadDeps,
   type McpServerMeta,
 } from "@/graph/tools/mcp";
+import { loadToolIdentities } from "@/graph/tools/name-owners";
 import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
 import type { ReplyChoice } from "@/graph/tools/reply-as-text";
 import {
@@ -542,8 +543,11 @@ async function buildPlaygroundGraph(params: {
   // Whether the old name is still answered is asked of this turn's toolset, once it is assembled.
   const savedMocks = params.overrides?.toolMocks;
   const mockTargets = savedMocks
-    ? await runScopedOn(base, ctx, (db) => renamedMockTargets(db, savedMocks))
-    : new Map<string, string>();
+    ? await runScopedOn(base, ctx, async (db) => ({
+        targets: await renamedMockTargets(db, savedMocks),
+        ids: await loadToolIdentities(db, agentId, loaded),
+      }))
+    : null;
   let toolMocks = savedMocks;
   // Which names are OURS in this turn's toolset rather than the operator's — the question every rule
   // below asks, and the one a name alone cannot answer.
@@ -559,13 +563,15 @@ async function buildPlaygroundGraph(params: {
     flow: params.flow,
     makeModel: params.deps?.makeModel,
     replaceTools: (assembled) => {
-      toolMocks = savedMocks
-        ? mocksUnderCurrentNames(
-            savedMocks,
-            mockTargets,
-            new Set(assembled.map((tl) => tl.name)),
-          )
-        : undefined;
+      toolMocks =
+        savedMocks && mockTargets
+          ? mocksUnderCurrentNames(
+              savedMocks,
+              mockTargets.targets,
+              mockTargets.ids,
+              new Set(assembled.map((tl) => tl.name)),
+            )
+          : savedMocks;
       return applyToolMocks(assembled, toolMocks, protocol);
     },
     replyChoice: params.replyChoice,

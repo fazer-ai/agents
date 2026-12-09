@@ -4,23 +4,24 @@ import {
   NATIVE_TOOL_NAMES,
   RAG_TOOL_NAMES,
 } from "@/graph/tools/catalog";
+import {
+  customToolFor,
+  loadToolIdentities,
+  type ToolIdentities,
+} from "@/graph/tools/name-owners";
 import { normalizeToolName } from "@/graph/tools/toolName";
 import type { ScopedDb } from "@/lib/tenancy";
-import {
-  isNativeDecisionTool,
-  readDecisionsConfig,
-  ruleStateKey,
-} from "@/modules/decisions/config";
+import { isNativeDecisionTool } from "@/modules/decisions/config";
 import { documentToolName } from "@/modules/documents/slug";
-import { getToolpackToolNames } from "@/modules/integrations/toolpacks/types";
 import {
   isRagToolName,
   lockToolNames,
 } from "@/modules/tool-definitions/namespace";
 
 // THE ONE PLACE A CUSTOM TOOL'S NAME MOVES, and every reference an agent keeps by that name moves
-// with it: a Decisions rule's action, the trigger state keyed by that rule, the factual grounding
-// sources, and the `toolPreconditions` and `toolGuidance` keys. The console rename, the import and
+// with it: a Decisions rule's action, the factual grounding sources, and the `toolPreconditions` and
+// `toolGuidance` keys. A rule's trigger state is keyed by the tool's row, not its name
+// (`ruleStateKey`), so it has nothing to move. The console rename, the import and
 // the boot's native reservation all go through here, so a reference added later is added once.
 // `biome-plugins/no-tool-rename-outside-owner.grit` refuses a tool row's name written anywhere else.
 
@@ -139,69 +140,6 @@ export function carryToolRenames(
   return out === bag ? settings : out;
 }
 
-// The trigger state keys a rename moves, `[before, after]`, for the rules whose action changed
-// between two bags of the same agent. Keyed by the rule as the engine reads it (ruleStateKey), so a
-// rule that already acted keeps acting as it did rather than starting over.
-export function ruleStateKeyMoves(
-  before: unknown,
-  after: unknown,
-): Array<[string, string]> {
-  const rawRules = (bag: unknown): unknown[] => {
-    const rules = record(record(record(bag)?.monitoring)?.decisions)?.rules;
-    return Array.isArray(rules) ? rules : [];
-  };
-  const toolOf = (rule: unknown): unknown => record(record(rule)?.action)?.tool;
-  const was = rawRules(before);
-  const now = rawRules(after);
-  const read = readDecisionsConfig(record(after)?.monitoring);
-  if (!read.ok) return [];
-  const out: Array<[string, string]> = [];
-  for (const [i, rule] of read.config.rules.entries()) {
-    const from = toolOf(was[i]);
-    if (
-      typeof from !== "string" ||
-      was.length !== now.length ||
-      from === toolOf(now[i])
-    )
-      continue;
-    const oldKey = ruleStateKey({
-      ...rule,
-      action: { ...rule.action, tool: from },
-    });
-    const newKey = ruleStateKey(rule);
-    if (oldKey !== newKey) out.push([oldKey, newKey]);
-  }
-  return out;
-}
-
-// Moves one agent's trigger state from the old rule keys to the new ones. Every claim of the agent
-// takes a new generation first, so an observation that read the old rules cannot write under the
-// old keys after this (trigger-state.ts, `owned`).
-export async function moveRuleState(
-  db: ScopedDb,
-  agentId: bigint,
-  moves: Array<[string, string]>,
-): Promise<void> {
-  if (moves.length === 0) return;
-  await db.decisionRuleClaim.updateMany({
-    where: { agentId },
-    data: { generation: { increment: 1n } },
-  });
-  for (const [from, to] of moves) {
-    await db.$executeRaw`
-      DELETE FROM "decision_rule_states" d
-       WHERE d."agent_id" = ${agentId} AND d."rule_key" = ${from}
-         AND EXISTS (
-           SELECT 1 FROM "decision_rule_states" n
-            WHERE n."agent_id" = d."agent_id" AND n."conversation_id" = d."conversation_id"
-              AND n."rule_key" = ${to})`;
-    await db.decisionRuleState.updateMany({
-      where: { agentId, ruleKey: from },
-      data: { ruleKey: to },
-    });
-  }
-}
-
 export interface ToolRow {
   kind: CustomToolKind;
   id: bigint;
@@ -231,63 +169,13 @@ export async function rowsUnderModelName(
   ].filter((r) => normalizeToolName(r.name) === wanted);
 }
 
-interface AgentGrant {
-  agentId: bigint;
-  toolDefinitionId: bigint | null;
-  codeToolDefinitionId: bigint | null;
-  documentTemplate: { slug: string } | null;
-  integrationInstance: { catalogType: string } | null;
-  enabledTools: string[];
-}
-
-const GRANT_SELECT = {
-  agentId: true,
-  toolDefinitionId: true,
-  codeToolDefinitionId: true,
-  enabledTools: true,
-  documentTemplate: { select: { slug: true } },
-  integrationInstance: { select: { catalogType: true } },
-} as const;
-
-// Whether a source other than the custom tool tables answers to `name` in an agent's toolset: a
-// built-in, a granted document, or a tool of a granted toolpack. The assembly binds those names
-// whatever custom row shares them, so a setting keyed by one is that source's.
-function answeredElsewhere(name: string, grants: AgentGrant[]): boolean {
-  if (isNativeToolName(name) || isRagToolName(name)) return true;
-  return grants.some(
-    (g) =>
-      (g.documentTemplate !== null &&
-        normalizeToolName(documentToolName(g.documentTemplate.slug)) ===
-          name) ||
-      (g.integrationInstance !== null &&
-        g.enabledTools.includes(name) &&
-        getToolpackToolNames(g.integrationInstance.catalogType).includes(name)),
-  );
-}
-
-// Which of `rows` an agent means by their shared name: the first it grants. When it grants none of
-// them, the first of all, unless another source of its toolset answers to the name (a rule may name
-// a tool the agent does not grant, and reports `not_granted` against the row the name resolves to).
-function targetOf(
-  rows: ToolRow[],
-  name: string,
-  grants: AgentGrant[],
-): ToolRow | undefined {
-  const granted = rows.find((r) =>
-    grants.some((g) =>
-      r.kind === "http"
-        ? g.toolDefinitionId === r.id
-        : g.codeToolDefinitionId === r.id,
-    ),
-  );
-  if (granted) return granted;
-  return answeredElsewhere(name, grants) ? undefined : rows[0];
-}
-
 // Locks the tenant's agent rows, so a settings save cannot commit between a rename's read of an
-// agent and its write: the save waits, and then answers its own optimistic-concurrency check.
+// agent and its write: the save waits, and then answers its own optimistic-concurrency check
+// (`expectedUpdatedAt`, which the rename's write moves). The lock a settings save takes itself, NO KEY
+// UPDATE, so a foreign-key check from a row that references the agent (a trigger-state latch) is not
+// held behind it.
 export async function lockAgents(db: ScopedDb): Promise<void> {
-  await db.$queryRaw`SELECT id FROM "agents" ORDER BY id FOR UPDATE`;
+  await db.$queryRaw`SELECT id FROM "agents" ORDER BY id FOR NO KEY UPDATE`;
 }
 
 export interface RenameToolInput {
@@ -307,7 +195,8 @@ export interface RenameToolResult {
 }
 
 // Renames a custom tool row and carries every reference the tenant's agents keep by its old
-// model-facing name, for the agents whose old name resolved to THIS row. Runs inside the caller's
+// model-facing name, for the agents whose old name resolves to THIS row (`customToolFor`, the owner
+// the assembly binds, so a name another source of the agent's toolset answers to stays that source's). Runs inside the caller's
 // tenant transaction, under the tool namespace lock. A new spelling of the same model-facing name
 // (`Foo` to `foo`) writes the row and moves nothing.
 export async function renameCustomTool(
@@ -322,20 +211,21 @@ export async function renameCustomTool(
 
   if (moving) {
     await lockAgents(db);
-    const rows = await rowsUnderModelName(db, fromName);
     const agents = await db.agent.findMany({
       select: { id: true, settings: true },
       orderBy: { id: "asc" },
     });
-    const grants: AgentGrant[] = await db.agentToolSelection.findMany({
-      select: GRANT_SELECT,
-    });
     const renames = new Map([[fromName, toName]]);
+    // The boot moves a row off a name that was not native when the agents' references to it were
+    // written, so it asks who owned the name in the catalog before it was reserved: the custom row.
+    const natives =
+      input.reason === "upgrade"
+        ? NATIVE_TOOL_NAMES.filter((n) => n !== fromName)
+        : undefined;
     for (const agent of agents) {
-      const target = targetOf(
-        rows,
+      const target = customToolFor(
+        await loadToolIdentities(db, agent.id, undefined, natives),
         fromName,
-        grants.filter((g) => g.agentId === agent.id),
       );
       if (target?.kind !== input.kind || target.id !== input.id) continue;
       const next = carryToolRenames(agent.settings, renames);
@@ -344,11 +234,6 @@ export async function renameCustomTool(
         where: { id: agent.id },
         data: { settings: next as Prisma.InputJsonValue },
       });
-      await moveRuleState(
-        db,
-        agent.id,
-        ruleStateKeyMoves(agent.settings, next),
-      );
       agentIds.push(agent.id);
     }
   }
@@ -386,9 +271,10 @@ async function tenantOf(db: ScopedDb): Promise<bigint> {
 }
 
 // The tool a name used to belong to, for a reader holding an old name (an exported bundle, a saved
-// playground mock): the row the latest recorded rename off that model-facing name moved, under its
-// CURRENT name, or null when that row no longer exists. An older rename off the same name moved a
-// tool that had stopped answering to it before, so it is never the answer.
+// playground mock): the row a recorded rename moved off that model-facing name, under its CURRENT
+// name. Only when exactly one row was ever renamed off it, and that row still exists. With two, the
+// name meant one tool before and another after, deleted or not, and nothing says which one the
+// reader meant, so it stays unresolved rather than bound to either.
 export async function toolRenamedFrom(
   db: ScopedDb,
   name: string,
@@ -397,24 +283,26 @@ export async function toolRenamedFrom(
   const wanted = normalizeToolName(name);
   const renames = await db.toolRename.findMany({
     where: kind ? { kind } : {},
-    orderBy: { id: "desc" },
     select: { kind: true, toolId: true, fromName: true },
   });
+  const owners = new Map<string, { kind: string; toolId: bigint }>();
   for (const r of renames) {
-    if (normalizeToolName(r.fromName) !== wanted) continue;
-    const row =
-      r.kind === "http"
-        ? await db.toolDefinition.findUnique({
-            where: { id: r.toolId },
-            select: { id: true, name: true },
-          })
-        : await db.codeToolDefinition.findUnique({
-            where: { id: r.toolId },
-            select: { id: true, name: true },
-          });
-    return row ? { kind: r.kind as CustomToolKind, ...row } : null;
+    if (normalizeToolName(r.fromName) === wanted)
+      owners.set(`${r.kind}:${r.toolId}`, r);
   }
-  return null;
+  const [only, ...more] = owners.values();
+  if (!only || more.length > 0) return null;
+  const row =
+    only.kind === "http"
+      ? await db.toolDefinition.findUnique({
+          where: { id: only.toolId },
+          select: { id: true, name: true },
+        })
+      : await db.codeToolDefinition.findUnique({
+          where: { id: only.toolId },
+          select: { id: true, name: true },
+        });
+  return row ? { kind: only.kind as CustomToolKind, ...row } : null;
 }
 
 // Every tool name an agent's settings refer to: rule actions, guarded and guided keys, grounding
@@ -538,32 +426,37 @@ export async function moveRuleActionsOffBuiltIns(
   return carryToolRenamesInRules(settings, moves);
 }
 
-// For each saved playground mock keyed by a name a tool was renamed off, the name that tool answers
-// to now.
+// For each saved playground mock keyed by a name a tool was renamed off, that tool (`toolRenamedFrom`,
+// so a name more than one tool was renamed off resolves to none).
 export async function renamedMockTargets(
   db: ScopedDb,
   mocks: Record<string, string>,
-): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
+): Promise<Map<string, ToolRow>> {
+  const out = new Map<string, ToolRow>();
   for (const name of Object.keys(mocks)) {
     const row = await toolRenamedFrom(db, name);
-    if (row) out.set(name, normalizeToolName(row.name));
+    if (row) out.set(name, row);
   }
   return out;
 }
 
-// The saved mocks with each one keyed by an old name also keyed by the name its tool answers to
-// now. Not when a tool of THIS toolset (`answering`) still answers to the old name (the mock is
-// that tool's), nor when the current name has its own mock.
+// The saved mocks with each one keyed by an old name also keyed by the name its tool answers to now,
+// when this agent's toolset binds that name to that tool (`customToolFor`). Not when a tool of THIS
+// toolset (`answering`, the assembled names) still answers to the old name (the mock is that tool's),
+// nor when the current name has its own mock.
 export function mocksUnderCurrentNames(
   mocks: Record<string, string>,
-  targets: ReadonlyMap<string, string>,
+  targets: ReadonlyMap<string, ToolRow>,
+  ids: ToolIdentities,
   answering: ReadonlySet<string>,
 ): Record<string, string> {
   const out: Record<string, string> = { ...mocks };
   for (const [name, value] of Object.entries(mocks)) {
-    const now = targets.get(name);
-    if (now === undefined || answering.has(name)) continue;
+    const row = targets.get(name);
+    if (row === undefined || answering.has(name)) continue;
+    const now = normalizeToolName(row.name);
+    const bound = customToolFor(ids, now);
+    if (bound?.kind !== row.kind || bound.id !== row.id) continue;
     if (!Object.hasOwn(out, now)) out[now] = value;
   }
   return out;

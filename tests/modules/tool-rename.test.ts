@@ -10,14 +10,26 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId } from "@/graph/checkpointer";
+import {
+  customToolIdentity,
+  loadToolIdentities,
+} from "@/graph/tools/name-owners";
 import { AppError } from "@/lib/errors";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { exportAgent, importAgent } from "@/modules/agents/transfer";
 import { createCodeTool, updateCodeTool } from "@/modules/code-tools/service";
 import { readDecisionsConfig, ruleStateKey } from "@/modules/decisions/config";
-import { claimTriggerState } from "@/modules/decisions/trigger-state";
+import {
+  claimTriggerState,
+  latchRules,
+  writeTriggerState,
+} from "@/modules/decisions/trigger-state";
+import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
+import { agentConfigHealth } from "@/modules/mcp/read";
+import { agentSettingsSet } from "@/modules/mcp/write";
 import {
   carryToolRenames,
+  lockAgents,
   mocksUnderCurrentNames,
   renamedMockTargets,
   toolRenamedFrom,
@@ -35,9 +47,10 @@ import { seedChatwootInstance } from "../utils/chatwoot";
 import { until } from "../utils/poll";
 
 // A custom tool's name is what every agent setting refers to it by: a Decisions rule's action, the
-// trigger state keyed by that rule, the grounding sources, the guards and notes. Renaming the tool,
-// by an operator or off a name that became native, carries every one of them, and an import or a
-// playground mock naming the old name reaches the tool under its new one.
+// grounding sources, the guards and notes. Renaming the tool, by an operator or off a name that
+// became native, carries every one of them, and an import or a playground mock naming the old name
+// reaches the tool under its new one. The trigger state of a rule on the tool is keyed by the tool's
+// row, so a rename leaves it where it is.
 
 const appUrl = process.env.TEST_APP_DATABASE_URL;
 const suUrl = process.env.MIGRATION_DATABASE_URL;
@@ -108,6 +121,29 @@ function keyNaming(tool: string): string {
   const rule = read.config.rules[0];
   if (!rule) throw new Error("no rule");
   return ruleStateKey({ ...rule, action: { ...rule.action, tool } });
+}
+
+// The key the engine keeps a one-rule agent's state under now: by the tool's row when the rule's tool
+// resolves to a custom one, by the name otherwise.
+async function engineKey(agentId: bigint): Promise<string> {
+  const s = await settingsOf(agentId);
+  const read = readDecisionsConfig(s.monitoring);
+  if (!read.ok) throw new Error(read.problem);
+  const rule = read.config.rules[0];
+  if (!rule) throw new Error("no rule");
+  const identity = await runScopedOn(appDb, ctx(), async (db) =>
+    customToolIdentity(await loadToolIdentities(db, agentId), rule.action.tool),
+  );
+  return ruleStateKey(rule, identity);
+}
+
+// The key of the one rule `block` writes, on the custom tool row `kind:id`.
+function keyOfRow(kind: "http" | "code", id: bigint): string {
+  const read = readDecisionsConfig(block(["placeholder_tool"]));
+  if (!read.ok) throw new Error(read.problem);
+  const rule = read.config.rules[0];
+  if (!rule) throw new Error("no rule");
+  return ruleStateKey(rule, `${kind}:${id}`);
 }
 
 async function agent(
@@ -200,7 +236,7 @@ async function wipe(t: bigint): Promise<void> {
   await suDb.$executeRaw`DELETE FROM tool_definitions WHERE tenant_id = ${t}`;
   await suDb.$executeRaw`DELETE FROM code_tool_definitions WHERE tenant_id = ${t}`;
   await suDb.$executeRaw`DELETE FROM tool_renames WHERE tenant_id = ${t}`;
-  await suDb.$executeRaw`DELETE FROM native_tool_name_reservations WHERE tenant_id = ${t}`;
+  await suDb.$executeRaw`DELETE FROM tenant_boot_fixes WHERE tenant_id = ${t}`;
   await suDb.$executeRaw`DELETE FROM audit_logs WHERE tenant_id = ${t}`;
 }
 
@@ -326,18 +362,14 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ]);
     });
 
-    test("a rule that already acted on a conversation stays acted, under its new key", async () => {
+    test("a rule that already acted on a conversation stays acted: its key is the tool's row, which the rename leaves", async () => {
       const id = await httpRow(tenantId, "abrir_ticket");
       const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
       await grant(tenantId, a, { http: id });
-      const oldKey = keyNaming("abrir_ticket");
+      const key = await engineKey(a);
+      expect(key).toBe(keyOfRow("http", id));
       await suDb.decisionRuleState.create({
-        data: {
-          tenantId,
-          agentId: a,
-          conversationId: convRowId,
-          ruleKey: oldKey,
-        },
+        data: { tenantId, agentId: a, conversationId: convRowId, ruleKey: key },
       });
       await suDb.decisionRuleClaim.create({
         data: {
@@ -353,18 +385,18 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         { name: "abrir_chamado" } as never,
         appDb,
       );
+      expect(ruleTools(await settingsOf(a))).toEqual(["abrir_chamado"]);
+      expect(await engineKey(a)).toBe(key);
       const states = await suDb.decisionRuleState.findMany({
         where: { agentId: a },
         select: { ruleKey: true },
       });
-      expect(states.map((r) => r.ruleKey)).toEqual([
-        keyNaming("abrir_chamado"),
-      ]);
-      // The tick that read the old rules can no longer write under the old key.
+      expect(states.map((r) => r.ruleKey)).toEqual([key]);
+      // Nothing moved, so no observation is fenced off.
       const claim = await suDb.decisionRuleClaim.findFirstOrThrow({
         where: { agentId: a },
       });
-      expect(claim.generation).toBe(4n);
+      expect(claim.generation).toBe(3n);
     });
 
     test("only the agents whose name resolved to this row follow it", async () => {
@@ -468,6 +500,43 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toEqual(["agendar_externo"]);
     });
 
+    test("a disabled tool the agent grants beside a toolpack answering the same name leaves the guard on the toolpack", async () => {
+      const id = await httpRow(tenantId, "calendar_create_event");
+      await suDb.toolDefinition.update({
+        where: { id },
+        data: { enabled: false },
+      });
+      const inst = await suDb.integrationInstance.create({
+        data: { tenantId, catalogType: "GOOGLE_CALENDAR", name: "Agenda" },
+      });
+      const c = await agent(
+        tenantId,
+        "C",
+        settingsNaming("calendar_create_event", {
+          monitoring: { engine: "llm" },
+        }),
+      );
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId,
+          agentId: c,
+          source: "INTEGRATION",
+          integrationInstanceId: inst.id,
+          knowledgeBaseIds: [],
+          enabledTools: ["calendar_create_event"],
+        },
+      });
+      await grant(tenantId, c, { http: id });
+      const before = await settingsOf(c);
+      await updateToolDefinition(
+        ctx(),
+        id,
+        { name: "agendar_externo" } as never,
+        appDb,
+      );
+      expect(await settingsOf(c)).toEqual(before);
+    });
+
     test("a settings save that commits while the rename waits is kept, with the rename on top", async () => {
       const id = await httpRow(tenantId, "abrir_ticket");
       const a = await agent(
@@ -513,19 +582,114 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       });
     });
 
-    test("a tick that read the rules before the rename takes no state, and one that reads them again does", async () => {
+    test("a latch written while a rename holds the agent rows does not wait for it", async () => {
+      const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
+      const scope = { tenantId, agentId: a, conversationId: convRowId };
+      const tick = await claimTriggerState(appDb, scope);
+      if (!tick) throw new Error("no claim");
+      let latched: boolean | undefined;
+      let latch: Promise<boolean> | undefined;
+      const outcome = await runScopedOn(appDb, ctx(), async (db) => {
+        await lockAgents(db);
+        // The latch's foreign-key check on the agent row needs only KEY SHARE.
+        latch = latchRules(appDb, scope, tick.generation, ["k"]).then((v) => {
+          latched = v;
+          return v;
+        });
+        return until(
+          "the latch to finish or wait on the agent row",
+          async () => {
+            if (latched !== undefined) return "finished";
+            const [w] = await suDb.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND query ILIKE '%decision_rule%'`;
+            return (w?.n ?? 0n) > 0n ? "waited" : undefined;
+          },
+        );
+      });
+      await latch;
+      expect(outcome).toBe("finished");
+      expect(latched).toBe(true);
+    });
+
+    test("a settings patch over MCP that read the bag before a rename lands on top of it, not over it", async () => {
+      const id = await httpRow(tenantId, "abrir_ticket");
+      const a = await agent(
+        tenantId,
+        "A",
+        settingsNaming("abrir_ticket", { monitoring: { engine: "llm" } }),
+      );
+      await grant(tenantId, a, { http: id });
+      const principal: VerifiedToken = {
+        userId: 1n,
+        tenantId,
+        role: "TENANT_ADMIN",
+        scopes: ["mcp:read", "mcp:write"],
+        clientId: "c",
+        jti: "j",
+      };
+      let patch: Promise<{ ok?: unknown }> = Promise.resolve({});
+      await suDb.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM agents WHERE id = ${a} FOR UPDATE`;
+        // The patch reads the bag now and waits to write it.
+        patch = agentSettingsSet(
+          principal,
+          {
+            agent_id: String(a),
+            toolGuidance: { outra: "Nova." },
+            dry_run: false,
+          } as never,
+          { base: appDb },
+        ) as Promise<{ ok?: unknown }>;
+        await until("the patch to wait on the agent row", async () => {
+          const [w] = await suDb.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND query ILIKE '%agents%'`;
+          return (w?.n ?? 0n) > 0n;
+        });
+        // The rename's write lands first: the tool and the guard under the new name.
+        const s = (await tx.agent.findUniqueOrThrow({ where: { id: a } }))
+          .settings;
+        await tx.agent.update({
+          where: { id: a },
+          data: {
+            settings: carryToolRenames(
+              s,
+              new Map([["abrir_ticket", "abrir_chamado"]]),
+            ) as never,
+          },
+        });
+        await tx.toolDefinition.update({
+          where: { id },
+          data: { name: "abrir_chamado" },
+        });
+      });
+      expect((await patch).ok).not.toBe(false);
+      const s = await settingsOf(a);
+      expect(Object.keys(s.toolPreconditions as object)).toEqual([
+        "abrir_chamado",
+      ]);
+      expect((s.toolGuidance as Record<string, string>).outra).toBe("Nova.");
+      expect(Object.keys(s.toolGuidance as object)).not.toContain(
+        "abrir_ticket",
+      );
+    });
+
+    test("a reservation a tick wrote before the rename, for an action that wrote nothing, is withdrawn after it", async () => {
       const id = await httpRow(tenantId, "abrir_ticket");
       const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
       await grant(tenantId, a, { http: id });
-      await suDb.decisionRuleState.create({
-        data: {
-          tenantId,
-          agentId: a,
-          conversationId: convRowId,
-          ruleKey: keyNaming("abrir_ticket"),
-        },
-      });
       const scope = { tenantId, agentId: a, conversationId: convRowId };
+      // The tick reads the rules and claims, and latches its `once` rule ahead of the call.
+      const before = await engineKey(a);
+      const tick = await claimTriggerState(appDb, scope);
+      if (!tick) throw new Error("no claim");
+      expect(await latchRules(appDb, scope, tick.generation, [before])).toBe(
+        true,
+      );
+      // The tool is renamed while the call is out, and the call reports it wrote nothing.
       await updateToolDefinition(
         ctx(),
         id,
@@ -533,17 +697,15 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         appDb,
       );
       expect(
-        await claimTriggerState(appDb, scope, undefined, [
-          keyNaming("abrir_ticket"),
-        ]),
-      ).toBe("rules_changed");
-      const fresh = await claimTriggerState(appDb, scope, undefined, [
-        keyNaming("abrir_chamado"),
-      ]);
-      expect(fresh).not.toBe("rules_changed");
-      expect(
-        fresh && fresh !== "rules_changed" ? [...fresh.latched] : null,
-      ).toEqual([keyNaming("abrir_chamado")]);
+        await writeTriggerState(appDb, scope, tick.generation, {
+          release: [],
+          undo: [before],
+        }),
+      ).toBe(true);
+      // The next tick reads the rules under the new name, and the rule is free to act.
+      const next = await claimTriggerState(appDb, scope);
+      expect(next ? [...next.latched] : null).toEqual([]);
+      expect(await engineKey(a)).toBe(before);
     });
   });
 
@@ -597,7 +759,8 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         (await suDb.decisionRuleState.findMany({ where: { agentId: a } })).map(
           (r) => r.ruleKey,
         ),
-      ).toEqual([keyNaming(`${NATIVE}_2`)]);
+      ).toEqual([keyOfRow("http", id)]);
+      expect(await engineKey(a)).toBe(keyOfRow("http", id));
       const audits = await suDb.auditLog.findMany({
         where: { tenantId },
         select: { action: true, target: true },
@@ -722,16 +885,155 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       expect(ruleTools(await settingsOf(a))).toEqual(["future_native_2"]);
       expect(
         (
-          await suDb.nativeToolNameReservation.findMany({
+          await suDb.tenantBootFix.findMany({
             where: { tenantId },
             select: { name: true },
             orderBy: { name: "asc" },
           })
         ).map((r) => r.name),
-      ).toEqual(["future_native", NATIVE]);
+      ).toEqual([
+        "native:future_native",
+        `native:${NATIVE}`,
+        "rule-state-keys:tool-id",
+      ]);
     });
 
-    test("a rename the migration made puts each agent's rule back on the row it grants", async () => {
+    test("the trigger state a rule on a custom tool left under its name moves to the tool's row, once", async () => {
+      const id = await httpRow(tenantId, "abrir_ticket");
+      const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
+      await grant(tenantId, a, { http: id });
+      await suDb.decisionRuleState.create({
+        data: {
+          tenantId,
+          agentId: a,
+          conversationId: convRowId,
+          ruleKey: keyNaming("abrir_ticket"),
+        },
+      });
+      await suDb.decisionRuleClaim.create({
+        data: { tenantId, agentId: a, conversationId: convRowId },
+      });
+      const snapshot = async () => ({
+        states: (
+          await suDb.decisionRuleState.findMany({ where: { tenantId } })
+        ).map((r) => [r.ruleKey, r.jobId, r.generation]),
+        claims: (
+          await suDb.decisionRuleClaim.findMany({ where: { tenantId } })
+        ).map((r) => [r.jobId, r.generation]),
+      });
+      await reserveNativeToolNames(appDb, [NATIVE]);
+      const once = await snapshot();
+      expect(once.states.map((r) => r[0])).toEqual([keyOfRow("http", id)]);
+      expect(await engineKey(a)).toBe(keyOfRow("http", id));
+      // A second boot skips the marked tenant, and the re-keying itself, run again, finds nothing.
+      await reserveNativeToolNames(appDb, [NATIVE]);
+      expect(await snapshot()).toEqual(once);
+      await suDb.tenantBootFix.deleteMany({
+        where: { tenantId, name: "rule-state-keys:tool-id" },
+      });
+      await reserveTenantNativeNames(appDb, tenantId, [NATIVE]);
+      expect(await snapshot()).toEqual(once);
+    });
+
+    test("a tenant whose native names are marked is still re-keyed on boot", async () => {
+      const id = await httpRow(tenantId, "abrir_ticket");
+      const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
+      await grant(tenantId, a, { http: id });
+      await suDb.decisionRuleState.create({
+        data: {
+          tenantId,
+          agentId: a,
+          conversationId: convRowId,
+          ruleKey: keyNaming("abrir_ticket"),
+        },
+      });
+      // A previous release reserved the name and knew nothing of the re-keying.
+      await suDb.tenantBootFix.create({
+        data: { tenantId, name: `native:${NATIVE}` },
+      });
+      await reserveNativeToolNames(appDb, [NATIVE]);
+      expect(
+        (await suDb.decisionRuleState.findMany({ where: { agentId: a } })).map(
+          (r) => r.ruleKey,
+        ),
+      ).toEqual([keyOfRow("http", id)]);
+    });
+
+    test("a name a tool was renamed off keeps the state of the rule that names the tool now under it", async () => {
+      // `abrir` moved to `abrir_ticket`, and another tool took `abrir` since.
+      const moved = await httpRow(tenantId, "abrir_ticket");
+      const taker = await httpRow(tenantId, "abrir");
+      await suDb.toolRename.create({
+        data: {
+          tenantId,
+          kind: "http",
+          toolId: moved,
+          fromName: "abrir",
+          toName: "abrir_ticket",
+          reason: "console",
+        },
+      });
+      const a = await agent(tenantId, "A", {
+        monitoring: block(["abrir_ticket", "abrir"]),
+      });
+      await grant(tenantId, a, { http: moved });
+      await grant(tenantId, a, { http: taker });
+      // The state under `abrir` is the rule on the tool that answers to `abrir` today.
+      await suDb.decisionRuleState.create({
+        data: {
+          tenantId,
+          agentId: a,
+          conversationId: convRowId,
+          ruleKey: keyNaming("abrir"),
+        },
+      });
+      await reserveTenantNativeNames(appDb, tenantId, [NATIVE]);
+      expect(
+        (await suDb.decisionRuleState.findMany({ where: { agentId: a } })).map(
+          (r) => r.ruleKey,
+        ),
+      ).toEqual([keyOfRow("http", taker)]);
+    });
+
+    test("an observation in flight across the re-keying does not act again", async () => {
+      const id = await httpRow(tenantId, "abrir_ticket");
+      const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
+      await grant(tenantId, a, { http: id });
+      const scope = { tenantId, agentId: a, conversationId: convRowId };
+      // A process of the previous release, still serving during a rolling deploy, latched the rule
+      // under its name ahead of the call, and the call went out.
+      const acted = await claimTriggerState(appDb, scope, {
+        jobId: 1n,
+        claimSeq: 1,
+      });
+      if (!acted) throw new Error("no claim");
+      expect(
+        await latchRules(appDb, scope, acted.generation, [
+          keyNaming("abrir_ticket"),
+        ]),
+      ).toBe(true);
+      // Another one of its observations read the state, before the re-keying, and has not latched.
+      const late = await claimTriggerState(appDb, scope, {
+        jobId: 1n,
+        claimSeq: 2,
+      });
+      if (!late) throw new Error("no claim");
+      await reserveTenantNativeNames(appDb, tenantId, [NATIVE]);
+      // It cannot latch under the old key now, so it withdraws without acting.
+      expect(
+        await latchRules(appDb, scope, late.generation, [
+          keyNaming("abrir_ticket"),
+        ]),
+      ).toBe(false);
+      // The next observation reads the rule as acted, under the key it computes.
+      const next = await claimTriggerState(appDb, scope, {
+        jobId: 2n,
+        claimSeq: 1,
+      });
+      expect(next ? [...next.latched] : null).toEqual([await engineKey(a)]);
+    });
+
+    test("a rule an earlier rename migration left on a row the agent does not grant stays there, and config health names it", async () => {
       // The 20261207160000 migration renamed both rows and put every rule on the first.
       const http = await httpRow(tenantId, `${NATIVE}_2`);
       const code = await codeRow(tenantId, `${NATIVE}_3`);
@@ -757,51 +1059,51 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       });
       const b = await agent(tenantId, "B", settingsNaming(`${NATIVE}_2`));
       await grant(tenantId, b, { code });
-      await suDb.decisionRuleState.create({
-        data: {
+      await reserveTenantNativeNames(appDb, tenantId, [NATIVE]);
+      // The boot does not guess which row the operator meant: the rule stays on the one it names.
+      expect(ruleTools(await settingsOf(b))).toEqual([`${NATIVE}_2`]);
+      // The rule cannot run, and the agent's health says so, naming the tool.
+      const r = await agentConfigHealth(
+        {
+          userId: 1n,
           tenantId,
-          agentId: b,
-          conversationId: convRowId,
-          ruleKey: keyNaming(NATIVE),
+          role: "TENANT_ADMIN",
+          scopes: ["mcp:read"],
+          clientId: "c",
+          jti: "j",
         },
-      });
-      await reserveTenantNativeNames(appDb, tenantId, [NATIVE]);
-      expect(ruleTools(await settingsOf(b))).toEqual([`${NATIVE}_3`]);
+        { agent_id: String(b) },
+        { base: appDb },
+      );
+      if (!r.ok) throw new Error(r.error);
+      const issues = (
+        r.data.health as {
+          issues: { key: string; message: string; tab?: string }[];
+        }
+      ).issues.filter((i) => i.key === "decisionsRuleNotGranted");
+      expect(issues).toHaveLength(1);
+      expect(issues[0]?.message).toContain(`${NATIVE}_2`);
+      expect(issues[0]?.tab).toBe("decisions");
+      // Granted, the warning goes.
+      await grant(tenantId, b, { http });
+      const after = await agentConfigHealth(
+        {
+          userId: 1n,
+          tenantId,
+          role: "TENANT_ADMIN",
+          scopes: ["mcp:read"],
+          clientId: "c",
+          jti: "j",
+        },
+        { agent_id: String(b) },
+        { base: appDb },
+      );
+      if (!after.ok) throw new Error(after.error);
       expect(
-        (await suDb.decisionRuleState.findMany({ where: { agentId: b } })).map(
-          (r) => r.ruleKey,
+        (after.data.health as { issues: { key: string }[] }).issues.map(
+          (i) => i.key,
         ),
-      ).toEqual([keyNaming(`${NATIVE}_3`)]);
-    });
-
-    test("the repair leaves a rule the operator pointed at another row since", async () => {
-      const http = await httpRow(tenantId, `${NATIVE}_2`);
-      const code = await codeRow(tenantId, `${NATIVE}_3`);
-      await suDb.toolRename.createMany({
-        data: [
-          {
-            tenantId,
-            kind: "http",
-            toolId: http,
-            fromName: NATIVE,
-            toName: `${NATIVE}_2`,
-            reason: "upgrade",
-          },
-          {
-            tenantId,
-            kind: "code",
-            toolId: code,
-            fromName: NATIVE,
-            toName: `${NATIVE}_3`,
-            reason: "upgrade",
-          },
-        ],
-      });
-      const both = await agent(tenantId, "Both", settingsNaming(`${NATIVE}_3`));
-      await grant(tenantId, both, { http });
-      await grant(tenantId, both, { code });
-      await reserveTenantNativeNames(appDb, tenantId, [NATIVE]);
-      expect(ruleTools(await settingsOf(both))).toEqual([`${NATIVE}_3`]);
+      ).not.toContain("decisionsRuleNotGranted");
     });
   });
 
@@ -922,6 +1224,35 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       expect(got.grants).not.toContain(a);
     });
 
+    test("an old name two live tools were renamed off resolves to neither, for an import and for a mock", async () => {
+      const bundle = await bundleNaming("lookup", false);
+      const a = await httpRow(tenantId, "lookup");
+      await updateToolDefinition(
+        ctx(),
+        a,
+        { name: "lookup_a" } as never,
+        appDb,
+      );
+      const b = await httpRow(tenantId, "lookup");
+      await updateToolDefinition(
+        ctx(),
+        b,
+        { name: "lookup_b" } as never,
+        appDb,
+      );
+      expect(
+        await runScopedOn(appDb, ctx(), (db) => toolRenamedFrom(db, "lookup")),
+      ).toBeNull();
+      expect(
+        await runScopedOn(appDb, ctx(), (db) =>
+          renamedMockTargets(db, { lookup: "ok" }),
+        ),
+      ).toEqual(new Map());
+      const got = await importedAgent(bundle);
+      expect(got.grants).not.toContain(a);
+      expect(got.grants).not.toContain(b);
+    });
+
     test("an alias the bundle itself carries for another tool is not reused, and both guards stay", async () => {
       // `lookup` and `lookup_2` side by side in the bundle, each guarded.
       const bundle = (await bundleNaming("lookup", true)) as {
@@ -993,6 +1324,20 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
   });
 
   describe("a playground mock saved under the old name", () => {
+    // The mocks the playground of an agent granting nothing would run with, its toolset answering to
+    // `answering`.
+    async function mocksFor(
+      saved: Record<string, string>,
+      answering: string[],
+    ): Promise<Record<string, string>> {
+      const a = await agent(tenantId, "P", { monitoring: { engine: "llm" } });
+      const { targets, ids } = await runScopedOn(appDb, ctx(), async (db) => ({
+        targets: await renamedMockTargets(db, saved),
+        ids: await loadToolIdentities(db, a),
+      }));
+      return mocksUnderCurrentNames(saved, targets, ids, new Set(answering));
+    }
+
     test("stands in for the tool under its new name", async () => {
       const id = await httpRow(tenantId, "abrir_ticket");
       await updateToolDefinition(
@@ -1001,15 +1346,7 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         { name: "abrir_chamado" } as never,
         appDb,
       );
-      const saved = { abrir_ticket: "ok" };
-      const targets = await runScopedOn(appDb, ctx(), (db) =>
-        renamedMockTargets(db, saved),
-      );
-      const mocks = mocksUnderCurrentNames(
-        saved,
-        targets,
-        new Set(["abrir_chamado"]),
-      );
+      const mocks = await mocksFor({ abrir_ticket: "ok" }, ["abrir_chamado"]);
       expect(mocks.abrir_chamado).toBe("ok");
     });
 
@@ -1022,16 +1359,11 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         appDb,
       );
       await httpRow(tenantId, "abrir_ticket");
-      const saved = { abrir_ticket: "ok" };
-      const targets = await runScopedOn(appDb, ctx(), (db) =>
-        renamedMockTargets(db, saved),
-      );
       expect(
-        mocksUnderCurrentNames(
-          saved,
-          targets,
-          new Set(["abrir_ticket", "abrir_chamado"]),
-        ),
+        await mocksFor({ abrir_ticket: "ok" }, [
+          "abrir_ticket",
+          "abrir_chamado",
+        ]),
       ).toEqual({ abrir_ticket: "ok" });
     });
 
@@ -1044,12 +1376,8 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         appDb,
       );
       await httpRow(tenantId, "abrir_ticket");
-      const saved = { abrir_ticket: "ok" };
-      const targets = await runScopedOn(appDb, ctx(), (db) =>
-        renamedMockTargets(db, saved),
-      );
       expect(
-        mocksUnderCurrentNames(saved, targets, new Set(["abrir_chamado"]))
+        (await mocksFor({ abrir_ticket: "ok" }, ["abrir_chamado"]))
           .abrir_chamado,
       ).toBe("ok");
     });

@@ -25,9 +25,11 @@ import {
 import * as decisionsRun from "@/modules/decisions/run";
 import * as triggerState from "@/modules/decisions/trigger-state";
 import { runObserve } from "@/modules/observe/job";
+import { updateToolDefinition } from "@/modules/tool-definitions/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogRows } from "../utils/flowlog";
+import { outboundUrl } from "../utils/outbound";
 
 // The `decisions` engine of a monitoring agent (docs/decisions.md): the tick reads the
 // conversation as it always has, asks a classification API typed questions instead of running the
@@ -1957,6 +1959,7 @@ describe.skipIf(!dbUp)("the decisions engine of a monitoring agent", () => {
       rules: unknown[],
       holds: boolean,
       extra: Record<string, unknown> = {},
+      deps: Record<string, unknown> = {},
     ) {
       await suDb.agent.update({
         where: { id: agentId },
@@ -1987,6 +1990,7 @@ describe.skipIf(!dbUp)("the decisions engine of a monitoring agent", () => {
             new ChatwootClient(cfg, chatwoot.fetchImpl),
           makeModel: () => new CountingModel() as never,
           decisionFetch: p.fetchImpl,
+          ...deps,
         },
       );
       return detail();
@@ -2195,6 +2199,74 @@ describe.skipIf(!dbUp)("the decisions engine of a monitoring agent", () => {
         expect(notesOf(chatwoot, "Supervisor")).toBe(1);
       });
 
+      test("a rule on an HTTP tool that acted stays held after the tool is renamed", async () => {
+        const chatwoot = fakeChatwoot({ labels: [], attributes: {} });
+        const td = await suDb.toolDefinition.create({
+          data: {
+            tenantId,
+            name: "abrir_caso",
+            label: "Abrir caso",
+            method: "POST",
+            urlTemplate: outboundUrl("/casos"),
+            allowedHosts: [new URL(outboundUrl()).hostname],
+          },
+        });
+        const granted = await suDb.agentToolSelection.create({
+          data: {
+            tenantId,
+            agentId,
+            source: "HTTP",
+            toolDefinitionId: td.id,
+            knowledgeBaseIds: [],
+            enabledTools: [],
+          },
+        });
+        let calls = 0;
+        const outboundFetch = (async () => {
+          calls += 1;
+          return json({ ok: true });
+        }) as unknown as typeof fetch;
+        try {
+          const rules = [
+            { when: yes, action: { tool: "abrir_caso", args: {} } },
+          ];
+          const first = await observeWith(
+            chatwoot,
+            rules,
+            true,
+            {},
+            {
+              outboundFetch,
+            },
+          );
+          expect(first.actions).toEqual([
+            { rule: 0, tool: "abrir_caso", outcome: "ran", args: {} },
+          ]);
+          await updateToolDefinition(
+            { tenantId, userId: null, role: "TENANT_ADMIN" },
+            td.id,
+            { name: "abrir_chamado" } as never,
+            appDb,
+          );
+          const settings = (
+            await suDb.agent.findUniqueOrThrow({ where: { id: agentId } })
+          ).settings as { monitoring: { decisions: { rules: unknown[] } } };
+          // The second observation, on the rules as the rename left them.
+          const again = await observeWith(
+            chatwoot,
+            settings.monitoring.decisions.rules,
+            true,
+            {},
+            { outboundFetch },
+          );
+          expect(again.held).toEqual([{ rule: 0, trigger: "on_start" }]);
+          expect(calls).toBe(1);
+        } finally {
+          await suDb.agentToolSelection.delete({ where: { id: granted.id } });
+          await suDb.toolDefinition.delete({ where: { id: td.id } });
+        }
+      });
+
       test("a rule that acts every time keeps no state", async () => {
         const chatwoot = fakeChatwoot({ labels: [], attributes: {} });
         const rules = [
@@ -2381,20 +2453,6 @@ describe.skipIf(!dbUp)("the decisions engine of a monitoring agent", () => {
         try {
           const d = await observeWith(chatwoot, [note("Supervisor")], true);
           expect(d.failed).toBe("trigger_state");
-          expect(notesOf(chatwoot, "Supervisor")).toBe(0);
-        } finally {
-          read.mockRestore();
-        }
-      });
-
-      test("rules that changed between the read and the claim send the tick back to read them again", async () => {
-        const chatwoot = fakeChatwoot({ labels: [], attributes: {} });
-        const read = spyOn(triggerState, "claimTriggerState").mockResolvedValue(
-          "rules_changed",
-        );
-        try {
-          const d = await observeWith(chatwoot, [note("Supervisor")], true);
-          expect(d.failed).toBe("rules_changed");
           expect(notesOf(chatwoot, "Supervisor")).toBe(0);
         } finally {
           read.mockRestore();

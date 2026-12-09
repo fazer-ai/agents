@@ -50,7 +50,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "ToolDefinition",
   "CodeToolDefinition",
   "ToolRename",
-  "NativeToolNameReservation",
+  "TenantBootFix",
   "McpServerConnection",
   "IntegrationInstance",
   "AgentToolSelection",

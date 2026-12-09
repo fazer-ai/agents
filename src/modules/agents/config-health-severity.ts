@@ -60,6 +60,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   embedding: "degraded",
   // The funnel is inert; the runtime no-ops.
   redirect: "degraded",
+  // The classifier still decides, and that one rule acts on nothing.
+  decisionsRuleNotGranted: "degraded",
 
   // Both switches are legitimate on their own, so config-health says it rather than resolving it.
   contactAuthUnlockHandoff: "advisory",

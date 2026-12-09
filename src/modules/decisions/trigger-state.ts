@@ -8,8 +8,6 @@
 
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
-import { readMonitoringConfig } from "@/modules/observe/settings";
-import { readDecisionsConfig, ruleStateKey } from "./config";
 import type { TriggerStateChange } from "./run";
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -32,56 +30,19 @@ export interface TriggerClaim {
   latched: Set<string>;
 }
 
-// The state keys of the rules an agent's stored settings hold now, or null when the block does not
-// read.
-function storedRuleKeys(settings: unknown): string[] | null {
-  const read = readDecisionsConfig({
-    decisions: readMonitoringConfig(settings).decisions,
-  });
-  return read.ok ? read.config.rules.map(ruleStateKey).sort() : null;
-}
-
 // Takes a generation and reads the state under it, in one transaction. `run` is the scheduler's
 // claim on the observe job: its (row id, claim_seq) is the generation, taken only when no newer run
 // holds one (`null`: this run is superseded). Without one (a direct run) the counter advances.
-// `ruleKeys` are the state keys of the rules the caller read: when the agent's stored rules no
-// longer have those keys (a rule edited, or a tool rename that moved the state to new keys), the
-// caller holds stale rules and takes nothing (`"rules_changed"`), to read them again. The agent row is read under a share lock, which a
-// rename's lock on it waits for, so the check and the generation cannot straddle one.
 export async function claimTriggerState(
   base: PrismaClient,
   scope: TriggerScope,
   run?: { jobId: bigint; claimSeq: number },
-): Promise<TriggerClaim | null>;
-export async function claimTriggerState(
-  base: PrismaClient,
-  scope: TriggerScope,
-  run: { jobId: bigint; claimSeq: number } | undefined,
-  ruleKeys: readonly string[],
-): Promise<TriggerClaim | null | "rules_changed">;
-export async function claimTriggerState(
-  base: PrismaClient,
-  scope: TriggerScope,
-  run?: { jobId: bigint; claimSeq: number },
-  ruleKeys?: readonly string[],
-): Promise<TriggerClaim | null | "rules_changed"> {
+): Promise<TriggerClaim | null> {
   const where = {
     agentId: scope.agentId,
     conversationId: scope.conversationId,
   };
   return runScopedOn(base, sysCtx(scope.tenantId), async (db) => {
-    if (ruleKeys !== undefined) {
-      const [agent] = await db.$queryRaw<{ settings: unknown }[]>`
-        SELECT settings FROM "agents" WHERE id = ${scope.agentId} FOR SHARE`;
-      const stored = agent ? storedRuleKeys(agent.settings) : null;
-      const read = [...ruleKeys].sort();
-      if (
-        stored === null ||
-        stored.length !== read.length ||
-        stored.some((k, i) => k !== read[i])
-      )
-        return "rules_changed";
-    }
     await db.decisionRuleClaim.createMany({
       data: [{ tenantId: scope.tenantId, ...where }],
       skipDuplicates: true,

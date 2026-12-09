@@ -22,6 +22,11 @@ import { modelVisibleLabels } from "@/graph/tools/label-view";
 import type { LabelWrite } from "@/graph/tools/label-writes";
 import type { McpLoadDeps } from "@/graph/tools/mcp";
 import {
+  customToolIdentity,
+  loadToolIdentities,
+  type ToolIdentities,
+} from "@/graph/tools/name-owners";
+import {
   buildNativeTools,
   type HandoffTurnState,
   sharedWriteKey,
@@ -65,7 +70,6 @@ import {
   type DecisionsConfig,
   decisionsFingerprint,
   readDecisionsConfig,
-  ruleStateKey,
 } from "@/modules/decisions/config";
 import type { DecisionResult } from "@/modules/decisions/providers";
 import {
@@ -136,8 +140,6 @@ const REFUSAL_ENDING = {
   binding_unreadable: "retry",
   binding_attaching: "retry",
   superseded: "info",
-  // The rules changed between the tick's read and its claim on their state: read again.
-  rules_changed: "retry",
   reopened: "info",
   reset: "info",
   analysis_changed: "info",
@@ -491,6 +493,9 @@ type DecisionsSetup =
       config: DecisionsConfig;
       apiKey: string;
       baseURL: string | null;
+      // What a rule's tool name resolves to, read with the rules, so a rule on a custom tool is keyed
+      // by the tool's row (`customToolIdentity`) and a rename between two ticks keeps its state.
+      identities: ToolIdentities;
     }
   | {
       ok: false;
@@ -1186,6 +1191,7 @@ export async function runObserve(
                 config: read.config,
                 apiKey: key.secret,
                 baseURL: key.baseUrl ?? null,
+                identities: await loadToolIdentities(db, agentId, cfg),
               }
             : {
                 ok: false,
@@ -1844,15 +1850,10 @@ export async function runObserve(
     // carries it, and one a newer observation holds is refused, so an older tick never changes a
     // newer one's state. A run the scheduler already superseded gets none and ends here.
     let generation: Generation = { jobId: 0n, seq: 0n };
-    let claimed: TriggerClaim | null | "rules_changed" = null;
+    let claimed: TriggerClaim | null = null;
     if (triggerScope !== null) {
       try {
-        claimed = await claimTriggerState(
-          base,
-          triggerScope,
-          deps.claim,
-          config.rules.map(ruleStateKey),
-        );
+        claimed = await claimTriggerState(base, triggerScope, deps.claim);
       } catch (err) {
         const failure = uncommittedFailure();
         decisionLine(
@@ -1873,7 +1874,6 @@ export async function runObserve(
     }
     if (triggerScope !== null) {
       if (claimed === null) return endOnRefusal("superseded");
-      if (claimed === "rules_changed") return endOnRefusal("rules_changed");
       ({ generation, latched } = claimed);
     }
     // Written for what ran, the withdrawn tick's actions included: a note that left is one the next
@@ -1992,6 +1992,7 @@ export async function runObserve(
           questions: config.questions,
           logValues: cfg.logToolValues,
         },
+        (tool) => customToolIdentity(setup.identities, tool),
       );
       applying = run;
       report = await underSignal(run, deadline);

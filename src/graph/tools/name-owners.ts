@@ -1,0 +1,183 @@
+// WHO ANSWERS TO A TOOL NAME IN ONE AGENT'S TOOLSET. Several sources can offer one name, and the
+// assembly keeps the first in `TOOL_SOURCE_PRECEDENCE` (unique-names.ts drops the rest), with every
+// native name reserved whether or not the native is built. `buildToolset` orders its sources through
+// `inPrecedence`, and `toolNameOwners` answers the same question from the loaded grants without
+// building a tool, so a rename, a playground mock and a rule's trigger state read the owner the
+// assembly would bind. Disabled tools, connections and instances are already out of the selections
+// (`selectionsFromRows`).
+
+import type { ScopedDb } from "@/lib/tenancy";
+import { documentToolName } from "@/modules/documents/slug";
+import { getToolpackToolNames } from "@/modules/integrations/toolpacks/types";
+import { type AgentToolSelections, loadToolSelections } from "./assemble";
+import { NATIVE_TOOL_NAMES } from "./catalog";
+import { mcpServerSlug } from "./mcp";
+import { mcpRuntimeBase } from "./mcp-names";
+import { normalizeToolName } from "./toolName";
+
+export const TOOL_SOURCE_PRECEDENCE = [
+  "native",
+  "document",
+  "http",
+  "code",
+  "mcp",
+  "toolpack",
+  "rag",
+] as const;
+export type ToolSource = (typeof TOOL_SOURCE_PRECEDENCE)[number];
+
+// The items of every source, in the order the assembly reads them.
+export function inPrecedence<T>(
+  bySource: Partial<Record<ToolSource, readonly T[]>>,
+): T[] {
+  return TOOL_SOURCE_PRECEDENCE.flatMap((s) => [...(bySource[s] ?? [])]);
+}
+
+export type ToolOwner =
+  | { source: "native" }
+  | { source: "document"; templateId: bigint }
+  | { source: "http"; id: bigint }
+  | { source: "code"; id: bigint }
+  | { source: "mcp"; connId: bigint }
+  | { source: "toolpack"; instanceId: bigint }
+  | { source: "rag" };
+
+// The source each name of the agent's toolset belongs to. `natives` is the reserved catalog, which is
+// NATIVE_TOOL_NAMES except for the boot asking who owned a name before it became native.
+export function toolNameOwners(
+  sel: AgentToolSelections,
+  natives: readonly string[] = NATIVE_TOOL_NAMES,
+): Map<string, ToolOwner> {
+  const claims = inPrecedence<[string, ToolOwner]>({
+    native: natives.map((n) => [n, { source: "native" }]),
+    document: sel.documentSelections.map((d) => [
+      documentToolName(d.slug),
+      { source: "document", templateId: d.templateId },
+    ]),
+    http: sel.httpToolDefs.map((d) => [
+      normalizeToolName(d.name),
+      { source: "http", id: d.id },
+    ]),
+    code: sel.codeToolDefs.map((d) => [
+      normalizeToolName(d.name),
+      { source: "code", id: d.id },
+    ]),
+    mcp: sel.mcpSelections.flatMap((m) =>
+      m.enabledTools.map((t): [string, ToolOwner] => [
+        mcpRuntimeBase(mcpServerSlug(m.name), t),
+        { source: "mcp", connId: m.connId },
+      ]),
+    ),
+    toolpack: sel.integrationSelections.flatMap((i) => {
+      const offered = getToolpackToolNames(i.catalogType);
+      return i.enabledTools
+        .filter((t) => offered.includes(t))
+        .map((t): [string, ToolOwner] => [
+          t,
+          { source: "toolpack", instanceId: i.instanceId },
+        ]);
+    }),
+    rag: (sel.ragConfig?.tools ?? []).map((t) => [t, { source: "rag" }]),
+  });
+  const out = new Map<string, ToolOwner>();
+  for (const [name, owner] of claims) if (!out.has(name)) out.set(name, owner);
+  return out;
+}
+
+// The names the agent is granted, which is what a Decisions rule finds or reports as `not_granted`:
+// every name a granted source owns, and the natives its allowlist allows (all with no NATIVE row).
+export function grantedToolNames(sel: AgentToolSelections): Set<string> {
+  const allow =
+    sel.nativeToolsAllow === undefined ? null : new Set(sel.nativeToolsAllow);
+  const out = new Set<string>();
+  for (const [name, owner] of toolNameOwners(sel)) {
+    if (owner.source !== "native" || allow === null || allow.has(name))
+      out.add(name);
+  }
+  return out;
+}
+
+// A custom tool row (HTTP or code) as the tenant stores it.
+export interface CustomToolRow {
+  kind: "http" | "code";
+  id: bigint;
+  name: string;
+}
+
+// What resolves a name to a custom tool for one agent: the owners its toolset binds, the tenant's
+// custom rows (HTTP before code, then by id, the order the assembly drops a duplicate in) and the
+// rows the agent grants, enabled or not.
+export interface ToolIdentities {
+  owners: ReadonlyMap<string, ToolOwner>;
+  rows: readonly CustomToolRow[];
+  granted: ReadonlySet<string>;
+}
+
+const rowKey = (r: { kind: string; id: bigint }) => `${r.kind}:${r.id}`;
+
+// The custom tool an agent means by `name`, or undefined when another source answers to it or no
+// custom row has it. The owner its toolset binds decides. With none (the row is disabled or not
+// granted, so the name calls nothing now), the row the name will reach once it is enabled or
+// granted: the first the agent grants, else the first of all. A rule, a guard or a mock keyed by the
+// name belongs to that row and follows it through a rename.
+export function customToolFor(
+  ids: ToolIdentities,
+  name: string,
+): CustomToolRow | undefined {
+  const owner = ids.owners.get(name);
+  if (owner?.source === "http" || owner?.source === "code") {
+    return ids.rows.find((r) => r.kind === owner.source && r.id === owner.id);
+  }
+  if (owner) return undefined;
+  const under = ids.rows.filter((r) => normalizeToolName(r.name) === name);
+  return under.find((r) => ids.granted.has(rowKey(r))) ?? under[0];
+}
+
+// The stable identity a rule's trigger state is keyed by when its tool is a custom one (`http:<id>`,
+// `code:<id>`), which no rename changes and no tool name can spell. Undefined for any other tool,
+// whose state stays keyed by the name.
+export function customToolIdentity(
+  ids: ToolIdentities,
+  name: string,
+): string | undefined {
+  const row = customToolFor(ids, name);
+  return row ? rowKey(row) : undefined;
+}
+
+// Reads what `customToolFor` needs for one agent. `sel` is the agent's loaded grants when the caller
+// already has them (a turn's AgentConfig carries them), and `natives` is as in `toolNameOwners`.
+export async function loadToolIdentities(
+  db: ScopedDb,
+  agentId: bigint,
+  sel?: AgentToolSelections,
+  natives?: readonly string[],
+): Promise<ToolIdentities> {
+  const selections = sel ?? (await loadToolSelections(db, agentId));
+  // One after another: these run on the scoped transaction's single connection.
+  const http = await db.toolDefinition.findMany({
+    select: { id: true, name: true },
+    orderBy: { id: "asc" },
+  });
+  const code = await db.codeToolDefinition.findMany({
+    select: { id: true, name: true },
+    orderBy: { id: "asc" },
+  });
+  const grants = await db.agentToolSelection.findMany({
+    where: { agentId },
+    select: { toolDefinitionId: true, codeToolDefinitionId: true },
+  });
+  const granted = new Set<string>();
+  for (const g of grants) {
+    if (g.toolDefinitionId != null) granted.add(`http:${g.toolDefinitionId}`);
+    if (g.codeToolDefinitionId != null)
+      granted.add(`code:${g.codeToolDefinitionId}`);
+  }
+  return {
+    owners: toolNameOwners(selections, natives),
+    rows: [
+      ...http.map((r) => ({ kind: "http" as const, ...r })),
+      ...code.map((r) => ({ kind: "code" as const, ...r })),
+    ],
+    granted,
+  };
+}

@@ -26,6 +26,7 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   groundingKey: "blocking",
   contactAuth: "blocking",
   contactAuthNoUrl: "blocking",
+  decisionsRuleNotGranted: "degraded",
   stt: "degraded",
   tts: "degraded",
   ttsNormalize: "degraded",

@@ -214,7 +214,7 @@ model Tenant {
   conversationSumMarks          ConversationSumMark[]
   fullDetailContents            FullDetailContent[]
   toolRenames                   ToolRename[]
-  nativeToolNameReservations    NativeToolNameReservation[]
+  bootFixes                     TenantBootFix[]
   fullDetailRefs                FullDetailRef[]
   dashboards                    Dashboard[]
   dashboardPanels               DashboardPanel[]
@@ -2275,9 +2275,11 @@ model ToolRename {
   @@map("tool_renames")
 }
 
-// A native tool name this tenant's custom tools were moved off (src/modules/tool-definitions/reserve-native-names.ts).
-// Written once per tenant and name, at boot.
-model NativeToolNameReservation {
+// A data fix the boot applied to this tenant once (src/modules/tool-definitions/reserve-native-names.ts):
+// `native:<name>` for a native tool name its custom tools were moved off, `rule-state-keys:tool-id`
+// for the trigger state of its rules re-keyed by the custom tool's row. Written once per tenant and
+// fix, in the transaction that applies it.
+model TenantBootFix {
   tenantId  BigInt   @map("tenant_id")
   name      String
   appliedAt DateTime @default(now()) @map("applied_at")
@@ -2285,7 +2287,7 @@ model NativeToolNameReservation {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@id([tenantId, name])
-  @@map("native_tool_name_reservations")
+  @@map("tenant_boot_fixes")
 }
 
 model CodeToolDefinition {

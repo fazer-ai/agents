@@ -23,6 +23,7 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   modelNotRunnable: true,
   modelNoEndpoint: true,
   modelBadEndpoint: true,
+  decisionsRuleNotGranted: true,
   stt: true,
   tts: true,
   ttsNormalize: true,

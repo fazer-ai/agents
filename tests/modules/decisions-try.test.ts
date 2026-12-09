@@ -53,6 +53,7 @@ let otherTenantId = 0n;
 let instanceId = 0n;
 let agentId = 0n;
 let convRowId = 0n;
+let caseToolId = 0n;
 let keyRef = "";
 
 const RULE = {
@@ -245,6 +246,7 @@ describe.skipIf(!dbUp)("testing a decisions agent on a conversation", () => {
         },
       },
     });
+    caseToolId = td.id;
     const td2 = await suDb.toolDefinition.create({
       data: {
         tenantId,
@@ -363,6 +365,27 @@ describe.skipIf(!dbUp)("testing a decisions agent on a conversation", () => {
     expect(tick.held).toHaveLength(1);
     // Read, not claimed: the latch the real tick wrote is still there and unchanged.
     expect(await suDb.decisionRuleState.count({ where: { tenantId } })).toBe(1);
+  });
+
+  // The bug: the dry run keys a custom tool's rule by the tool's name, so a rule the tick latched
+  // under the tool's row (which a rename does not change) reads as about to act again.
+  test("a rule on a custom tool latched under the tool's row is reported as held", async () => {
+    const rule = {
+      when: [{ question: "pede_reembolso", minProbability: 0.7 }],
+      action: { tool: "registrar_caso", args: {} },
+    };
+    await setSettings(monitoring([rule]));
+    await suDb.decisionRuleState.create({
+      data: {
+        tenantId,
+        agentId,
+        conversationId: convRowId,
+        ruleKey: ruleStateKey(rule as never, `http:${caseToolId}`),
+      },
+    });
+    const { tick } = await runTest(classifier(yes).fetchImpl);
+    expect(tick.actions).toEqual([]);
+    expect(tick.held).toHaveLength(1);
   });
 
   // The bug: the dry run drops what a rule FILLS its tool's arguments from, so two rules that call

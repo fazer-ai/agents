@@ -82,6 +82,7 @@
             "contactAuthSilentRefusal",
             "contactAuthUnlockHandoff",
             "decisions",
+            "decisionsRuleNotGranted",
             "embedding",
             "groundingKey",
             "guardrails",

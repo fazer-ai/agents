@@ -127,6 +127,7 @@ describe("buildHttpTools — credentialParamName propagation", () => {
     const tools = buildHttpTools(
       [
         {
+          id: 1n,
           name: "test_tool",
           description: null,
           method: "GET",

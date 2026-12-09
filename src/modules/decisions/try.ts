@@ -8,6 +8,10 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { buildToolset, loadAgentConfig } from "@/graph/prepare";
 import type { McpLoadDeps } from "@/graph/tools/mcp";
+import {
+  customToolIdentity,
+  loadToolIdentities,
+} from "@/graph/tools/name-owners";
 import { applyLabelDelta, buildNativeTools } from "@/graph/tools/native";
 import { preconditionStateLoader } from "@/graph/tools/precondition";
 import { recordDirectUsage } from "@/graph/usage";
@@ -180,8 +184,10 @@ export async function tryDecisionsAgent(
 
   // The values a rule fills its tool's arguments from, built as the tick builds them: without them a
   // filled argument is dropped, and two rules that differ only by what they fill would read as one.
-  const cfg = await runScopedOn(base, ctx, (db) =>
-    loadAgentConfig(
+  // And what a rule's tool name resolves to, read with them, which keys the rule's trigger state
+  // (`customToolIdentity`) as the tick keys it.
+  const loaded = await runScopedOn(base, ctx, async (db) => {
+    const cfg = await loadAgentConfig(
       db,
       {
         tenantId,
@@ -196,8 +202,12 @@ export async function tryDecisionsAgent(
         skipExperiment: true,
         chatModelUnused: true,
       },
-    ),
-  );
+    );
+    return cfg
+      ? { cfg, identities: await loadToolIdentities(db, agentId, cfg) }
+      : null;
+  });
+  const cfg = loaded?.cfg ?? null;
   const logValues = readDebugModes(agent.settings, null).logToolValues;
   const latched = await readLatchedRules(base, {
     tenantId,
@@ -326,6 +336,8 @@ export async function tryDecisionsAgent(
       questions: config.questions,
       logValues,
     },
+    (tool) =>
+      loaded ? customToolIdentity(loaded.identities, tool) : undefined,
   );
   const actions = await withFences(report.actions, config.rules, {
     preconditions: cfg.toolPreconditions,

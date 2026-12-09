@@ -764,6 +764,11 @@ stands:
   The pass asks the gate itself (`mediaAdmitted`), with the reader's agent and the same request key, so a
   stored grant answers under `mode: "once"`. It asks only when a provider call is about to happen: a
   text message, or media already read, costs the endpoint nothing. Fail-closed like the gate.
+- **the debounce flush's fill**: a voice note the flush would send to STT (one the arrival pass could
+  not read, or any unread one after a restart) asks its own gate for that message first, unless this
+  agent's gate already let it through in this process. The burst's yes answers for the turn, not for
+  the note: a late update whose gate endpoint timed out on its recovery writes no refusal mark, and
+  that note is read only on its own yes. No answer leaves it unread.
 
 **A refusal is remembered per conversation** (`conversations.media_refused_through_message_id`, the
 newest refused Chatwoot message id, only ever raised). The gate's own refusal and a refusal the pass

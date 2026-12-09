@@ -148,9 +148,9 @@ export type RecoveryOutcome =
   // Repairable by an operator, and durable until they do it, which is what makes it a different
   // answer from `deferred`: one is waited out, the other has to be given up on eventually.
   | "unreachable"
-  // A late voice note's reading gave no answer (the provider, the file, the reader election or the
-  // refusal mark): retried like `unreachable`, under its own reason, since the account itself was
-  // read.
+  // A late voice note's reading gave no answer (the provider, the file, the gate's endpoint, the reader
+  // election or the refusal mark): retried like `unreachable`, under its own reason, since the account
+  // itself was read.
   | "media_undecided"
   // The row cannot be recovered, ever, and stays DEAD. Its message remains in the operator's
   // worklist, which is the honest place for it.
@@ -1343,10 +1343,12 @@ async function runRecovery(params: {
     return "deferred";
   }
   // NOTE: A queued flush is a turn still coming for this conversation, and it reads the note's words
-  // in with the message: a replay that folded them in first would leave them twice in memory. The
-  // ledger answers after the flush, so the replay waits for it, while this process drains flushes.
+  // in with the message: a replay that folded them in first would leave them twice in memory, and one
+  // whose route remembers nothing (a test responder) would spend its attempts on words the flush
+  // writes. The ledger answers after the flush, so the replay waits, while this process drains them.
   if (
-    replaysUnreadNote &&
+    row.event !== TURN_BEARING_EVENT &&
+    (replaysUnreadNote || inboundTranscriptionOnUpdate(normalized) !== null) &&
     config.debounceWorker.enabled &&
     (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
       db.schedulerJob.findFirst({
@@ -1581,9 +1583,35 @@ async function runRecovery(params: {
   // nothing, `no-thread` has nowhere to hold it, `covered` is the responder already having it).
   // Silence is no route having asked, so the row goes back to DEAD for an inbox bound and switched
   // on again. Only for the replay that posts nothing; where a turn was owed, `TURN_SETTLED` answers.
+  // A route that remembers nothing between turns (a test responder) asks no ledger: a turn that
+  // covered the message is still the proof the memory has it, read here for that route.
+  const noRouteAsked =
+    !replayPosts && ingestOutcome === null && lateProof === null;
+  if (
+    noRouteAsked &&
+    !replaysUnreadNote &&
+    (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.findFirst({
+        where: {
+          chatwootInstanceId: instanceId,
+          conversationId,
+          inboundMessageId: messageId,
+          turnCovered: true,
+        },
+        select: { id: true },
+      }),
+    )) !== null
+  ) {
+    logger.info(
+      "chatwoot recovery: %s (conversation %d) closed, a turn already covered the message",
+      row.deliveryId,
+      conversationId,
+    );
+    return "covered";
+  }
   const memoryUnsettled =
     // NOTE: A late voice note's proof is the delivery path's own answer, ingestion or not.
-    (!replayPosts && ingestOutcome === null && lateProof === null) ||
+    noRouteAsked ||
     // A reply replay the gate turned into memory (a person holds the conversation) still owes the
     // words to the shared memory, which `no-thread` says no pairing names. Every webhook carries the
     // pairing, so a row without one is a row no webhook reached, often the one an earlier attempt

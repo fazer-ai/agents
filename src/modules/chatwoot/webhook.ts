@@ -2059,7 +2059,8 @@ export interface EagerMediaOwner {
   // What became of a voice note the pass found unread, for a caller that settles on it (a recovery).
   onAudio?: (reading: AudioReading) => void;
   // A recovery's attempt, which a later attempt follows: it reads again a voice note whose provider
-  // timed out earlier in this process (a fresh budget). A gate that gave no answer refuses, as live.
+  // timed out earlier in this process (a fresh budget), and a gate that gave no answer (an endpoint
+  // error or timeout) is undecided rather than a refusal, so it writes no mark.
   recovery?: boolean;
 }
 
@@ -2276,6 +2277,9 @@ async function mediaAdmitted(
       },
       contactAuthFlowEvent(verdict),
     );
+    // NOTE: An endpoint that failed to answer refuses live, where nothing comes after; a recovery's
+    // attempt is followed by another, which asks it again.
+    if (verdict.outcome === "error" && owner.recovery) return null;
     if (verdict.outcome !== "allowed") return refuse();
     // Re-read after the round trip: a newer message may have been refused meanwhile.
     const afterVerdict = await markAdmits();
@@ -6163,6 +6167,9 @@ async function processDelivery(
     string,
     Promise<{ askedAt: number } | null>
   >();
+  // The watchers whose gate gave no answer (a read that failed, an endpoint error or timeout): a
+  // recovery retries the note.
+  const watcherGateUndecided = new Set<string>();
   const observerMayObserve = (
     watcher: { agentId: bigint },
     settings: unknown,
@@ -6172,19 +6179,22 @@ async function processDelivery(
     const key = String(watcher.agentId);
     let verdict = observeVerdicts.get(key);
     if (!verdict) {
-      verdict = observerArmPermit({
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        conversationId: n.conversationId,
-        agentId: watcher.agentId,
-        settings,
-        base,
-        fetchImpl: params.deps?.contactAuthFetch,
-        message:
-          n.message?.id != null
-            ? { id: n.message.id, text: n.message.content ?? null }
-            : null,
-      });
+      verdict = observerArmPermit(
+        {
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId: n.conversationId,
+          agentId: watcher.agentId,
+          settings,
+          base,
+          fetchImpl: params.deps?.contactAuthFetch,
+          message:
+            n.message?.id != null
+              ? { id: n.message.id, text: n.message.content ?? null }
+              : null,
+        },
+        { onUndecided: () => watcherGateUndecided.add(key) },
+      );
       observeVerdicts.set(key, verdict);
     }
     return verdict;
@@ -6288,7 +6298,7 @@ async function processDelivery(
     const onAudio = (reading: AudioReading) =>
       settleLate(markUnreadable ? "undecided" : reading);
     // A late update's reading is always followed by another when it decides nothing (the
-    // recovery's), so it reads again a voice note whose provider timed out earlier in this process.
+    // recovery's), so a gate that gave no answer is undecided on every path and writes no mark.
     const recovery = params.lateMediaUndecided !== undefined || hasLateMedia;
     if (refused) {
       // Nothing goes to a provider: the pass only carries over what the attachment already holds.
@@ -6327,9 +6337,16 @@ async function processDelivery(
           (r) => r !== null && r.agentId !== rt.agentId,
           () => false,
         ));
+      // A recovery does not take a gate that gave no answer for a refusal: the note goes back for the
+      // next attempt, with nothing sent to a provider and no mark written.
+      const gateUnread =
+        recovery && watcherGateUndecided.has(String(rt.agentId));
       // NOTE: The watcher's own gate answered here, so its no stands even with the mark unread. The
       // conversation's refusal settles a late note only once its mark is written (`lateNoteFact`).
-      if (contested) {
+      if (gateUnread) {
+        // NOTE: Nothing recorded: the next attempt asks the gate again.
+        settleLate("undecided");
+      } else if (contested) {
         recordWatcherMediaRefusal(
           params.tenantId,
           mirror.conversationRowId,

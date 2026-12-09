@@ -17,6 +17,11 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { recoverStrandedDelivery } from "@/modules/chatwoot/recover-delivery";
 import { recordAndProcessChatwootDelivery } from "@/modules/chatwoot/webhook";
+import {
+  clearContactAuthState,
+  mediaAdmissionKey,
+  mediaAlreadyAdmitted,
+} from "@/modules/contact-auth/state";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -275,7 +280,12 @@ describe.skipIf(!dbUp)(
         deps,
       });
       const debounceJob = await suDb.schedulerJob.findFirstOrThrow({
-        where: { tenantId, kind: "DEBOUNCE", status: "PENDING" },
+        where: {
+          tenantId,
+          kind: "DEBOUNCE",
+          status: "PENDING",
+          dedupeKey: { contains: String(convId) },
+        },
         select: { id: true },
       });
 
@@ -561,7 +571,12 @@ describe.skipIf(!dbUp)(
         });
       }
       const debounceJob = await suDb.schedulerJob.findFirstOrThrow({
-        where: { tenantId, kind: "DEBOUNCE", status: "PENDING" },
+        where: {
+          tenantId,
+          kind: "DEBOUNCE",
+          status: "PENDING",
+          dedupeKey: { contains: String(convId) },
+        },
         select: { id: true, claimSeq: true, payload: true },
       });
       await suDb.schedulerJob.update({
@@ -660,6 +675,351 @@ describe.skipIf(!dbUp)(
         expect(
           mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
         ).toBe(WORDS);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { mode: "production" },
+        });
+      }
+    });
+
+    // After a restart the flush holds no yes for a voice note whose own gate gave no answer (its
+    // endpoint timed out on the recovery, which writes no refusal): the burst's yes does not answer
+    // for the note, so the fill asks the note's gate, reads it only on that gate's own yes, and
+    // keeps that yes. A yes this process still holds from the arrival pass is not asked again.
+    test.each([
+      ["the note's gate gives no answer", "error", 0, 9806],
+      ["the note's gate allows", "allowed", 1, 9807],
+      ["the arrival pass's yes is still held", "cached", 1, 9809],
+    ] as const)(
+      "after a restart, a flush reads an unread note only on its own gate's yes: %s",
+      async (_label, noteGate, expectedStt, convId) => {
+        const messageId = convId + 100;
+        const key = await suDb.vaultEntry.create({
+          data: {
+            tenantId,
+            name: `auth-${convId}`,
+            kind: "bearer_token",
+            secret: encryptJson("AUTH"),
+          },
+          select: { id: true },
+        });
+        const before = await suDb.agent.findUniqueOrThrow({
+          where: { id: agentId },
+          select: { settings: true },
+        });
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: {
+            settings: {
+              ...(before.settings as Record<string, unknown>),
+              contactAuth: {
+                enabled: true,
+                url: "https://203.0.113.9:9443/check",
+                credentialRef: `vault:${key.id}`,
+                handoffEnabled: false,
+              },
+            },
+          },
+        });
+        const answers: Array<"allowed" | "error"> = [];
+        let authCalls = 0;
+        const contactAuthFetch = (async () => {
+          authCalls += 1;
+          return answers.shift() === "error"
+            ? new Response("down", { status: 500 })
+            : new Response(JSON.stringify({ authorized: true }), {
+                status: 200,
+              });
+        }) as unknown as typeof fetch;
+        let sttCalls = 0;
+        let sttOk = false;
+        const sttFetch = (async () => {
+          sttCalls += 1;
+          return sttOk
+            ? new Response(JSON.stringify({ text: WORDS }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              })
+            : new Response("down", { status: 503 });
+        }) as unknown as typeof fetch;
+        const memory = new MemorySaver();
+        const makeClient = client(messageId, [], false);
+        try {
+          const n = normalizeChatwootEvent({
+            event: "message_created",
+            id: messageId,
+            content: "",
+            message_type: "incoming",
+            private: false,
+            created_at: SENT_AT,
+            sender: { id: convId, name: "Cliente", type: "contact" },
+            inbox: { id: INBOX, name: "Suporte" },
+            attachments: [
+              {
+                id: 5000 + messageId,
+                file_type: "audio",
+                data_url: "https://chat.repro.example/audio.ogg",
+              },
+            ],
+            conversation: {
+              id: convId,
+              inbox_id: INBOX,
+              status: "pending",
+              contact_inbox: { id: 81_000 + convId },
+              meta: {
+                assignee: null,
+                sender: {
+                  id: convId,
+                  name: "Cliente",
+                  phone_number: "+5511966665555",
+                },
+              },
+            },
+          });
+          if (!n) throw new Error("the webhook did not normalize");
+          answers.push("allowed");
+          await recordAndProcessChatwootDelivery({
+            tenantId,
+            instanceId,
+            deliveryId: `rdl-${process.pid}-${messageId}-created`,
+            agentBotId: BOT,
+            normalized: n,
+            base: appDb,
+            deps: {
+              makeClient,
+              makeModel: () =>
+                new FakeListChatModel({ responses: ["Entendi."] }),
+              checkpointer: memory,
+              sleep: async () => {},
+              sttFetch,
+              contactAuthFetch,
+            },
+          });
+          // The restart: this process holds no annotation and, but in the last case, no yes.
+          await new Promise((r) => setTimeout(r, 5));
+          clearMediaAnnotations();
+          if (noteGate !== "cached") clearContactAuthState();
+          sttOk = true;
+          // The update that follows the note reaches a gate whose endpoint is down: no answer, so no
+          // refusal is written and the note is not read.
+          answers.push("error");
+          if (noteGate !== "cached")
+            await recordAndProcessChatwootDelivery({
+              tenantId,
+              instanceId,
+              deliveryId: `rdl-${process.pid}-${messageId}-updated`,
+              agentBotId: BOT,
+              normalized: { ...n, event: "message_updated" },
+              base: appDb,
+              deps: {
+                makeClient,
+                makeModel: () =>
+                  new FakeListChatModel({ responses: ["Entendi."] }),
+                checkpointer: memory,
+                sleep: async () => {},
+                sttFetch,
+                contactAuthFetch,
+              },
+            });
+          expect(
+            (
+              await suDb.conversation.findFirstOrThrow({
+                where: { tenantId, chatwootConversationId: convId },
+                select: { mediaRefusedThroughMessageId: true },
+              })
+            ).mediaRefusedThroughMessageId,
+          ).toBeNull();
+          sttCalls = 0;
+          authCalls = 0;
+          answers.length = 0;
+          answers.push("allowed", noteGate === "cached" ? "error" : noteGate);
+          const job = await suDb.schedulerJob.findFirstOrThrow({
+            where: {
+              tenantId,
+              kind: "DEBOUNCE",
+              status: "PENDING",
+              dedupeKey: { contains: String(convId) },
+            },
+            select: { id: true, claimSeq: true, payload: true },
+          });
+          await suDb.schedulerJob.update({
+            where: { id: job.id },
+            data: { status: "CLAIMED", runAt: new Date() },
+          });
+          await flushDebounceJob({
+            job: {
+              id: job.id,
+              tenantId,
+              kind: "DEBOUNCE",
+              payload: job.payload as Record<string, unknown>,
+              attempts: 0,
+              claimSeq: job.claimSeq,
+            },
+            base: appDb,
+            deps: {
+              makeModel: () =>
+                new FakeListChatModel({ responses: ["Entendi."] }),
+              makeClient,
+              checkpointer: memory,
+              sttFetch,
+              contactAuthFetch,
+            },
+          });
+          expect(sttCalls).toBe(expectedStt);
+          expect(authCalls).toBe(noteGate === "cached" ? 1 : 2);
+          expect(
+            mediaAlreadyAdmitted(
+              mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
+            ),
+          ).toBe(noteGate !== "error");
+        } finally {
+          await suDb.agent.update({
+            where: { id: agentId },
+            data: { settings: before.settings as never },
+          });
+        }
+      },
+    );
+
+    // A test responder remembers nothing between turns, so a stranded update with the words has no
+    // proof of its own until the queued flush reads them in with the message: its recovery waits for
+    // that flush instead of spending its attempts and reporting the memory lost.
+    test("a test responder's stranded update with the words waits for the queued flush", async () => {
+      const convId = 9808;
+      const messageId = 9908;
+      clearMediaAnnotations();
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "test" },
+      });
+      await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          chatwootConversationId: convId,
+          status: "pending",
+          testActivatedAt: new Date(),
+          threadId: `rdl-${process.pid}-${convId}`,
+          lastEventAt: new Date(SENT_AT * 1000),
+          contactInboxId: 81_000 + convId,
+        },
+      });
+      const memory = new MemorySaver();
+      const makeClient = client(messageId, [], true);
+      const deps = {
+        makeClient,
+        makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+        checkpointer: memory,
+        sleep: async () => {},
+      };
+      try {
+        for (const [event, words] of [
+          ["message_created", false],
+          ["message_updated", true],
+        ] as const) {
+          const n = normalizeChatwootEvent({
+            event,
+            id: messageId,
+            content: "",
+            message_type: "incoming",
+            private: false,
+            created_at: SENT_AT,
+            sender: { id: 77, name: "Cliente", type: "contact" },
+            inbox: { id: INBOX, name: "Suporte" },
+            attachments: [
+              {
+                id: 5000 + messageId,
+                file_type: "audio",
+                ...(words
+                  ? {
+                      data_url: "https://chat.repro.example/audio.ogg",
+                      transcribed_text: WORDS,
+                    }
+                  : {}),
+              },
+            ],
+            conversation: {
+              id: convId,
+              inbox_id: INBOX,
+              status: "pending",
+              contact_inbox: { id: 81_000 + convId },
+              meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+            },
+          });
+          if (!n) throw new Error("the webhook did not normalize");
+          await recordAndProcessChatwootDelivery({
+            tenantId,
+            instanceId,
+            deliveryId: `rdl-${process.pid}-${messageId}-${event}`,
+            agentBotId: BOT,
+            normalized: n,
+            base: appDb,
+            deps,
+          });
+        }
+        // The process died with the update's row claimed: the sweep leaves it DEAD for the recovery.
+        const lateRow = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: { tenantId, conversationId: convId, event: "message_updated" },
+          select: { id: true },
+        });
+        await suDb.chatwootWebhookDelivery.update({
+          where: { id: lateRow.id },
+          data: { status: "DEAD", attempts: 0 },
+        });
+        expect(
+          await recoverStrandedDelivery({
+            tenantId,
+            deliveryRowId: lateRow.id,
+            base: appDb,
+            deps,
+          }),
+        ).toBe("deferred");
+        const job = await suDb.schedulerJob.findFirstOrThrow({
+          where: {
+            tenantId,
+            kind: "DEBOUNCE",
+            status: "PENDING",
+            dedupeKey: { contains: String(convId) },
+          },
+          select: { id: true, claimSeq: true, payload: true },
+        });
+        await suDb.schedulerJob.update({
+          where: { id: job.id },
+          data: { status: "CLAIMED", runAt: new Date() },
+        });
+        await flushDebounceJob({
+          job: {
+            id: job.id,
+            tenantId,
+            kind: "DEBOUNCE",
+            payload: job.payload as Record<string, unknown>,
+            attempts: 0,
+            claimSeq: job.claimSeq,
+          },
+          base: appDb,
+          deps: { makeModel: deps.makeModel, makeClient, checkpointer: memory },
+        });
+        await suDb.schedulerJob.update({
+          where: { id: job.id },
+          data: { status: "DONE" },
+        });
+        expect(
+          await recoverStrandedDelivery({
+            tenantId,
+            deliveryRowId: lateRow.id,
+            base: appDb,
+            deps,
+          }),
+        ).toBe("covered");
+        expect(
+          (
+            await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+              where: { id: lateRow.id },
+              select: { status: true },
+            })
+          ).status,
+        ).toBe("PROCESSED");
       } finally {
         await suDb.agent.update({
           where: { id: agentId },

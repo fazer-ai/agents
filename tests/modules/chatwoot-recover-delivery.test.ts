@@ -4190,22 +4190,42 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       credentialRef: "vault:1",
     },
   };
-  // An endpoint that fails to answer refuses with the mark, live and on a recovery alike: the gate
-  // fails closed, so the note is not read when the endpoint comes back.
-  test("a gate endpoint that times out on a recovery refuses with the mark and closes", async () => {
+  test("a gate endpoint that times out on a recovery is asked again, and its allow reads the note", async () => {
     const answers = [endpointSays("error"), endpointSays("allowed")];
     const gate = spyOn(
       contactAuthService,
       "authorizeContact",
     ).mockImplementation(async () => answers.shift() as never);
     try {
-      const r = await recoverUnreadNote({ convId: 7809, gate: endpointGate });
-      expect(r.outcome).toBe("decided");
-      expect(r.sttCalls).toBe(0);
-      expect(r.refusedThrough).toBe(BigInt(r.messageId));
-      expect(r.armed).toEqual([]);
+      const r = await recoverUnreadNote({
+        convId: 7809,
+        gate: endpointGate,
+        runs: 2,
+      });
+      expect(r.outcomes).toEqual(["media_undecided", "recovered"]);
+      expect(r.sttCalls).toBe(1);
+      expect(r.refusedThrough).toBeNull();
+      expect(r.armed).toHaveLength(1);
+      expect(r.armed[0]).toContain("quero trocar o horário");
       expect(r.row.status).toBe("PROCESSED");
-      expect(r.row.routeRemembers).toBe(false);
+      expect(r.row.attempts).toBe(2);
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  test("a gate endpoint that times out on a recovery writes no mark and leaves the row owed", async () => {
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("error") as never);
+    try {
+      const r = await recoverUnreadNote({ convId: 7810, gate: endpointGate });
+      expect(r.outcome).toBe("media_undecided");
+      expect(r.statuses).toEqual(["PROCESSING", "DEAD"]);
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBeNull();
+      expect(r.row.routeRemembers).toBeNull();
     } finally {
       gate.mockRestore();
     }
@@ -4721,7 +4741,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     }
   });
 
-  test("a bound watcher's gate endpoint that times out on a recovery refuses with the mark", async () => {
+  test("a bound watcher's gate endpoint that times out on a recovery writes no mark either", async () => {
     const gate = spyOn(
       contactAuthService,
       "authorizeContact",
@@ -4732,10 +4752,10 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         gate: endpointGate,
         mode: "monitoring",
       });
-      expect(r.outcome).toBe("decided");
+      expect(r.outcome).toBe("media_undecided");
       expect(r.sttCalls).toBe(0);
-      expect(r.refusedThrough).toBe(BigInt(r.messageId));
-      expect(r.row.status).toBe("PROCESSED");
+      expect(r.refusedThrough).toBeNull();
+      expect(r.row.status).toBe("DEAD");
     } finally {
       gate.mockRestore();
     }
@@ -4766,16 +4786,20 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   // The words another delivery wrote back since change nothing of that decision: the replay rebuilt
   // with them says so too, instead of reporting nothing and spending the attempts.
   // The process died before the claim, so the row is PENDING with its body and the drain reads the
-  // note first. A reading that decides nothing there (the file not served, the provider down) is no
-  // decision: the row goes to the recovery, armed with it, with no words, no marker and no refusal
-  // mark, and the recovery's attempt reads the note.
+  // note first. A reading that decides nothing there (the file not served, the provider down, the
+  // gate's endpoint silent) is no decision: the row goes to the recovery, armed with it, with no words,
+  // no marker and no refusal mark, and the recovery's attempt reads the note.
   test.each([
     ["the file is not served", "404", 7826],
     ["the provider is down", "503", 7827],
+    ["the gate's endpoint times out", "gate-timeout", 7828],
   ] as const)(
     "a stored unread update whose first reading fails because %s goes to the recovery, which reads it",
     async (_label, stored, convId) => {
-      const answers = [endpointSays("allowed"), endpointSays("allowed")];
+      const answers =
+        stored === "gate-timeout"
+          ? [endpointSays("error"), endpointSays("allowed")]
+          : [endpointSays("allowed"), endpointSays("allowed")];
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -4802,30 +4826,6 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       }
     },
   );
-
-  test("a stored unread update whose gate endpoint times out on the drain is refused with the mark", async () => {
-    const answers = [endpointSays("error"), endpointSays("allowed")];
-    const gate = spyOn(
-      contactAuthService,
-      "authorizeContact",
-    ).mockImplementation(async () => answers.shift() as never);
-    try {
-      const r = await recoverUnreadNote({
-        convId: 7828,
-        stored: "gate-timeout",
-        gate: endpointGate,
-      });
-      expect(r.afterDrain).toMatchObject({
-        status: "PROCESSED",
-        recoveryArmed: false,
-        armed: 0,
-      });
-      expect(r.afterDrain?.refusedThrough).toBe(BigInt(r.messageId));
-      expect(r.sttCalls).toBe(0);
-    } finally {
-      gate.mockRestore();
-    }
-  });
 
   // A provider timeout this process holds for the note from an earlier reading is no answer either:
   // the drain's reading sends the note again instead of taking the stashed timeout as the reading.

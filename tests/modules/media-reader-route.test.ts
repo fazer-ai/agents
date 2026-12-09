@@ -3443,9 +3443,9 @@ describe.skipIf(!dbUp)(
       ).toBe(0);
     });
 
-    // A watcher reader whose gate cannot be read at all, on a recovery's replay: the gate fails closed,
-    // so nothing goes to a provider and the refusal is written, as on a live reading.
-    test("a replay whose watcher gate cannot be read refuses with the mark", async () => {
+    // A watcher reader whose gate cannot be read at all, on a recovery's replay: no answer, so the note
+    // goes back for the next attempt, with nothing sent to a provider and no refusal written.
+    test("a replay whose watcher gate cannot be read leaves the note undecided and unmarked", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3466,20 +3466,20 @@ describe.skipIf(!dbUp)(
       } finally {
         gate.mockRestore();
       }
-      expect(readings).toEqual(["no_words"]);
+      expect(readings).toEqual(["undecided"]);
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(93)).mediaRefusedThroughMessageId).toBe(93_001n);
+      expect((await mirrorOf(93)).mediaRefusedThroughMessageId).toBeNull();
     });
 
-    // An endpoint that failed to answer refuses, live or on a replay: the mark is written, and the note
-    // is not read when the endpoint comes back.
+    // An endpoint that failed to answer decides nothing, live or on a replay: no mark, and the next
+    // attempt (the recovery's, for a live update) asks again.
     const endpointFailed = {
       outcome: "error",
       reason: "timeout",
       stage: "endpoint",
       shared: false,
     } as const;
-    test("a replay whose watcher gate endpoint fails refuses with the mark", async () => {
+    test("a replay whose watcher gate endpoint fails leaves the note undecided and unmarked", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3500,14 +3500,14 @@ describe.skipIf(!dbUp)(
       } finally {
         gate.mockRestore();
       }
-      expect(readings).toEqual(["no_words"]);
+      expect(readings).toEqual(["undecided"]);
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(94)).mediaRefusedThroughMessageId).toBe(94_001n);
+      expect((await mirrorOf(94)).mediaRefusedThroughMessageId).toBeNull();
     });
 
     // The reader here is an observer on an inbox with no responder: it remembers nothing, so its row
     // owes nothing and closes, as before this debt existed.
-    test("a live update whose observer gate endpoint fails writes the mark and owes nothing", async () => {
+    test("a live update whose observer gate endpoint fails writes no mark and owes nothing", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3526,12 +3526,11 @@ describe.skipIf(!dbUp)(
         gate.mockRestore();
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBe(95_001n);
+      expect((await mirrorOf(95)).mediaRefusedThroughMessageId).toBeNull();
       expect(await recoveryArmedFor(95)).toBe(false);
     });
 
-    // An endpoint that fails to answer refuses with the mark, as on a creation: the gate fails closed.
-    test("a live update whose responder gate endpoint fails writes the mark and arms no recovery", async () => {
+    test("a live update whose responder gate endpoint fails writes no mark and goes to the recovery", async () => {
       const gate = spyOn(
         contactAuthService,
         "authorizeContact",
@@ -3550,8 +3549,8 @@ describe.skipIf(!dbUp)(
         gate.mockRestore();
       }
       expect(providers).toEqual({ stt: 0, vision: 0 });
-      expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBe(96_001n);
-      expect(await recoveryArmedFor(96)).toBe(false);
+      expect((await mirrorOf(96)).mediaRefusedThroughMessageId).toBeNull();
+      expect(await recoveryArmedFor(96)).toBe(true);
     });
 
     // The watcher's own gate answered no: that is a decision even when the mark could not be read,

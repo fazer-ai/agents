@@ -77,6 +77,11 @@ import {
   contactAuthHasRuleStage,
 } from "@/modules/contact-auth/settings";
 import {
+  mediaAdmissionKey,
+  mediaAlreadyAdmitted,
+  rememberMediaAdmission,
+} from "@/modules/contact-auth/state";
+import {
   clearConversationError,
   recordConversationError,
 } from "@/modules/conversations/error";
@@ -238,6 +243,9 @@ export interface CoalesceTurnContext {
   // The wait began before this process's annotation store existed (a restart): the marks that say
   // which voice note to try again are gone, so a note nothing here knows about is tried once.
   mediaMarksLost?: boolean;
+  // Whether this message's media may go to a provider, asked by the fill before it sends a voice note:
+  // the burst's own yes does not answer for a note whose gate gave no answer. Only the flush passes it.
+  admitAudio?: (messageId: number, text: string | null) => Promise<boolean>;
   // The Chatwoot id of this tenant's agent bot, so the post gate can tell OUR outgoing message from
   // everybody else's. Null when the caller has no bot to name, and then every outgoing message on the
   // page counts as somebody else's.
@@ -373,6 +381,7 @@ export async function selectAnswerableBurst(
     | "mediaOnlyBurst"
     | "mediaMarksLost"
     | "onEmptyBurst"
+    | "admitAudio"
   > & {
     // Presente só quando o chamador quer os anexos sem extração abertos antes do render (ver
     // `fillMissingMedia` em CoalesceTurnContext). Os ids são os da linha de log: sem eles a linha
@@ -482,6 +491,7 @@ export async function selectAnswerableBurst(
       fill: ctx.fillMedia,
       base,
       deps,
+      admit: ctx.admitAudio,
     }))
   )
     waitedOnMedia = true;
@@ -529,6 +539,7 @@ export async function selectAnswerableBurst(
       onlyUnavailable: true,
       marksLost: ctx.mediaMarksLost,
       retryUntil: ctx.mediaWaitUntil,
+      admit: ctx.admitAudio,
     }))
   )
     waitedOnMedia = true;
@@ -818,6 +829,8 @@ export async function fillMissingAudio(args: {
   marksLost?: boolean;
   // Past this instant (epoch ms) no further voice note is tried: the media wait is over.
   retryUntil?: number;
+  // Asked per voice note before it is sent: false leaves it unheard (`admitAudio`).
+  admit?: (messageId: number, text: string | null) => Promise<boolean>;
   // True once a transcription was attempted: the caller waited on the provider.
 }): Promise<boolean> {
   const cfg = readSttConfig(args.settings);
@@ -856,6 +869,7 @@ export async function fillMissingAudio(args: {
     if (recusadaAte !== null && m.id <= recusadaAte) continue;
     const audio = m.audio;
     if (!audio) continue;
+    if (args.admit && !(await args.admit(m.id, m.content || null))) continue;
     attempted = true;
     try {
       const transcribe = args.deps?.transcribe ?? transcribeInboundAudio;
@@ -2748,6 +2762,55 @@ export async function flushDebounceJob(
         ? job.payload.lastMessageId
         : null;
     let unanswerable = false;
+    // A voice note the fill would read asks its own gate, for that message, unless this agent's gate
+    // already let it through: the burst's yes answers for the turn, not for a note whose reading got
+    // no answer (an endpoint that timed out on its recovery writes no refusal). No answer skips it.
+    const admitAudio = async (
+      messageId: number,
+      text: string | null,
+    ): Promise<boolean> => {
+      const cfg = ctx.loaded.contactAuthConfig;
+      if (!cfg.enabled) return true;
+      const key = mediaAdmissionKey(
+        tenantId,
+        instanceId,
+        messageId,
+        ctx.loaded.agentId,
+      );
+      if (mediaAlreadyAdmitted(key)) return true;
+      const verdict = await authorizeContact({
+        tenantId,
+        agentId: ctx.loaded.agentId,
+        contactDbId: ctx.loaded.contactDbId,
+        conversationDbId: ctx.convDbId,
+        conversationId,
+        inboxId: ctx.inboxChatwootId,
+        channelType: ctx.loaded.channelType,
+        messageText: text,
+        requestKey: cfg.includeMessageText ? `msg:${messageId}` : "inbox",
+        stage: "both",
+        cfg,
+        base,
+        fetchImpl: deps?.contactAuthFetch,
+      }).catch(() => null);
+      if (verdict === null) return false;
+      emitFlowEvent(
+        {
+          tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: ctx.convDbId,
+          agentId: ctx.loaded.agentId,
+          inboxId: ctx.loaded.inboxDbId,
+          threadId,
+          base,
+        },
+        contactAuthFlowEvent(verdict),
+      );
+      if (verdict.outcome !== "allowed") return false;
+      rememberMediaAdmission(key);
+      return true;
+    };
     const outcome = await coalesceAndRunTurn(
       {
         onEmptyBurst: (page) => {
@@ -2795,6 +2858,7 @@ export async function flushDebounceJob(
         // NOTE: Some transports attach the file after creating the message: the arrival pass saw
         // nothing to read, and this is the last read before the turn renders the file as unread.
         fillMissingMedia: "untried",
+        admitAudio,
         mediaWaitUntil: mediaSince + MEDIA_DEFER_CEILING_MS,
         mediaOnlyBurst: readMediaOnly(job.payload),
         // NOTE: The arm time too: a job armed for a file and not yet flushed has no wait stamp.

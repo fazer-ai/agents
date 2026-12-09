@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
   mediaRefusedHereThrough,
   rememberMediaRefusal,
@@ -33,13 +33,8 @@ export async function recordMediaRefusal(
   let lastErr: unknown;
   for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
     try {
-      await runScopedOn(
-        base,
-        sysCtx(tenantId),
-        (db) =>
-          db.$executeRaw`UPDATE conversations
-          SET media_refused_through_message_id = GREATEST(COALESCE(media_refused_through_message_id, 0), ${messageId}::bigint)
-          WHERE id = ${conversationDbId} AND tenant_id = ${tenantId}`,
+      await runScopedOn(base, sysCtx(tenantId), (db) =>
+        writeMediaRefusalOn(db, tenantId, conversationDbId, messageId),
       );
       return true;
     } catch (err) {
@@ -55,6 +50,31 @@ export async function recordMediaRefusal(
     lastErr instanceof Error ? lastErr.message : String(lastErr),
   );
   return false;
+}
+
+// The mark's write, inside a caller's transaction: raised to this message, never lowered.
+export async function writeMediaRefusalOn(
+  db: ScopedDb,
+  tenantId: bigint,
+  conversationDbId: bigint,
+  messageId: number,
+): Promise<void> {
+  await db.$executeRaw`UPDATE conversations
+    SET media_refused_through_message_id = GREATEST(COALESCE(media_refused_through_message_id, 0), ${messageId}::bigint)
+    WHERE id = ${conversationDbId} AND tenant_id = ${tenantId}`;
+}
+
+// Whether this process holds a refusal of the conversation's media covering this message, which may
+// be one it could not write.
+export function heldMediaRefusalCovers(
+  tenantId: bigint,
+  conversationDbId: bigint,
+  messageId: number,
+): boolean {
+  return refusedCovers(
+    mediaRefusedHereThrough(mediaRefusalKey(tenantId, conversationDbId)),
+    messageId,
+  );
 }
 
 export function mediaRefusalKey(

@@ -66,7 +66,10 @@ import {
 import * as webhookModule from "@/modules/chatwoot/webhook";
 import { mediaRefusalKey } from "@/modules/contact-auth/media-refusal";
 import * as contactAuthService from "@/modules/contact-auth/service";
-import { rememberMediaRefusal } from "@/modules/contact-auth/state";
+import {
+  clearContactAuthState,
+  rememberMediaRefusal,
+} from "@/modules/contact-auth/state";
 import * as failureNoteModule from "@/modules/conversations/failure-note";
 import * as watermarkModule from "@/modules/debounce/watermark";
 import { claimReplyBurst } from "@/modules/debounce/watermark";
@@ -3261,6 +3264,8 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     // The row's first actual reading already decided it owes the note. Undefined: the row died
     // before its reading, so the recovery's replay is that reading.
     owedBefore?: boolean;
+    // An earlier delivery of the same note already settled, the debt it recorded closed with it.
+    closedSiblingOwed?: boolean;
     // The inbox's binding moved after the row was received (a rebind since).
     bindingMoved?: boolean;
     // REST serves the message degraded: without its audio attachment, or without its message type.
@@ -3269,6 +3274,15 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     preUpgrade?: boolean;
     // A refusal of this message this process holds but could not write on the conversation.
     refusedInMemory?: boolean;
+    // Runs before each recovery run after the first, with its 1-based number.
+    betweenRuns?: (run: number) => Promise<void>;
+    // While the drain's provider call is in flight, the stranded sweep takes the row as a process
+    // death would leave it.
+    sweepDuringDrainRead?: boolean;
+    // A second delivery of the same note (Chatwoot's second update), stored PENDING after this one.
+    twin?: boolean;
+    // REST serves the message degraded only on the first recovery run, whole from the second on.
+    restDegradedOnce?: boolean;
   }) {
     const convId = over.convId;
     const messageId = over.convId + 500;
@@ -3298,7 +3312,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         });
     if (over.refusedInMemory && mirrored)
       rememberMediaRefusal(mediaRefusalKey(tenantId, mirrored.id), messageId);
-    const rowId = await seedDeadDelivery({
+    let rowId = await seedDeadDelivery({
       conversationId: convId,
       inboundMessageId: messageId,
       event: "message_updated",
@@ -3339,6 +3353,20 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           : {}),
       },
     });
+    if (over.closedSiblingOwed) {
+      const closed = await seedDeadDelivery({
+        conversationId: convId,
+        inboundMessageId: messageId,
+        event: "message_updated",
+        routeAgentBotId: AGENT_BOT_ID,
+        status: "PROCESSED",
+        lateMediaUnread: true,
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: closed },
+        data: { lateMediaOwed: true },
+      });
+    }
     if (over.ownTurnCovered)
       await suDb.chatwootWebhookDelivery.update({
         where: { id: rowId },
@@ -3451,7 +3479,11 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       recoveryArmed: boolean;
       refusedThrough: bigint | null;
       armed: number;
+      sttCalls: number;
+      noteJobs: number;
+      noteRows: Array<{ status: string; owed: boolean | null }>;
     } | null = null;
+    let twinId: bigint | null = null;
     const restAudio: Record<string, unknown> = {
       id: 5000 + messageId,
       file_type: "audio",
@@ -3462,7 +3494,25 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         ? { meta: { transcribed_text: over.restTranscript } }
         : {}),
     };
+    const restMessage: Record<string, unknown> = {
+      id: messageId,
+      content: "",
+      ...(over.restDegraded === "no-type" ? {} : { message_type: 0 }),
+      private: false,
+      inbox_id: over.observerOnly ? OBSERVED_INBOX : CHATWOOT_INBOX_ID,
+      created_at: over.sentAt ?? SENT_AT,
+      sender: {
+        id: over.senderId ?? 77,
+        name: "Cliente",
+        type: "contact",
+      },
+      attachments: over.restDegraded === "no-audio" ? [] : [restAudio],
+    };
     const urlBy = (run: number) => {
+      if (over.restDegradedOnce && run >= 2) {
+        restMessage.message_type = 0;
+        restMessage.attachments = [restAudio];
+      }
       if (over.urlFromRun !== undefined && run >= over.urlFromRun)
         restAudio.data_url = "https://chat.recover.example/audio.ogg";
     };
@@ -3472,22 +3522,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           ? { status: "pending", assigneeType: null, assigneeId: null }
           : { status: "open", assigneeType: "User", assigneeId: 9 },
         page: {
-          payload: [
-            {
-              id: messageId,
-              content: "",
-              ...(over.restDegraded === "no-type" ? {} : { message_type: 0 }),
-              private: false,
-              inbox_id: over.observerOnly ? OBSERVED_INBOX : CHATWOOT_INBOX_ID,
-              created_at: over.sentAt ?? SENT_AT,
-              sender: {
-                id: over.senderId ?? 77,
-                name: "Cliente",
-                type: "contact",
-              },
-              attachments: over.restDegraded === "no-audio" ? [] : [restAudio],
-            },
-          ],
+          payload: [restMessage],
         },
       });
       const client = await stub.makeClient(tenantId as never);
@@ -3499,6 +3534,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         updateAttachmentMeta: async () => ({}),
       });
       let sttCalls = 0;
+      let sweptDuringRead: {
+        atClaim: {
+          status: string;
+          inboundMessageId: number | null;
+          lateMediaUnread: boolean | null;
+        };
+        afterSweep: string;
+      } | null = null;
       if (over.stored) {
         const body = JSON.stringify({
           event: "message_updated",
@@ -3537,6 +3580,34 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             payload: encryptJson(body),
           },
         });
+        if (over.twin) {
+          const own = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: rowId },
+          });
+          deliverySeq += 1;
+          twinId = (
+            await suDb.chatwootWebhookDelivery.create({
+              data: {
+                tenantId,
+                chatwootInstanceId: instanceId,
+                deliveryId: `rec-${process.pid}-${deliverySeq}`,
+                event: own.event,
+                status: "PENDING",
+                // NOTE: The same attempts, so whichever row comes to owe the note runs the same attempt.
+                attempts: own.attempts,
+                receivedAt: new Date(own.receivedAt.getTime() + 150),
+                conversationId: own.conversationId,
+                inboundMessageId: own.inboundMessageId,
+                routeAgentBotId: own.routeAgentBotId,
+                routeObserved: own.routeObserved,
+                bindingGeneration: own.bindingGeneration,
+                lateMediaUnread: own.lateMediaUnread,
+                payload: encryptJson(body),
+              },
+              select: { id: true },
+            })
+          ).id;
+        }
         const served = client.downloadAttachment;
         if (over.stored === "404")
           Object.assign(client, {
@@ -3553,6 +3624,28 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               ...depsWith(stub),
               sttFetch: (async () => {
                 sttCalls += 1;
+                if (over.sweepDuringDrainRead && sweptDuringRead === null) {
+                  const mid =
+                    await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+                      where: { id: rowId },
+                      select: {
+                        status: true,
+                        inboundMessageId: true,
+                        lateMediaUnread: true,
+                      },
+                    });
+                  await deliverySweepModule.sweepStrandedDeliveries({
+                    tenantId,
+                    base: appDb,
+                    now: new Date(Date.now() + 60 * 60 * 1000),
+                  });
+                  const after =
+                    await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+                      where: { id: rowId },
+                      select: { status: true },
+                    });
+                  sweptDuringRead = { atClaim: mid, afterSweep: after.status };
+                }
                 return over.stored === "503"
                   ? new Response("upstream down", { status: 503 })
                   : new Response(
@@ -3571,18 +3664,20 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             where: { id: rowId },
             select: { status: true },
           });
-          for (
-            let i = 0;
-            i < 200 &&
-            (drained.status === "PENDING" || drained.status === "PROCESSING");
-            i++
-          ) {
+          const unsettled = async () =>
+            (await suDb.chatwootWebhookDelivery.count({
+              where: {
+                id: { in: twinId === null ? [rowId] : [rowId, twinId] },
+                status: { in: ["PENDING", "PROCESSING"] },
+              },
+            })) > 0;
+          for (let i = 0; i < 200 && (await unsettled()); i++) {
             await Bun.sleep(25);
-            drained = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-              where: { id: rowId },
-              select: { status: true },
-            });
           }
+          drained = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: rowId },
+            select: { status: true },
+          });
           const jobs = await suDb.schedulerJob.findMany({
             where: { tenantId, kind: "DELIVERY_RECOVERY" },
             select: { payload: true },
@@ -3607,19 +3702,43 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
             ),
             refusedThrough: mirrored.mediaRefusedThroughMessageId,
             armed: appends,
+            sttCalls,
+            noteJobs: jobs.filter((j) =>
+              [String(rowId), String(twinId)].includes(
+                (j.payload as { deliveryRowId?: string }).deliveryRowId ?? "",
+              ),
+            ).length,
+            noteRows: (
+              await suDb.chatwootWebhookDelivery.findMany({
+                where: {
+                  id: { in: twinId === null ? [rowId] : [rowId, twinId] },
+                },
+                select: { id: true, status: true, lateMediaOwed: true },
+                orderBy: { id: "asc" },
+              })
+            ).map((r) => ({ status: r.status, owed: r.lateMediaOwed })),
           };
         } finally {
           Object.assign(client, { downloadAttachment: served });
         }
         // The recovery job the drain armed is the next attempt, run below; left queued, it would
         // run again in a later test's claim.
-        await suDb.schedulerJob.deleteMany({
-          where: {
-            tenantId,
-            kind: "DELIVERY_RECOVERY",
-            payload: { path: ["deliveryRowId"], equals: String(rowId) },
-          },
-        });
+        // NOTE: Of two deliveries of the note, the recovery below runs the one that owes it.
+        if (twinId !== null) {
+          const owing = await suDb.chatwootWebhookDelivery.findFirst({
+            where: { id: { in: [rowId, twinId] }, lateMediaOwed: true },
+            select: { id: true },
+          });
+          if (owing && owing.id === twinId) [rowId, twinId] = [twinId, rowId];
+        }
+        for (const id of twinId === null ? [rowId] : [rowId, twinId])
+          await suDb.schedulerJob.deleteMany({
+            where: {
+              tenantId,
+              kind: "DELIVERY_RECOVERY",
+              payload: { path: ["deliveryRowId"], equals: String(id) },
+            },
+          });
       }
       if (over.turnCoveredLater) await coverByTurn();
       if (over.offAfterDrain)
@@ -3662,6 +3781,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       }) as unknown as typeof fetch;
       const outcomes: unknown[] = [];
       for (let i = 1; i < (over.runs ?? 1); i++) {
+        if (i > 1) await over.betweenRuns?.(i);
         urlBy(i);
         outcomes.push(
           over.viaJob
@@ -3685,6 +3805,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
               }).catch((e: unknown) => e),
         );
       }
+      if ((over.runs ?? 1) > 1) await over.betweenRuns?.(over.runs ?? 1);
       urlBy(over.runs ?? 1);
       const runOnce = (
         deps: Parameters<typeof recoverStrandedDelivery>[0]["deps"],
@@ -3744,6 +3865,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
         where: { id: rowId },
         select: {
+          id: true,
           status: true,
           attempts: true,
           routeRemembers: true,
@@ -3781,6 +3903,14 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
       });
       return {
         afterDrain,
+        sweptDuringRead: sweptDuringRead as {
+          atClaim: {
+            status: string;
+            inboundMessageId: number | null;
+            lateMediaUnread: boolean | null;
+          };
+          afterSweep: string;
+        } | null,
         swept,
         recoveryJobs,
         outcome,
@@ -4132,7 +4262,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
   });
 
   // A refusal settles a late note only once its mark is written: one the conversation could not store
-  // leaves the row owed, and nothing goes to a provider.
+  // closes nothing, nothing goes to a provider, and the row is not put back without the mark.
   // A refusal this process holds but could not write is no recorded fact: the note is neither read
   // nor closed, and the row stays owed.
   test("a refusal held only in this process does not close the note", async () => {
@@ -4183,10 +4313,16 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         gate: endpointGate,
         mode: "monitoring",
       });
-      expect(r.outcome).toBe("media_undecided");
+      // NOTE: The put-back carries the mark, so it fails with it: the row stays claimed for the sweep.
+      expect(r.outcome).toBeInstanceOf(Error);
       expect(r.sttCalls).toBe(0);
       expect(r.refusedThrough).toBeNull();
-      expect(r.row.status).toBe("DEAD");
+      expect(r.row.status).toBe("PROCESSING");
+      // NOTE: Left claimed on purpose; settled here so a later test's sweep does not find it.
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: r.row.id },
+        data: { status: "PROCESSED" },
+      });
     } finally {
       gate.mockRestore();
       await suDb.$executeRawUnsafe(
@@ -4196,6 +4332,167 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
         "DROP FUNCTION IF EXISTS rd_watch_refusal_fails()",
       );
     }
+  });
+
+  // r8 P1-1: the gate's denial whose mark the refusal write could not store goes with the put-back,
+  // in its transaction, so a restart and a consent given since do not turn it into a reading.
+  const refusalFailsFirst = async (convId: number, times: number) => {
+    await suDb.$executeRawUnsafe(
+      `CREATE SEQUENCE IF NOT EXISTS rd_r8_seq_${convId}`,
+    );
+    await suDb.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION rd_r8_fails_${convId}() RETURNS trigger AS $$
+      BEGIN IF nextval('rd_r8_seq_${convId}') <= ${times} THEN RAISE EXCEPTION 'injected'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+    await suDb.$executeRawUnsafe(`CREATE TRIGGER rd_r8_fails_${convId} BEFORE UPDATE OF media_refused_through_message_id
+      ON conversations FOR EACH ROW WHEN (NEW.chatwoot_conversation_id = ${convId}) EXECUTE FUNCTION rd_r8_fails_${convId}()`);
+    return async () => {
+      await suDb.$executeRawUnsafe(
+        `DROP TRIGGER IF EXISTS rd_r8_fails_${convId} ON conversations`,
+      );
+      await suDb.$executeRawUnsafe(
+        `DROP FUNCTION IF EXISTS rd_r8_fails_${convId}()`,
+      );
+      await suDb.$executeRawUnsafe(
+        `DROP SEQUENCE IF EXISTS rd_r8_seq_${convId}`,
+      );
+    };
+  };
+  test("a denial whose mark the refusal write could not store is written with the put-back", async () => {
+    const drop = await refusalFailsFirst(7877, 4);
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockResolvedValue(endpointSays("denied") as never);
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7877,
+        gate: endpointGate,
+        runs: 2,
+      });
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBe(BigInt(r.messageId));
+      expect(r.outcomes).toEqual(["media_undecided", "decided"]);
+      expect(r.row.status).toBe("PROCESSED");
+    } finally {
+      gate.mockRestore();
+      await drop();
+    }
+  });
+  test("a denial whose mark the refusal write could not store is not read after a restart and a later consent", async () => {
+    const drop = await refusalFailsFirst(7878, 4);
+    const answers = [endpointSays("denied"), endpointSays("allowed")];
+    const gate = spyOn(
+      contactAuthService,
+      "authorizeContact",
+    ).mockImplementation(
+      async () => (answers.length > 1 ? answers.shift() : answers[0]) as never,
+    );
+    try {
+      const r = await recoverUnreadNote({
+        convId: 7878,
+        gate: endpointGate,
+        runs: 2,
+        betweenRuns: async () => {
+          clearContactAuthState();
+        },
+      });
+      expect(r.sttCalls).toBe(0);
+      expect(r.refusedThrough).toBe(BigInt(r.messageId));
+    } finally {
+      gate.mockRestore();
+      await drop();
+    }
+  });
+
+  // r8 P1-2: an observer's row whose REST rebuild lost the note stays owed, and the next read, whole,
+  // recovers it.
+  test.each([
+    ["no-audio", 7879],
+    ["no-type", 7880],
+  ] as const)(
+    "an observer's rebuild that lost the note (%s) is retried and the next read recovers it",
+    async (restDegraded, convId) => {
+      const r = await recoverUnreadNote({
+        convId,
+        observerBesideGoneResponder: true,
+        watcherStt: true,
+        restDegraded,
+        restDegradedOnce: true,
+        runs: 2,
+      });
+      expect(r.outcomes).toEqual(["unreachable", "recovered"]);
+      expect(r.sttCalls).toBe(1);
+      expect(r.armed).toHaveLength(1);
+      expect(r.row.status).toBe("PROCESSED");
+    },
+  );
+
+  // r8 P2: Chatwoot's two updates of one voice note, both unread through a provider outage: one row
+  // owes the note and holds the one recovery, the other closes on it. The last attempt writes one
+  // loss line, with one provider call.
+  test("two deliveries of one note through an outage share one recovery", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7882,
+      stored: "503",
+      twin: true,
+      stt: "fails",
+      attempts: MAX_RECOVERY_ATTEMPTS - 1,
+    });
+    expect(
+      [...(r.afterDrain?.noteRows ?? [])].sort((a, b) =>
+        a.status.localeCompare(b.status),
+      ),
+    ).toEqual([
+      { status: "DEAD", owed: true },
+      { status: "PROCESSED", owed: null },
+    ]);
+    expect(r.afterDrain?.noteJobs).toBe(1);
+    expect(r.sttCalls - (r.afterDrain?.sttCalls ?? 0)).toBe(1);
+    expect(
+      r.memoryLines.filter((l) => l.reason === "media_recovery_undecidable"),
+    ).toHaveLength(1);
+    // NOTE: The drain mirrored the stored body's contact, which a later test creates itself.
+    await suDb.contact.deleteMany({
+      where: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootContactId: 77,
+      },
+    });
+  });
+
+  // A settled delivery of the same note owes nothing any more: a new one whose reading fails holds
+  // its own recovery.
+  test("a sibling that already settled does not take a new delivery's debt", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7883,
+      stored: "503",
+      closedSiblingOwed: true,
+    });
+    expect(r.afterDrain).toMatchObject({ status: "DEAD", recoveryArmed: true });
+    expect(r.outcome).toBe("recovered");
+    await suDb.contact.deleteMany({
+      where: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootContactId: 77,
+      },
+    });
+  });
+
+  // r8 P1-3: a row an older build left PENDING, whose drain dies between the claim and the put-back,
+  // is not closed by the sweep as naming nothing.
+  test("an older build's row the drain claimed and died on is not closed as naming nothing", async () => {
+    const r = await recoverUnreadNote({
+      convId: 7881,
+      preUpgrade: true,
+      stored: "503",
+      sweepDuringDrainRead: true,
+    });
+    expect(r.sweptDuringRead?.afterSweep).not.toBe("PROCESSED");
+    expect(r.sweptDuringRead?.atClaim).toMatchObject({
+      inboundMessageId: r.messageId,
+      lateMediaUnread: true,
+    });
   });
 
   test("a refusal whose mark could not be written does not close the note", async () => {
@@ -4209,10 +4506,16 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
     ).mockResolvedValue(endpointSays("denied") as never);
     try {
       const r = await recoverUnreadNote({ convId: 7870, gate: endpointGate });
-      expect(r.outcome).toBe("media_undecided");
+      // NOTE: The put-back carries the mark, so it fails with it: the row stays claimed for the sweep.
+      expect(r.outcome).toBeInstanceOf(Error);
       expect(r.sttCalls).toBe(0);
       expect(r.refusedThrough).toBeNull();
-      expect(r.row.status).toBe("DEAD");
+      expect(r.row.status).toBe("PROCESSING");
+      // NOTE: Left claimed on purpose; settled here so a later test's sweep does not find it.
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: r.row.id },
+        data: { status: "PROCESSED" },
+      });
     } finally {
       gate.mockRestore();
       await suDb.$executeRawUnsafe(
@@ -4293,7 +4596,7 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
           stored,
           gate: endpointGate,
         });
-        expect(r.afterDrain).toEqual({
+        expect(r.afterDrain).toMatchObject({
           status: "DEAD",
           recoveryArmed: true,
           refusedThrough: null,

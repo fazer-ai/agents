@@ -19,6 +19,10 @@ import { parseDbId } from "@/lib/db-id";
 import { isDatabaseUnavailable } from "@/lib/pool-retry";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import {
+  heldMediaRefusalCovers,
+  writeMediaRefusalOn,
+} from "@/modules/contact-auth/media-refusal";
+import {
   announceFailedTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
@@ -337,6 +341,8 @@ export async function putRowBack(params: {
   rowId: bigint;
   from: "PROCESSING" | "PROCESSED";
   sleep?: (ms: number) => Promise<void>;
+  // A late note's refusal this process holds unwritten: written with the put-back, or no put-back.
+  heldRefusal?: { conversationDbId: bigint; messageId: number } | null;
 }): Promise<"restored" | "moved" | "failed"> {
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -346,11 +352,21 @@ export async function putRowBack(params: {
       const { count } = await runScopedOn(
         params.base,
         sysCtx(params.tenantId),
-        (db) =>
-          db.chatwootWebhookDelivery.updateMany({
+        async (db) => {
+          const moved = await db.chatwootWebhookDelivery.updateMany({
             where: { id: params.rowId, status: params.from },
             data: { status: "DEAD" },
-          }),
+          });
+          const held = params.heldRefusal;
+          if (moved.count === 1 && held)
+            await writeMediaRefusalOn(
+              db,
+              params.tenantId,
+              held.conversationDbId,
+              held.messageId,
+            );
+          return moved;
+        },
       );
       return count === 1 ? "restored" : "moved";
     } catch (err) {
@@ -1450,6 +1466,12 @@ async function runRecovery(params: {
       rowId: row.id,
       from: "PROCESSING",
       sleep: params.deps?.sleep,
+      heldRefusal:
+        replaysUnreadNote &&
+        conv?.id != null &&
+        heldMediaRefusalCovers(params.tenantId, conv.id, messageId)
+          ? { conversationDbId: conv.id, messageId }
+          : null,
     });
     logger.error(
       "chatwoot recovery: the delivery path threw on %s (conversation %d); row put back to DEAD: %s — %s",
@@ -1479,8 +1501,23 @@ async function runRecovery(params: {
   // and the CAS, and the winner is running it, or a turn whose send could not be confirmed decided the
   // row while this one read Chatwoot. Or the replay ran and its close was refused: the sweep took the
   // row back and another turn's doubtful send marked it, so it stays on the loss list. Either way
-  // this pass has nothing left to do and nothing to retry.
-  if (outcome !== "processed") return "superseded";
+  // this pass has nothing left to do and nothing to retry. Read off the row, never inferred from the
+  // skip: a dispatch that resolved no route (a degraded rebuild on an observer's route) claimed
+  // nothing, and the row, still DEAD, is this recovery's to retry.
+  if (outcome !== "processed") {
+    const now = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.chatwootWebhookDelivery.findUnique({
+        where: { id: row.id },
+        select: { status: true, sendUnconfirmedAt: true },
+      }),
+    );
+    // NOTE: A doubtful send's mark keeps a row out of a replay's claim on purpose: superseded. A DEAD
+    // row another pass already put back is retried too: the job is one per row, and the next pass
+    // reads it again from the start.
+    return now?.status === "DEAD" && now.sendUnconfirmedAt === null
+      ? "unreachable"
+      : "superseded";
+  }
 
   // The turn ran and left this message UNSETTLED unless its outcome is in `TURN_SETTLED`, a
   // POSITIVE list because the honest default for an outcome nobody considered is "still owed".

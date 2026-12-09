@@ -763,12 +763,14 @@ describe.skipIf(!dbUp)("contact authorization gate and the media pass", () => {
     try {
       authAnswers.push(false, true);
       const id = await deliver({ convId: 8823, chatwootInboxId: INBOX_GATED });
+      // NOTE: The update's put-back carries the refusal it could not write, so it fails with it and
+      // leaves the row claimed for the sweep.
       await deliver({
         convId: 8823,
         chatwootInboxId: INBOX_GATED,
         event: "message_updated",
         messageId: id,
-      });
+      }).catch(() => undefined);
       expect(providers.stt).toBe(0);
       expect(providers.vision).toBe(0);
     } finally {

@@ -105,12 +105,14 @@ import {
 } from "@/modules/chatwoot/gate-close";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import {
+  heldMediaRefusalCovers,
   mediaRefusedThrough,
   recordedMediaRefusedThrough,
   recordMediaRefusal,
   recordWatcherMediaRefusal,
   refusedCovers,
   watcherMediaRefusedThrough,
+  writeMediaRefusalOn,
 } from "@/modules/contact-auth/media-refusal";
 import {
   observerArmPermit,
@@ -1251,38 +1253,58 @@ async function returnUndecidedReplay(
   base: PrismaClient,
   armRecovery: boolean,
   readerConfirmed: boolean,
-  named: { conversationId: number | null; messageId: number | null },
-): Promise<boolean> {
+  note: {
+    instanceId: bigint;
+    conversationId: number | null;
+    messageId: number | null;
+    // The conversation's row, when this process holds a refusal of its media covering the note.
+    heldRefusalOn: bigint | null;
+  },
+): Promise<"back" | "sibling" | "lost"> {
+  // NOTE: Each fact the row's new state rests on is written in this transaction or the row is not put
+  // back (`lateNoteFact`): `back` put it back, `sibling` closed it on the sibling that owes the note.
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
+    // NOTE: The conversation's mirror lock, so two rows of one note cannot both record the debt.
+    if (note.conversationId !== null)
+      await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${chatwootThreadId(tenantId, note.instanceId, note.conversationId)})::bigint)`;
+    const sibling =
+      readerConfirmed && note.messageId !== null
+        ? await db.chatwootWebhookDelivery.findFirst({
+            where: {
+              tenantId,
+              chatwootInstanceId: note.instanceId,
+              inboundMessageId: note.messageId,
+              lateMediaOwed: true,
+              status: { in: ["DEAD", "PROCESSING"] },
+              id: { not: deliveryRowId },
+            },
+            select: { id: true },
+          })
+        : null;
     const { count } = await db.chatwootWebhookDelivery.updateMany({
       where: { id: deliveryRowId, status: "PROCESSING", claimedAt },
       // NOTE: Only a row that owes its note is put back. Its debt is recorded only for a reader the
-      // election confirmed, so no replay of it asks again: one owed on an unreadable election stays
-      // unrecorded, and the next attempt asks (`lateNoteFact`).
-      data: {
-        status: "DEAD",
-        ...(readerConfirmed ? { lateMediaOwed: true } : {}),
-      },
+      // election confirmed, and only once per note: a row whose sibling already owes it closes, and
+      // that sibling's recovery holds the one budget.
+      data: sibling
+        ? { status: "PROCESSED", payload: null }
+        : {
+            status: "DEAD",
+            ...(readerConfirmed ? { lateMediaOwed: true } : {}),
+          },
     });
-    if (count !== 1) return false;
-    // NOTE: A row an older build acknowledged names neither the message nor how it arrived, and the
-    // recovery replays only a row that does: filled from the body this reading read, never overwritten.
-    if (named.conversationId !== null)
-      await db.chatwootWebhookDelivery.updateMany({
-        where: { id: deliveryRowId, conversationId: null },
-        data: { conversationId: named.conversationId },
-      });
-    if (named.messageId !== null)
-      await db.chatwootWebhookDelivery.updateMany({
-        where: { id: deliveryRowId, inboundMessageId: null },
-        data: { inboundMessageId: named.messageId },
-      });
-    await db.chatwootWebhookDelivery.updateMany({
-      where: { id: deliveryRowId, lateMediaUnread: null },
-      data: { lateMediaUnread: true },
-    });
+    if (count !== 1) return "lost";
+    if (sibling) return "sibling";
+    // NOTE: A refusal this process could not write goes with the put-back, or the row stays claimed.
+    if (note.heldRefusalOn !== null && note.messageId !== null)
+      await writeMediaRefusalOn(
+        db,
+        tenantId,
+        note.heldRefusalOn,
+        note.messageId,
+      );
     if (armRecovery) await armDeliveryRecoveryOn(db, tenantId, deliveryRowId);
-    return true;
+    return "back";
   });
 }
 
@@ -1601,12 +1623,17 @@ function ledgerFactsOf(
       humanReplyShape !== null ? (n.message?.id ?? null) : null,
     // NOTE: HOW the update arrived, which the recovery's REST rebuild cannot tell: a read that lost
     // the transcription looks exactly like a note nobody read, and only the first may be replayed raw.
-    lateMediaUnread: hasPendingInboundMediaUpdate(n)
-      ? true
-      : inboundTranscriptionOnUpdate(n) !== null
-        ? false
-        : null,
+    lateMediaUnread: lateArrivalOf(n),
   };
+}
+
+// How an update arrived: with its voice note unread, with the words, or neither.
+function lateArrivalOf(n: NormalizedChatwootEvent): boolean | null {
+  return hasPendingInboundMediaUpdate(n)
+    ? true
+    : inboundTranscriptionOnUpdate(n) !== null
+      ? false
+      : null;
 }
 
 async function claimDelivery(
@@ -5296,7 +5323,7 @@ async function processDelivery(
     base,
     sysCtx(params.tenantId),
     async (db) => {
-      return db.chatwootWebhookDelivery.updateMany({
+      const won = await db.chatwootWebhookDelivery.updateMany({
         where: {
           id: params.deliveryRowId,
           status: claimFrom,
@@ -5328,6 +5355,29 @@ async function processDelivery(
           ...(claimFrom === "DEAD" ? { attempts: { increment: 1 } } : {}),
         },
       });
+      // NOTE: A late note's row names its message, and how it arrived, with the claim itself: a row an
+      // older build wrote has neither, and a death after this claim would leave the sweep a row naming
+      // nothing. Only where null: a recovery replays a late note only on a row whose arrival is recorded.
+      if (won.count === 1 && lateVoiceNote) {
+        const row = { id: params.deliveryRowId };
+        if (n.conversationId !== null)
+          await db.chatwootWebhookDelivery.updateMany({
+            where: { ...row, conversationId: null },
+            data: { conversationId: n.conversationId },
+          });
+        if (n.message?.id != null)
+          await db.chatwootWebhookDelivery.updateMany({
+            where: { ...row, inboundMessageId: null },
+            data: { inboundMessageId: n.message.id },
+          });
+        const arrived = lateArrivalOf(n);
+        if (arrived !== null)
+          await db.chatwootWebhookDelivery.updateMany({
+            where: { ...row, lateMediaUnread: null },
+            data: { lateMediaUnread: arrived },
+          });
+      }
+      return won;
     },
   );
   if (claimed.count === 0) return "skipped";
@@ -7935,20 +7985,32 @@ async function processDelivery(
   // through PROCESSED: a death between that close and the recovery's put-back would leave a row
   // nothing revisits, with the note unread.
   if (lateProof === null || (holdLateMedia && lateProof !== "not-owed")) {
-    if (
-      await returnUndecidedReplay(
-        params.tenantId,
-        params.deliveryRowId,
-        claimedAt,
-        base,
-        firstReading,
-        lateNoteFact.readerConfirmed(lateOwed, readerUnreadable),
-        {
-          conversationId: n.conversationId,
-          messageId: n.message?.id ?? null,
-        },
-      )
-    ) {
+    const lateMessageId = n.message?.id ?? null;
+    const returned = await returnUndecidedReplay(
+      params.tenantId,
+      params.deliveryRowId,
+      claimedAt,
+      base,
+      firstReading,
+      lateNoteFact.readerConfirmed(lateOwed, readerUnreadable),
+      {
+        instanceId: params.instanceId,
+        conversationId: n.conversationId,
+        messageId: lateMessageId,
+        heldRefusalOn:
+          mirror.conversationRowId !== null &&
+          lateMessageId !== null &&
+          heldMediaRefusalCovers(
+            params.tenantId,
+            mirror.conversationRowId,
+            lateMessageId,
+          )
+            ? mirror.conversationRowId
+            : null,
+      },
+    );
+    if (returned === "sibling") params.onLateProof?.("decided");
+    if (returned === "back") {
       if (firstReading)
         logger.warn(
           "chatwoot: the voice note of message %s could not be read (conv=%s); delivery row %s handed to the recovery",

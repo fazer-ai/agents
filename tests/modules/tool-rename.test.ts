@@ -156,6 +156,8 @@ async function observe(
   opts: {
     // The conditions hold (the default) or not.
     holds?: boolean;
+    // Runs after the tick read the rules, before it claims the state.
+    beforeClaim?: () => Promise<void>;
     // Runs after the tick read the rules and the state, before it decides: a rename in flight.
     afterRead?: () => Promise<void>;
     // Runs just before the latch ahead is written.
@@ -173,6 +175,7 @@ async function observe(
     loadToolIdentities(db, agentId),
   );
   const scope = { tenantId, agentId, conversationId: convRowId };
+  await opts.beforeClaim?.();
   jobSeq += 1n;
   const claim = await claimTriggerState(appDb, scope, {
     jobId: jobSeq,
@@ -706,6 +709,51 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toEqual(["agendar_externo"]);
     });
 
+    // An agent that neither follows nor grants the row is not asked about the new name: its own
+    // toolpack holding both names changes nothing the rename does.
+    test("an agent the rename does not change does not block it with its own toolpack's names", async () => {
+      const id = await httpRow(tenantId, "calendar_create_event");
+      const inst = await suDb.integrationInstance.create({
+        data: { tenantId, catalogType: "GOOGLE_CALENDAR", name: "Agenda" },
+      });
+      const c = await agent(
+        tenantId,
+        "C",
+        settingsNaming("calendar_create_event", {
+          monitoring: { engine: "llm" },
+        }),
+      );
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId,
+          agentId: c,
+          source: "INTEGRATION",
+          integrationInstanceId: inst.id,
+          knowledgeBaseIds: [],
+          enabledTools: ["calendar_create_event", "calendar_list_events"],
+        },
+      });
+      const d = await agent(
+        tenantId,
+        "D",
+        settingsNaming("calendar_create_event", {
+          monitoring: { engine: "llm" },
+        }),
+      );
+      await grant(tenantId, d, { http: id });
+      const cBefore = await settingsOf(c);
+      await updateToolDefinition(
+        ctx(),
+        id,
+        { name: "calendar_list_events" } as never,
+        appDb,
+      );
+      expect(await settingsOf(c)).toEqual(cBefore);
+      expect(
+        Object.keys((await settingsOf(d)).toolPreconditions as object),
+      ).toEqual(["calendar_list_events"]);
+    });
+
     test("a rename onto a name a toolpack of an agent answers to is refused when that agent's rule would reach the toolpack", async () => {
       const id = await httpRow(tenantId, "agendar_externo");
       const inst = await suDb.integrationInstance.create({
@@ -1033,7 +1081,10 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         `${NATIVE}_2`,
       ]);
       // The state by name went with the rule to the new name, where the engine reads it.
-      expect(await stateKeys(a)).toEqual([keyNaming(`${NATIVE}_2`)]);
+      // With the key by the row beside it, which a tick that read the rules before the move reads.
+      expect(await stateKeys(a)).toEqual(
+        [keyNaming(`${NATIVE}_2`), keyOfRow("http", id)].sort(),
+      );
       expect(await observe(a)).toEqual({ fired: [], held: [0] });
       const audits = await suDb.auditLog.findMany({
         where: { tenantId },
@@ -1360,7 +1411,9 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         { name: "abrir_ticket" } as never,
         appDb,
       );
-      expect(await stateKeys(a)).toEqual([keyNaming("abrir_ticket")]);
+      expect(await stateKeys(a)).toEqual(
+        [keyNaming("abrir_ticket"), keyOfRow("http", id)].sort(),
+      );
       expect(await observe(a)).toEqual({ fired: [], held: [0] });
     });
 
@@ -1657,6 +1710,24 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toEqual({ fired: [0], held: [] });
       expect(await stateKeys(a)).toEqual([]);
       expect(await observe(a)).toEqual({ fired: [0], held: [] });
+    });
+
+    // A latch the release before left by name alone, and a tick that read the rules before the
+    // rename and claims the state after it: the rename leaves a key by the row the tick still knows.
+    test("a latch by name alone, moved under a tick in flight: the rule stays held", async () => {
+      const { a, rename } = await setup();
+      await suDb.decisionRuleState.create({
+        data: {
+          tenantId,
+          agentId: a,
+          conversationId: convRowId,
+          ruleKey: keyNaming("abrir"),
+        },
+      });
+      expect(await observe(a, false, { beforeClaim: rename })).toEqual({
+        fired: [],
+        held: [0],
+      });
     });
 
     test("keep: the moved key stays, so the release before still reads the latch", async () => {

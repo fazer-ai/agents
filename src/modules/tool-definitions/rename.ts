@@ -43,10 +43,18 @@ export type CustomToolKind = "http" | "code";
 async function moveRuleStateKeys(
   db: ScopedDb,
   agentId: bigint,
-  moves: ReadonlyArray<readonly [string, string]>,
+  moves: ReadonlyArray<readonly [string, string, string]>,
 ): Promise<void> {
-  for (const [from, to] of moves) {
+  for (const [from, to, row] of moves) {
     if (from === to) continue;
+    // A latch the release before left by name alone gets the key by the row first, which no rename
+    // changes: a tick that read the rules before this rename still finds the rule held under it.
+    await db.$executeRaw`
+      INSERT INTO "decision_rule_states" ("tenant_id", "agent_id", "conversation_id", "rule_key", "created_at", "job_id", "generation")
+      SELECT d."tenant_id", d."agent_id", d."conversation_id", ${row}, d."created_at", d."job_id", d."generation"
+        FROM "decision_rule_states" d
+       WHERE d."agent_id" = ${agentId} AND d."rule_key" = ${from}
+      ON CONFLICT DO NOTHING`;
     await db.$executeRaw`
       DELETE FROM "decision_rule_states" d
        WHERE d."agent_id" = ${agentId} AND d."rule_key" = ${from}
@@ -67,7 +75,8 @@ function nameKeyMoves(
   settings: unknown,
   from: string,
   to: string,
-): Array<[string, string]> {
+  row: string,
+): Array<[string, string, string]> {
   const read = readDecisionsConfig({
     decisions: readMonitoringConfig(settings).decisions,
   });
@@ -77,6 +86,7 @@ function nameKeyMoves(
     .map((r) => [
       ruleStateKey({ ...r, action: { ...r.action, tool: from } }),
       ruleStateKey(r),
+      ruleStateKey(r, row),
     ]);
 }
 export type ToolRenameReason = "console" | "upgrade" | "import";
@@ -391,7 +401,9 @@ export async function renameCustomTool(
       // A rename never takes a name another tool of the agent has, whatever the precedence, and is
       // never taken by one: renaming only adds this row's claim, so after it the name is this row's
       // or still its present owner's. The row is under another name now, so any owner is another tool.
-      const holder = resolveNameForAgent(ids, toName);
+      // Asked only of the agents the rename changes: those that follow the row or grant it.
+      const affected = follows || granting.has(agent.id);
+      const holder = affected ? resolveNameForAgent(ids, toName) : undefined;
       if (holder) {
         const tool = await holderPhrase(db, holder, toName);
         throw Object.assign(
@@ -414,7 +426,7 @@ export async function renameCustomTool(
       await moveRuleStateKeys(
         db,
         agent.id,
-        nameKeyMoves(next, fromName, toName),
+        nameKeyMoves(next, fromName, toName, `${input.kind}:${input.id}`),
       );
       followed.push({ id: agent.id, updatedAt: saved.updatedAt });
     }

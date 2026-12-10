@@ -2,10 +2,12 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { BrandFooter, Button, Input, Logo } from "@/client/components";
+import { DocsLink } from "@/client/components/DocsLink";
 import { useAuth } from "@/client/contexts/AuthContext";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { setActiveTenantId } from "@/client/lib/activeTenant";
 import { api } from "@/client/lib/api";
+import { DOCS_PATHS } from "@/client/lib/docs";
 
 // The keys the setup body carries. `email` is the one that refuses in practice: an address that
 // already has an account answers 400 "Email already in use" and names it.
@@ -140,6 +142,9 @@ export function SetupPage() {
                 "This is the first run. Create the initial administrator account to finish setup.",
               )}
             </p>
+            <DocsLink path={DOCS_PATHS.agentsFirstAccess} className="mt-2">
+              {t("docsLink.firstAccess", "First access guide")}
+            </DocsLink>
           </div>
 
           {error && (

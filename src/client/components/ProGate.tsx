@@ -2,11 +2,13 @@ import { Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/client/components/Button";
+import { DocsLink } from "@/client/components/DocsLink";
 import {
   Modal,
   type ModalController,
   useModalController,
 } from "@/client/components/Modal";
+import { DOCS_PATHS } from "@/client/lib/docs";
 import { IS_FREE } from "@/client/lib/env";
 import { UPGRADE_URL } from "@/client/lib/navigation";
 
@@ -63,6 +65,9 @@ export function ProGate({
   if (!IS_FREE) return null;
 
   const descriptionKey = FEATURE_DESCRIPTION_KEY[feature];
+  const fallback = "This feature is available on the Pro edition.";
+  // biome-ignore lint/plugin/no-dynamic-i18n-key: extracted via magic comments in FEATURE_DESCRIPTION_KEY
+  const description = t(descriptionKey, fallback);
 
   // With a controller the caller renders its own trigger (ProGate owns only the modal); otherwise
   // render the caller's custom trigger, or the default upgrade button.
@@ -83,12 +88,12 @@ export function ProGate({
       {triggerNode}
       <Modal modal={modal} title={t("upgrade.title", "Pro feature")} size="sm">
         <div className="space-y-5">
-          <p className="text-text-secondary text-sm">
-            {
-              // biome-ignore lint/plugin/no-dynamic-i18n-key: extracted via magic comments in FEATURE_DESCRIPTION_KEY
-              t(descriptionKey, "This feature is available on the Pro edition.")
-            }
-          </p>
+          <div className="space-y-2">
+            <p className="text-text-secondary text-sm">{description}</p>
+            <DocsLink path={DOCS_PATHS.agentsProAccess}>
+              {t("docsLink.proAccess", "How Pro access works")}
+            </DocsLink>
+          </div>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" size="sm" onClick={modal.close}>
               {t("upgrade.dismiss", "Maybe later")}

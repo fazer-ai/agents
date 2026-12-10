@@ -14,9 +14,11 @@ import {
   Switch,
   useToast,
 } from "@/client/components";
+import { DocsLink } from "@/client/components/DocsLink";
 import { ServiceLogo } from "@/client/components/icons/ServiceLogo";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
+import { DOCS_PATHS } from "@/client/lib/docs";
 import { SectionNav } from "@/client/pages/agents/SectionNav";
 import { numberRange } from "@/lib/number-range";
 import { PriceOverridesCard } from "./PriceOverridesCard";
@@ -329,6 +331,9 @@ export function AdvancedPanel() {
                     "Send agent traces to Langfuse. Content is redacted unless you opt in.",
                   )}
                 </p>
+                <DocsLink path={DOCS_PATHS.agentsLangfuse} className="mt-1.5">
+                  {t("docsLink.langfuse", "Langfuse setup guide")}
+                </DocsLink>
               </div>
               <div className="border-border flex items-center justify-between rounded-lg border px-3 py-2">
                 <label

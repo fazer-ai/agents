@@ -6,6 +6,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTheme } from "@/client/contexts/ThemeContext";
@@ -64,6 +65,9 @@ interface BrandingContextValue {
   // <Logo> renders nothing — so a cold first load never flashes the default logo before we know
   // which one applies. A returning visitor (cache hit) is ready synchronously on the first render.
   ready: boolean;
+  // true only once THIS load fetched the branding. The cache paints the brand early, but it can be
+  // older than the white-label switch, so whatever that switch hides waits for a current answer.
+  current: boolean;
   refresh: () => Promise<void>;
 }
 
@@ -125,25 +129,48 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<BrandingData | null>(readCache);
   // Ready immediately on a cache hit; otherwise wait for the first fetch to settle (see above).
   const [ready, setReady] = useState<boolean>(config !== null);
+  const [current, setCurrent] = useState(false);
+
+  // Only the newest request may apply its answer: a retry can overtake the request it retries, and the
+  // older answer arriving last must not bring back what the newer one hid.
+  const latestRequest = useRef(0);
 
   const refresh = useCallback(async () => {
+    const request = ++latestRequest.current;
     try {
       const { data, error } = await api.api.v1.branding.get();
+      if (request !== latestRequest.current) return;
       if (!error && data) {
         setConfig(data);
         writeCache(data);
+        setCurrent(true);
       }
     } catch {
       // Non-fatal: fall back to the cached/default theme/logo/favicon.
     } finally {
-      // We now know the answer (custom or default) either way — release the <Logo> gate.
-      setReady(true);
+      // We now know the answer (custom or default) either way — release the <Logo> gate. A request
+      // a newer one superseded leaves that to the newer one, so a discarded answer never shows the
+      // default logo on a branded install.
+      if (request === latestRequest.current) setReady(true);
     }
   }, []);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // A failed first request leaves the product links hidden, so ask again when the tab comes back
+  // or the network does, until one answer gets through.
+  useEffect(() => {
+    if (current) return;
+    const retry = () => void refresh();
+    window.addEventListener("focus", retry);
+    window.addEventListener("online", retry);
+    return () => {
+      window.removeEventListener("focus", retry);
+      window.removeEventListener("online", retry);
+    };
+  }, [current, refresh]);
 
   const brandName = resolveBrandName(config);
 
@@ -181,8 +208,8 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   }, [config, resolvedTheme]);
 
   const value = useMemo<BrandingContextValue>(
-    () => ({ config, logoUrl, markUrl, brandName, ready, refresh }),
-    [config, logoUrl, markUrl, brandName, ready, refresh],
+    () => ({ config, logoUrl, markUrl, brandName, ready, current, refresh }),
+    [config, logoUrl, markUrl, brandName, ready, current, refresh],
   );
 
   return (
@@ -202,9 +229,18 @@ const DEFAULT_VALUE: BrandingContextValue = {
   brandName: resolveBrandName(null),
   // Outside the provider (isolated component tests) we render defaults immediately, never gated.
   ready: true,
+  current: true,
   refresh: async () => {},
 };
 
 export function useBranding(): BrandingContextValue {
   return useContext(BrandingContext) ?? DEFAULT_VALUE;
+}
+
+// Whether the fazer.ai product links may show: the footer's GitHub and Documentation entries and
+// every docs.fazer.ai link on a screen. Only a branding answer from this load counts, so a stale cache
+// or a failed request never shows them on an install whose white-label switch hides them.
+export function useProductLinks(): boolean {
+  const { config, current } = useBranding();
+  return current && config?.hideGithubLink !== true;
 }

@@ -181,7 +181,7 @@ export const brandingController = new Elysia({
         hideGithubLink: t.Optional(
           t.Boolean({
             description:
-              "When true, the GitHub and documentation entries are removed from the sidebar footer.",
+              "When true, the fazer.ai product links are hidden: the GitHub and documentation entries of the sidebar footer and the docs.fazer.ai guide links on the console screens.",
           }),
         ),
       }),

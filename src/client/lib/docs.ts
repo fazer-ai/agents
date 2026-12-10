@@ -3,8 +3,14 @@
 // opens the English page.
 export const DOCS_ORIGIN = "https://docs.fazer.ai";
 
+// One page per task: a screen links the page that walks through what that screen does.
 export const DOCS_PATHS = {
   agents: "/docs/agents",
+  agentsChatwoot: "/docs/agents/chatwoot",
+  agentsLangfuse: "/docs/agents/langfuse",
+  agentsProAccess: "/docs/agents/pro-access",
+  agentsUpdates: "/docs/agents/updates",
+  agentsFirstAccess: "/docs/agents/first-access",
 } as const;
 
 export function docsUrl(path: string, language: string): string {

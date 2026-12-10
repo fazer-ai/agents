@@ -39,12 +39,14 @@ import {
   useModalController,
   useToast,
 } from "@/client/components";
+import { DocsLink } from "@/client/components/DocsLink";
 import { ServiceLogo } from "@/client/components/icons/ServiceLogo";
 import { useAuth } from "@/client/contexts/AuthContext";
 import { useFieldRefusal } from "@/client/hooks/useFieldRefusal";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { chatwootInboxNewUrl } from "@/client/lib/chatwootLinks";
+import { DOCS_PATHS } from "@/client/lib/docs";
 import {
   foreignAgentBotRefusal,
   replaceForeignBotConfirm,
@@ -1791,6 +1793,9 @@ export function ChannelsPage() {
               "Enter your Chatwoot URL and admin token once. We validate them and then let you pick which accounts to answer.",
             )}
           </p>
+          <DocsLink path={DOCS_PATHS.agentsChatwoot} className="self-center">
+            {t("docsLink.chatwoot", "How to connect Chatwoot")}
+          </DocsLink>
           <FormField
             label={t("channels.baseUrl", "Base URL")}
             required

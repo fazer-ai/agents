@@ -1428,6 +1428,13 @@
       "worker": "worker {{name}}"
     }
   },
+  "docsLink": {
+    "chatwoot": "How to connect Chatwoot",
+    "firstAccess": "First access guide",
+    "langfuse": "Langfuse setup guide",
+    "proAccess": "How Pro access works",
+    "updates": "how to update"
+  },
   "documentApproval": {
     "again": "Requested again, dated today. This is the new request.",
     "againFailed": "Could not request it again.",

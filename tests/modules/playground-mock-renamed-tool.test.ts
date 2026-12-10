@@ -150,8 +150,6 @@ describe.skipIf(!dbUp)(
           `DELETE FROM tenants WHERE id = ${tenantId}`,
         );
       }
-      await su?.$disconnect();
-      await app?.$disconnect();
     });
 
     test("still stands in for the tool after it is renamed", async () => {
@@ -216,3 +214,145 @@ describe.skipIf(!dbUp)(
     });
   },
 );
+
+// The browser keeps a mock under the name the tool had when the operator saved it. A name two tools
+// were renamed off belongs, for that mock, to the one that left it last: an older owner's mock was
+// already taken by the tool that answered to the name after it.
+let historyTenant = 0n;
+let historyAgent = 0n;
+let olderTool = 0n;
+let newerTool = 0n;
+
+describe.skipIf(!dbUp)(
+  "a playground mock saved under a name two tools were renamed off",
+  () => {
+    const hctx = (): TenantContext => ({
+      tenantId: historyTenant,
+      userId: null,
+      role: "TENANT_ADMIN",
+    });
+    const httpTool = async (name: string, path: string) =>
+      (
+        await suDb.toolDefinition.create({
+          data: {
+            tenantId: historyTenant,
+            name,
+            label: name,
+            description: "Abre um chamado.",
+            method: "POST",
+            urlTemplate: `https://api.example.invalid/${path}`,
+            allowedHosts: ["api.example.invalid"],
+          },
+          select: { id: true },
+        })
+      ).id;
+    const grant = (toolDefinitionId: bigint) =>
+      suDb.agentToolSelection.create({
+        data: {
+          tenantId: historyTenant,
+          agentId: historyAgent,
+          source: "HTTP",
+          toolDefinitionId,
+          knowledgeBaseIds: [],
+          enabledTools: [],
+        },
+      });
+
+    beforeAll(async () => {
+      const t = await suDb.tenant.create({
+        data: {
+          name: "mock-rename-history",
+          slug: `mock-rename-history-${process.pid}`,
+        },
+      });
+      historyTenant = t.id;
+      const key = await suDb.vaultEntry.create({
+        data: {
+          tenantId: historyTenant,
+          name: "llm-key",
+          secret: encryptJson("sk-test"),
+        },
+        select: { id: true },
+      });
+      historyAgent = (
+        await suDb.agent.create({
+          data: {
+            tenantId: historyTenant,
+            name: "Atendente",
+            systemPrompt: "Você é uma secretária prestativa.",
+            modelConfig: {
+              provider: "openai",
+              model: "gpt-4o-mini",
+              credentialRef: `vault:${key.id}`,
+            },
+            settings: { split: { enabled: false } },
+          },
+          select: { id: true },
+        })
+      ).id;
+      olderTool = await httpTool("abrir_ticket", "velho");
+      await grant(olderTool);
+      await updateToolDefinition(
+        hctx(),
+        olderTool,
+        { name: "abrir_velho" } as never,
+        appDb,
+      );
+      newerTool = await httpTool("abrir_ticket", "novo");
+      await grant(newerTool);
+      await updateToolDefinition(
+        hctx(),
+        newerTool,
+        { name: "abrir_chamado" } as never,
+        appDb,
+      );
+    });
+
+    afterAll(async () => {
+      await settleFlowEvents();
+      if (historyTenant) {
+        await clearFlowLog(suDb, { tenantId: historyTenant });
+        for (const table of [
+          "llm_usage",
+          "agent_threads",
+          "agent_tool_selections",
+          "agents",
+          "tool_definitions",
+          "tool_renames",
+          "audit_logs",
+          "vault_entries",
+        ]) {
+          await suDb
+            .$executeRawUnsafe(
+              `DELETE FROM ${table} WHERE tenant_id = ${historyTenant}`,
+            )
+            .catch(() => 0);
+        }
+        await suDb.$executeRawUnsafe(
+          `DELETE FROM tenants WHERE id = ${historyTenant}`,
+        );
+      }
+    });
+
+    test("stands in for the tool that left the name last", async () => {
+      const model = new Scripted();
+      await runPlaygroundTurn({
+        ctx: hctx(),
+        agentId: historyAgent,
+        message: "abre um chamado pra mim",
+        base: appDb,
+        deps: {
+          makeModel: () => model as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+        },
+        overrides: { toolMocks: { abrir_ticket: MOCK } },
+      });
+      expect(model.answers).toEqual([MOCK]);
+    });
+  },
+);
+
+afterAll(async () => {
+  await su?.$disconnect();
+  await app?.$disconnect();
+});

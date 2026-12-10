@@ -363,37 +363,38 @@ async function tenantOf(db: ScopedDb): Promise<bigint> {
 
 // The tool a name used to belong to, for a reader holding an old name (an exported bundle, a saved
 // playground mock): the row a recorded rename moved off that model-facing name, under its CURRENT
-// name. Only when exactly one row was ever renamed off it, and that row still exists. With two, the
-// name meant one tool before and another after, deleted or not, and nothing says which one the
-// reader meant, so it stays unresolved rather than bound to either.
+// name, when that row still exists. `pick` says what a name more than one row was renamed off means.
+// "only" (an import): nothing, since a bundle may come from any point of the name's history and
+// nothing says which tool it meant. "latest" (a saved mock): the row that left the name last, since
+// the browser's mock under that name was the tool answering to it then, an older owner's mock having
+// passed to the next tool that took the name; when that row was deleted, nothing.
 export async function toolRenamedFrom(
   db: ScopedDb,
   name: string,
   kind?: CustomToolKind,
+  pick: "only" | "latest" = "only",
 ): Promise<ToolRow | null> {
   const wanted = normalizeToolName(name);
   const renames = await db.toolRename.findMany({
     where: kind ? { kind } : {},
-    select: { kind: true, toolId: true, fromName: true },
+    select: { id: true, kind: true, toolId: true, fromName: true },
+    orderBy: { id: "asc" },
   });
-  const owners = new Map<string, { kind: string; toolId: bigint }>();
-  for (const r of renames) {
-    if (normalizeToolName(r.fromName) === wanted)
-      owners.set(`${r.kind}:${r.toolId}`, r);
-  }
-  const [only, ...more] = owners.values();
-  if (!only || more.length > 0) return null;
+  const off = renames.filter((r) => normalizeToolName(r.fromName) === wanted);
+  const owners = new Set(off.map((r) => `${r.kind}:${r.toolId}`));
+  const last = off.at(-1);
+  if (!last || (owners.size > 1 && pick === "only")) return null;
   const row =
-    only.kind === "http"
+    last.kind === "http"
       ? await db.toolDefinition.findUnique({
-          where: { id: only.toolId },
+          where: { id: last.toolId },
           select: { id: true, name: true },
         })
       : await db.codeToolDefinition.findUnique({
-          where: { id: only.toolId },
+          where: { id: last.toolId },
           select: { id: true, name: true },
         });
-  return row ? { kind: only.kind as CustomToolKind, ...row } : null;
+  return row ? { kind: last.kind as CustomToolKind, ...row } : null;
 }
 
 // Every tool name an agent's settings refer to: rule actions, guarded and guided keys, grounding
@@ -517,15 +518,15 @@ export async function moveRuleActionsOffBuiltIns(
   return carryToolRenamesInRules(settings, moves);
 }
 
-// For each saved playground mock keyed by a name a tool was renamed off, that tool (`toolRenamedFrom`,
-// so a name more than one tool was renamed off resolves to none).
+// For each saved playground mock keyed by a name a tool was renamed off, that tool. A name more than
+// one tool was renamed off resolves to the one that left it last (`toolRenamedFrom`, "latest").
 export async function renamedMockTargets(
   db: ScopedDb,
   mocks: Record<string, string>,
 ): Promise<Map<string, ToolRow>> {
   const out = new Map<string, ToolRow>();
   for (const name of Object.keys(mocks)) {
-    const row = await toolRenamedFrom(db, name);
+    const row = await toolRenamedFrom(db, name, undefined, "latest");
     if (row) out.set(name, row);
   }
   return out;

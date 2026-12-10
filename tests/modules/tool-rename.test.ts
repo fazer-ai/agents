@@ -436,6 +436,40 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toBe(1);
     });
 
+    test("a name another tool was renamed off earlier moves only the references of the tool leaving it now", async () => {
+      const older = await httpRow(tenantId, "abrir_ticket");
+      const a = await agent(tenantId, "A", settingsNaming("abrir_ticket"));
+      await grant(tenantId, a, { http: older });
+      await updateToolDefinition(
+        ctx(),
+        older,
+        { name: "abrir_velho" } as never,
+        appDb,
+      );
+      const newer = await httpRow(tenantId, "abrir_ticket");
+      const b = await agent(tenantId, "B", settingsNaming("abrir_ticket"));
+      await grant(tenantId, b, { http: newer });
+      await updateToolDefinition(
+        ctx(),
+        newer,
+        { name: "abrir_chamado" } as never,
+        appDb,
+      );
+      for (const [id, now] of [
+        [a, "abrir_velho"],
+        [b, "abrir_chamado"],
+      ] as const) {
+        const s = await settingsOf(id);
+        expect(ruleTools(s)).toEqual([now]);
+        expect(Object.keys(s.toolPreconditions as object)).toEqual([now]);
+        expect(Object.keys(s.toolGuidance as object)).toEqual([now]);
+        expect(
+          (s.guardrails as { factualGrounding: { sourceTools: string[] } })
+            .factualGrounding.sourceTools,
+        ).toEqual([now, "lookup"]);
+      }
+    });
+
     test("a code tool takes them too", async () => {
       const ct = await createCodeTool(
         ctx(),
@@ -1773,12 +1807,17 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       expect(
         await runScopedOn(appDb, ctx(), (db) => toolRenamedFrom(db, "lookup")),
       ).toBeNull();
+      expect(
+        await runScopedOn(appDb, ctx(), (db) =>
+          renamedMockTargets(db, { lookup: "ok" }),
+        ),
+      ).toEqual(new Map());
       const bundle = await bundleNaming("lookup", false);
       const got = await importedAgent(bundle);
       expect(got.grants).not.toContain(a);
     });
 
-    test("an old name two live tools were renamed off resolves to neither, for an import and for a mock", async () => {
+    test("an old name two live tools were renamed off resolves to neither for an import, and to the last one for a mock", async () => {
       const bundle = await bundleNaming("lookup", false);
       const a = await httpRow(tenantId, "lookup");
       await updateToolDefinition(
@@ -1794,6 +1833,9 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         { name: "lookup_b" } as never,
         appDb,
       );
+      // Rewrites the older rename's row in place, which puts its tuple after the newer one's in the
+      // table: "last" is the latest rename by id, not the last row a scan happens to return.
+      await suDb.$executeRaw`UPDATE tool_renames SET reason = reason WHERE tool_id = ${a}`;
       expect(
         await runScopedOn(appDb, ctx(), (db) => toolRenamedFrom(db, "lookup")),
       ).toBeNull();
@@ -1801,7 +1843,9 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         await runScopedOn(appDb, ctx(), (db) =>
           renamedMockTargets(db, { lookup: "ok" }),
         ),
-      ).toEqual(new Map());
+      ).toEqual(
+        new Map([["lookup", { kind: "http", id: b, name: "lookup_b" }]]),
+      );
       const got = await importedAgent(bundle);
       expect(got.grants).not.toContain(a);
       expect(got.grants).not.toContain(b);

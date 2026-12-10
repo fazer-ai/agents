@@ -73,6 +73,7 @@ import {
   type CrossInboxCaseState,
 } from "./CrossInboxCaseFields";
 import { nativeToolAnchor } from "./editorTabs";
+import { HandoffDestinationsFields } from "./HandoffDestinationsFields";
 import {
   ResolveConversationFields,
   type ResolveConversationState,
@@ -2041,6 +2042,19 @@ export function ToolGrantsEditor({
                 )}
               </p>
             )}
+            {handoff.mode === "agent_choice" &&
+              !decides &&
+              handoffData &&
+              !handoffFailed &&
+              (pinnedOfferable || handoff.destinations.length > 0) && (
+                <HandoffDestinationsFields
+                  handoff={handoff}
+                  setHandoff={setHandoff}
+                  teams={handoffData.teams}
+                  agents={handoffData.agents}
+                  instanceId={pinnedInstanceId}
+                />
+              )}
             {!decides && (
               <FormField
                 label={t("editor.handoffInstructions", "Transfer instructions")}

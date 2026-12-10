@@ -34,6 +34,8 @@ import { RESOLVE_LABELS_MAX } from "@/modules/agents/resolve-labels";
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  HANDOFF_DESTINATION_DESCRIPTION_MAX,
+  HANDOFF_DESTINATION_NAME_MAX,
   SNOOZED_FOLLOW_UP_MAX_CADENCES,
   SNOOZED_FOLLOW_UP_MAX_LABELED_CADENCES,
   TEMPLATE_MESSAGE_MAX,
@@ -85,7 +87,10 @@ import {
   TURN_RULE_PATTERN_MAX,
   turnRulePatternProblem,
 } from "@/modules/guardrails/settings";
-import { HANDOFF_MODES } from "@/modules/handoff/settings";
+import {
+  HANDOFF_DESTINATIONS_MAX,
+  HANDOFF_MODES,
+} from "@/modules/handoff/settings";
 import {
   OTHER_INBOXES_LIMITS,
   OTHER_INBOXES_MAX_INBOXES,
@@ -558,6 +563,55 @@ const snoozedFollowUpOf = <S extends z.ZodType>(step: S) => {
 const followUp = followUpOf(followUpStep);
 const snoozedFollowUp = snoozedFollowUpOf(followUpStep);
 
+const handoffDestination = z.looseObject({
+  kind: z.enum(["agent", "team"]),
+  id: z.number().int().positive().max(2_147_483_647),
+  name: nonBlank("must not be blank").describe(
+    `the name the model picks. Max ${HANDOFF_DESTINATION_NAME_MAX} chars`,
+  ),
+  description: toolNote()
+    .nullable()
+    .optional()
+    .describe(
+      `when to send here, shown to the model. Max ${HANDOFF_DESTINATION_DESCRIPTION_MAX} chars`,
+    ),
+  isDefault: z.boolean().optional(),
+});
+
+// A name leads the model's pick to one target, so names repeat in no case, and neither do targets.
+function refineHandoffDestinations(
+  list: Array<{ kind: string; id: number; name: string; isDefault?: boolean }>,
+  ctx: z.RefinementCtx,
+): void {
+  const targets = new Set<string>();
+  const names = new Set<string>();
+  let defaults = 0;
+  list.forEach((d, i) => {
+    const target = `${d.kind}:${d.id}`;
+    if (targets.has(target))
+      ctx.addIssue({
+        code: "custom",
+        path: [i, "id"],
+        message: "this target is already on the list",
+      });
+    targets.add(target);
+    const name = d.name.trim().toLowerCase();
+    if (names.has(name))
+      ctx.addIssue({
+        code: "custom",
+        path: [i, "name"],
+        message: "another destination has this name",
+      });
+    names.add(name);
+    if (d.isDefault === true && ++defaults > 1)
+      ctx.addIssue({
+        code: "custom",
+        path: [i, "isDefault"],
+        message: "only one destination can be the default",
+      });
+  });
+}
+
 const handoff = z.looseObject({
   mode: oneOf(HANDOFF_MODES)
     .optional()
@@ -569,13 +623,21 @@ const handoff = z.looseObject({
   ),
   targetTeamId: chatwootId().describe("Chatwoot team id"),
   targetInstanceId: chatwootId().describe(
-    "the ChatwootInstance the pinned target came from",
+    "the ChatwootInstance the pinned target, or the destinations, came from",
   ),
   instructions: toolNote()
     .nullable()
     .optional()
     .describe(
       "appended to the handoff_to_human tool description; null clears it",
+    ),
+  destinations: z
+    .array(handoffDestination)
+    .max(HANDOFF_DESTINATIONS_MAX)
+    .superRefine(refineHandoffDestinations)
+    .optional()
+    .describe(
+      "agent_choice only: the only targets the model may pick; off the list or none goes to the one isDefault item (else Chatwoot routing). Ids of the account in targetInstanceId. Empty = the live list",
     ),
 });
 

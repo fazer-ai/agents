@@ -111,6 +111,15 @@ export type PriorityCallReporter = (call: {
   outcome: "set" | "refused";
 }) => void;
 
+// What handoff_to_human reports when the operator's closed list of destinations decided where a call
+// went: the destination the model named (null when it named none), and where the conversation went.
+// `fallback` is the list's default; `routing` is Chatwoot's own, when the list has no default.
+export type HandoffDestinationReporter = (call: {
+  asked: string | null;
+  outcome: "chosen" | "fallback" | "routing";
+  destination: { kind: "agent" | "team"; id: number; name: string } | null;
+}) => void;
+
 // The tool that opens the customer's case in another inbox.
 export const OPEN_CASE_TOOL_NAME = "open_case_in_inbox";
 // The sentence that tool's result carries when it handed the conversation to people instead (its

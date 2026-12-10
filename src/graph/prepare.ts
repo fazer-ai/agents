@@ -132,6 +132,8 @@ import {
 import type { TurnReviewFeedback } from "@/modules/guardrails/turn-review";
 import {
   type HandoffConfig,
+  type HandoffDestination,
+  handoffDestinationsFor,
   readHandoffConfig,
 } from "@/modules/handoff/settings";
 import {
@@ -232,6 +234,7 @@ import {
 } from "./tools/assemble";
 import {
   type ConversationPriorityValue,
+  type HandoffDestinationReporter,
   NATIVE_TOOL_NAMES,
   type NativeToolName,
   type PriorityCallReporter,
@@ -1480,6 +1483,8 @@ export interface ToolBuildDeps {
       transferWithSummary?: boolean;
       handoff?: HandoffConfig;
       handoffTargets?: HandoffTargets;
+      handoffDestinations?: HandoffDestination[];
+      onHandoffDestination?: HandoffDestinationReporter;
       tenantId?: bigint;
       base?: PrismaClient;
       contactDbId?: bigint | null;
@@ -1767,10 +1772,18 @@ export async function buildToolset(
     ? { ...hc, mode: "agent_choice" as const }
     : hc;
   let handoffTargets: HandoffTargets | undefined;
+  // The operator's closed list, when one applies in this account: it is the whole offer, and nothing
+  // is read from Chatwoot for it. Asked of the saved config, so a pin turned into agent_choice above
+  // is offered the live list.
+  const handoffDestinations = handoffDestinationsFor(hc, ctx.instanceId);
   // The conversation's inbox, for the members the model may choose from, is the mirror's: a
   // conversation never changes inbox (docs/chatwoot.md). A row that does not know it yet offers the
   // teams and no agent.
-  if (effectiveHandoff.mode === "agent_choice" && ctx.conversationId > 0) {
+  if (
+    effectiveHandoff.mode === "agent_choice" &&
+    !handoffDestinations &&
+    ctx.conversationId > 0
+  ) {
     try {
       handoffTargets = await loadHandoffTargets(
         ctx.client,
@@ -1900,6 +1913,28 @@ export async function buildToolset(
       transferWithSummary: cfg.transferWithSummary,
       handoff: effectiveHandoff,
       handoffTargets,
+      ...(handoffDestinations ? { handoffDestinations } : {}),
+      // NOTE: The name the model asked for travels: it is the model's pick of a destination, and the
+      // operator reads it to see what the list did not offer.
+      ...(flow
+        ? {
+            onHandoffDestination: (
+              c: Parameters<HandoffDestinationReporter>[0],
+            ) =>
+              emitFlowEvent(flow, {
+                stage: "tool",
+                level: "info",
+                status: "ok",
+                detail: {
+                  tool: "handoff_to_human",
+                  phase: "destination",
+                  asked: c.asked,
+                  outcome: c.outcome,
+                  destination: c.destination,
+                },
+              }),
+          }
+        : {}),
       tenantId: ctx.tenantId,
       base: ctx.base,
       contactDbId: cfg.contactDbId,

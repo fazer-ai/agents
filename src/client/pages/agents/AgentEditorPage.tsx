@@ -218,6 +218,7 @@ import {
   storedWholeTurnRules,
   type TurnRuleRefusals,
 } from "./guardrailsFormState";
+import { handoffDestinationsState, serializeHandoff } from "./handoffFormState";
 import { grantsToSave } from "./hiddenGrants";
 import { KnowledgeTab } from "./KnowledgeTab";
 import {
@@ -520,29 +521,6 @@ function str(v: unknown): string {
 function num(v: unknown): string {
   return typeof v === "number" ? String(v) : "";
 }
-// Split the editor's "agent:<id>" | "team:<id>" | "" target back into the stored handoff shape. Only
-// "pinned" carries a concrete target; the other modes null both out. Mirrors readBehaviorState's
-// inverse (which packs targetAgentId/targetTeamId into `target`).
-function serializeHandoff(h: HandoffUiState): {
-  mode: string;
-  targetAgentId: number | null;
-  targetTeamId: number | null;
-  targetInstanceId: number | null;
-  instructions: string | null;
-} {
-  const [kind, idStr] = h.target.split(":");
-  const id = Number(idStr);
-  return {
-    mode: h.mode,
-    targetAgentId:
-      h.mode === "pinned" && kind === "agent" && id > 0 ? id : null,
-    targetTeamId: h.mode === "pinned" && kind === "team" && id > 0 ? id : null,
-    // NOTE: The account the target was picked from (account-scoped), so the runtime can validate it.
-    targetInstanceId: h.mode === "pinned" ? h.targetInstanceId : null,
-    instructions: h.instructions.trim() || null,
-  };
-}
-
 // Pure per-section readers: map a synced Agent into the editor's working state.
 // Shared by `applyAgent` (initial load / post-save) and the per-tab discard, so
 // reverting a section reproduces exactly what the last sync produced.
@@ -702,6 +680,7 @@ function readBehaviorState(a: Agent) {
       targetInstanceId:
         typeof ho.targetInstanceId === "number" ? ho.targetInstanceId : null,
       instructions: str(ho.instructions),
+      ...handoffDestinationsState(ho),
     },
     vision: visionToForm(s),
     limits: limitsToForm(s),
@@ -1280,6 +1259,8 @@ function AgentEditor() {
     target: "",
     targetInstanceId: null,
     instructions: "",
+    destinations: [],
+    destinationsInstanceId: null,
   });
   // Operator funnel guidance for kanban_move_card (Tools-tab config, like handoff). Synced only by
   // syncToolConfig (NOT applyAgent), so a Behavior save never wipes an unsaved edit here.

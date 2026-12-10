@@ -583,8 +583,10 @@ export async function selectAnswerableBurst(
   const refused = (m: ChatwootMessageRow) =>
     refusedThrough !== null && m.id <= refusedThrough;
   for (const m of pending)
-    if (unheard.includes(m.id) && !m.transcribedText && refused(m))
+    if (unheard.includes(m.id) && !m.transcribedText && refused(m)) {
       m.transcriptionUnavailable = false;
+      m.transcriptionLate = false;
+    }
   // NOTE: Rendered now, a note still being transcribed says so instead of reading as inaudible, and
   // so does one this process holds nothing about after a restart: nobody heard it.
   for (const m of pending)
@@ -1259,6 +1261,11 @@ export async function coalesceAndRunTurn(
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
+  // The voice notes whose own words this turn read: a message seen with its text alone says nothing
+  // of a note its page did not carry yet.
+  const heardNotes = withWords.filter(
+    (m) => lateParts(toRenderable(m)).blocks.audio !== undefined,
+  );
   const outcome = await runLoadedTurn({
     signal: ctx.signal,
     afterThrow: ctx.afterThrow,
@@ -1283,7 +1290,7 @@ export async function coalesceAndRunTurn(
           instanceId,
           conversationId,
           routeAgentBotId: agentBotId,
-          messageIds: withWords.map((m) => m.id),
+          messageIds: heardNotes.map((m) => m.id),
           base,
         }).catch((e: unknown) =>
           logger.warn(
@@ -2616,6 +2623,7 @@ export async function flushDebounceJob(
         conversationDbId: ctx.convDbId,
         throughMessageId: last,
         outcome: auth.outcome,
+        includeMessageText: ctx.loaded.contactAuthConfig.includeMessageText,
         readsMedia: () =>
           turnReadsMedia(
             tenantId,

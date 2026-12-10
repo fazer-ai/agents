@@ -16,7 +16,7 @@ import {
   resolveGraphThreadId,
 } from "@/graph/checkpointer";
 import { isTurnInFlight, type TurnReservation } from "@/graph/inflight";
-import { type IngestRole, threadLacksVoiceNoteWords } from "@/graph/ingest";
+import { type IngestRole, threadLacksNoteBlock } from "@/graph/ingest";
 import {
   armIngest,
   ingestFallbackKeyPrefix,
@@ -605,7 +605,7 @@ function coveredNoteParts(
 ): ReturnType<typeof lateParts> {
   const parts = lateParts(m);
   return completesCovered && parts.blocks.audio === undefined
-    ? { ...parts, blocks: { ...parts.blocks, audio: unreadVoiceNoteBlock(m) } }
+    ? { ...parts, blocks: { ...parts.blocks, audio: unreadVoiceNoteBlock() } }
     : parts;
 }
 
@@ -2773,14 +2773,16 @@ async function ingestUnhandledMessage(args: {
     : null;
   const unhandledByOwnership = (act && consumed) || !act;
   // A covered message whose voice note arrived unread: the turn may have answered the message
-  // before the note existed, and only the thread says so. Unreadable, it stays the turn's.
+  // before the note existed. Completed where the thread names the message without this note's own
+  // block, and an unreadable thread leaves it the turn's.
   const completesCovered =
     lateMediaAnalyzed &&
     covered === true &&
     args.noteArrivedUnread === true &&
-    (await threadLacksVoiceNoteWords({
+    (await threadLacksNoteBlock({
       graphThreadId,
       messageId,
+      block: coveredNoteParts(incomingRenderable(n), true).blocks.audio ?? "",
       checkpointer: args.checkpointer,
     }).catch(() => false));
   // A recovery's replay of a late voice note, its words or its unread-audio marker, is not left to

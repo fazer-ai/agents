@@ -443,15 +443,41 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
   );
   // The operator's click asks the gate for the tail first: its explicit no is the contact's
   // refusal, and raises the mark through the tail's newest message as a live refusal does. No
-  // answer writes nothing.
+  // answer writes nothing, and neither does a no to an ask without the text the gate is sent.
   test.each([
-    ["refuses", "denied", 2n],
-    ["does not answer", "error", null],
+    ["refuses", "denied", 2n, false],
+    ["does not answer", "error", null, false],
+    ["refuses an ask without the text it is sent", "denied", null, true],
   ] as const)(
     "the re-engage's own gate %s: the tail's media is not read",
-    async (_label, turnGate, expectedMark) => {
-      const convId = turnGate === "denied" ? 1230 : 1231;
+    async (_label, turnGate, expectedMark, includeMessageText) => {
+      const convId = includeMessageText
+        ? 1232
+        : turnGate === "denied"
+          ? 1230
+          : 1231;
       const id = await seedConversation(convId);
+      const before = await suDb.agent.findUniqueOrThrow({
+        where: { id: agentId },
+        select: { settings: true },
+      });
+      const settings = before.settings as Record<
+        string,
+        Record<string, unknown>
+      >;
+      if (includeMessageText)
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: {
+            settings: {
+              ...settings,
+              contactAuth: {
+                ...settings.contactAuth,
+                includeMessageText: true,
+              },
+            } as never,
+          },
+        });
       await clearFlowLog(suDb, { tenantId });
       answers.push(turnGate);
       const image = (n: number) => ({
@@ -483,6 +509,10 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
         },
         appDb,
       );
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: before.settings as never },
+      });
       expect(res.outcome).toBe("not-authorized");
       const reads = await flowLogRows(suDb, {
         where: { tenantId, conversationId: id, stage: "vision" },

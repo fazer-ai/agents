@@ -175,15 +175,10 @@ export function filesNotYetHeld(
   return out.length > 0 ? out.join("\n") : null;
 }
 
-// Whether a thread's text holds a voice note's words, written as `renderInboundMessage` writes them.
-export function rendersVoiceNoteWords(heldText: string): boolean {
-  return heldText.includes("<mensagem-de-audio>");
-}
-
-// The unread-audio marker alone, the line `renderUnreadVoiceNote` writes after the caption: the
-// audio comes first in the rendering of a message that has one.
-export function unreadVoiceNoteBlock(m: RenderableMessage): string {
-  return renderInboundMessage({ ...m, text: "" }).split("\n")[0] ?? "";
+// The unread-audio marker alone, as the responder reads it after a caption: rendered from the
+// audio and nothing else, so a subject or a file read beside it stays out.
+export function unreadVoiceNoteBlock(): string {
+  return renderInboundMessage({ text: "", attachmentTypes: ["audio"] });
 }
 
 const AMARA = /amara\.org/i;

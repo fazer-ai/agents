@@ -55,16 +55,20 @@ export interface CustomerMediaAsk {
 
 // A turn's gate that refused a whole burst or tail raises the mark through its newest message, as
 // a live delivery's refusal does for its own: an explicit no (any outcome but an allow or an
-// endpoint that did not answer), and only where this agent reads the conversation's media.
+// endpoint that did not answer), and only where this agent reads the conversation's media. Not when
+// the endpoint is sent each message's text: the turn's ask carries none, so its no may be about the
+// missing text, and each message's own admission asks with its text.
 export async function recordGateRefusal(p: {
   tenantId: bigint;
   conversationDbId: bigint | null;
   throughMessageId: number | null;
   outcome: string;
+  includeMessageText: boolean;
   readsMedia: () => Promise<boolean>;
   base: PrismaClient;
 }): Promise<void> {
   if (p.outcome === "allowed" || p.outcome === "error") return;
+  if (p.includeMessageText) return;
   if (p.conversationDbId === null || p.throughMessageId === null) return;
   if (!(await p.readsMedia())) return;
   await recordMediaRefusal(

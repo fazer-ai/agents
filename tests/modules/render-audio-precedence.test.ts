@@ -7,6 +7,7 @@ import {
   type RenderableMessage,
   renderInboundMessage,
   renderUnreadVoiceNote,
+  unreadVoiceNoteBlock,
 } from "@/modules/chatwoot/render";
 
 const PLACEHOLDER =
@@ -218,5 +219,20 @@ describe("nota de voz não lida com legenda", () => {
 
   test("sem legenda, só o aviso", () => {
     expect(renderUnreadVoiceNote(msg())).toBe(PLACEHOLDER);
+  });
+});
+
+// O bloco que completa uma mensagem já respondida é só o aviso: o assunto de um e-mail, que abre a
+// renderização da mensagem inteira, não entra nele.
+describe("bloco do áudio não lido", () => {
+  test("é o aviso, mesmo numa mensagem de e-mail com assunto", () => {
+    const email = msg({
+      text: "segue o áudio",
+      emailSubject: "Remarcar entrega",
+    });
+    expect(renderInboundMessage(email).split("\n")[0]).toContain(
+      "Remarcar entrega",
+    );
+    expect(unreadVoiceNoteBlock()).toBe(PLACEHOLDER);
   });
 });

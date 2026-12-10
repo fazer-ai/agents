@@ -486,6 +486,8 @@ export async function reengageConversation(
         conversationDbId: resolved.convDbId,
         throughMessageId: Math.max(...previewTail.map((m) => m.id)),
         outcome: auth.outcome,
+        includeMessageText:
+          resolved.loaded.contactAuthConfig.includeMessageText,
         readsMedia: () =>
           turnReadsMedia(
             tenantId,

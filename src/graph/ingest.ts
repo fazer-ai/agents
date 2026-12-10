@@ -5,10 +5,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import {
-  filesNotYetHeld,
-  rendersVoiceNoteWords,
-} from "@/modules/chatwoot/render";
+import { filesNotYetHeld } from "@/modules/chatwoot/render";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import {
   attendanceHasStarted,
@@ -169,11 +166,13 @@ export interface IngestMessageParams {
   completesOnly?: boolean;
 }
 
-// Whether the thread names this customer message without a voice note's words, read outside the
-// ingestion lock: the append re-asks it under the lock, so a stale answer costs a queued job only.
-export async function threadLacksVoiceNoteWords(p: {
+// Whether the thread names this customer message without this voice note's own block, read outside
+// the ingestion lock: the append asks it again under the lock. The block and not any voice note's
+// words, since a turn's input over a burst carries every member's text.
+export async function threadLacksNoteBlock(p: {
   graphThreadId: string;
   messageId: number;
+  block: string;
   checkpointer?: BaseCheckpointSaver;
 }): Promise<boolean> {
   const checkpointer = p.checkpointer ?? (await getCheckpointer());
@@ -184,7 +183,7 @@ export async function threadLacksVoiceNoteWords(p: {
     (state.values as { messages?: BaseMessage[] } | undefined)?.messages ?? [];
   return (
     heldParts(channel, p.messageId).mentioned &&
-    !rendersVoiceNoteWords(textNaming(channel, p.messageId))
+    !textNaming(channel, p.messageId).includes(p.block)
   );
 }
 
@@ -350,13 +349,14 @@ export async function ingestMessageIntoThread(
           : { mentioned: false, pending: [] as LatePart[] };
       const stillPending = params.lateParts?.pending ?? [];
       // A voice note the thread holds the message without: it came on a later update, after a turn
-      // read the message whole, so no mention left it pending. Words still go in after a marker,
-      // never after words, and a repeated block replaces itself under its keyed id.
+      // read the message whole, so no mention left it pending. Asked of this note's own block, since
+      // a turn's input over a burst carries every member's text: another note's words are not these.
+      // A repeated block is held, and words still go in after a marker.
       const audioUnseen =
         held.mentioned &&
         !held.pending.includes("audio") &&
         blocks.audio !== undefined &&
-        !rendersVoiceNoteWords(textNaming(channel, messageId));
+        !textNaming(channel, messageId).includes(blocks.audio);
       const lacking: LatePart[] = audioUnseen
         ? [...held.pending, "audio"]
         : held.pending;

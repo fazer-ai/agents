@@ -150,6 +150,19 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  // A failed first request leaves the product links hidden, so ask again when the tab comes back
+  // or the network does, until one answer gets through.
+  useEffect(() => {
+    if (current) return;
+    const retry = () => void refresh();
+    window.addEventListener("focus", retry);
+    window.addEventListener("online", retry);
+    return () => {
+      window.removeEventListener("focus", retry);
+      window.removeEventListener("online", retry);
+    };
+  }, [current, refresh]);
+
   const brandName = resolveBrandName(config);
 
   // The document title follows the brand name (the default is the product's own brand).

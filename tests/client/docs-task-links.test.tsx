@@ -10,7 +10,7 @@ import * as ThemeModule from "@/client/contexts/ThemeContext";
 import { createTestI18n, withI18n } from "@/tests/utils/i18n";
 import { stubExports } from "@/tests/utils/module-stub";
 
-// fazer-ai/docs#49: each screen that has its own page on docs.fazer.ai links it, in the console's
+// Each screen that has its own page on docs.fazer.ai links it, in the console's
 // language (Portuguese at the docs root, anything else under /en), in a new tab, and only while the
 // current branding lets the product links show.
 //

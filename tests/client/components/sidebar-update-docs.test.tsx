@@ -19,7 +19,7 @@ import * as UpdatesModule from "@/client/contexts/UpdatesContext";
 import { createTestI18n, withI18n } from "@/tests/utils/i18n";
 import { stubExports } from "@/tests/utils/module-stub";
 
-// fazer-ai/docs#49: when a newer release is out, the version line also offers the update page on
+// When a newer release is out, the version line also offers the update page on
 // docs.fazer.ai (how to update and back up), next to the release link it already had.
 
 const ENV_DEFAULTS = {

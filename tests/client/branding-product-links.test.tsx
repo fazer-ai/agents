@@ -5,6 +5,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import * as ThemeModule from "@/client/contexts/ThemeContext";
 import { BRANDING_CACHE_KEY } from "@/lib/branding";
 import { stubExports } from "@/tests/utils/module-stub";
+import { until } from "@/tests/utils/poll";
 
 // The fazer.ai product links (the footer's GitHub and Documentation, and every docs.fazer.ai link on a
 // screen) show only after THIS load got a branding answer that does not hide them. A cached answer is
@@ -42,6 +43,30 @@ const realFetch = globalThis.fetch;
 
 function serve(answer: () => Response) {
   globalThis.fetch = (async () => answer()) as unknown as typeof fetch;
+}
+
+// Holds the mount request open, so a test answers the request the provider itself made.
+let release: ((r: Response) => void) | null = null;
+function serveLater() {
+  release = null;
+  globalThis.fetch = (() =>
+    new Promise<Response>((resolve) => {
+      release = resolve;
+    })) as unknown as typeof fetch;
+}
+
+// Each poll flushes React inside act, so the answer's state updates land between reads.
+async function shownBecomes(value: string) {
+  await until(`links=${value}`, async () => {
+    await act(async () => {});
+    return shown() === value;
+  });
+}
+
+async function answerMount(r: Response) {
+  const respond = await until("the mount request", () => release);
+  await act(async () => respond(r));
+  await shownBecomes("true");
 }
 
 // The provider fetches on mount; the probe also hands the test its refresh, so the test can wait for
@@ -82,10 +107,10 @@ const ok = (body: unknown) =>
 describe("product links follow the current branding", () => {
   test("a cache that shows them waits for this load's answer", async () => {
     localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(config(false)));
-    serve(() => ok(config(false)));
+    serveLater();
     mount();
     expect(shown()).toBe("false");
-    await settled();
+    await answerMount(ok(config(false)));
     expect(shown()).toBe("true");
   });
 
@@ -106,10 +131,23 @@ describe("product links follow the current branding", () => {
   });
 
   test("a cold load shows them once the answer allows it", async () => {
-    serve(() => ok(config(false)));
+    serveLater();
     mount();
     expect(shown()).toBe("false");
+    await answerMount(ok(config(false)));
+    expect(shown()).toBe("true");
+  });
+
+  test("after a failed request, the tab coming back asks again", async () => {
+    serve(() => new Response("boom", { status: 503 }));
+    mount();
     await settled();
+    expect(shown()).toBe("false");
+    serve(() => ok(config(false)));
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await shownBecomes("true");
     expect(shown()).toBe("true");
   });
 });

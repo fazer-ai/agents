@@ -1793,11 +1793,9 @@ export function ChannelsPage() {
               "Enter your Chatwoot URL and admin token once. We validate them and then let you pick which accounts to answer.",
             )}
           </p>
-          <div className="flex justify-center">
-            <DocsLink path={DOCS_PATHS.agentsChatwoot}>
-              {t("docsLink.chatwoot", "How to connect Chatwoot")}
-            </DocsLink>
-          </div>
+          <DocsLink path={DOCS_PATHS.agentsChatwoot} className="self-center">
+            {t("docsLink.chatwoot", "How to connect Chatwoot")}
+          </DocsLink>
           <FormField
             label={t("channels.baseUrl", "Base URL")}
             required

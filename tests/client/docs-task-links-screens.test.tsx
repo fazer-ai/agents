@@ -10,7 +10,7 @@ import { ThemeProvider } from "@/client/contexts/ThemeContext";
 import { ChannelsPage } from "@/client/pages/ChannelsPage";
 import { createTestI18n, withI18n } from "@/tests/utils/i18n";
 
-// fazer-ai/docs#49: the Chatwoot connect window links its own page on
+// The Chatwoot connect window links its own page on
 // docs.fazer.ai, in the console's language. (The white-label switch is covered with the other
 // screens in docs-task-links.test.tsx; here the branding is the provider-less default.)
 

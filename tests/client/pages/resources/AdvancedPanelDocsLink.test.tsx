@@ -8,7 +8,7 @@ import { ProactiveBreakerProvider } from "@/client/contexts/ProactiveBreakerCont
 import { AdvancedPanel } from "@/client/pages/resources/AdvancedPanel";
 import { createTestI18n, withI18n } from "@/tests/utils/i18n";
 
-// fazer-ai/docs#49: the Langfuse card links the Langfuse page on docs.fazer.ai, in the console's
+// The Langfuse card links the Langfuse page on docs.fazer.ai, in the console's
 // language. (The white-label switch is covered in tests/client/docs-task-links.test.tsx.)
 
 const realFetch = globalThis.fetch;

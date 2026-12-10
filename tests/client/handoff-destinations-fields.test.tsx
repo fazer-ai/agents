@@ -174,6 +174,25 @@ describe("ticking destinations", () => {
   });
 });
 
+describe("the help under the list", () => {
+  test("one sentence says what the list does, and it follows the default", () => {
+    mount(BASE);
+    const said = (re: RegExp) => screen.queryAllByText(re).length;
+    expect([
+      said(/With none ticked, it sees/),
+      said(/goes to the default/),
+    ]).toEqual([1, 0]);
+    fireEvent.click(box("Sales"));
+    expect([said(/Chatwoot routing/), said(/goes to the default/)]).toEqual([
+      1, 0,
+    ]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Default" }));
+    expect([said(/Chatwoot routing/), said(/goes to the default/)]).toEqual([
+      0, 1,
+    ]);
+  });
+});
+
 describe("the account a saved list belongs to", () => {
   const OTHER: HandoffUiState = {
     ...BASE,

@@ -111,10 +111,22 @@ export function HandoffDestinationsFields({
     <FormField
       label={t("editor.handoffDestinations", "Destinations the AI can choose")}
       group
-      description={t(
-        "editor.handoffDestinationsHint",
-        "Optional. Tick where the AI may send a conversation and say when to use each one: it sees only these. With none ticked, it sees the members of the conversation's inbox and all your teams.",
-      )}
+      description={
+        saved.length === 0
+          ? t(
+              "editor.handoffDestinationsHint",
+              "Optional. Tick where the AI may send a conversation and say when to use each one: it sees only these. With none ticked, it sees the members of the conversation's inbox and all your teams.",
+            )
+          : hasDefault
+            ? t(
+                "editor.handoffDestinationsDefaultHint",
+                "The AI sees only the ticked destinations. A choice off the list, or no choice, goes to the default. With none ticked, it sees the inbox's members and all your teams.",
+              )
+            : t(
+                "editor.handoffDestinationsNoDefaultHint",
+                "The AI sees only the ticked destinations. With no default, a choice off the list, or no choice, goes to Chatwoot routing. With none ticked, it sees the inbox's members and all your teams.",
+              )
+      }
     >
       {rows.length === 0 ? (
         <p className="text-text-muted text-xs">
@@ -125,7 +137,7 @@ export function HandoffDestinationsFields({
         </p>
       ) : (
         <ul
-          className="border-border flex flex-col divide-y rounded-md border"
+          className="divide-border border-border flex flex-col divide-y rounded-md border"
           aria-label={t(
             "editor.handoffDestinations",
             "Destinations the AI can choose",
@@ -194,19 +206,6 @@ export function HandoffDestinationsFields({
             );
           })}
         </ul>
-      )}
-      {saved.length > 0 && (
-        <p className="text-text-muted text-xs">
-          {hasDefault
-            ? t(
-                "editor.handoffDestinationsDefaultHint",
-                "A choice off the list, or no choice, goes to the default.",
-              )
-            : t(
-                "editor.handoffDestinationsNoDefaultHint",
-                "With no default, a choice off the list, or no choice, is left to Chatwoot routing.",
-              )}
-        </p>
       )}
     </FormField>
   );

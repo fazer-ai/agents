@@ -2036,10 +2036,15 @@ export function ToolGrantsEditor({
             )}
             {handoff.mode === "agent_choice" && !decides && (
               <p className="text-text-muted text-xs">
-                {t(
-                  "editor.handoffAgentChoiceHint",
-                  "The AI sees the members of the conversation's inbox and your Chatwoot teams, and picks one when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
-                )}
+                {handoff.destinations.length > 0
+                  ? t(
+                      "editor.handoffAgentChoiceListHint",
+                      "The AI picks one of the destinations ticked below when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
+                    )
+                  : t(
+                      "editor.handoffAgentChoiceHint",
+                      "The AI sees the members of the conversation's inbox and your Chatwoot teams, and picks one when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
+                    )}
               </p>
             )}
             {handoff.mode === "agent_choice" &&

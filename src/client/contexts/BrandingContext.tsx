@@ -64,6 +64,9 @@ interface BrandingContextValue {
   // <Logo> renders nothing — so a cold first load never flashes the default logo before we know
   // which one applies. A returning visitor (cache hit) is ready synchronously on the first render.
   ready: boolean;
+  // true only once THIS load fetched the branding. The cache paints the brand early, but it can be
+  // older than the white-label switch, so whatever that switch hides waits for a current answer.
+  current: boolean;
   refresh: () => Promise<void>;
 }
 
@@ -125,6 +128,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<BrandingData | null>(readCache);
   // Ready immediately on a cache hit; otherwise wait for the first fetch to settle (see above).
   const [ready, setReady] = useState<boolean>(config !== null);
+  const [current, setCurrent] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -132,6 +136,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
       if (!error && data) {
         setConfig(data);
         writeCache(data);
+        setCurrent(true);
       }
     } catch {
       // Non-fatal: fall back to the cached/default theme/logo/favicon.
@@ -181,8 +186,8 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   }, [config, resolvedTheme]);
 
   const value = useMemo<BrandingContextValue>(
-    () => ({ config, logoUrl, markUrl, brandName, ready, refresh }),
-    [config, logoUrl, markUrl, brandName, ready, refresh],
+    () => ({ config, logoUrl, markUrl, brandName, ready, current, refresh }),
+    [config, logoUrl, markUrl, brandName, ready, current, refresh],
   );
 
   return (
@@ -202,9 +207,18 @@ const DEFAULT_VALUE: BrandingContextValue = {
   brandName: resolveBrandName(null),
   // Outside the provider (isolated component tests) we render defaults immediately, never gated.
   ready: true,
+  current: true,
   refresh: async () => {},
 };
 
 export function useBranding(): BrandingContextValue {
   return useContext(BrandingContext) ?? DEFAULT_VALUE;
+}
+
+// Whether the fazer.ai product links may show: the footer's GitHub and Documentation entries and
+// every docs.fazer.ai link on a screen. Only a branding answer from this load counts, so a stale cache
+// or a failed request never shows them on an install whose white-label switch hides them.
+export function useProductLinks(): boolean {
+  const { config, current } = useBranding();
+  return current && config?.hideGithubLink !== true;
 }

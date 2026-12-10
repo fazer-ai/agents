@@ -26,14 +26,15 @@ stubExports(ThemeModule, {
 });
 
 let branding: Record<string, unknown> | null = null;
-let brandingReady = true;
+let brandingCurrent = true;
 stubExports(BrandingModule, {
   useBranding: () => ({
     config: branding,
     logoUrl: null,
     markUrl: null,
     brandName: "fazer.ai agents",
-    ready: brandingReady,
+    ready: true,
+    current: brandingCurrent,
     refresh: async () => {},
   }),
 });
@@ -62,7 +63,7 @@ function docsLink() {
 beforeEach(() => {
   localStorage.clear();
   branding = null;
-  brandingReady = true;
+  brandingCurrent = true;
 });
 afterEach(() => cleanup());
 
@@ -97,8 +98,8 @@ describe("sidebar documentation link", () => {
     expect(screen.queryByRole("link", { name: /github/i })).toBeNull();
   });
 
-  test("waits for the branding before showing the product links", () => {
-    brandingReady = false;
+  test("waits for this load's branding answer before showing the product links", () => {
+    brandingCurrent = false;
     renderSidebar(createTestI18n("en"));
     expect(docsLink()).toBeNull();
     expect(screen.queryByRole("link", { name: /github/i })).toBeNull();

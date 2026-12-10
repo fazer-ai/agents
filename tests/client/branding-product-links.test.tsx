@@ -1,0 +1,115 @@
+/// <reference lib="dom" />
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import * as ThemeModule from "@/client/contexts/ThemeContext";
+import { BRANDING_CACHE_KEY } from "@/lib/branding";
+import { stubExports } from "@/tests/utils/module-stub";
+
+// The fazer.ai product links (the footer's GitHub and Documentation, and every docs.fazer.ai link on a
+// screen) show only after THIS load got a branding answer that does not hide them. A cached answer is
+// not current: an admin may have turned the white-label switch on since it was written, and a failed
+// request says nothing about the switch.
+
+stubExports(ThemeModule, {
+  useThemedAsset: (path: string) => ({ src: path }),
+  useTheme: () => ({
+    theme: "dark",
+    resolvedTheme: "dark",
+    setTheme: () => {},
+  }),
+});
+
+const { BrandingProvider, useBranding, useProductLinks } = await import(
+  "@/client/contexts/BrandingContext"
+);
+
+const config = (hideGithubLink: boolean) => ({
+  brandName: null,
+  colorMode: "SIMPLE",
+  brandColor: null,
+  tokensLight: null,
+  tokensDark: null,
+  logo: { dark: false, light: false },
+  favicon: { dark: false, light: false },
+  siteUrl: null,
+  supportEmail: null,
+  hideGithubLink,
+  version: 1,
+});
+
+const realFetch = globalThis.fetch;
+
+function serve(answer: () => Response) {
+  globalThis.fetch = (async () => answer()) as unknown as typeof fetch;
+}
+
+// The provider fetches on mount; the probe also hands the test its refresh, so the test can wait for
+// one answer to be fully applied (awaiting it) instead of sleeping for a guess.
+let refreshNow: () => Promise<void> = async () => {};
+function Probe() {
+  refreshNow = useBranding().refresh;
+  return <div data-testid="links">{String(useProductLinks())}</div>;
+}
+
+const shown = () => screen.getByTestId("links").textContent;
+
+function mount() {
+  render(
+    <BrandingProvider>
+      <Probe />
+    </BrandingProvider>,
+  );
+}
+
+async function settled() {
+  await act(async () => {
+    await refreshNow();
+  });
+}
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = realFetch;
+});
+
+const ok = (body: unknown) =>
+  new Response(JSON.stringify(body), {
+    headers: { "Content-Type": "application/json" },
+  });
+
+describe("product links follow the current branding", () => {
+  test("a cache that shows them waits for this load's answer", async () => {
+    localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(config(false)));
+    serve(() => ok(config(false)));
+    mount();
+    expect(shown()).toBe("false");
+    await settled();
+    expect(shown()).toBe("true");
+  });
+
+  test("an answer that hides them wins over a cache that showed them", async () => {
+    localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(config(false)));
+    serve(() => ok(config(true)));
+    mount();
+    await settled();
+    expect(shown()).toBe("false");
+  });
+
+  test("a failed request keeps them hidden, even with a cache that showed them", async () => {
+    localStorage.setItem(BRANDING_CACHE_KEY, JSON.stringify(config(false)));
+    serve(() => new Response("boom", { status: 500 }));
+    mount();
+    await settled();
+    expect(shown()).toBe("false");
+  });
+
+  test("a cold load shows them once the answer allows it", async () => {
+    serve(() => ok(config(false)));
+    mount();
+    expect(shown()).toBe("false");
+    await settled();
+    expect(shown()).toBe("true");
+  });
+});

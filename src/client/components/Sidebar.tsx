@@ -3,19 +3,23 @@ import { PanelLeftClose, PanelLeftOpen, RotateCw, X } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, NavLink } from "react-router";
-
+import { DocsLink } from "@/client/components/DocsLink";
 import { useModalController } from "@/client/components/Modal";
 import { SupportModal } from "@/client/components/SupportModal";
 import { Tooltip } from "@/client/components/Tooltip";
 import { usePendingApprovals } from "@/client/contexts/ApprovalsContext";
 import { useAuth } from "@/client/contexts/AuthContext";
-import { useBranding } from "@/client/contexts/BrandingContext";
+import {
+  useBranding,
+  useProductLinks,
+} from "@/client/contexts/BrandingContext";
 import { useConfirmLeave } from "@/client/contexts/NavGuardContext";
 import {
   SIDEBAR_COLLAPSED_WIDTH,
   useSidebar,
 } from "@/client/contexts/SidebarContext";
 import { useUpdates } from "@/client/contexts/UpdatesContext";
+import { DOCS_PATHS } from "@/client/lib/docs";
 import { APP_VERSION, IS_FREE } from "@/client/lib/env";
 import {
   AGENTS_REPO_URL,
@@ -191,7 +195,8 @@ function SidebarFooter({
   showCollapseToggle = false,
 }: SidebarFooterProps) {
   const { t, i18n } = useTranslation();
-  const { config: branding, ready: brandingReady } = useBranding();
+  const { config: branding } = useBranding();
+  const productLinks = useProductLinks();
   const supportModal = useModalController();
 
   if (!SUPPORT_LINK && SECONDARY_LINKS.length === 0 && !showCollapseToggle)
@@ -206,9 +211,8 @@ function SidebarFooter({
       ? branding.siteUrl
       : null;
   const customSupportEmail = branding?.supportEmail?.trim() || null;
-  // Until the branding settles (a cold first load with no cache), the product links stay out: an
-  // install that hides them must not show them while its config is still on the way.
-  const hideProductLinks = !brandingReady || branding?.hideGithubLink === true;
+  // The product links wait for this load's branding answer (a cache can predate the switch).
+  const hideProductLinks = !productLinks;
 
   const supportEmail = SUPPORT_LINK
     ? (customSupportEmail ??
@@ -448,6 +452,11 @@ function SidebarVersion({ collapsed = false }: { collapsed?: boolean }) {
             </Tooltip>
           ) : (
             full
+          )}
+          {hasUpdate && !stale && (
+            <DocsLink path={DOCS_PATHS.agentsUpdates} compact>
+              {t("docsLink.updates", "how to update")}
+            </DocsLink>
           )}
         </span>
       )}

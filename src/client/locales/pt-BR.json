@@ -1504,6 +1504,13 @@
       "worker": "processo {{name}}"
     }
   },
+  "docsLink": {
+    "chatwoot": "Como conectar o Chatwoot",
+    "firstAccess": "Guia de primeiro acesso",
+    "langfuse": "Guia de configuração do Langfuse",
+    "proAccess": "Como funciona o acesso ao Pro",
+    "updates": "como atualizar"
+  },
   "documentApproval": {
     "again": "Pedido de novo, com a data de hoje. Este é o pedido novo.",
     "againFailed": "Não foi possível pedir de novo.",

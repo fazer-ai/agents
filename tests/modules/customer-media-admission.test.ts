@@ -14,6 +14,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import type { TenantContext } from "@/lib/tenancy";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { closeLateNotesFoldedIn } from "@/modules/chatwoot/delivery-sweep";
 import { turnReadsMedia } from "@/modules/chatwoot/media-reader";
 import { admitCustomerMedia } from "@/modules/contact-auth/media-admission";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
@@ -510,4 +511,55 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
       await turnReadsMedia(tenantId, inboxDbId, 1240, agentId, down, true),
     ).toBe(true);
   });
+  // A turn that heard a late voice note closes only that note's row put back for its recovery, on
+  // the turn's own route: a reading in flight, another route's memory, a creation or another
+  // message keep their own close.
+  test.each([
+    ["the note's row, dead, on this route", {}, "PROCESSED"],
+    ["a row being read", { status: "PROCESSING" as const }, "PROCESSING"],
+    ["another bot's route", { routeAgentBotId: 98 }, "DEAD"],
+    ["a watcher's route", { routeObserved: true }, "DEAD"],
+    ["the message's creation", { event: "message_created" }, "DEAD"],
+    ["an update that is no late note", { lateMediaUnread: null }, "DEAD"],
+    ["another message", { inboundMessageId: 32 }, "DEAD"],
+  ] as const)(
+    "a turn that heard a late note closes: %s",
+    async (label, over, expected) => {
+      const row = await suDb.chatwootWebhookDelivery.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          deliveryId: `cma-late-${process.pid}-${label}`,
+          event: "message_updated",
+          status: "DEAD",
+          conversationId: 1250,
+          inboundMessageId: 31,
+          routeAgentBotId: 9,
+          lateMediaUnread: true,
+          payload: "body",
+          ...over,
+        },
+        select: { id: true },
+      });
+      try {
+        await closeLateNotesFoldedIn({
+          tenantId,
+          instanceId,
+          conversationId: 1250,
+          routeAgentBotId: 9,
+          messageIds: [31],
+          base: appDb,
+        });
+        const after = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+          where: { id: row.id },
+          select: { status: true, turnCovered: true, payload: true },
+        });
+        expect(after.status).toBe(expected);
+        expect(after.payload).toBe(expected === "PROCESSED" ? null : "body");
+        expect(after.turnCovered).toBe(expected === "PROCESSED" ? true : null);
+      } finally {
+        await suDb.chatwootWebhookDelivery.delete({ where: { id: row.id } });
+      }
+    },
+  );
 });

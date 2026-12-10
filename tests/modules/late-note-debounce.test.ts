@@ -23,6 +23,7 @@ import {
   mediaAdmissionKey,
   mediaAlreadyAdmitted,
 } from "@/modules/contact-auth/state";
+import { reengageConversation } from "@/modules/conversations/reengage";
 import { flushDebounceJob } from "@/modules/debounce/handler";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -386,7 +387,8 @@ describe.skipIf(!dbUp)(
         data: { status: "DONE" },
       });
 
-      // The recovery's next attempt closes on the turn's coverage, with nothing to append.
+      // The flush closed the note's row in the write that says it folded the words in: the
+      // recovery's next attempt finds it settled, with nothing to append.
       expect(
         await recoverStrandedDelivery({
           tenantId,
@@ -394,7 +396,7 @@ describe.skipIf(!dbUp)(
           base: appDb,
           deps,
         }),
-      ).toBe("covered");
+      ).toBe("superseded");
       expect(await runIngests()).toBe(0);
 
       const state = await buildThreadStateGraph(memory).getState({
@@ -952,6 +954,211 @@ describe.skipIf(!dbUp)(
       },
     );
 
+    // A re-engage that heard a late voice note settles the note's debt in the same write that says a
+    // turn folded its words in: a restart before the note's recovery does not send it to STT again.
+    test("a re-engage that heard a late note closes its debt, so a restart's recovery does not read it again", async () => {
+      const convId = 9814;
+      const messageId = convId + 100;
+      const key = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `auth-${convId}`,
+          kind: "bearer_token",
+          secret: encryptJson("AUTH"),
+        },
+        select: { id: true },
+      });
+      const before = await suDb.agent.findUniqueOrThrow({
+        where: { id: agentId },
+        select: { settings: true },
+      });
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: {
+          settings: {
+            ...(before.settings as Record<string, unknown>),
+            contactAuth: {
+              enabled: true,
+              url: "https://203.0.113.9:9443/check",
+              credentialRef: `vault:${key.id}`,
+              handoffEnabled: false,
+            },
+          },
+        },
+      });
+      const answers: Array<"allowed" | "error" | "denied"> = [];
+      // The gate's contract: a 401 is a denial.
+      const contactAuthFetch = (async () => {
+        const answer = answers.shift();
+        return answer === "error"
+          ? new Response("down", { status: 500 })
+          : answer === "denied"
+            ? new Response("no", { status: 401 })
+            : new Response(JSON.stringify({ authorized: true }), {
+                status: 200,
+              });
+      }) as unknown as typeof fetch;
+      let sttCalls = 0;
+      let sttOk = false;
+      const sttFetch = (async () => {
+        sttCalls += 1;
+        return sttOk
+          ? new Response(JSON.stringify({ text: WORDS }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          : new Response("down", { status: 503 });
+      }) as unknown as typeof fetch;
+      const memory = new MemorySaver();
+      const makeClient = client(messageId, [], false);
+      try {
+        const n = normalizeChatwootEvent({
+          event: "message_created",
+          id: messageId,
+          content: "",
+          message_type: "incoming",
+          private: false,
+          created_at: SENT_AT,
+          sender: { id: convId, name: "Cliente", type: "contact" },
+          inbox: { id: INBOX, name: "Suporte" },
+          attachments: [
+            {
+              id: 5000 + messageId,
+              file_type: "audio",
+              data_url: "https://chat.repro.example/audio.ogg",
+            },
+          ],
+          conversation: {
+            id: convId,
+            inbox_id: INBOX,
+            status: "pending",
+            contact_inbox: { id: 81_000 + convId },
+            meta: {
+              assignee: null,
+              sender: {
+                id: convId,
+                name: "Cliente",
+                phone_number: "+5511966665555",
+              },
+            },
+          },
+        });
+        if (!n) throw new Error("the webhook did not normalize");
+        answers.push("allowed");
+        await recordAndProcessChatwootDelivery({
+          tenantId,
+          instanceId,
+          deliveryId: `rdl-${process.pid}-${messageId}-created`,
+          agentBotId: BOT,
+          normalized: n,
+          base: appDb,
+          deps: {
+            makeClient,
+            makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+            checkpointer: memory,
+            sleep: async () => {},
+            sttFetch,
+            contactAuthFetch,
+          },
+        });
+        // The restart: this process holds no annotation and, but in the last case, no yes.
+        await new Promise((r) => setTimeout(r, 5));
+        clearMediaAnnotations();
+        clearContactAuthState();
+        sttOk = true;
+        // The update that follows the note reaches a gate whose endpoint is down: no answer, so no
+        // refusal is written and the note is not read.
+        answers.push("error");
+        await recordAndProcessChatwootDelivery({
+          tenantId,
+          instanceId,
+          deliveryId: `rdl-${process.pid}-${messageId}-updated`,
+          agentBotId: BOT,
+          normalized: { ...n, event: "message_updated" },
+          base: appDb,
+          deps: {
+            makeClient,
+            makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+            checkpointer: memory,
+            sleep: async () => {},
+            sttFetch,
+            contactAuthFetch,
+          },
+        });
+        expect(
+          (
+            await suDb.conversation.findFirstOrThrow({
+              where: { tenantId, chatwootConversationId: convId },
+              select: { mediaRefusedThroughMessageId: true },
+            })
+          ).mediaRefusedThroughMessageId,
+        ).toBeNull();
+        const lateRow = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: {
+            tenantId,
+            deliveryId: `rdl-${process.pid}-${messageId}-updated`,
+          },
+          select: { id: true, status: true },
+        });
+        expect(lateRow.status).toBe("DEAD");
+        sttCalls = 0;
+        answers.length = 0;
+        const convDbId = (
+          await suDb.conversation.findFirstOrThrow({
+            where: { tenantId, chatwootConversationId: convId },
+            select: { id: true },
+          })
+        ).id;
+        const deps = {
+          makeClient,
+          makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+          checkpointer: memory,
+          sleep: async () => {},
+          sttFetch,
+          contactAuthFetch,
+        };
+        answers.push("allowed", "allowed");
+        const res = await reengageConversation(
+          { tenantId, userId: null, role: "TENANT_ADMIN" },
+          convDbId,
+          deps,
+          appDb,
+        );
+        expect(res.outcome).toBe("posted");
+        expect(sttCalls).toBe(1);
+        expect(
+          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: lateRow.id },
+            select: { status: true, turnCovered: true },
+          }),
+        ).toEqual({ status: "PROCESSED", turnCovered: true });
+        // The restart, then the note's recovery.
+        clearMediaAnnotations();
+        clearContactAuthState();
+        answers.push("allowed", "allowed");
+        await recoverStrandedDelivery({
+          tenantId,
+          deliveryRowId: lateRow.id,
+          base: appDb,
+          deps,
+        });
+        expect(sttCalls).toBe(1);
+        expect(
+          (
+            await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+              where: { id: lateRow.id },
+              select: { status: true },
+            })
+          ).status,
+        ).toBe("PROCESSED");
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { settings: before.settings as never },
+        });
+      }
+    });
+
     // A test responder remembers nothing between turns, so a stranded update with the words has no
     // proof of its own until the queued flush reads them in with the message: its recovery waits for
     // that flush instead of spending its attempts and reporting the memory lost.
@@ -1081,15 +1288,13 @@ describe.skipIf(!dbUp)(
             base: appDb,
             deps,
           }),
-        ).toBe("covered");
+        ).toBe("superseded");
         expect(
-          (
-            await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-              where: { id: lateRow.id },
-              select: { status: true },
-            })
-          ).status,
-        ).toBe("PROCESSED");
+          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+            where: { id: lateRow.id },
+            select: { status: true, turnCovered: true },
+          }),
+        ).toEqual({ status: "PROCESSED", turnCovered: true });
       } finally {
         await suDb.agent.update({
           where: { id: agentId },

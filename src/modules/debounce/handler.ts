@@ -39,6 +39,7 @@ import {
   transcriptionPending,
 } from "@/modules/chatwoot/annotations";
 import {
+  closeLateNotesFoldedIn,
   decideDoubtfulRows,
   recordTurnCoverage,
   retireCoveredDeliveries,
@@ -1275,6 +1276,23 @@ export async function coalesceAndRunTurn(
           messageIds: withWords.map((m) => m.id),
           base,
         });
+        // NOTE: A late voice note this turn heard is in this route's memory now, so its recovery owes
+        // nothing more. Best-effort: a miss leaves the recovery to read it again, never a loss.
+        await closeLateNotesFoldedIn({
+          tenantId,
+          instanceId,
+          conversationId,
+          routeAgentBotId: agentBotId,
+          messageIds: withWords.map((m) => m.id),
+          base,
+        }).catch((e: unknown) =>
+          logger.warn(
+            "%s: could not close the late voice notes the turn heard (conv=%s): %s",
+            ctx.label,
+            String(conversationId),
+            err(e),
+          ),
+        );
       }
     },
     // A doubtful send decides the burst's DEAD rows here, before the turn releases its claim: a worker

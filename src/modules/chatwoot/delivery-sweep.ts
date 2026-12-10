@@ -152,6 +152,46 @@ export async function recordTurnCoverage(params: {
   });
 }
 
+// A late voice note's debt is its words in this route's memory: a turn of the same route that folded
+// those words in settles it, and the close carries that fact (`turn_covered`) in the same write. Only
+// a row put back DEAD for its recovery, so a reading in flight keeps its own close. A watcher's route
+// remembers apart from the responder's, so another route's row is left to its own recovery.
+export async function closeLateNotesFoldedIn(params: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  routeAgentBotId: number | null;
+  messageIds: number[];
+  base: PrismaClient;
+}): Promise<number> {
+  if (params.routeAgentBotId === null || params.messageIds.length === 0)
+    return 0;
+  const { count } = await runScopedOn(
+    params.base,
+    sysCtx(params.tenantId),
+    (db) =>
+      db.chatwootWebhookDelivery.updateMany({
+        where: {
+          chatwootInstanceId: params.instanceId,
+          conversationId: params.conversationId,
+          inboundMessageId: { in: params.messageIds },
+          event: { not: TURN_BEARING_EVENT },
+          lateMediaUnread: { not: null },
+          status: { in: ["DEAD"] },
+          routeAgentBotId: params.routeAgentBotId,
+          OR: [{ routeObserved: null }, { routeObserved: false }],
+        },
+        data: {
+          status: "PROCESSED",
+          processedAt: new Date(),
+          turnCovered: true,
+          payload: null,
+        },
+      }),
+  );
+  return count;
+}
+
 // How a turn's messages ended for the customer, said by the caller (`retireCoveredDeliveries`).
 // "unconfirmed" settles a live row like the trigger's own (the turn ran and the conversation carries
 // the doubt as its error badge) but corrects no DEAD row: `answered_late` would say an answer landed

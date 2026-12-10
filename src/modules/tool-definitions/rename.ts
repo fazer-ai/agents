@@ -9,12 +9,13 @@ import {
   customToolFor,
   loadTenantTools,
   loadToolIdentities,
-  ownerAfterRename,
+  resolveNameForAgent,
   type TenantTools,
   type ToolIdentities,
+  type ToolOwner,
 } from "@/graph/tools/name-owners";
 import { normalizeToolName } from "@/graph/tools/toolName";
-import { AppError } from "@/lib/errors";
+import { AppError, phrase, type TranslatedParam } from "@/lib/errors";
 import type { ScopedDb, TenantContext } from "@/lib/tenancy";
 import {
   isNativeDecisionTool,
@@ -265,13 +266,75 @@ export function announceFollowedAgents(
   }
 }
 
+// The tool already answering to a name, as the refusal names it.
+async function holderPhrase(
+  db: ScopedDb,
+  owner: ToolOwner,
+  name: string,
+): Promise<TranslatedParam> {
+  switch (owner.source) {
+    case "http":
+    case "code": {
+      const row = await renamedRow(db, owner.source, owner.id);
+      const n = row?.name ?? name;
+      return owner.source === "http"
+        ? phrase("errors.toolHolderHttp", `the HTTP tool "${n}"`, { name: n })
+        : phrase("errors.toolHolderCode", `the code tool "${n}"`, { name: n });
+    }
+    case "toolpack": {
+      const n =
+        (
+          await db.integrationInstance.findUnique({
+            where: { id: owner.instanceId },
+            select: { name: true },
+          })
+        )?.name ?? name;
+      return phrase(
+        "errors.toolHolderIntegration",
+        `an action of the integration "${n}"`,
+        { name: n },
+      );
+    }
+    case "mcp": {
+      const n =
+        (
+          await db.mcpServerConnection.findUnique({
+            where: { id: owner.connId },
+            select: { name: true },
+          })
+        )?.name ?? name;
+      return phrase(
+        "errors.toolHolderMcp",
+        `a tool of the MCP connection "${n}"`,
+        { name: n },
+      );
+    }
+    case "document": {
+      const n =
+        (
+          await db.documentTemplate.findUnique({
+            where: { id: owner.templateId },
+            select: { name: true },
+          })
+        )?.name ?? name;
+      return phrase(
+        "errors.toolHolderDocument",
+        `the document template "${n}"`,
+        { name: n },
+      );
+    }
+    default:
+      return phrase("errors.toolHolderBuiltIn", "a built-in tool");
+  }
+}
+
 // Renames a custom tool row and carries every reference the tenant's agents keep by its old
 // model-facing name, for the agents whose old name resolves to THIS row (`customToolFor`, through
 // `resolveNameForAgent`, so a name another source of the agent's toolset answers to stays that
-// source's). For each of them the new name is projected by the same rule (`ownerAfterRename`): when
-// another tool of that agent would answer to it, the references would reach that tool, and the rename
-// is refused (409) naming the agent. Runs inside the caller's tenant transaction, under the tool
-// namespace lock. A new spelling of the same model-facing name (`Foo` to `foo`) writes the row and
+// source's). For each of them, and for each agent granting the row, the new name is asked of the
+// same function: when another tool of that agent answers to it, whatever the precedence, the rename
+// is refused (409) naming the agent and the tool. Runs inside the caller's tenant transaction, under
+// the tool namespace lock. A new spelling of the same model-facing name (`Foo` to `foo`) writes the row and
 // moves nothing.
 export async function renameCustomTool(
   db: ScopedDb,
@@ -297,11 +360,24 @@ export async function renameCustomTool(
       input.reason === "upgrade" && !input.repair
         ? NATIVE_TOOL_NAMES.filter((n) => n !== fromName)
         : undefined;
-    // Read once for every agent below, and only once an agent has a reference to move.
+    // The agents whose toolset the rename changes: the row's name is theirs to claim.
+    const granting = new Set(
+      (
+        await db.agentToolSelection.findMany({
+          where:
+            input.kind === "http"
+              ? { toolDefinitionId: input.id }
+              : { codeToolDefinitionId: input.id },
+          select: { agentId: true },
+        })
+      ).map((g) => g.agentId),
+    );
+    // Read once for every agent below, and only once an agent has a reference to move or a grant.
     let tenant: TenantTools | undefined;
     for (const agent of agents) {
       const next = carryToolRenames(agent.settings, renames);
-      if (next === agent.settings) continue;
+      const moves = next !== agent.settings;
+      if (!moves && !granting.has(agent.id)) continue;
       tenant ??= await loadTenantTools(db);
       const ids = await loadToolIdentities(
         db,
@@ -310,18 +386,26 @@ export async function renameCustomTool(
         natives,
         tenant,
       );
-      const target = customToolFor(ids, fromName);
-      if (target?.kind !== input.kind || target.id !== input.id) continue;
-      const after = ownerAfterRename(ids, input, toName);
-      if (after && !(after.source === input.kind && after.id === input.id)) {
-        throw new AppError(
-          `tool name answers to another tool for agent "${agent.name}"`,
-          409,
-          "errors.toolNameTakenForAgent",
-          { agent: agent.name },
-          "name",
+      const target = moves ? customToolFor(ids, fromName) : undefined;
+      const follows = target?.kind === input.kind && target.id === input.id;
+      // A rename never takes a name another tool of the agent has, whatever the precedence, and is
+      // never taken by one: renaming only adds this row's claim, so after it the name is this row's
+      // or still its present owner's. The row is under another name now, so any owner is another tool.
+      const holder = resolveNameForAgent(ids, toName);
+      if (holder) {
+        const tool = await holderPhrase(db, holder, toName);
+        throw Object.assign(
+          new AppError(
+            `For agent "${agent.name}", ${tool.message} already answers to "${toName}".`,
+            409,
+            "errors.toolNameTakenForAgent",
+            { agent: agent.name, name: toName, holder: tool.message },
+            "name",
+          ),
+          { translatedParams: { holder: tool } },
         );
       }
+      if (!follows) continue;
       const saved = await db.agent.update({
         where: { id: agent.id },
         data: { settings: next as Prisma.InputJsonValue },

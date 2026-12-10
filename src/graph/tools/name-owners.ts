@@ -154,10 +154,6 @@ export interface CustomToolRow {
 // rows the agent grants, enabled or not.
 export interface ToolIdentities {
   owners: ReadonlyMap<string, ToolOwner>;
-  // What `owners` was computed from, so a rename can project the owners it would leave.
-  selections: AgentToolSelections;
-  natives: readonly string[];
-  configNatives: readonly string[];
   rows: readonly CustomToolRow[];
   granted: ReadonlySet<string>;
   // The names each row (`http:<id>`) had before a recorded rename, normalized, oldest first.
@@ -187,29 +183,6 @@ export function resolveNameForAgent(
   name: string,
 ): ToolOwner | undefined {
   return ids.owners.get(name);
-}
-
-// Who `name` would reach for this agent once the custom row is renamed to it, by the same rule over
-// the agent's grants with the row under its new name.
-export function ownerAfterRename(
-  ids: ToolIdentities,
-  row: { kind: "http" | "code"; id: bigint },
-  name: string,
-): ToolOwner | undefined {
-  const rename = <D extends { id: bigint; name: string }>(defs: D[]): D[] =>
-    defs.map((d) => (d.id === row.id ? { ...d, name } : d));
-  const sel: AgentToolSelections = {
-    ...ids.selections,
-    httpToolDefs:
-      row.kind === "http"
-        ? rename(ids.selections.httpToolDefs)
-        : ids.selections.httpToolDefs,
-    codeToolDefs:
-      row.kind === "code"
-        ? rename(ids.selections.codeToolDefs)
-        : ids.selections.codeToolDefs,
-  };
-  return toolNameOwners(sel, ids.natives, ids.configNatives).get(name);
 }
 
 // The custom tool an agent means by `name`, or undefined when another source answers to it or no
@@ -336,9 +309,6 @@ export async function loadToolIdentities(
   }
   return {
     owners: toolNameOwners(selections, natives, configNatives),
-    selections,
-    natives,
-    configNatives,
     rows: shared.rows,
     granted,
     formerNames: shared.formerNames,

@@ -18,6 +18,7 @@ import {
   toolNameOwners,
 } from "@/graph/tools/name-owners";
 import { buildNativeTools } from "@/graph/tools/native";
+import { normalizeToolName } from "@/graph/tools/toolName";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { updateCodeTool } from "@/modules/code-tools/service";
@@ -373,6 +374,126 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
       expect(Object.hasOwn(mocks, RENAMED)).toBe(c.mockFollows ?? c.follows);
     });
   }
+
+  // A rename never takes a name another tool of the agent has, even one its precedence would win:
+  // here the HTTP tool, assembled ahead of the toolpack, would push the integration's action out of
+  // the agent's toolset in silence.
+  for (const credentialRef of ["vault://agenda", null]) {
+    test(`renaming onto the name of the agent's integration action (${credentialRef ? "with" : "without"} credential) is refused, and the action stays`, async () => {
+      const http = await httpRow("agendar_b2", true);
+      const a = await suDb.agent.create({
+        data: {
+          tenantId,
+          name: "B2",
+          systemPrompt: "x",
+          modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+          // Without a reference to move, the grant alone puts the agent in the check.
+          settings: (credentialRef
+            ? {
+                toolPreconditions: {
+                  agendar_b2: {
+                    kind: "attribute",
+                    scope: "contact",
+                    key: "cpf",
+                  },
+                },
+              }
+            : {}) as never,
+        },
+      });
+      await grantRow(a.id, { source: "HTTP", toolDefinitionId: http });
+      const inst = await suDb.integrationInstance.create({
+        data: {
+          tenantId,
+          catalogType: "GOOGLE_CALENDAR",
+          name: "Agenda",
+          credentialRef,
+        },
+      });
+      await grantRow(a.id, {
+        source: "INTEGRATION",
+        integrationInstanceId: inst.id,
+        enabledTools: ["calendar_create_event"],
+      });
+      const before = await assembled(a.id);
+      expect(
+        sourceOf(before.find((t) => t.name === "calendar_create_event")),
+      ).toBe("toolpack");
+      await expect(
+        updateToolDefinition(
+          ctx(),
+          http,
+          { name: "calendar_create_event" } as never,
+          appDb,
+        ),
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        translationKey: "errors.toolNameTakenForAgent",
+        translationParams: { agent: "B2", name: "calendar_create_event" },
+        message:
+          'For agent "B2", an action of the integration "Agenda" already answers to "calendar_create_event".',
+      });
+      expect(
+        (await suDb.toolDefinition.findUniqueOrThrow({ where: { id: http } }))
+          .name,
+      ).toBe("agendar_b2");
+      const after = await assembled(a.id);
+      expect(
+        sourceOf(after.find((t) => t.name === "calendar_create_event")),
+      ).toBe("toolpack");
+      expect(after.some((t) => t.name === "agendar_b2")).toBe(true);
+    });
+  }
+
+  // An MCP tool answers as `mcp__<server>__<tool>`, a name a custom tool cannot take: asking for it
+  // stores the normalized name, and the agent keeps the MCP tool beside the renamed one.
+  test("renaming onto the name of the agent's MCP tool stores another name, and both stay", async () => {
+    const http = await httpRow("buscar_b2", true);
+    const a = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "B2",
+        systemPrompt: "x",
+        modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+      },
+    });
+    await grantRow(a.id, { source: "HTTP", toolDefinitionId: http });
+    const conn = await suDb.mcpServerConnection.create({
+      data: {
+        tenantId,
+        name: "Agenda",
+        transport: "streamable_http",
+        url: "https://mcp.example.com",
+      } as never,
+    });
+    await grantRow(a.id, {
+      source: "MCP",
+      mcpServerConnectionId: conn.id,
+      enabledTools: ["search"],
+    });
+    await updateToolDefinition(
+      ctx(),
+      http,
+      { name: "mcp__agenda__search" } as never,
+      appDb,
+    );
+    const stored = (
+      await suDb.toolDefinition.findUniqueOrThrow({ where: { id: http } })
+    ).name;
+    expect(normalizeToolName(stored)).not.toBe("mcp__agenda__search");
+    const sel = await runScopedOn(appDb, ctx(), (db) =>
+      loadToolSelections(db, a.id),
+    );
+    const owners = toolNameOwners(sel);
+    expect(owners.get("mcp__agenda__search")).toEqual({
+      source: "mcp",
+      connId: conn.id,
+    });
+    expect(owners.get(normalizeToolName(stored))).toEqual({
+      source: "http",
+      id: http,
+    });
+  });
 
   // The code tool service asks the same of the row as it was.
   test("a disabled code tool beside a toolpack, enabled and renamed in one call: the guard stays", async () => {

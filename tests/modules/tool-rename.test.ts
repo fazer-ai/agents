@@ -746,7 +746,7 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toBe("agendar_externo");
     });
 
-    test("a tool granted beside a toolpack keeps its references when renamed onto the toolpack's name, since it answers there", async () => {
+    test("a tool granted beside a toolpack is refused the toolpack's name, though it would answer there", async () => {
       const id = await httpRow(tenantId, "agendar_externo");
       const inst = await suDb.integrationInstance.create({
         data: { tenantId, catalogType: "GOOGLE_CALENDAR", name: "Agenda" },
@@ -763,19 +763,18 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         },
       });
       await grant(tenantId, c, { http: id });
-      await updateToolDefinition(
-        ctx(),
-        id,
-        { name: "calendar_create_event" } as never,
-        appDb,
-      );
-      // HTTP is assembled before the toolpack, so the renamed tool is the one answering to the
-      // name, and its rule and guard follow it there.
-      const s = await settingsOf(c);
-      expect(ruleTools(s)).toEqual(["calendar_create_event"]);
-      expect(Object.keys(s.toolPreconditions as object)).toEqual([
-        "calendar_create_event",
-      ]);
+      const before = await settingsOf(c);
+      // HTTP is assembled before the toolpack, so the rename would take the name from the
+      // integration's action: refused, and nothing moves.
+      await expect(
+        updateToolDefinition(
+          ctx(),
+          id,
+          { name: "calendar_create_event" } as never,
+          appDb,
+        ),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(await settingsOf(c)).toEqual(before);
     });
 
     test("a disabled tool the agent grants beside a toolpack answering the same name leaves the guard on the toolpack", async () => {

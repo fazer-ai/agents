@@ -323,9 +323,11 @@ function SidebarVersion({ collapsed = false }: { collapsed?: boolean }) {
   const { update } = useUpdates();
   const { stale, serverVersion } = useStaleBuild();
   const confirmLeave = useConfirmLeave();
+  const productLinks = useProductLinks();
   if (!APP_VERSION) return null;
   const full = `v${APP_VERSION}`;
   const hasUpdate = update.available && !!update.latestVersion;
+  const howToUpdate = t("docsLink.updates", "how to update");
   // Edition marker: only the paid (Pro/full) edition labels itself; Free stays unlabeled.
   const isPro = !IS_FREE;
   const proLabel = t("edition.pro", "Pro");
@@ -420,7 +422,17 @@ function SidebarVersion({ collapsed = false }: { collapsed?: boolean }) {
             </span>
           )}
         </Tooltip>
-      ) : (
+      ) : null}
+      {collapsed && hasUpdate && !stale && productLinks && (
+        <Tooltip content={howToUpdate} side="right" sideOffset={10}>
+          <span className="mt-1 block">
+            <DocsLink path={DOCS_PATHS.agentsUpdates} iconOnly>
+              {howToUpdate}
+            </DocsLink>
+          </span>
+        </Tooltip>
+      )}
+      {collapsed ? null : (
         <span className="inline-flex items-center gap-1.5">
           {proBadge}
           {stale ? (
@@ -455,7 +467,7 @@ function SidebarVersion({ collapsed = false }: { collapsed?: boolean }) {
           )}
           {hasUpdate && !stale && (
             <DocsLink path={DOCS_PATHS.agentsUpdates} compact>
-              {t("docsLink.updates", "how to update")}
+              {howToUpdate}
             </DocsLink>
           )}
         </span>

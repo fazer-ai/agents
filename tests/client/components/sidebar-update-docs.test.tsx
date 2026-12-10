@@ -10,7 +10,13 @@ import {
   test,
 } from "bun:test";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import * as AuthModule from "@/client/contexts/AuthContext";
 import * as BrandingModule from "@/client/contexts/BrandingContext";
@@ -122,6 +128,14 @@ describe("the version line's update page link", () => {
   test("in Portuguese, at the docs root", () => {
     renderSidebar("pt-BR");
     expect(hrefOf()).toBe("https://docs.fazer.ai/docs/agents/updates");
+  });
+
+  test("the collapsed rail keeps the update page, as an icon", () => {
+    renderSidebar("en");
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /collapse/i }));
+    });
+    expect(hrefOf()).toBe("https://docs.fazer.ai/en/docs/agents/updates");
   });
 
   test("not while the version is current", () => {

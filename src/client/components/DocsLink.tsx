@@ -13,12 +13,15 @@ export function DocsLink({
   children,
   className,
   compact = false,
+  iconOnly = false,
 }: {
   path: string;
   children: ReactNode;
   className?: string;
   // Inside a line of small print (the sidebar's version line): its size and color, no icon.
   compact?: boolean;
+  // Where only a symbol fits (the collapsed sidebar): the icon, with the text for screen readers.
+  iconOnly?: boolean;
 }) {
   const { i18n } = useTranslation();
   const show = useProductLinks();
@@ -37,7 +40,7 @@ export function DocsLink({
       {!compact && (
         <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       )}
-      {children}
+      {iconOnly ? <span className="sr-only">{children}</span> : children}
     </a>
   );
 }

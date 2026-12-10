@@ -81,8 +81,14 @@ async function answerMount(r: Response) {
 // one answer to be fully applied (awaiting it) instead of sleeping for a guess.
 let refreshNow: () => Promise<void> = async () => {};
 function Probe() {
-  refreshNow = useBranding().refresh;
-  return <div data-testid="links">{String(useProductLinks())}</div>;
+  const branding = useBranding();
+  refreshNow = branding.refresh;
+  return (
+    <>
+      <div data-testid="links">{String(useProductLinks())}</div>
+      <div data-testid="ready">{String(branding.ready)}</div>
+    </>
+  );
 }
 
 const shown = () => screen.getByTestId("links").textContent;
@@ -163,6 +169,23 @@ describe("product links follow the current branding", () => {
       JSON.parse(localStorage.getItem(BRANDING_CACHE_KEY) ?? "{}")
         .hideGithubLink,
     ).toBe(true);
+  });
+
+  test("on a cold load, a superseded answer does not release the logo gate", async () => {
+    serveLater();
+    mount();
+    await until("the mount request", () => pending.length === 1);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await until("the retry", () => pending.length === 2);
+    const [older, newer] = pending;
+    await act(async () => older?.(ok(config(false))));
+    await settledFlush();
+    expect(screen.getByTestId("ready").textContent).toBe("false");
+    await act(async () => newer?.(ok(config(false))));
+    await settledFlush();
+    expect(screen.getByTestId("ready").textContent).toBe("true");
   });
 
   test("after a failed request, the tab coming back asks again", async () => {

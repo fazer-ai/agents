@@ -148,8 +148,10 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
     } catch {
       // Non-fatal: fall back to the cached/default theme/logo/favicon.
     } finally {
-      // We now know the answer (custom or default) either way — release the <Logo> gate.
-      setReady(true);
+      // We now know the answer (custom or default) either way — release the <Logo> gate. A request
+      // a newer one superseded leaves that to the newer one, so a discarded answer never shows the
+      // default logo on a branded install.
+      if (request === latestRequest.current) setReady(true);
     }
   }, []);
 

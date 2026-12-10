@@ -12,6 +12,7 @@ import { buildThreadStateGraph } from "@/graph/thread-state";
 import {
   clearMediaAnnotations,
   mediaAnnotationFor,
+  stashMediaAnnotation,
 } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
@@ -686,13 +687,21 @@ describe.skipIf(!dbUp)(
     // After a restart the flush holds no yes for a voice note whose own gate gave no answer (its
     // endpoint timed out on the recovery, which writes no refusal): the burst's yes does not answer
     // for the note, so the fill asks the note's gate, reads it only on that gate's own yes, and
-    // keeps that yes. Its no raises the refusal mark. A yes this process still holds from the
-    // arrival pass is not asked again.
+    // keeps that yes. Its no, or the flush's own gate refusing the whole burst, raises the refusal
+    // mark, and a refused note is remembered as unheard, never as late. A yes this process still
+    // holds from the arrival pass is not asked again.
     test.each([
       ["the note's gate gives no answer", "error", 0, 9806],
       ["the note's gate allows", "allowed", 1, 9807],
       ["the arrival pass's yes is still held", "cached", 1, 9809],
       ["the note's gate refuses", "denied", 0, 9810],
+      ["the flush's own gate refuses the burst", "burst-denied", 0, 9811],
+      [
+        "the note's gate refuses a note the arrival could not download",
+        "denied-unavailable",
+        0,
+        9812,
+      ],
     ] as const)(
       "after a restart, a flush reads an unread note only on its own gate's yes: %s",
       async (_label, noteGate, expectedStt, convId) => {
@@ -725,16 +734,18 @@ describe.skipIf(!dbUp)(
           },
         });
         const answers: Array<"allowed" | "error" | "denied"> = [];
+        // The gate's contract: a 401 is a denial.
         let authCalls = 0;
         const contactAuthFetch = (async () => {
           authCalls += 1;
           const answer = answers.shift();
           return answer === "error"
             ? new Response("down", { status: 500 })
-            : new Response(
-                JSON.stringify({ authorized: answer !== "denied" }),
-                { status: 200 },
-              );
+            : answer === "denied"
+              ? new Response("no", { status: 401 })
+              : new Response(JSON.stringify({ authorized: true }), {
+                  status: 200,
+                });
         }) as unknown as typeof fetch;
         let sttCalls = 0;
         let sttOk = false;
@@ -837,7 +848,24 @@ describe.skipIf(!dbUp)(
           sttCalls = 0;
           authCalls = 0;
           answers.length = 0;
-          answers.push("allowed", noteGate === "cached" ? "error" : noteGate);
+          // NOTE: The arrival pass's mark that the file could not be downloaded, held again.
+          if (noteGate === "denied-unavailable")
+            stashMediaAnnotation(
+              { tenantId, instanceId, messageId },
+              { transcriptionUnavailable: true },
+            );
+          const refusedNote =
+            noteGate === "denied" || noteGate === "denied-unavailable";
+          if (noteGate === "burst-denied") answers.push("denied");
+          else
+            answers.push(
+              "allowed",
+              noteGate === "cached"
+                ? "error"
+                : refusedNote
+                  ? "denied"
+                  : noteGate,
+            );
           const job = await suDb.schedulerJob.findFirstOrThrow({
             where: {
               tenantId,
@@ -871,12 +899,14 @@ describe.skipIf(!dbUp)(
             },
           });
           expect(sttCalls).toBe(expectedStt);
-          expect(authCalls).toBe(noteGate === "cached" ? 1 : 2);
+          expect(authCalls).toBe(
+            noteGate === "cached" || noteGate === "burst-denied" ? 1 : 2,
+          );
           expect(
             mediaAlreadyAdmitted(
               mediaAdmissionKey(tenantId, instanceId, messageId, agentId),
             ),
-          ).toBe(noteGate !== "error" && noteGate !== "denied");
+          ).toBe(noteGate === "allowed" || noteGate === "cached");
           expect(
             (
               await suDb.conversation.findFirstOrThrow({
@@ -884,7 +914,35 @@ describe.skipIf(!dbUp)(
                 select: { mediaRefusedThroughMessageId: true },
               })
             ).mediaRefusedThroughMessageId,
-          ).toBe(noteGate === "denied" ? BigInt(messageId) : null);
+          ).toBe(
+            refusedNote || noteGate === "burst-denied"
+              ? BigInt(messageId)
+              : null,
+          );
+          // What the turn remembered of the note: a refused one is unheard, never late.
+          const state = await buildThreadStateGraph(memory).getState({
+            configurable: {
+              thread_id: contactInboxThreadId(
+                tenantId,
+                instanceId,
+                81_000 + convId,
+              ),
+            },
+          });
+          const remembered = (
+            (state.values as { messages?: BaseMessage[] } | undefined)
+              ?.messages ?? []
+          )
+            .map((m) =>
+              typeof m.content === "string"
+                ? m.content
+                : JSON.stringify(m.content),
+            )
+            .join("\n");
+          if (refusedNote || noteGate === "burst-denied")
+            expect(remembered).not.toContain("não ficou pronta a tempo");
+          if (refusedNote)
+            expect(remembered).toContain("mensagem de áudio não audível");
         } finally {
           await suDb.agent.update({
             where: { id: agentId },

@@ -65,7 +65,10 @@ import {
 import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
 import { turnHadTheWords } from "@/modules/chatwoot/webhook";
 import type { AuthContext } from "@/modules/contact-auth/check";
-import { admitCustomerMedia } from "@/modules/contact-auth/media-admission";
+import {
+  admitCustomerMedia,
+  recordGateRefusal,
+} from "@/modules/contact-auth/media-admission";
 import { mediaRefusedThrough } from "@/modules/contact-auth/media-refusal";
 import { observerArmPermit } from "@/modules/contact-auth/observer";
 import {
@@ -570,11 +573,23 @@ export async function selectAnswerableBurst(
   // retried is closed by now, and only the stash has its words.
   if (unheard.length > 0)
     overlayMediaAnnotations(tenantId, instanceId, messages);
+  // A note the refusal mark covers was not heard because the contact was refused, not because
+  // it ran late: it renders as the live path remembers a refused note, never as a delay.
+  const refusedThrough =
+    unheard.length > 0 && ctx.fillMedia
+      ? await refusalMarkOrClosed({ tenantId, fill: ctx.fillMedia, base })
+      : null;
+  const refused = (m: ChatwootMessageRow) =>
+    refusedThrough !== null && m.id <= refusedThrough;
+  for (const m of pending)
+    if (unheard.includes(m.id) && !m.transcribedText && refused(m))
+      m.transcriptionUnavailable = false;
   // NOTE: Rendered now, a note still being transcribed says so instead of reading as inaudible, and
   // so does one this process holds nothing about after a restart: nobody heard it.
   for (const m of pending)
     if (
       unheard.includes(m.id) &&
+      !refused(m) &&
       !m.transcribedText &&
       (transcriptionPending(tenantId, instanceId, m.id) ||
         (ctx.mediaMarksLost === true &&
@@ -2577,9 +2592,25 @@ export async function flushDebounceJob(
         String(conversationId),
         auth.outcome,
       );
+      const last = readLastMessageId(job.payload);
+      await recordGateRefusal({
+        tenantId,
+        conversationDbId: ctx.convDbId,
+        throughMessageId: last,
+        outcome: auth.outcome,
+        readsMedia: () =>
+          turnReadsMedia(
+            tenantId,
+            ctx.loaded.inboxDbId,
+            conversationId,
+            ctx.loaded.agentId,
+            base,
+            true,
+          ),
+        base,
+      });
       const handed = await handOverIfObserving();
       retryFlushOnFailedHandOver(handed, conversationId);
-      const last = readLastMessageId(job.payload);
       if (last !== null && handed !== "unread" && handed !== "failed") {
         await advanceHandledWatermark({
           tenantId,

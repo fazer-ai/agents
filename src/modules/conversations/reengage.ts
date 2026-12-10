@@ -18,12 +18,14 @@ import {
 } from "@/lib/errors";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { loadChatwootClient } from "@/modules/chatwoot/instance";
+import { turnReadsMedia } from "@/modules/chatwoot/media-reader";
 import {
   type ChatwootMessageRow,
   pendingIncoming,
 } from "@/modules/chatwoot/messages";
 import { shouldBotHandle } from "@/modules/chatwoot/normalize";
 import type { AuthContext } from "@/modules/contact-auth/check";
+import { recordGateRefusal } from "@/modules/contact-auth/media-admission";
 import {
   authorizeContact,
   type ContactAuthStage,
@@ -478,7 +480,25 @@ export async function reengageConversation(
       },
       contactAuthFlowEvent(auth),
     );
-    if (auth.outcome !== "allowed") return { outcome: "not-authorized" };
+    if (auth.outcome !== "allowed") {
+      await recordGateRefusal({
+        tenantId,
+        conversationDbId: resolved.convDbId,
+        throughMessageId: Math.max(...previewTail.map((m) => m.id)),
+        outcome: auth.outcome,
+        readsMedia: () =>
+          turnReadsMedia(
+            tenantId,
+            resolved.loaded.inboxDbId,
+            resolved.conversationId,
+            resolved.loaded.agentId,
+            base,
+            true,
+          ),
+        base,
+      });
+      return { outcome: "not-authorized" };
+    }
     // The facts the endpoint volunteered about this contact, for the prompt of the turn below: this
     // path re-asks the gate for the same reason it re-reads the mirror, so the answer is current.
     authContext = auth.context ?? null;

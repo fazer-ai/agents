@@ -216,7 +216,8 @@ export async function mediaReaderFor(
 }
 
 // Whether `agentId`, running a turn of the conversation, is the one that reads its media: the
-// elected reader, or, with none anywhere, the responder whose turn it is. Unreadable reads nothing.
+// elected reader, or, with none anywhere, the responder whose turn it is. Unreadable reads nothing,
+// unless the caller asks it to answer yes there (a refusal to record is kept when in doubt).
 // A conversation with no inbox row has no election to ask, and the turn's agent reads as before.
 export async function turnReadsMedia(
   tenantId: bigint,
@@ -224,11 +225,12 @@ export async function turnReadsMedia(
   chatwootConversationId: number,
   agentId: bigint,
   base: PrismaClient,
+  unreadable = false,
 ): Promise<boolean> {
   if (inboxId === null) return true;
   const reader = await mediaReaderFor(tenantId, inboxId, base, {
     chatwootConversationId,
   }).catch(() => undefined);
-  if (reader === undefined) return false;
+  if (reader === undefined) return unreadable;
   return reader === null || reader.agentId === agentId;
 }

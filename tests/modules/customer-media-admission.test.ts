@@ -14,6 +14,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import type { TenantContext } from "@/lib/tenancy";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { turnReadsMedia } from "@/modules/chatwoot/media-reader";
 import { admitCustomerMedia } from "@/modules/contact-auth/media-admission";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
 import {
@@ -71,11 +72,12 @@ const contactAuthFetch = (async () => {
   authCalls += 1;
   if (duringAsk) await duringAsk();
   const answer = answers.shift() ?? "allowed";
+  // The gate's contract: a 401 is a denial, a 5xx is no answer.
   return answer === "error"
     ? new Response("down", { status: 500 })
-    : new Response(JSON.stringify({ authorized: answer === "allowed" }), {
-        status: 200,
-      });
+    : answer === "denied"
+      ? new Response("no", { status: 401 })
+      : new Response(JSON.stringify({ authorized: true }), { status: 200 });
 }) as unknown as typeof fetch;
 
 function ctx(): TenantContext {
@@ -438,4 +440,74 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
       expect(await markOf(id)).toBe(expectedMark);
     },
   );
+  // The operator's click asks the gate for the tail first: its explicit no is the contact's
+  // refusal, and raises the mark through the tail's newest message as a live refusal does. No
+  // answer writes nothing.
+  test.each([
+    ["refuses", "denied", 2n],
+    ["does not answer", "error", null],
+  ] as const)(
+    "the re-engage's own gate %s: the tail's media is not read",
+    async (_label, turnGate, expectedMark) => {
+      const convId = turnGate === "denied" ? 1230 : 1231;
+      const id = await seedConversation(convId);
+      await clearFlowLog(suDb, { tenantId });
+      answers.push(turnGate);
+      const image = (n: number) => ({
+        id: n,
+        content: "",
+        message_type: 0,
+        private: false,
+        attachments: [
+          {
+            id: 10 + n,
+            file_type: "image",
+            data_url: `https://chat.example.com/a/${10 + n}.png`,
+          },
+        ],
+      });
+      const client = {
+        getMessages: async () => ({ payload: [image(1), image(2)] }),
+        sendMessage: async () => ({}),
+        toggleTyping: async () => ({}),
+      } as unknown as ChatwootClient;
+      const res = await reengageConversation(
+        ctx(),
+        id,
+        {
+          makeModel: () => new FakeListChatModel({ responses: ["Certo."] }),
+          makeClient: async () => client,
+          checkpointer: new MemorySaver(),
+          contactAuthFetch,
+        },
+        appDb,
+      );
+      expect(res.outcome).toBe("not-authorized");
+      const reads = await flowLogRows(suDb, {
+        where: { tenantId, conversationId: id, stage: "vision" },
+        select: { id: true },
+        orderBy: { id: "asc" },
+      });
+      expect(reads.length).toBe(0);
+      expect(await markOf(id)).toBe(expectedMark);
+    },
+  );
+  // A turn's gate records its refusal where the election cannot be read: in doubt the refusal is
+  // kept, as a live refusal keeps it. A reader in doubt still reads nothing.
+  test("an unreadable election counts as reading only where a refusal is recorded", async () => {
+    const down = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("database down");
+        },
+      },
+    ) as PrismaClient;
+    expect(await turnReadsMedia(tenantId, inboxDbId, 1240, agentId, down)).toBe(
+      false,
+    );
+    expect(
+      await turnReadsMedia(tenantId, inboxDbId, 1240, agentId, down, true),
+    ).toBe(true);
+  });
 });

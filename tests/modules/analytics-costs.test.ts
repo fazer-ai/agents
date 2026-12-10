@@ -9,8 +9,9 @@ import { updateLangfuse } from "@/modules/tenant-settings/service";
 import { formatVaultRef } from "@/modules/vault/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 
-// The costs read starts at the flow log's retention (filter.ts), so a fixed calendar day ages out
-// of its window. The fixture day is ten days before the run, and its neighbours come from it.
+// With no date bounds, the costs read groups by day only while the tenant's first record is at most
+// 92 local days old, then by week (windowGrain, docs/dashboard.md). A fixed calendar day aged into
+// weekly buckets, so the fixture day is ten days before the run, and its neighbours come from it.
 const RUN_AT = Date.now();
 const dayFrom = (days: number) =>
   new Date(RUN_AT + days * 86_400_000).toISOString().slice(0, 10);

@@ -45,13 +45,16 @@ function serve(answer: () => Response) {
   globalThis.fetch = (async () => answer()) as unknown as typeof fetch;
 }
 
-// Holds the mount request open, so a test answers the request the provider itself made.
+// Holds every request open, so a test answers the requests the provider itself made, in any order.
+let pending: ((r: Response) => void)[] = [];
 let release: ((r: Response) => void) | null = null;
 function serveLater() {
+  pending = [];
   release = null;
   globalThis.fetch = (() =>
     new Promise<Response>((resolve) => {
-      release = resolve;
+      pending.push(resolve);
+      release ??= resolve;
     })) as unknown as typeof fetch;
 }
 
@@ -61,6 +64,11 @@ async function shownBecomes(value: string) {
     await act(async () => {});
     return shown() === value;
   });
+}
+
+// Lets the answers already released finish their reads and state updates.
+async function settledFlush() {
+  for (let i = 0; i < 5; i++) await act(async () => {});
 }
 
 async function answerMount(r: Response) {
@@ -136,6 +144,25 @@ describe("product links follow the current branding", () => {
     expect(shown()).toBe("false");
     await answerMount(ok(config(false)));
     expect(shown()).toBe("true");
+  });
+
+  test("an older answer arriving last does not undo a newer one", async () => {
+    serveLater();
+    mount();
+    await until("the mount request", () => pending.length === 1);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await until("the retry", () => pending.length === 2);
+    const [older, newer] = pending;
+    await act(async () => newer?.(ok(config(true))));
+    await act(async () => older?.(ok(config(false))));
+    await settledFlush();
+    expect(shown()).toBe("false");
+    expect(
+      JSON.parse(localStorage.getItem(BRANDING_CACHE_KEY) ?? "{}")
+        .hideGithubLink,
+    ).toBe(true);
   });
 
   test("after a failed request, the tab coming back asks again", async () => {

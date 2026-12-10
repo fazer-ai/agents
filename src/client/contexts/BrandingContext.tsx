@@ -6,6 +6,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTheme } from "@/client/contexts/ThemeContext";
@@ -130,9 +131,15 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState<boolean>(config !== null);
   const [current, setCurrent] = useState(false);
 
+  // Only the newest request may apply its answer: a retry can overtake the request it retries, and the
+  // older answer arriving last must not bring back what the newer one hid.
+  const latestRequest = useRef(0);
+
   const refresh = useCallback(async () => {
+    const request = ++latestRequest.current;
     try {
       const { data, error } = await api.api.v1.branding.get();
+      if (request !== latestRequest.current) return;
       if (!error && data) {
         setConfig(data);
         writeCache(data);

@@ -5,7 +5,10 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { filesNotYetHeld } from "@/modules/chatwoot/render";
+import {
+  filesNotYetHeld,
+  rendersVoiceNoteWords,
+} from "@/modules/chatwoot/render";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import {
   attendanceHasStarted,
@@ -164,6 +167,25 @@ export interface IngestMessageParams {
   // Write only what completes a message the thread already names, never the message itself. Set
   // for a redelivery whose reply another turn claimed.
   completesOnly?: boolean;
+}
+
+// Whether the thread names this customer message without a voice note's words, read outside the
+// ingestion lock: the append re-asks it under the lock, so a stale answer costs a queued job only.
+export async function threadLacksVoiceNoteWords(p: {
+  graphThreadId: string;
+  messageId: number;
+  checkpointer?: BaseCheckpointSaver;
+}): Promise<boolean> {
+  const checkpointer = p.checkpointer ?? (await getCheckpointer());
+  const state = await buildThreadStateGraph(checkpointer).getState({
+    configurable: { thread_id: p.graphThreadId },
+  });
+  const channel =
+    (state.values as { messages?: BaseMessage[] } | undefined)?.messages ?? [];
+  return (
+    heldParts(channel, p.messageId).mentioned &&
+    !rendersVoiceNoteWords(textNaming(channel, p.messageId))
+  );
 }
 
 export async function ingestMessageIntoThread(
@@ -327,8 +349,19 @@ export async function ingestMessageIntoThread(
           ? heldParts(channel, messageId)
           : { mentioned: false, pending: [] as LatePart[] };
       const stillPending = params.lateParts?.pending ?? [];
+      // A voice note the thread holds the message without: it came on a later update, after a turn
+      // read the message whole, so no mention left it pending. Words still go in after a marker,
+      // never after words, and a repeated block replaces itself under its keyed id.
+      const audioUnseen =
+        held.mentioned &&
+        !held.pending.includes("audio") &&
+        blocks.audio !== undefined &&
+        !rendersVoiceNoteWords(textNaming(channel, messageId));
+      const lacking: LatePart[] = audioUnseen
+        ? [...held.pending, "audio"]
+        : held.pending;
       const additions: Partial<Record<LatePart, string>> = {};
-      if (held.pending.includes("audio") && blocks.audio !== undefined)
+      if (lacking.includes("audio") && blocks.audio !== undefined)
         additions.audio = blocks.audio;
       // Files come one by one: only those the thread does not hold yet are written, whether or
       // not a sibling is still unread on this delivery.
@@ -337,7 +370,7 @@ export async function ingestMessageIntoThread(
           ? filesNotYetHeld(blocks.files, textNaming(channel, messageId))
           : null;
       if (newFiles !== null) additions.files = newFiles;
-      const completes = held.pending.filter((p) => additions[p] !== undefined);
+      const completes = lacking.filter((p) => additions[p] !== undefined);
       const completion = completes.length > 0;
       const completionText = completes.map((p) => additions[p]).join("\n");
       if (

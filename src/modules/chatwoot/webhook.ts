@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import {
   broadcastAgentActivity,
@@ -15,7 +16,7 @@ import {
   resolveGraphThreadId,
 } from "@/graph/checkpointer";
 import { isTurnInFlight, type TurnReservation } from "@/graph/inflight";
-import type { IngestRole } from "@/graph/ingest";
+import { type IngestRole, threadLacksVoiceNoteWords } from "@/graph/ingest";
 import {
   armIngest,
   ingestFallbackKeyPrefix,
@@ -282,6 +283,7 @@ import {
   renderAttendantMessage,
   renderInboundMessage,
   renderUnreadVoiceNote,
+  unreadVoiceNoteBlock,
 } from "./render";
 import { isRepeatedMessageUpdate, recordOnSuccess } from "./repeated-update";
 import {
@@ -593,6 +595,18 @@ function lateTranscriptionHasNothing(
     attachmentTypes: ["audio"],
   });
   return renderInboundMessage(incomingRenderable(n)).trim() === bare.trim();
+}
+
+// The late parts an append carries. A note completing a covered message with no words carries the
+// unread-audio marker as its audio block, since that marker is all the thread will learn of it.
+function coveredNoteParts(
+  m: ReturnType<typeof incomingRenderable>,
+  completesCovered: boolean,
+): ReturnType<typeof lateParts> {
+  const parts = lateParts(m);
+  return completesCovered && parts.blocks.audio === undefined
+    ? { ...parts, blocks: { ...parts.blocks, audio: unreadVoiceNoteBlock(m) } }
+    : parts;
 }
 
 // Whether a turn already covered this message, asked of the ledger instead of inferred from who owns
@@ -2678,6 +2692,11 @@ async function ingestUnhandledMessage(args: {
   // A recovery's replay of a late voice note: no turn is coming for it, so with no ledger row saying
   // a turn covered the message, its words are folded in rather than left to the conversation's owner.
   lateNoteReplay?: boolean;
+  // The update brought its voice note unread, so a turn that covered the message may have read it
+  // before the note existed: the append then completes what the thread holds of it.
+  noteArrivedUnread?: boolean;
+  // The thread memory that question reads (tests inject one).
+  checkpointer?: BaseCheckpointSaver;
   // Why a "nothing" was answered, for a late voice note's proof: the ledger says a turn covered the
   // message (`turn`), only the conversation's ownership says so (`ownership`, which proves nothing),
   // this route has the note unread and nothing to fold (`unread`, no proof either), or the message
@@ -2753,14 +2772,26 @@ async function ingestUnhandledMessage(args: {
       )
     : null;
   const unhandledByOwnership = (act && consumed) || !act;
+  // A covered message whose voice note arrived unread: the turn may have answered the message
+  // before the note existed, and only the thread says so. Unreadable, it stays the turn's.
+  const completesCovered =
+    lateMediaAnalyzed &&
+    covered === true &&
+    args.noteArrivedUnread === true &&
+    (await threadLacksVoiceNoteWords({
+      graphThreadId,
+      messageId,
+      checkpointer: args.checkpointer,
+    }).catch(() => false));
   // A recovery's replay of a late voice note, its words or its unread-audio marker, is not left to
   // ownership: no turn is coming for it, so only the ledger's word that a turn covered the message
   // stands it down, or the note leaves with neither its words nor its marker.
   const incomingUnhandled =
-    (isNewIncomingMessage(n) || lateMediaAnalyzed) &&
-    (covered === null
-      ? args.lateNoteReplay === true || unhandledByOwnership
-      : !covered);
+    completesCovered ||
+    ((isNewIncomingMessage(n) || lateMediaAnalyzed) &&
+      (covered === null
+        ? args.lateNoteReplay === true || unhandledByOwnership
+        : !covered));
   const role: IngestRole | null = incomingUnhandled
     ? "customer"
     : isNewHumanReplyToCustomer(n, {
@@ -2815,8 +2846,13 @@ async function ingestUnhandledMessage(args: {
         sentAt: n.message.createdAt ?? null,
         ...(role === "customer"
           ? {
-              lateParts: lateParts(incomingRenderable(n)),
-              ...(args.completesOnly ? { completesOnly: true } : {}),
+              lateParts: coveredNoteParts(
+                incomingRenderable(n),
+                completesCovered,
+              ),
+              ...(args.completesOnly || completesCovered
+                ? { completesOnly: true }
+                : {}),
             }
           : {}),
         agentId: args.agentId,
@@ -7585,6 +7621,8 @@ async function processDelivery(
       completesOnly: foldRedeliveryIn && foldOnlyCompletes,
       unreadLateAudio,
       lateNoteReplay: lateVoiceNote && params.lateMediaUndecided !== undefined,
+      noteArrivedUnread: lateVoiceNote,
+      checkpointer: params.deps?.checkpointer,
       onNothing: (why) => {
         nothingWhy = why;
       },

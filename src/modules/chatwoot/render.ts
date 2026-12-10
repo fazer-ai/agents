@@ -175,6 +175,17 @@ export function filesNotYetHeld(
   return out.length > 0 ? out.join("\n") : null;
 }
 
+// Whether a thread's text holds a voice note's words, written as `renderInboundMessage` writes them.
+export function rendersVoiceNoteWords(heldText: string): boolean {
+  return heldText.includes("<mensagem-de-audio>");
+}
+
+// The unread-audio marker alone, the line `renderUnreadVoiceNote` writes after the caption: the
+// audio comes first in the rendering of a message that has one.
+export function unreadVoiceNoteBlock(m: RenderableMessage): string {
+  return renderInboundMessage({ ...m, text: "" }).split("\n")[0] ?? "";
+}
+
 const AMARA = /amara\.org/i;
 
 // Whisper hallucinates "…Amara.org" subtitle credits on silent/near-silent audio. Drop it.

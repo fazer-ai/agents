@@ -3633,11 +3633,7 @@ function clearHandoffDestinationsInPlace(
   const b = block as Record<string, unknown>;
   if (!Array.isArray(b.destinations) || b.destinations.length === 0)
     return false;
-  settings.handoff = {
-    ...b,
-    destinations: [],
-    ...(b.mode === "agent_choice" ? { targetInstanceId: null } : {}),
-  };
+  settings.handoff = { ...b, destinations: [], destinationsInstanceId: null };
   return true;
 }
 

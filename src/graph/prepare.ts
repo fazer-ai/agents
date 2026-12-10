@@ -139,6 +139,7 @@ import {
 import {
   type HandoffTargets,
   loadHandoffTargets,
+  loadInboxMembers,
 } from "@/modules/handoff/targets";
 import type { ImageFetchDeps } from "@/modules/images/fetch";
 import {
@@ -1785,12 +1786,16 @@ export async function buildToolset(
   ) {
     let members: Set<number> = new Set();
     try {
-      const live = await loadHandoffTargets(
-        ctx.client,
-        ctx.instanceId,
-        cfg.chatwootInboxId,
-      );
-      members = new Set(live.agents.map((a) => a.id));
+      if (cfg.chatwootInboxId !== null)
+        members = new Set(
+          (
+            await loadInboxMembers(
+              ctx.client,
+              ctx.instanceId,
+              cfg.chatwootInboxId,
+            )
+          ).map((a) => a.id),
+        );
     } catch (e) {
       logger.warn(
         "handoff inbox members fetch failed (tenant=%s): %s",

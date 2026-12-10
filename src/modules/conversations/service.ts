@@ -1694,6 +1694,9 @@ export async function getConversationDetail(
     // The turn's summary of a tool that failed on every call (`failedCalls`) is not a call: its calls
     // are already on the trail, each with its own row.
     if (r.stage === "tool" && detail?.failedCalls !== undefined) continue;
+    // Where a handoff through the closed list went is a line of that call, not another call: the
+    // trail keeps the call's own row, and the logs keep this one.
+    if (r.stage === "tool" && detail?.phase === "destination") continue;
     if (r.stage === "tool") {
       const rawOutput = detail?.output;
       const output =

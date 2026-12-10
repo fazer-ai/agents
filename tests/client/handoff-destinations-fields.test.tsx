@@ -87,8 +87,9 @@ describe("ticking destinations", () => {
       mode: "agent_choice",
       targetAgentId: null,
       targetTeamId: null,
-      targetInstanceId: 5,
+      targetInstanceId: null,
       instructions: null,
+      destinationsInstanceId: 5,
       destinations: [
         {
           kind: "team",
@@ -124,7 +125,10 @@ describe("ticking destinations", () => {
     });
     fireEvent.click(box("Sales"));
     const out = serializeHandoff(state());
-    expect([out.destinations.length, out.targetInstanceId]).toEqual([0, null]);
+    expect([out.destinations.length, out.destinationsInstanceId]).toEqual([
+      0,
+      null,
+    ]);
   });
 
   test("a saved destination the listing no longer has is shown and can be unticked", () => {
@@ -215,7 +219,8 @@ describe("the stored block and the editor state", () => {
   test("a list is read only in agent_choice, with its account", () => {
     const stored = {
       mode: "agent_choice",
-      targetInstanceId: 5,
+      targetInstanceId: 6,
+      destinationsInstanceId: 5,
       destinations: [{ kind: "team", id: 11, name: "Sales", isDefault: true }],
     };
     expect(handoffDestinationsState(stored)).toEqual({

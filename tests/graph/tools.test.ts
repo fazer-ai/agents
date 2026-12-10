@@ -159,6 +159,7 @@ describe("native tools", () => {
           targetInstanceId: null,
           instructions: null,
           destinations: [],
+          destinationsInstanceId: null,
         },
       }),
       "handoff_to_human",
@@ -3017,6 +3018,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
     });
     await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
@@ -3035,6 +3037,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
     });
     await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
@@ -3053,6 +3056,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
     });
     await byName(tools, "handoff_to_human").invoke({ customerMessage: "" });
@@ -3078,6 +3082,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
     });
     await byName(tools, "handoff_to_human").invoke({
@@ -3100,6 +3105,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
     });
     await byName(tools, "handoff_to_human").invoke({
@@ -3133,6 +3139,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
     });
     await byName(tools, "handoff_to_human").invoke({
@@ -3154,6 +3161,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
     });
     await byName(tools, "handoff_to_human").invoke({
@@ -3177,6 +3185,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
       handoffTargets: {
         agents: [{ id: 9, name: "Maria" }],
@@ -3228,6 +3237,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
       handoffTargets: { agents: [{ id: 9, name: "Maria" }], teams: [] },
     });
@@ -3250,6 +3260,7 @@ describe("handoff targeting", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
       handoffTargets: { agents: [{ id: 9, name: "Maria" }], teams: [] },
     });
@@ -3274,6 +3285,7 @@ describe("handoff targeting", () => {
     targetInstanceId: null,
     instructions: null,
     destinations: [],
+    destinationsInstanceId: null,
   });
 
   test("agent_choice in an inbox with no members assigns no agent, and a team still works", async () => {
@@ -3521,6 +3533,7 @@ describe("swallowed side effects reach onSideEffectError (issue #46)", () => {
         targetInstanceId: null,
         instructions: null,
         destinations: [],
+        destinationsInstanceId: null,
       },
       onSideEffectError: (e) => effects.push(e),
     });

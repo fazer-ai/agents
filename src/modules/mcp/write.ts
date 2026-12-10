@@ -714,11 +714,13 @@ export async function agentSettingsSet(
         assertSettingsProtectedLabels(patch, current.settings);
         // A delay's range follows its unit, which the arguments cannot publish and a patch may name only
         // half of: asked of the raw block before the merge, whose readers would clamp `40` under a stored
-        // `days` to 30 and answer ok.
+        // `days` to 30 and answer ok. The handoff block for the same reason: its reader drops a repeated
+        // destination and a second default, so after the merge the call would answer ok.
         for (const block of [
           "followUp",
           "snoozedFollowUp",
           "channelRedirect",
+          "handoff",
         ] as const) {
           if (patch[block] === undefined) continue;
           const stored = (current.settings as Record<string, unknown> | null)?.[

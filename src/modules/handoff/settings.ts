@@ -35,8 +35,7 @@ export interface HandoffConfig {
   // the other modes.
   targetAgentId: number | null;
   targetTeamId: number | null;
-  // Our ChatwootInstance DB id (a small BigInt stored as a number) the pinned target was picked from,
-  // and in "agent_choice" the one `destinations` were picked from (`handoffDestinationsFor`).
+  // Our ChatwootInstance DB id (a small BigInt stored as a number) the pinned target was picked from.
   // Agents/teams are account-scoped, so a pinned id is only valid in this account; the runtime applies
   // the pinned target ONLY when the conversation's instance matches, else it falls back to agent_choice
   // (the editor blocks pinning when the agent spans multiple accounts, this covers later binding drift).
@@ -46,9 +45,12 @@ export interface HandoffConfig {
   // transfer logic ("when / to whom to escalate") lives in one place instead of buried in the prompt.
   // null ⇒ no extra guidance. Trimmed + length-capped on read.
   instructions: string | null;
-  // The closed list for "agent_choice", picked in the account `targetInstanceId` names. Empty ⇒ the
-  // live list of the turn, as before the list existed. Read by `handoffDestinationsFor`.
+  // The closed list for "agent_choice", picked in the account `destinationsInstanceId` names. Empty ⇒
+  // the live list of the turn, as before the list existed. Read by `handoffDestinationsFor`.
   destinations: HandoffDestination[];
+  // The ChatwootInstance the destinations were picked from, kept apart from the pin's: a pin moved to
+  // another account must not carry the list's ids with it, and a mode switched back must not either.
+  destinationsInstanceId: number | null;
 }
 
 export const HANDOFF_DEFAULTS: HandoffConfig = {
@@ -58,6 +60,7 @@ export const HANDOFF_DEFAULTS: HandoffConfig = {
   targetInstanceId: null,
   instructions: null,
   destinations: [],
+  destinationsInstanceId: null,
 };
 
 // Cap operator guidance so it can't bloat the tool description / prompt budget unboundedly. The
@@ -145,6 +148,7 @@ export function readHandoffConfig(settings: unknown): HandoffConfig {
     targetInstanceId: posInt(bag.targetInstanceId),
     instructions: readToolInstructions(bag.instructions),
     destinations: readHandoffDestinations(bag.destinations),
+    destinationsInstanceId: posInt(bag.destinationsInstanceId),
   };
 }
 
@@ -159,8 +163,8 @@ export function handoffDestinationsFor(
   if (hc.mode !== "agent_choice" || hc.destinations.length === 0) return null;
   // The ids mean something only in the account they were picked in: a list that does not say which
   // is never applied, and one from another account is not either.
-  if (hc.targetInstanceId == null) return null;
-  if (instanceId !== 0n && hc.targetInstanceId !== Number(instanceId))
+  if (hc.destinationsInstanceId == null) return null;
+  if (instanceId !== 0n && hc.destinationsInstanceId !== Number(instanceId))
     return null;
   return hc.destinations;
 }

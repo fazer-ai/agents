@@ -279,10 +279,21 @@ describe("where a call goes with the list", () => {
   test("a list that left nothing for this conversation offers no name and assigns nothing", async () => {
     const { client, calls } = chatwoot();
     const tool = handoffTool({ client, destinations: [] });
-    expect(assignTo(tool)).toEqual({});
+    expect(assignTo(tool).enum).toBeUndefined();
     expect(tool.description).not.toContain("<handoff_targets>");
     await tool.invoke({ customerMessage: "" });
     expect(without(calls)).toEqual([]);
+  });
+
+  test("a name passed anyway with nothing left is noted as not offered, and assigns nothing", async () => {
+    const { client, calls } = chatwoot();
+    const tool = handoffTool({ client, destinations: [] });
+    await tool.invoke({ customerMessage: "", assignTo: "Ana" });
+    const notes = without(calls);
+    expect(notes.map(([n]) => n)).toEqual(["sendPrivateNote"]);
+    expect(String(notes[0]?.[1][1])).toContain(
+      "não está entre os destinos oferecidos nesta conversa",
+    );
   });
 
   test("no name goes to the default, with no note", async () => {
@@ -403,13 +414,28 @@ describe("reading the saved list", () => {
       const hc = readHandoffConfig({
         handoff: {
           mode,
-          targetInstanceId: account,
+          destinationsInstanceId: account,
           destinations: [{ kind: "team", id: 11, name: "Sales" }],
         },
       });
       expect(handoffDestinationsFor(hc, instance) !== null).toBe(applies);
     });
   }
+
+  test("a pin moved to another account does not carry the list there", () => {
+    const hc = readHandoffConfig({
+      handoff: {
+        mode: "agent_choice",
+        targetInstanceId: 6,
+        destinationsInstanceId: 5,
+        destinations: [{ kind: "team", id: 11, name: "Sales" }],
+      },
+    });
+    expect([
+      handoffDestinationsFor(hc, 5n) !== null,
+      handoffDestinationsFor(hc, 6n) !== null,
+    ]).toEqual([true, false]);
+  });
 
   test("an empty saved list offers the live list", () => {
     expect(handoffDestinationsFor(read([]), 5n)).toBeNull();
@@ -420,12 +446,16 @@ describe("writing the list (REST and MCP share the schema)", () => {
   const parse = (destinations: unknown) =>
     BEHAVIOR_PATCH_SHAPE.handoff.safeParse({
       mode: "agent_choice",
-      targetInstanceId: 5,
+      destinationsInstanceId: 5,
       destinations,
     });
   // The field shapes and the block refinement, each on its own, as the boundary asks them.
   const paths = (destinations: unknown) => {
-    const block = { mode: "agent_choice", targetInstanceId: 5, destinations };
+    const block = {
+      mode: "agent_choice",
+      destinationsInstanceId: 5,
+      destinations,
+    };
     const r = parse(destinations);
     const refined = BLOCK_REFINEMENTS.handoff?.safeParse(block);
     return [
@@ -507,9 +537,12 @@ describe("the write boundary judges what a write changed", () => {
       return e instanceof InvalidSettingsValueError ? e.message : String(e);
     }
   };
-  const block = (destinations: unknown[], targetInstanceId: unknown = 5) => ({
+  const block = (
+    destinations: unknown[],
+    destinationsInstanceId: unknown = 5,
+  ) => ({
     mode: "agent_choice",
-    targetInstanceId,
+    destinationsInstanceId,
     destinations,
   });
 
@@ -533,9 +566,16 @@ describe("the write boundary judges what a write changed", () => {
     );
   });
 
+  test("a new item without a name is refused at its name", () => {
+    const stored = block([SALES_ITEM]);
+    expect(
+      write(block([SALES_ITEM, { kind: "team", id: 12 }]), stored),
+    ).toContain("settings.handoff.destinations.1.name");
+  });
+
   test("a list without the account it was picked in is refused", () => {
     expect(write(block([SALES_ITEM], null))).toContain(
-      "settings.handoff.targetInstanceId",
+      "settings.handoff.destinationsInstanceId",
     );
   });
 });

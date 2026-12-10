@@ -79,7 +79,7 @@ function config(
     handoffConfig: readHandoffConfig({
       handoff: {
         mode: "agent_choice",
-        targetInstanceId,
+        destinationsInstanceId: targetInstanceId,
         destinations: [
           { kind: "team", id: 11, name: "Sales", isDefault: true },
           { kind: "team", id: 12, name: "Support", description: "defects" },

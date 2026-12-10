@@ -10,6 +10,7 @@ export function serializeHandoff(h: HandoffUiState): {
   targetTeamId: number | null;
   targetInstanceId: number | null;
   instructions: string | null;
+  destinationsInstanceId: number | null;
   destinations: Array<{
     kind: "agent" | "team";
     id: number;
@@ -26,14 +27,10 @@ export function serializeHandoff(h: HandoffUiState): {
     targetAgentId:
       h.mode === "pinned" && kind === "agent" && id > 0 ? id : null,
     targetTeamId: h.mode === "pinned" && kind === "team" && id > 0 ? id : null,
-    // NOTE: The account the target or the list was picked from (account-scoped), so the runtime can
-    // validate it.
-    targetInstanceId:
-      h.mode === "pinned"
-        ? h.targetInstanceId
-        : destinations.length > 0
-          ? h.destinationsInstanceId
-          : null,
+    // NOTE: The account the target was picked from (account-scoped), so the runtime can validate it.
+    targetInstanceId: h.mode === "pinned" ? h.targetInstanceId : null,
+    destinationsInstanceId:
+      destinations.length > 0 ? h.destinationsInstanceId : null,
     instructions: h.instructions.trim() || null,
     destinations: destinations.map((d) => ({
       kind: d.kind,
@@ -58,6 +55,6 @@ export function handoffDestinationsState(
       ...d,
       description: d.description ?? "",
     })),
-    destinationsInstanceId: hc.targetInstanceId,
+    destinationsInstanceId: hc.destinationsInstanceId,
   };
 }

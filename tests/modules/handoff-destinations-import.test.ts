@@ -75,7 +75,7 @@ describe.skipIf(!dbUp)("importing an agent with handoff destinations", () => {
             ...exp.agent.settings,
             handoff: {
               mode: "agent_choice",
-              targetInstanceId: 1,
+              destinationsInstanceId: 1,
               instructions: "Billing questions go to the finance team.",
               destinations: [
                 { kind: "team", id: 11, name: "Sales", isDefault: true },
@@ -94,7 +94,7 @@ describe.skipIf(!dbUp)("importing an agent with handoff destinations", () => {
       .handoff;
     expect([
       handoff?.destinations,
-      handoff?.targetInstanceId,
+      handoff?.destinationsInstanceId,
       handoff?.instructions,
     ]).toEqual([[], null, "Billing questions go to the finance team."]);
     expect(warnings.some((x) => x.code === "handoffDestinationsCleared")).toBe(

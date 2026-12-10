@@ -41,7 +41,7 @@ async function cached(
 }
 
 // The members of one inbox (cached). Does NOT swallow errors.
-function loadInboxMembers(
+export function loadInboxMembers(
   client: Pick<ChatwootClient, "listInboxMembers">,
   instanceId: bigint,
   inboxId: number,

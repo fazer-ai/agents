@@ -870,8 +870,8 @@ function handoffTool(ctx: ToolCtx) {
         await ctx.client.sendPrivateNote(
           ctx.conversationId,
           target
-            ? `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos configurados. Encaminhei para o destino padrão, ${literalForChatwoot(target.name)}.`
-            : `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos configurados. Deixei no roteamento padrão.`,
+            ? `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos oferecidos nesta conversa. Encaminhei para o destino padrão, ${literalForChatwoot(target.name)}.`
+            : `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos oferecidos nesta conversa. Deixei no roteamento padrão.`,
         );
       } catch (e) {
         logger.warn(
@@ -1098,7 +1098,16 @@ function handoffTool(ctx: ToolCtx) {
               ),
           })
         : destinations
-          ? z.object({ reason: reasonField, ...customerMessageField })
+          ? z.object({
+              reason: reasonField,
+              ...customerMessageField,
+              // NOTE: Declared so a name the model passes anyway reaches the handler, which says in
+              // the note that it was not offered; nothing is offered to pick.
+              assignTo: z
+                .string()
+                .optional()
+                .describe("No destination is available: omit it."),
+            })
           : agentChoice
             ? z.object({
                 reason: reasonField,

@@ -589,10 +589,10 @@ function refineHandoffDestinations(
 ): void {
   const list = block.destinations;
   if (!Array.isArray(list)) return;
-  if (list.length > 0 && typeof block.targetInstanceId !== "number")
+  if (list.length > 0 && typeof block.destinationsInstanceId !== "number")
     ctx.addIssue({
       code: "custom",
-      path: ["targetInstanceId"],
+      path: ["destinationsInstanceId"],
       message: "the account the destinations were picked in is required",
       params: { wholeBlock: 1, expected: "required" },
     });
@@ -604,11 +604,13 @@ function refineHandoffDestinations(
       string,
       unknown
     >;
-    for (const key of ["kind", "id"] as const) {
+    for (const key of ["kind", "id", "name"] as const) {
       const ok =
         key === "kind"
           ? d.kind === "agent" || d.kind === "team"
-          : typeof d.id === "number" && Number.isInteger(d.id) && d.id > 0;
+          : key === "id"
+            ? typeof d.id === "number" && Number.isInteger(d.id) && d.id > 0
+            : typeof d.name === "string" && /\S/.test(d.name);
       if (!ok)
         ctx.addIssue({
           code: "custom",
@@ -658,7 +660,7 @@ const handoff = z.looseObject({
   ),
   targetTeamId: chatwootId().describe("Chatwoot team id"),
   targetInstanceId: chatwootId().describe(
-    "the ChatwootInstance the pinned target, or the destinations, came from",
+    "the ChatwootInstance the pinned target came from",
   ),
   instructions: toolNote()
     .nullable()
@@ -666,12 +668,15 @@ const handoff = z.looseObject({
     .describe(
       "appended to the handoff_to_human tool description; null clears it",
     ),
+  destinationsInstanceId: chatwootId().describe(
+    "the ChatwootInstance the destinations came from; required with them",
+  ),
   destinations: z
     .array(handoffDestination)
     .max(HANDOFF_DESTINATIONS_MAX)
     .optional()
     .describe(
-      "agent_choice only: the only targets the model may pick; off the list or none goes to the one isDefault item (else Chatwoot routing). Ids of the account in targetInstanceId. Empty = the live list",
+      "agent_choice only: the only targets the model may pick; off the list or none goes to the one isDefault item (else Chatwoot routing). Empty = the live list",
     ),
 });
 

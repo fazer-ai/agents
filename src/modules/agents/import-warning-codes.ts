@@ -47,6 +47,7 @@ export const IMPORT_WARNING_CODES = [
   "kbGrantNotFound",
   "kbReused",
   "kbReusedDocsSkipped",
+  "handoffDestinationsCleared",
   "knowledgeBaseNameUnusable",
   "knowledgeSourceUnusable",
   "mcpGrantNotFound",

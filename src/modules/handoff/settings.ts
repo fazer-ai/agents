@@ -150,18 +150,17 @@ export function readHandoffConfig(settings: unknown): HandoffConfig {
 
 // The closed list a turn on `instanceId` offers, or null when the turn offers the live list. The ids
 // are account-scoped, so the list applies only in the account it was picked from (a list saved with
-// no account applies everywhere, as a pin does), and on a turn outside any account (instance 0: the
-// playground), which assigns nothing and shows the operator what the model is offered.
+// no account applies nowhere), and on a turn outside any account (instance 0: the playground), which
+// assigns nothing and shows the operator what the model is offered.
 export function handoffDestinationsFor(
   hc: HandoffConfig,
   instanceId: bigint,
 ): HandoffDestination[] | null {
   if (hc.mode !== "agent_choice" || hc.destinations.length === 0) return null;
-  if (
-    hc.targetInstanceId != null &&
-    instanceId !== 0n &&
-    hc.targetInstanceId !== Number(instanceId)
-  )
+  // The ids mean something only in the account they were picked in: a list that does not say which
+  // is never applied, and one from another account is not either.
+  if (hc.targetInstanceId == null) return null;
+  if (instanceId !== 0n && hc.targetInstanceId !== Number(instanceId))
     return null;
   return hc.destinations;
 }

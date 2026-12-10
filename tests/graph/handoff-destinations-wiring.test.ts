@@ -47,11 +47,14 @@ if (appUrl && suUrl) {
 }
 
 const calls: Array<[string, unknown[]]> = [];
+// The members of the conversation's inbox, as Chatwoot answers them.
+let members: Array<{ id: number; name: string }> = [];
 const rec =
   (name: string) =>
   async (...args: unknown[]) => {
     calls.push([name, args]);
-    return name === "listTeams" ? [{ id: 13, name: "Billing" }] : [];
+    if (name === "listTeams") return [{ id: 13, name: "Billing" }];
+    return name === "listInboxMembers" ? members : [];
   };
 const client = {
   sendPrivateNote: rec("sendPrivateNote"),
@@ -62,7 +65,10 @@ const client = {
   listTeams: rec("listTeams"),
 } as unknown as ChatwootClient;
 
-function config(targetInstanceId: number | null): AgentConfig {
+function config(
+  targetInstanceId: number | null,
+  opts: { logToolValues?: boolean; withAgent?: boolean } = {},
+): AgentConfig {
   return {
     agentId: 1n,
     contactDbId: null,
@@ -77,10 +83,12 @@ function config(targetInstanceId: number | null): AgentConfig {
         destinations: [
           { kind: "team", id: 11, name: "Sales", isDefault: true },
           { kind: "team", id: 12, name: "Support", description: "defects" },
+          ...(opts.withAgent ? [{ kind: "agent", id: 7, name: "Ana" }] : []),
         ],
       },
     }),
     kanbanConfig: KANBAN_DEFAULTS,
+    logToolValues: opts.logToolValues ?? false,
     contactAuth: CONTACT_AUTH_DEFAULTS,
     sendImageConfig: SEND_IMAGE_DEFAULTS,
     crossInboxCaseConfig: CROSS_INBOX_CASE_DEFAULTS,
@@ -128,14 +136,16 @@ describe.skipIf(!dbUp)("the closed handoff list in the turn prep", () => {
   beforeEach(() => {
     __resetHandoffTargetsCache();
     calls.length = 0;
+    members = [];
   });
 
   async function handoffTool(
     targetInstanceId: number | null,
     flow?: FlowContext,
+    opts: { logToolValues?: boolean; withAgent?: boolean } = {},
   ) {
     const tools = await buildToolset(
-      config(targetInstanceId),
+      config(targetInstanceId, opts),
       {
         tenantId,
         instanceId,
@@ -150,6 +160,20 @@ describe.skipIf(!dbUp)("the closed handoff list in the turn prep", () => {
     if (!tool) throw new Error("handoff_to_human not built");
     return tool;
   }
+
+  test("an agent on the list is offered only as a member of the conversation's inbox", async () => {
+    const away = await handoffTool(Number(instanceId), undefined, {
+      withAgent: true,
+    });
+    expect(away.description).not.toContain('name="Ana"');
+    expect(away.description).toContain('name="Sales"');
+    members = [{ id: 7, name: "Ana" }];
+    __resetHandoffTargetsCache();
+    const here = await handoffTool(Number(instanceId), undefined, {
+      withAgent: true,
+    });
+    expect(here.description).toContain('name="Ana"');
+  });
 
   test("in the list's own account the list is the offer, and Chatwoot is not read for it", async () => {
     const tool = await handoffTool(Number(instanceId));
@@ -168,7 +192,7 @@ describe.skipIf(!dbUp)("the closed handoff list in the turn prep", () => {
     expect(calls.filter(([n]) => n.startsWith("assign"))).toEqual([]);
   });
 
-  test("a name off the list leaves a tool line with the name asked and where it went", async () => {
+  async function destinationLine(logToolValues: boolean) {
     const flow: FlowContext = {
       tenantId,
       turnId: crypto.randomUUID(),
@@ -176,7 +200,7 @@ describe.skipIf(!dbUp)("the closed handoff list in the turn prep", () => {
       base: app as PrismaClient,
       fullDetailRetentionDays: 7,
     };
-    const tool = await handoffTool(Number(instanceId), flow);
+    const tool = await handoffTool(Number(instanceId), flow, { logToolValues });
     await tool.invoke({ customerMessage: "", assignTo: "Billing" });
     expect(calls.filter(([n]) => n.startsWith("assign"))).toEqual([
       ["assignTeam", [51, 11]],
@@ -186,12 +210,29 @@ describe.skipIf(!dbUp)("the closed handoff list in the turn prep", () => {
       where: { tenantId, turnId: flow.turnId, stage: "tool" },
       select: { status: true, detail: true },
     })) as Array<{ status: string; detail: Record<string, unknown> }>;
-    expect(rows.map((r) => r.detail)).toContainEqual({
-      tool: "handoff_to_human",
-      phase: "destination",
-      asked: "Billing",
-      outcome: "fallback",
-      destination: { kind: "team", id: 11, name: "Sales" },
-    });
+    return rows.map((r) => r.detail).filter((d) => d.phase === "destination");
+  }
+
+  test("a name off the list leaves a tool line with where it went, and no value of the call", async () => {
+    expect(await destinationLine(false)).toEqual([
+      {
+        tool: "handoff_to_human",
+        phase: "destination",
+        outcome: "fallback",
+        destination: { kind: "team", id: 11 },
+      },
+    ]);
+  });
+
+  test("where the agent logs tool values, the line carries the name asked and the destination's", async () => {
+    expect(await destinationLine(true)).toEqual([
+      {
+        tool: "handoff_to_human",
+        phase: "destination",
+        asked: "Billing",
+        outcome: "fallback",
+        destination: { kind: "team", id: 11, name: "Sales" },
+      },
+    ]);
   });
 });

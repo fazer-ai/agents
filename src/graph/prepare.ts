@@ -1772,10 +1772,36 @@ export async function buildToolset(
     ? { ...hc, mode: "agent_choice" as const }
     : hc;
   let handoffTargets: HandoffTargets | undefined;
-  // The operator's closed list, when one applies in this account: it is the whole offer, and nothing
-  // is read from Chatwoot for it. Asked of the saved config, so a pin turned into agent_choice above
-  // is offered the live list.
-  const handoffDestinations = handoffDestinationsFor(hc, ctx.instanceId);
+  // The operator's closed list, when one applies in this account: it is the whole offer. Asked of the
+  // saved config, so a pin turned into agent_choice above is offered the live list. An agent on it is
+  // offered only when a member of THIS conversation's inbox, since the list is per account and an
+  // agent serving two inboxes lists the members of both: one who cannot see the conversation is
+  // dropped, the default included, and a member list that cannot be read drops them all. What is
+  // left stays the offer even when empty, which is never the live roster.
+  let handoffDestinations = handoffDestinationsFor(hc, ctx.instanceId);
+  if (
+    handoffDestinations?.some((d) => d.kind === "agent") &&
+    ctx.conversationId > 0
+  ) {
+    let members: Set<number> = new Set();
+    try {
+      const live = await loadHandoffTargets(
+        ctx.client,
+        ctx.instanceId,
+        cfg.chatwootInboxId,
+      );
+      members = new Set(live.agents.map((a) => a.id));
+    } catch (e) {
+      logger.warn(
+        "handoff inbox members fetch failed (tenant=%s): %s",
+        String(ctx.tenantId),
+        e instanceof Error ? e.message : String(e),
+      );
+    }
+    handoffDestinations = handoffDestinations.filter(
+      (d) => d.kind === "team" || members.has(d.id),
+    );
+  }
   // The conversation's inbox, for the members the model may choose from, is the mirror's: a
   // conversation never changes inbox (docs/chatwoot.md). A row that does not know it yet offers the
   // teams and no agent.
@@ -1914,8 +1940,8 @@ export async function buildToolset(
       handoff: effectiveHandoff,
       handoffTargets,
       ...(handoffDestinations ? { handoffDestinations } : {}),
-      // NOTE: The name the model asked for travels: it is the model's pick of a destination, and the
-      // operator reads it to see what the list did not offer.
+      // NOTE: The name the model asked for and the destination's name are values of the call, so they
+      // travel only where the agent logs tool values: the outcome and the target's kind and id always do.
       ...(flow
         ? {
             onHandoffDestination: (
@@ -1928,9 +1954,17 @@ export async function buildToolset(
                 detail: {
                   tool: "handoff_to_human",
                   phase: "destination",
-                  asked: c.asked,
+                  ...(cfg.logToolValues ? { asked: c.asked } : {}),
                   outcome: c.outcome,
-                  destination: c.destination,
+                  destination: c.destination
+                    ? {
+                        kind: c.destination.kind,
+                        id: c.destination.id,
+                        ...(cfg.logToolValues
+                          ? { name: c.destination.name }
+                          : {}),
+                      }
+                    : null,
                 },
               }),
           }

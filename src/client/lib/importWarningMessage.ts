@@ -52,6 +52,11 @@ export function importWarningMessage(
         "The bundle carried more than {{max}} labels the agent may add, so {{count}} of them were dropped on import.",
         { ...p, count: importWarningCount(p) },
       );
+    case "handoffDestinationsCleared":
+      return t(
+        "editor.importWarning.handoffDestinationsCleared",
+        "The handoff destinations the AI could choose are teams and agents of the installation the bundle came from, so the list was cleared and the AI sees the live list. Pick the destinations here to restrict it again.",
+      );
     case "otherInboxesCleared":
       return t(
         "editor.importWarning.otherInboxesCleared",

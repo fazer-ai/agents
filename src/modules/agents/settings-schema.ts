@@ -579,35 +579,70 @@ const handoffDestination = z.looseObject({
 });
 
 // A name leads the model's pick to one target, so names repeat in no case, and neither do targets.
+// Asked of the raw block, also when an item fails its own shape (BLOCK_REFINEMENTS), and each issue
+// says what an edit has to change for it to count (`wholeBlock`, see closedValueIssues): an item
+// without its target is judged as the item, a repeat or a second default as the whole list (the item
+// that repeats may be the one left untouched), and a list without its account as the block.
 function refineHandoffDestinations(
-  list: Array<{ kind: string; id: number; name: string; isDefault?: boolean }>,
+  block: Record<string, unknown>,
   ctx: z.RefinementCtx,
 ): void {
+  const list = block.destinations;
+  if (!Array.isArray(list)) return;
+  if (list.length > 0 && typeof block.targetInstanceId !== "number")
+    ctx.addIssue({
+      code: "custom",
+      path: ["targetInstanceId"],
+      message: "the account the destinations were picked in is required",
+      params: { wholeBlock: 1, expected: "required" },
+    });
   const targets = new Set<string>();
   const names = new Set<string>();
   let defaults = 0;
-  list.forEach((d, i) => {
-    const target = `${d.kind}:${d.id}`;
+  list.forEach((raw, i) => {
+    const d = (raw && typeof raw === "object" ? raw : {}) as Record<
+      string,
+      unknown
+    >;
+    for (const key of ["kind", "id"] as const) {
+      const ok =
+        key === "kind"
+          ? d.kind === "agent" || d.kind === "team"
+          : typeof d.id === "number" && Number.isInteger(d.id) && d.id > 0;
+      if (!ok)
+        ctx.addIssue({
+          code: "custom",
+          path: ["destinations", i, key],
+          message: `${key} is required`,
+          params: { wholeBlock: 1, expected: "required" },
+        });
+    }
+    const whole = { wholeBlock: 2 };
+    const target = `${String(d.kind)}:${String(d.id)}`;
     if (targets.has(target))
       ctx.addIssue({
         code: "custom",
-        path: [i, "id"],
+        path: ["destinations", i, "id"],
         message: "this target is already on the list",
+        params: whole,
       });
     targets.add(target);
-    const name = d.name.trim().toLowerCase();
-    if (names.has(name))
+    const name =
+      typeof d.name === "string" ? d.name.trim().toLowerCase() : null;
+    if (name && names.has(name))
       ctx.addIssue({
         code: "custom",
-        path: [i, "name"],
+        path: ["destinations", i, "name"],
         message: "another destination has this name",
+        params: whole,
       });
-    names.add(name);
+    if (name) names.add(name);
     if (d.isDefault === true && ++defaults > 1)
       ctx.addIssue({
         code: "custom",
-        path: [i, "isDefault"],
+        path: ["destinations", i, "isDefault"],
         message: "only one destination can be the default",
+        params: whole,
       });
   });
 }
@@ -634,7 +669,6 @@ const handoff = z.looseObject({
   destinations: z
     .array(handoffDestination)
     .max(HANDOFF_DESTINATIONS_MAX)
-    .superRefine(refineHandoffDestinations)
     .optional()
     .describe(
       "agent_choice only: the only targets the model may pick; off the list or none goes to the one isDefault item (else Chatwoot routing). Ids of the account in targetInstanceId. Empty = the live list",
@@ -1707,6 +1741,9 @@ const delayPairs = (...pairs: [value: string, unit: string][]) =>
   });
 const stepDelays = z.array(delayPairs(["delayValue", "delayUnit"]));
 export const BLOCK_REFINEMENTS: Record<string, z.ZodType> = {
+  // The closed handoff list, asked of the raw block: an item that fails its own shape must not hide a
+  // repeat or a second default, and a write is judged by what it changed (refineHandoffDestinations).
+  handoff: z.looseObject({}).superRefine(refineHandoffDestinations),
   followUp: z.looseObject({ steps: stepDelays.optional() }),
   snoozedFollowUp: z.looseObject({
     cadences: z

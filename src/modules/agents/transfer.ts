@@ -1579,6 +1579,12 @@ export async function importAgent(
     if (clearOtherInboxesInPlace(settings)) {
       warnings.push({ code: "otherInboxesCleared" });
     }
+    // The closed handoff list names teams and agents by this deployment's ids, scoped by an instance id
+    // that may match an unrelated account where the bundle lands: cleared, with its account, so the
+    // model sees the live list there until the operator picks again.
+    if (clearHandoffDestinationsInPlace(settings)) {
+      warnings.push({ code: "handoffDestinationsCleared" });
+    }
 
     // The names this bundle grants as its OWN tools, HTTP or code. Read straight off the parsed
     // bundle (no database), because it decides what a settings key MEANS: a rule keyed
@@ -3619,6 +3625,22 @@ async function buildGrantRows(
 }
 
 // True when there was a selection to clear.
+function clearHandoffDestinationsInPlace(
+  settings: Record<string, unknown>,
+): boolean {
+  const block = settings.handoff;
+  if (!block || typeof block !== "object" || Array.isArray(block)) return false;
+  const b = block as Record<string, unknown>;
+  if (!Array.isArray(b.destinations) || b.destinations.length === 0)
+    return false;
+  settings.handoff = {
+    ...b,
+    destinations: [],
+    ...(b.mode === "agent_choice" ? { targetInstanceId: null } : {}),
+  };
+  return true;
+}
+
 function clearOtherInboxesInPlace(settings: Record<string, unknown>): boolean {
   const block = settings.otherInboxes;
   if (!block || typeof block !== "object" || Array.isArray(block)) return false;

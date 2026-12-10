@@ -2646,6 +2646,7 @@
       "groundingReferenceAmbiguous": "{{n}} knowledge bases here answer to the name \"{{name}}\", so the factual-grounding check reads none of them as a reference. Rename them apart and pick it by hand.",
       "groundingReferenceNotFound": "Knowledge base \"{{name}}\" was not found, so the factual-grounding check does not read it as a reference.",
       "guidanceClipped": "The text in \"{{field}}\" was longer than {{max}} characters and was trimmed on import.",
+      "handoffDestinationsCleared": "The handoff destinations the AI could choose are teams and agents of the installation the bundle came from, so the list was cleared and the AI sees the live list. Pick the destinations here to restrict it again.",
       "hoursExceptionsDropped_one": "Business hours \"{{name}}\": {{count}} date exception was not stored as written. Open the schedule and check the holidays and closures are right.",
       "hoursExceptionsDropped_other": "Business hours \"{{name}}\": {{count}} date exceptions were not stored as written. Open the schedule and check the holidays and closures are right.",
       "hoursNotFound": "Business hours \"{{name}}\" were not found here, so they were left unset.",

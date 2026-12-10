@@ -3,7 +3,14 @@ import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { toGeminiTools } from "@/graph/gemini-tools";
 import type { HandoffDestinationReporter } from "@/graph/tools/catalog";
 import { buildNativeTools } from "@/graph/tools/native";
-import { BEHAVIOR_PATCH_SHAPE } from "@/modules/agents/settings-schema";
+import {
+  assertSettingsClosedValues,
+  InvalidSettingsValueError,
+} from "@/modules/agents/service";
+import {
+  BEHAVIOR_PATCH_SHAPE,
+  BLOCK_REFINEMENTS,
+} from "@/modules/agents/settings-schema";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import {
   HANDOFF_DEFAULTS,
@@ -67,8 +74,10 @@ function handoffTool(opts: {
   destinations?: HandoffDestination[];
   client: ChatwootClient;
   onHandoffDestination?: HandoffDestinationReporter;
+  extra?: Record<string, unknown>;
 }) {
   const tool = buildNativeTools({
+    ...opts.extra,
     client: opts.client,
     conversationId: 31,
     handoff: { ...agentChoice, destinations: opts.destinations ?? [] },
@@ -165,18 +174,35 @@ describe("where a call goes with the list", () => {
     destinations: HandoffDestination[],
     args: Record<string, unknown>,
     noteFails = false,
+    more: {
+      assignFails?: boolean;
+      withdrawnAfterAssign?: boolean;
+      sideEffects?: unknown[];
+    } = {},
   ) {
     const { client, calls } = chatwoot();
+    const c = client as unknown as Record<string, unknown>;
     if (noteFails)
-      (client as unknown as Record<string, unknown>).sendPrivateNote =
-        async () => {
-          throw new Error("note refused");
-        };
+      c.sendPrivateNote = async () => {
+        throw new Error("note refused");
+      };
+    if (more.assignFails)
+      c.assignTeam = async () => {
+        throw new Error("team refused");
+      };
+    const extra: Record<string, unknown> = {};
+    if (more.withdrawnAfterAssign)
+      extra.stillWanted = async () =>
+        !calls.some(([n]) => n.startsWith("assign"));
+    if (more.sideEffects)
+      extra.onSideEffectError = (e: { phase: string }) =>
+        more.sideEffects?.push(e.phase);
     const reports: Array<Parameters<HandoffDestinationReporter>[0]> = [];
     const tool = handoffTool({
       client,
       destinations,
-      onHandoffDestination: (c) => reports.push(c),
+      onHandoffDestination: (r) => reports.push(r),
+      extra,
     });
     const out = String(await tool.invoke({ customerMessage: "", ...args }));
     return { calls: without(calls), reports, out };
@@ -222,12 +248,41 @@ describe("where a call goes with the list", () => {
     );
   });
 
-  test("a note that fails still leaves the conversation with the default", async () => {
-    const r = await handOff([SALES, SUPPORT], { assignTo: "Bruno" }, true);
+  test("a note that fails still leaves the conversation with the default, and is logged", async () => {
+    const sideEffects: unknown[] = [];
+    const r = await handOff([SALES, SUPPORT], { assignTo: "Bruno" }, true, {
+      sideEffects,
+    });
     expect(r.calls).toEqual([["assignTeam", [31, 11]]]);
+    expect(sideEffects).toEqual(["destination_note"]);
     expect(r.out).toContain(
       "not one of the destinations; sent to the default, Sales.",
     );
+  });
+
+  test("an assignment Chatwoot refuses is not reported as where the conversation went", async () => {
+    const sideEffects: unknown[] = [];
+    const r = await handOff([SALES, SUPPORT], { assignTo: "Support" }, false, {
+      assignFails: true,
+      sideEffects,
+    });
+    expect([r.reports, sideEffects]).toEqual([[], ["assign"]]);
+  });
+
+  test("a run called off during the assignment posts no note after it", async () => {
+    const r = await handOff([SALES, SUPPORT], { assignTo: "Bruno" }, false, {
+      withdrawnAfterAssign: true,
+    });
+    expect(r.calls).toEqual([["assignTeam", [31, 11]]]);
+  });
+
+  test("a list that left nothing for this conversation offers no name and assigns nothing", async () => {
+    const { client, calls } = chatwoot();
+    const tool = handoffTool({ client, destinations: [] });
+    expect(assignTo(tool)).toEqual({});
+    expect(tool.description).not.toContain("<handoff_targets>");
+    await tool.invoke({ customerMessage: "" });
+    expect(without(calls)).toEqual([]);
   });
 
   test("no name goes to the default, with no note", async () => {
@@ -337,7 +392,8 @@ describe("reading the saved list", () => {
   const table: Array<[string, number | null, bigint, boolean]> = [
     ["agent_choice", 5, 5n, true],
     ["agent_choice", 5, 6n, false],
-    ["agent_choice", null, 6n, true],
+    ["agent_choice", null, 6n, false],
+    ["agent_choice", null, 0n, false],
     ["agent_choice", 5, 0n, true],
     ["pinned", 5, 5n, false],
     ["route", 5, 5n, false],
@@ -364,11 +420,22 @@ describe("writing the list (REST and MCP share the schema)", () => {
   const parse = (destinations: unknown) =>
     BEHAVIOR_PATCH_SHAPE.handoff.safeParse({
       mode: "agent_choice",
+      targetInstanceId: 5,
       destinations,
     });
+  // The field shapes and the block refinement, each on its own, as the boundary asks them.
   const paths = (destinations: unknown) => {
+    const block = { mode: "agent_choice", targetInstanceId: 5, destinations };
     const r = parse(destinations);
-    return r.success ? [] : r.error.issues.map((i) => i.path.join("."));
+    const refined = BLOCK_REFINEMENTS.handoff?.safeParse(block);
+    return [
+      ...new Set([
+        ...(r.success ? [] : r.error.issues.map((i) => i.path.join("."))),
+        ...(refined && !refined.success
+          ? refined.error.issues.map((i) => i.path.join("."))
+          : []),
+      ]),
+    ];
   };
 
   test("a valid list is accepted", () => {
@@ -423,5 +490,52 @@ describe("writing the list (REST and MCP share the schema)", () => {
       }),
     );
     expect(paths(many)).toEqual(["destinations"]);
+  });
+});
+
+describe("the write boundary judges what a write changed", () => {
+  const SALES_ITEM = { kind: "team", id: 11, name: "Sales", isDefault: true };
+  const SUPPORT_ITEM = { kind: "team", id: 12, name: "Support" };
+  const write = (handoff: Record<string, unknown>, stored?: unknown) => {
+    try {
+      assertSettingsClosedValues(
+        { handoff },
+        stored === undefined ? undefined : { handoff: stored },
+      );
+      return null;
+    } catch (e) {
+      return e instanceof InvalidSettingsValueError ? e.message : String(e);
+    }
+  };
+  const block = (destinations: unknown[], targetInstanceId: unknown = 5) => ({
+    mode: "agent_choice",
+    targetInstanceId,
+    destinations,
+  });
+
+  test("a valid list with its account is accepted, and an unchanged one too", () => {
+    const ok = block([SALES_ITEM, SUPPORT_ITEM]);
+    expect([write(ok), write(ok, ok)]).toEqual([null, null]);
+  });
+
+  test("a new item with only a name is refused at its target", () => {
+    const stored = block([SALES_ITEM]);
+    expect(write(block([SALES_ITEM, { name: "Billing" }]), stored)).toContain(
+      "settings.handoff.destinations.1.kind",
+    );
+  });
+
+  test("making another item the default while the old one stays is refused", () => {
+    const stored = block([SUPPORT_ITEM, SALES_ITEM]);
+    const next = block([{ ...SUPPORT_ITEM, isDefault: true }, SALES_ITEM]);
+    expect(write(next, stored)).toContain(
+      "settings.handoff.destinations.1.isDefault",
+    );
+  });
+
+  test("a list without the account it was picked in is refused", () => {
+    expect(write(block([SALES_ITEM], null))).toContain(
+      "settings.handoff.targetInstanceId",
+    );
   });
 });

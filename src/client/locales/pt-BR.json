@@ -2740,6 +2740,7 @@
       "groundingReferenceAmbiguous": "{{n}} bases de conhecimento daqui respondem pelo nome \"{{name}}\", então a checagem factual não lê nenhuma delas como referência. Renomeie-as para nomes distintos e escolha à mão.",
       "groundingReferenceNotFound": "A base de conhecimento \"{{name}}\" não foi encontrada, então a checagem factual não a lê como referência.",
       "guidanceClipped": "O texto em \"{{field}}\" passava de {{max}} caracteres e foi cortado na importação.",
+      "handoffDestinationsCleared": "Os destinos de transferência que a IA podia escolher são times e agentes da instalação de onde o pacote veio, então a lista foi limpa e a IA passa a ver a lista do Chatwoot. Escolha os destinos aqui para restringir de novo.",
       "hoursExceptionsDropped_zero": "Horário \"{{name}}\": {{count}} exceções de data não foram gravadas como estavam escritas. Abra a agenda e confira os feriados e fechamentos.",
       "hoursExceptionsDropped_one": "Horário \"{{name}}\": {{count}} exceção de data não foi gravada como estava escrita. Abra a agenda e confira os feriados e fechamentos.",
       "hoursExceptionsDropped_many": "Horário \"{{name}}\": {{count}} exceções de data não foram gravadas como estavam escritas. Abra a agenda e confira os feriados e fechamentos.",

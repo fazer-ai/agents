@@ -792,23 +792,26 @@ function handoffTool(ctx: ToolCtx) {
   // Live target names, surfaced as an XML block at the end of the description so the model routes to a
   // REAL agent/team without the operator having to list them in the prompt. Empty when none were
   // resolved (degrade to generic text + a private note on a miss, never a silent no-op).
+  // The closed list, when one applies: present and empty means the list left nothing this
+  // conversation can reach, which is still the operator's offer, not the live roster.
   const destinations =
-    agentChoice && ctx.handoffDestinations?.length
-      ? ctx.handoffDestinations
-      : null;
+    agentChoice && ctx.handoffDestinations ? ctx.handoffDestinations : null;
   const fallback = destinations?.find((d) => d.isDefault) ?? null;
   const targetsXml = destinations
     ? handoffDestinationsXml(destinations)
     : agentChoice
       ? handoffTargetsXml(ctx.handoffTargets)
       : "";
-  const coreDescription = destinations
-    ? `Escalate the conversation to a human agent. Set \`assignTo\` to the name of the destination in \`<handoff_destinations>\` below whose description fits the case; no other name is accepted. ${fallback ? `Omit it and the conversation goes to ${fallback.name}.` : "Omit it and the conversation goes to default routing."} Optionally include a short summary (posted as a private note).`
-    : agentChoice
-      ? targetsXml
-        ? "Escalate the conversation to a human agent. Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing. Optionally include a short summary (posted as a private note)."
-        : "Escalate the conversation to a human agent. No agent or team could be listed for this turn, so omit `assignTo`: the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
-      : "Escalate the conversation to a human agent. Optionally include a short summary that is posted as a private note before the handoff. Use when the customer needs human help or asks for it.";
+  const coreDescription =
+    destinations?.length === 0
+      ? "Escalate the conversation to a human agent. No destination is available for this conversation, so the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
+      : destinations
+        ? `Escalate the conversation to a human agent. Set \`assignTo\` to the name of the destination in \`<handoff_destinations>\` below whose description fits the case; no other name is accepted. ${fallback ? `Omit it and the conversation goes to ${fallback.name}.` : "Omit it and the conversation goes to default routing."} Optionally include a short summary (posted as a private note).`
+        : agentChoice
+          ? targetsXml
+            ? "Escalate the conversation to a human agent. Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing. Optionally include a short summary (posted as a private note)."
+            : "Escalate the conversation to a human agent. No agent or team could be listed for this turn, so omit `assignTo`: the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
+          : "Escalate the conversation to a human agent. Optionally include a short summary that is posted as a private note before the handoff. Use when the customer needs human help or asks for it.";
   // Always ask for a customer-facing reply before the handoff so the persona does not go
   // silent, EXCEPT on a muted turn: the line is RECORDED on `handoffState` for the caller to deliver,
   // and an observation throws its final output away, so the model would be told the customer was
@@ -844,10 +847,16 @@ function handoffTool(ctx: ToolCtx) {
   async function assignDestination(
     list: HandoffDestination[],
     assignTo: string | undefined,
+    wanted: (afterOwnTransfer?: boolean) => Promise<boolean>,
   ): Promise<string> {
     const asked = assignTo?.trim() || null;
     const picked = asked ? matchHandoffDestination(list, asked) : null;
     const target = picked ?? fallback;
+    // Reported once Chatwoot took the assignment: a refused one throws to the caller, which logs it
+    // as the assignment's failure.
+    if (target?.kind === "agent")
+      await ctx.client.assignToAgent(ctx.conversationId, target.id);
+    else if (target) await ctx.client.assignTeam(ctx.conversationId, target.id);
     ctx.onHandoffDestination?.({
       asked,
       outcome: picked ? "chosen" : target ? "fallback" : "routing",
@@ -855,10 +864,8 @@ function handoffTool(ctx: ToolCtx) {
         ? { kind: target.kind, id: target.id, name: target.name }
         : null,
     });
-    if (target?.kind === "agent")
-      await ctx.client.assignToAgent(ctx.conversationId, target.id);
-    else if (target) await ctx.client.assignTeam(ctx.conversationId, target.id);
-    if (asked && !picked) {
+    // The note is one more write, so the withdrawal fence is asked again before it.
+    if (asked && !picked && (await wanted(true))) {
       try {
         await ctx.client.sendPrivateNote(
           ctx.conversationId,
@@ -872,6 +879,12 @@ function handoffTool(ctx: ToolCtx) {
           ctx.conversationId,
           e instanceof Error ? e.message : String(e),
         );
+        ctx.onSideEffectError?.({
+          tool: "handoff_to_human",
+          phase: "destination_note",
+          detail: { mode },
+          err: e,
+        });
       }
     }
     if (!target)
@@ -997,7 +1010,7 @@ function handoffTool(ctx: ToolCtx) {
               assigned = " Assigned to the configured team.";
             }
           } else if (destinations) {
-            assigned = await assignDestination(destinations, assignTo);
+            assigned = await assignDestination(destinations, assignTo, wanted);
           } else if (agentChoice && assignTo?.trim()) {
             // Resolved only against the list offered this turn (capped as the description shows
             // it). No list was offered when the turn prep could not read one: then no name resolves,
@@ -1070,7 +1083,7 @@ function handoffTool(ctx: ToolCtx) {
       // because the test exercises the other shape.
       // NOTE: With the closed list, the enum is declared to the provider and NOT parsed: a name off the
       // list reaches the handler and goes to the default, instead of the schema refusing the transfer.
-      schema: destinations
+      schema: destinations?.length
         ? z.object({
             reason: reasonField,
             ...customerMessageField,
@@ -1084,18 +1097,20 @@ function handoffTool(ctx: ToolCtx) {
                   : "One of the destination names in the tool description. Omit to use default routing.",
               ),
           })
-        : agentChoice
-          ? z.object({
-              reason: reasonField,
-              ...customerMessageField,
-              assignTo: z
-                .string()
-                .optional()
-                .describe(
-                  "Name of the agent or team to route to; see the tool description for the valid names. Omit to use default routing.",
-                ),
-            })
-          : z.object({ reason: reasonField, ...customerMessageField }),
+        : destinations
+          ? z.object({ reason: reasonField, ...customerMessageField })
+          : agentChoice
+            ? z.object({
+                reason: reasonField,
+                ...customerMessageField,
+                assignTo: z
+                  .string()
+                  .optional()
+                  .describe(
+                    "Name of the agent or team to route to; see the tool description for the valid names. Omit to use default routing.",
+                  ),
+              })
+            : z.object({ reason: reasonField, ...customerMessageField }),
     },
   );
 }

@@ -9,6 +9,16 @@ import { updateLangfuse } from "@/modules/tenant-settings/service";
 import { formatVaultRef } from "@/modules/vault/service";
 import { dbProbeFailed } from "@/tests/db-gate";
 
+// With no date bounds, the costs read groups by day only while the tenant's first record is at most
+// 92 local days old, then by week (windowGrain, docs/dashboard.md). A fixed calendar day aged into
+// weekly buckets, so the fixture day is ten days before the run, and its neighbours come from it.
+const RUN_AT = Date.now();
+const dayFrom = (days: number) =>
+  new Date(RUN_AT + days * 86_400_000).toISOString().slice(0, 10);
+const FIXTURE_DAY = dayFrom(-10);
+const FIXTURE_DAY_BEFORE = dayFrom(-11);
+const FIXTURE_DAY_AFTER = dayFrom(-9);
+
 // THE DASHBOARD'S MONEY COMES FROM THE LEDGER: the same rows, tenant and filters as
 // the requests beside it. Langfuse sampled traces on the client and never re-priced, so its sum was a
 // fraction of the bill next to an exact request count; it stays only as a link.
@@ -172,16 +182,22 @@ describe.skipIf(!dbUp)("getDashboardCosts (DB)", () => {
       })
     ).id;
     try {
-      await seed(t, "gpt-a", "inbox", [3], new Date("2026-09-10T01:00:00Z"));
+      await seed(
+        t,
+        "gpt-a",
+        "inbox",
+        [3],
+        new Date(`${FIXTURE_DAY}T01:00:00Z`),
+      );
       const utc = await getDashboardCosts(ctx(t), {}, appDb, noFetch);
-      expect(utc.days).toMatchObject([{ date: "2026-09-10", costUsd: 3 }]);
+      expect(utc.days).toMatchObject([{ date: FIXTURE_DAY, costUsd: 3 }]);
       const sp = await getDashboardCosts(
         ctx(t),
         { tz: "America/Sao_Paulo" },
         appDb,
         noFetch,
       );
-      expect(sp.days).toMatchObject([{ date: "2026-09-09", costUsd: 3 }]);
+      expect(sp.days).toMatchObject([{ date: FIXTURE_DAY_BEFORE, costUsd: 3 }]);
     } finally {
       await suDb.$executeRawUnsafe(
         `DELETE FROM llm_usage WHERE tenant_id = ${t}`,
@@ -199,34 +215,34 @@ describe.skipIf(!dbUp)("getDashboardCosts (DB)", () => {
       })
     ).id;
     try {
-      // Kathmandu (+05:45) starts Sep 11 at 18:15:00 UTC; Kolkata (+05:30) at 18:30:00 UTC.
+      // Kathmandu (+05:45) starts the next day at 18:15:00 UTC, Kolkata (+05:30) at 18:30:00 UTC.
       await seed(
         t,
         "gpt-a",
         "inbox",
         [1],
-        new Date("2026-09-10T18:14:59.999Z"),
+        new Date(`${FIXTURE_DAY}T18:14:59.999Z`),
       );
       await seed(
         t,
         "gpt-a",
         "inbox",
         [2],
-        new Date("2026-09-10T18:15:00.000Z"),
+        new Date(`${FIXTURE_DAY}T18:15:00.000Z`),
       );
       await seed(
         t,
         "gpt-b",
         "inbox",
         [4],
-        new Date("2026-09-10T18:29:59.999Z"),
+        new Date(`${FIXTURE_DAY}T18:29:59.999Z`),
       );
       await seed(
         t,
         "gpt-b",
         "inbox",
         [8],
-        new Date("2026-09-10T18:30:00.000Z"),
+        new Date(`${FIXTURE_DAY}T18:30:00.000Z`),
       );
       const ktm = await getDashboardCosts(
         ctx(t),
@@ -235,8 +251,8 @@ describe.skipIf(!dbUp)("getDashboardCosts (DB)", () => {
         noFetch,
       );
       expect(ktm.days.map((d) => [d.date, d.costUsd])).toEqual([
-        ["2026-09-10", 1],
-        ["2026-09-11", 14],
+        [FIXTURE_DAY, 1],
+        [FIXTURE_DAY_AFTER, 14],
       ]);
       const kol = await getDashboardCosts(
         ctx(t),
@@ -245,8 +261,8 @@ describe.skipIf(!dbUp)("getDashboardCosts (DB)", () => {
         noFetch,
       );
       expect(kol.days.map((d) => [d.date, d.costUsd])).toEqual([
-        ["2026-09-10", 7],
-        ["2026-09-11", 8],
+        [FIXTURE_DAY, 7],
+        [FIXTURE_DAY_AFTER, 8],
       ]);
       expect(kol.totalCostUsd).toBe(15);
     } finally {

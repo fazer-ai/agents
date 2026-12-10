@@ -164,8 +164,14 @@ describe("where a call goes with the list", () => {
   async function handOff(
     destinations: HandoffDestination[],
     args: Record<string, unknown>,
+    noteFails = false,
   ) {
     const { client, calls } = chatwoot();
+    if (noteFails)
+      (client as unknown as Record<string, unknown>).sendPrivateNote =
+        async () => {
+          throw new Error("note refused");
+        };
     const reports: Array<Parameters<HandoffDestinationReporter>[0]> = [];
     const tool = handoffTool({
       client,
@@ -200,10 +206,10 @@ describe("where a call goes with the list", () => {
     expect(
       r.calls.map(([n, a]) => [n, n === "sendPrivateNote" ? a[0] : a]),
     ).toEqual([
-      ["sendPrivateNote", 31],
       ["assignTeam", [31, 11]],
+      ["sendPrivateNote", 31],
     ]);
-    expect(String(r.calls[0]?.[1][1])).toContain('"Bruno"');
+    expect(String(r.calls[1]?.[1][1])).toContain('"Bruno"');
     expect(r.reports).toEqual([
       {
         asked: "Bruno",
@@ -211,6 +217,14 @@ describe("where a call goes with the list", () => {
         destination: { kind: "team", id: 11, name: "Sales" },
       },
     ]);
+    expect(r.out).toContain(
+      "not one of the destinations; sent to the default, Sales.",
+    );
+  });
+
+  test("a note that fails still leaves the conversation with the default", async () => {
+    const r = await handOff([SALES, SUPPORT], { assignTo: "Bruno" }, true);
+    expect(r.calls).toEqual([["assignTeam", [31, 11]]]);
     expect(r.out).toContain(
       "not one of the destinations; sent to the default, Sales.",
     );

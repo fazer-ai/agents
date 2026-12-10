@@ -837,7 +837,10 @@ function handoffTool(ctx: ToolCtx) {
       }
     : {};
   // The closed list's half of the assignment: the named destination, else the default, else Chatwoot
-  // routing. A name off the list is never assigned; it is reported, and said in a private note.
+  // routing. A name off the list is never assigned; it is reported, and said in a private note. The
+  // caller has just checked the run is still wanted, so the assignment goes first, with no other await
+  // in between, and the note after it: a note that fails neither skips the assignment nor fails the
+  // handoff.
   async function assignDestination(
     list: HandoffDestination[],
     assignTo: string | undefined,
@@ -852,20 +855,29 @@ function handoffTool(ctx: ToolCtx) {
         ? { kind: target.kind, id: target.id, name: target.name }
         : null,
     });
-    if (asked && !picked)
-      await ctx.client.sendPrivateNote(
-        ctx.conversationId,
-        target
-          ? `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos configurados. Encaminhei para o destino padrão, ${literalForChatwoot(target.name)}.`
-          : `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos configurados. Deixei no roteamento padrão.`,
-      );
+    if (target?.kind === "agent")
+      await ctx.client.assignToAgent(ctx.conversationId, target.id);
+    else if (target) await ctx.client.assignTeam(ctx.conversationId, target.id);
+    if (asked && !picked) {
+      try {
+        await ctx.client.sendPrivateNote(
+          ctx.conversationId,
+          target
+            ? `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos configurados. Encaminhei para o destino padrão, ${literalForChatwoot(target.name)}.`
+            : `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos configurados. Deixei no roteamento padrão.`,
+        );
+      } catch (e) {
+        logger.warn(
+          "handoff destination note failed (conv=%d): %s",
+          ctx.conversationId,
+          e instanceof Error ? e.message : String(e),
+        );
+      }
+    }
     if (!target)
       return asked
         ? ` "${asked}" is not one of the destinations; left for default routing.`
         : "";
-    if (target.kind === "agent")
-      await ctx.client.assignToAgent(ctx.conversationId, target.id);
-    else await ctx.client.assignTeam(ctx.conversationId, target.id);
     if (picked) return ` Assigned to ${target.name}.`;
     return asked
       ? ` "${asked}" is not one of the destinations; sent to the default, ${target.name}.`

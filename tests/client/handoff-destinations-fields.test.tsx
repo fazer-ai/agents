@@ -170,6 +170,47 @@ describe("ticking destinations", () => {
   });
 });
 
+describe("the account a saved list belongs to", () => {
+  const OTHER: HandoffUiState = {
+    ...BASE,
+    destinations: [
+      {
+        kind: "team",
+        id: 11,
+        name: "Old sales",
+        description: "",
+        isDefault: true,
+      },
+      {
+        kind: "team",
+        id: 12,
+        name: "Old support",
+        description: "",
+        isDefault: false,
+      },
+    ],
+    destinationsInstanceId: 9,
+  };
+
+  test("editing a list saved in another account keeps that account", () => {
+    const state = mount(OTHER, 5);
+    fireEvent.change(screen.getByLabelText("When to send to Old support"), {
+      target: { value: "defects" },
+    });
+    fireEvent.click(box("Old sales"));
+    expect([
+      state().destinations.length,
+      state().destinationsInstanceId,
+    ]).toEqual([1, 9]);
+  });
+
+  test("a list started from nothing takes this listing's account", () => {
+    const state = mount({ ...BASE, destinationsInstanceId: 9 }, 5);
+    fireEvent.click(box("Support"));
+    expect(state().destinationsInstanceId).toBe(5);
+  });
+});
+
 describe("the stored block and the editor state", () => {
   test("a list is read only in agent_choice, with its account", () => {
     const stored = {

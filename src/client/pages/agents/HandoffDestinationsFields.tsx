@@ -67,6 +67,8 @@ export function HandoffDestinationsFields({
   const savedOf = new Map(saved.map((d) => [keyOf(d), d]));
   const full = saved.length >= HANDOFF_DESTINATIONS_MAX || !sameAccount;
 
+  // The account belongs to the list, not to this listing: a new list takes the listing's, and an edit
+  // keeps the one the saved ids were picked in until the list is cleared.
   const write = (destinations: HandoffDestinationUi[]) =>
     setHandoff({
       ...handoff,
@@ -74,7 +76,9 @@ export function HandoffDestinationsFields({
       destinationsInstanceId:
         destinations.length === 0
           ? null
-          : (instanceId ?? handoff.destinationsInstanceId),
+          : saved.length === 0
+            ? instanceId
+            : handoff.destinationsInstanceId,
     });
   const toggle = (row: Target) => {
     const k = keyOf(row);

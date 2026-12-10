@@ -176,6 +176,35 @@ export function pendingPartsStamp(
   };
 }
 
+// Which messages' voice notes a thread message rendered, and as what: their words, or the marker
+// for a note nobody could read. Proof by id, since a turn's input over a burst carries every member's
+// text and two notes can say the same words. Written even when empty, so a thread message that
+// carries it proves what it did not hear. Absent on everything written before it.
+export type HeardAudio = "words" | "marker";
+const HEARD_AUDIO_KWARG = "fazerHeardAudio";
+
+export function heardAudioStamp(
+  heard: Readonly<Record<number, HeardAudio>>,
+): Record<string, unknown> {
+  return { [HEARD_AUDIO_KWARG]: { ...heard } };
+}
+
+// The stamp above, read back: null when the message carries none.
+export function stampedHeardAudio(
+  message: BaseMessage,
+): Map<number, HeardAudio> | null {
+  const raw = message.additional_kwargs?.[HEARD_AUDIO_KWARG];
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return null;
+  const out = new Map<number, HeardAudio>();
+  for (const [key, kind] of Object.entries(raw as Record<string, unknown>)) {
+    const id = Number(key);
+    if (Number.isInteger(id) && (kind === "words" || kind === "marker"))
+      out.set(id, kind);
+  }
+  return out;
+}
+
 // The stamp above, read back. An unreadable entry is dropped rather than guessed.
 export function stampedPendingParts(
   message: BaseMessage,

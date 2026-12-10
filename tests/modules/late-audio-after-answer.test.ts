@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { BaseMessage } from "@langchain/core/messages";
+import { HumanMessage } from "@langchain/core/messages";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -7,7 +8,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { ingestHandler } from "@/graph/ingest-job";
-import { buildThreadStateGraph } from "@/graph/thread-state";
+import { buildThreadStateGraph, THREAD_STATE_NODE } from "@/graph/thread-state";
 import { clearMediaAnnotations } from "@/modules/chatwoot/annotations";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
@@ -438,9 +439,42 @@ describe.skipIf(!dbUp)(
         deps: deps(makeClient, memory),
       });
       expect(await armedFor(messageId)).toBe(0);
+      // A later delivery that cannot read the note, on its last attempt: the marker for a note
+      // whose words the turn read adds nothing either.
+      clearMediaAnnotations();
+      sttOk = false;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-updated-2`,
+        agentBotId: BOT,
+        normalized: webhook("message_updated", convId, messageId, "", true),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: `laa-${process.pid}-${convId}-updated-2`,
+        },
+        select: { id: true },
+      });
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: row.id },
+        data: { status: "DEAD", attempts: MAX_RECOVERY_ATTEMPTS - 1 },
+      });
+      clearMediaAnnotations();
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: row.id,
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      sttOk = true;
       await runIngests(memory);
       const texts = await thread(memory, convId);
       expect(texts.filter((t) => t.includes(WORDS))).toHaveLength(1);
+      expect(texts.filter((t) => t.includes("não audível"))).toHaveLength(0);
     });
 
     // A second unread update read no better adds no second marker, and one read later still adds
@@ -612,6 +646,184 @@ describe.skipIf(!dbUp)(
       expect(await armedFor(messageId)).toBe(0);
       await runIngests(compacted);
       expect(await thread(compacted, convId)).toEqual([]);
+    });
+
+    // The thread cannot be read when the update asks whether it already holds the note: the turn's
+    // coverage proves nothing about the note, so the completion is armed and the ingestion decides.
+    test("an unreadable thread leaves the note to the ingestion", async () => {
+      const convId = 8408;
+      const messageId = convId * 10 + 1;
+      const memory = new MemorySaver();
+      let failReads = false;
+      const flaky = new Proxy(memory, {
+        get(target, prop, receiver) {
+          const v = Reflect.get(target, prop, receiver);
+          if (prop === "getTuple" && typeof v === "function")
+            return (...a: unknown[]) => {
+              if (failReads) throw new Error("checkpoint store down");
+              return v.apply(target, a);
+            };
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
+      let audioOnRest = false;
+      const makeClient = client(messageId, "oi", () => audioOnRest);
+      clearMediaAnnotations();
+      sttOk = true;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-created`,
+        agentBotId: BOT,
+        normalized: webhook("message_created", convId, messageId, "oi", false),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      audioOnRest = true;
+      failReads = true;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-updated`,
+        agentBotId: BOT,
+        normalized: webhook("message_updated", convId, messageId, "oi", true),
+        base: appDb,
+        deps: deps(makeClient, flaky as unknown as MemorySaver),
+      });
+      failReads = false;
+      expect(await armedFor(messageId)).toBe(1);
+      await runIngests(memory);
+      const texts = await thread(memory, convId);
+      expect(texts.filter((t) => t.includes(WORDS))).toHaveLength(1);
+      expect(texts.filter((t) => t === "oi")).toHaveLength(1);
+    });
+
+    // A sibling delivery queued the note's words, then the recovery's last attempt could not read
+    // it: the marker never takes the words' place in the queued append.
+    test("a queued transcript outranks a later unread marker", async () => {
+      const convId = 8409;
+      const messageId = convId * 10 + 1;
+      const memory = new MemorySaver();
+      let audioOnRest = false;
+      const makeClient = client(messageId, "oi", () => audioOnRest);
+      clearMediaAnnotations();
+      sttOk = true;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-created`,
+        agentBotId: BOT,
+        normalized: webhook("message_created", convId, messageId, "oi", false),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      audioOnRest = true;
+      // The words arrive on one delivery of the update, read live and queued, not yet run.
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-updated-1`,
+        agentBotId: BOT,
+        normalized: webhook("message_updated", convId, messageId, "oi", true),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      expect(await armedFor(messageId)).toBe(1);
+      // Another delivery of the same update fails its reading and reaches its last attempt.
+      clearMediaAnnotations();
+      sttOk = false;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-updated-2`,
+        agentBotId: BOT,
+        normalized: webhook("message_updated", convId, messageId, "oi", true),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: `laa-${process.pid}-${convId}-updated-2`,
+        },
+        select: { id: true, status: true },
+      });
+      expect(row.status).toBe("DEAD");
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: row.id },
+        data: { attempts: MAX_RECOVERY_ATTEMPTS - 1 },
+      });
+      clearMediaAnnotations();
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: row.id,
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      await runIngests(memory);
+      const texts = await thread(memory, convId);
+      expect(texts.filter((t) => t.includes(WORDS))).toHaveLength(1);
+      expect(texts.filter((t) => t.includes("não audível"))).toHaveLength(0);
+    });
+
+    // A thread written before the proof by id: the turn's input carries the note's words but no
+    // stamp. The update arms the completion, and under the lock the exact block in that input's text
+    // holds it, so the words are not written twice.
+    test("a thread from before the proof by id is read for the exact block", async () => {
+      const convId = 8410;
+      const messageId = convId * 10 + 1;
+      const memory = new MemorySaver();
+      const makeClient = client(messageId, "", () => true);
+      clearMediaAnnotations();
+      sttOk = true;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-created`,
+        agentBotId: BOT,
+        normalized: webhook("message_created", convId, messageId, "", true),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      const graph = buildThreadStateGraph(memory);
+      const config = {
+        configurable: {
+          thread_id: contactInboxThreadId(
+            tenantId,
+            instanceId,
+            84_000 + convId,
+          ),
+        },
+      };
+      const before =
+        ((await graph.getState(config)).values as { messages?: BaseMessage[] })
+          .messages ?? [];
+      const legacy = before
+        .filter((m) => m.additional_kwargs?.fazerHeardAudio !== undefined)
+        .map((m) => {
+          const { fazerHeardAudio: _dropped, ...rest } = m.additional_kwargs;
+          return new HumanMessage({
+            id: m.id,
+            content: m.content,
+            additional_kwargs: rest,
+          });
+        });
+      expect(legacy.length).toBeGreaterThan(0);
+      await graph.updateState(config, { messages: legacy }, THREAD_STATE_NODE);
+      clearMediaAnnotations();
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-updated`,
+        agentBotId: BOT,
+        normalized: webhook("message_updated", convId, messageId, "", true),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      expect(await armedFor(messageId)).toBe(1);
+      await runIngests(memory);
+      const texts = await thread(memory, convId);
+      expect(texts.filter((t) => t.includes(WORDS))).toHaveLength(1);
     });
   },
 );

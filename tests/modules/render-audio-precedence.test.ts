@@ -233,6 +233,15 @@ describe("bloco do áudio não lido", () => {
     expect(renderInboundMessage(email).split("\n")[0]).toContain(
       "Remarcar entrega",
     );
-    expect(unreadVoiceNoteBlock()).toBe(PLACEHOLDER);
+    expect(unreadVoiceNoteBlock(email)).toBe(PLACEHOLDER);
+  });
+
+  // O bloco sai do mesmo renderizador que escreve a mensagem: uma transcrição que atrasou é o aviso
+  // de atraso nos dois, e o bloco é achado no texto.
+  test("é o mesmo aviso que a mensagem renderiza quando a transcrição atrasou", () => {
+    const late = msg({ text: "", transcriptionLate: true });
+    const block = unreadVoiceNoteBlock(late);
+    expect(block).toContain("não ficou pronta a tempo");
+    expect(renderUnreadVoiceNote({ ...late, text: "oi" })).toContain(block);
   });
 });

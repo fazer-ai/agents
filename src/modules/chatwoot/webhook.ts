@@ -605,7 +605,7 @@ function coveredNoteParts(
 ): ReturnType<typeof lateParts> {
   const parts = lateParts(m);
   return completesCovered && parts.blocks.audio === undefined
-    ? { ...parts, blocks: { ...parts.blocks, audio: unreadVoiceNoteBlock() } }
+    ? { ...parts, blocks: { ...parts.blocks, audio: unreadVoiceNoteBlock(m) } }
     : parts;
 }
 
@@ -2784,7 +2784,7 @@ async function ingestUnhandledMessage(args: {
       messageId,
       block: coveredNoteParts(incomingRenderable(n), true).blocks.audio ?? "",
       checkpointer: args.checkpointer,
-    }).catch(() => false));
+    }).catch(() => true));
   // A recovery's replay of a late voice note, its words or its unread-audio marker, is not left to
   // ownership: no turn is coming for it, so only the ledger's word that a turn covered the message
   // stands it down, or the note leaves with neither its words nor its marker.

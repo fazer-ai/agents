@@ -443,19 +443,30 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
   );
   // The operator's click asks the gate for the tail first: its explicit no is the contact's
   // refusal, and raises the mark through the tail's newest message as a live refusal does. No
-  // answer writes nothing, and neither does a no to an ask without the text the gate is sent.
+  // answer writes nothing, and neither does an endpoint's no to an ask without the text it is sent.
+  // The agent's rule reads no text, so its no still raises the mark.
   test.each([
-    ["refuses", "denied", 2n, false],
-    ["does not answer", "error", null, false],
-    ["refuses an ask without the text it is sent", "denied", null, true],
+    ["refuses", "denied", 2n, false, false, 1230],
+    ["does not answer", "error", null, false, false, 1231],
+    [
+      "refuses an ask without the text it is sent",
+      "denied",
+      null,
+      true,
+      false,
+      1232,
+    ],
+    [
+      "refuses by the agent's rule, the endpoint sent text",
+      "denied",
+      2n,
+      true,
+      true,
+      1233,
+    ],
   ] as const)(
     "the re-engage's own gate %s: the tail's media is not read",
-    async (_label, turnGate, expectedMark, includeMessageText) => {
-      const convId = includeMessageText
-        ? 1232
-        : turnGate === "denied"
-          ? 1230
-          : 1231;
+    async (_label, turnGate, expectedMark, includeMessageText, byRule, convId) => {
       const id = await seedConversation(convId);
       const before = await suDb.agent.findUniqueOrThrow({
         where: { id: agentId },
@@ -474,12 +485,15 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
               contactAuth: {
                 ...settings.contactAuth,
                 includeMessageText: true,
+                ...(byRule
+                  ? { rule: { kind: "label", label: "nenhuma-conversa-tem" } }
+                  : {}),
               },
             } as never,
           },
         });
       await clearFlowLog(suDb, { tenantId });
-      answers.push(turnGate);
+      if (!byRule) answers.push(turnGate);
       const image = (n: number) => ({
         id: n,
         content: "",

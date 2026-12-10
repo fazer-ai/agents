@@ -5,7 +5,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { filesNotYetHeld } from "@/modules/chatwoot/render";
+import { audioBlockKind, filesNotYetHeld } from "@/modules/chatwoot/render";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import {
   attendanceHasStarted,
@@ -16,6 +16,7 @@ import {
 import { getCheckpointer } from "./checkpointer";
 import {
   heldParts,
+  heldVoiceNote,
   INGEST_ID_WINDOW,
   ingestVerdict,
   rememberIngested,
@@ -24,6 +25,8 @@ import {
 import {
   conversationDividerMessage,
   conversationStamp,
+  type HeardAudio,
+  heardAudioStamp,
   humanAgentMessage,
   type LatePart,
   pendingPartsStamp,
@@ -76,6 +79,8 @@ export function ingestedMessages(
   sentAt?: Date | null,
   // The late parts a customer message still lacks, stamped on the message that carries its text.
   pending: readonly LatePart[] = [],
+  // What of its voice note the text carries, stamped by id beside the pending parts.
+  heard?: HeardAudio,
 ): BaseMessage[] {
   // Ids derived from the Chatwoot message make a retry safe: the checkpointer append and our
   // row write are not atomic, and the reducer replaces a same-id message in place, so a retried job
@@ -95,7 +100,12 @@ export function ingestedMessages(
       : [reply];
   }
   const partial =
-    messageId === undefined ? {} : pendingPartsStamp({ [messageId]: pending });
+    messageId === undefined
+      ? {}
+      : {
+          ...pendingPartsStamp({ [messageId]: pending }),
+          ...heardAudioStamp(heard ? { [messageId]: heard } : {}),
+        };
   if (divides) {
     const divider = conversationDividerMessage(
       conversationId,
@@ -166,9 +176,9 @@ export interface IngestMessageParams {
   completesOnly?: boolean;
 }
 
-// Whether the thread names this customer message without this voice note's own block, read outside
-// the ingestion lock: the append asks it again under the lock. The block and not any voice note's
-// words, since a turn's input over a burst carries every member's text.
+// Whether the thread names this customer message without proof, by id, that it holds this voice
+// note's block, read outside the ingestion lock. A thread written before that proof existed answers
+// nothing here: the append is armed, and the ingestion decides under its lock.
 export async function threadLacksNoteBlock(p: {
   graphThreadId: string;
   messageId: number;
@@ -183,7 +193,7 @@ export async function threadLacksNoteBlock(p: {
     (state.values as { messages?: BaseMessage[] } | undefined)?.messages ?? [];
   return (
     heldParts(channel, p.messageId).mentioned &&
-    !textNaming(channel, p.messageId).includes(p.block)
+    !heldVoiceNote(channel, p.messageId, p.block).byId
   );
 }
 
@@ -349,14 +359,19 @@ export async function ingestMessageIntoThread(
           : { mentioned: false, pending: [] as LatePart[] };
       const stillPending = params.lateParts?.pending ?? [];
       // A voice note the thread holds the message without: it came on a later update, after a turn
-      // read the message whole, so no mention left it pending. Asked of this note's own block, since
-      // a turn's input over a burst carries every member's text: another note's words are not these.
-      // A repeated block is held, and words still go in after a marker.
+      // read the message whole, so no mention left it pending. Proved by id, since a turn's input
+      // over a burst carries every member's text. Only a thread message from before the proof is
+      // read for the exact block. Words still go in after a marker.
+      const block = blocks.audio;
+      const noteHeld = (b: string) => {
+        const note = heldVoiceNote(channel, messageId, b);
+        return note.byId || (note.legacyText?.includes(b) ?? false);
+      };
       const audioUnseen =
         held.mentioned &&
         !held.pending.includes("audio") &&
-        blocks.audio !== undefined &&
-        !textNaming(channel, messageId).includes(blocks.audio);
+        block !== undefined &&
+        !noteHeld(block);
       const lacking: LatePart[] = audioUnseen
         ? [...held.pending, "audio"]
         : held.pending;
@@ -514,6 +529,11 @@ export async function ingestMessageIntoThread(
                       (p) => !completes.includes(p) || stillPending.includes(p),
                     ),
                   }),
+                  ...heardAudioStamp(
+                    additions.audio !== undefined
+                      ? { [messageId]: audioBlockKind(additions.audio) }
+                      : {},
+                  ),
                 },
               }),
             ],
@@ -536,6 +556,10 @@ export async function ingestMessageIntoThread(
               params.role === "customer"
                 ? (params.lateParts?.pending ?? [])
                 : [],
+              params.role === "customer" &&
+                params.lateParts?.blocks.audio !== undefined
+                ? audioBlockKind(params.lateParts.blocks.audio)
+                : undefined,
             ),
           },
           THREAD_STATE_NODE,

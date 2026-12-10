@@ -1342,233 +1342,282 @@ describe.skipIf(!dbUp)(
     // A burst holds A as text and B as a voice note already heard, in one turn input that names both.
     // A's own note, attached after the turn, is no burst member's words: the flush that saw A's text
     // alone leaves A's recovery open, and the recovery folds A's words in beside B's.
-    test("a burst member's late note is not taken for another member's heard note", async () => {
-      const convId = 9816;
-      const a = convId + 100;
-      const b = convId + 101;
-      const contactInboxId = 81_000 + convId;
-      const OTHER = "pode ser às três da tarde";
-      const event = (event: string, id: number, text: string, audio: boolean) =>
-        normalizeChatwootEvent({
-          event,
+    test.each([
+      ["other words", 9816, "pode ser às três da tarde"],
+      ["the same words", 9817, WORDS],
+    ] as const)(
+      "a burst member's late note is not taken for another member's heard note, saying %s",
+      async (_label, convId, OTHER) => {
+        const a = convId + 100;
+        const b = convId + 101;
+        const contactInboxId = 81_000 + convId;
+        const event = (
+          event: string,
+          id: number,
+          text: string,
+          audio: boolean,
+        ) =>
+          normalizeChatwootEvent({
+            event,
+            id,
+            content: text,
+            message_type: "incoming",
+            private: false,
+            created_at: SENT_AT,
+            sender: { id: 77, name: "Cliente", type: "contact" },
+            inbox: { id: INBOX, name: "Suporte" },
+            attachments: audio
+              ? [
+                  {
+                    id: 5000 + id,
+                    file_type: "audio",
+                    data_url: "https://chat.repro.example/audio.ogg",
+                  },
+                ]
+              : [],
+            conversation: {
+              id: convId,
+              inbox_id: INBOX,
+              status: "pending",
+              contact_inbox: { id: contactInboxId },
+              meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+            },
+          });
+        // `null`: no attachment yet, `""`: the note attached and not transcribed.
+        const row = (id: number, text: string, words: string | null) => ({
           id,
           content: text,
-          message_type: "incoming",
+          message_type: 0,
           private: false,
+          inbox_id: INBOX,
           created_at: SENT_AT,
           sender: { id: 77, name: "Cliente", type: "contact" },
-          inbox: { id: INBOX, name: "Suporte" },
-          attachments: audio
-            ? [
-                {
-                  id: 5000 + id,
-                  file_type: "audio",
-                  data_url: "https://chat.repro.example/audio.ogg",
-                },
-              ]
-            : [],
-          conversation: {
-            id: convId,
-            inbox_id: INBOX,
-            status: "pending",
-            contact_inbox: { id: contactInboxId },
-            meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
-          },
-        });
-      // `null`: no attachment yet, `""`: the note attached and not transcribed.
-      const row = (id: number, text: string, words: string | null) => ({
-        id,
-        content: text,
-        message_type: 0,
-        private: false,
-        inbox_id: INBOX,
-        created_at: SENT_AT,
-        sender: { id: 77, name: "Cliente", type: "contact" },
-        attachments:
-          words === null
-            ? []
-            : [
-                {
-                  id: 5000 + id,
-                  file_type: "audio",
-                  data_url: "https://chat.repro.example/audio.ogg",
-                  meta: words === "" ? {} : { transcribed_text: words },
-                },
-              ],
-      });
-      const c = {
-        getConversation: async (conversationId: number) => ({
-          id: conversationId,
-          status: "pending",
-          inbox_id: INBOX,
-          last_activity_at: SENT_AT,
-          timestamp: SENT_AT,
-          meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
-        }),
-        // The page the flush reads still shows A without its note.
-        getMessages: async (_c: number, o?: { after?: number }) =>
-          o?.after !== undefined
-            ? { payload: [] }
-            : {
-                payload: [
-                  row(a, "oi", pageHasNote ? "" : null),
-                  row(b, "", OTHER),
+          attachments:
+            words === null
+              ? []
+              : [
+                  {
+                    id: 5000 + id,
+                    file_type: "audio",
+                    data_url: "https://chat.repro.example/audio.ogg",
+                    meta: words === "" ? {} : { transcribed_text: words },
+                  },
                 ],
-              },
-        downloadAttachment: async () => ({
-          bytes: new ArrayBuffer(64),
-          contentType: "audio/ogg",
-        }),
-        updateAttachmentMeta: async () => ({}),
-        sendMessage: async () => ({}),
-        toggleTyping: async () => ({}),
-        sendPrivateNote: async () => ({}),
-        listLabels: async () => [],
-        listCustomAttributeDefinitions: async () => [],
-        kanbanTaskForConversation: async () => null,
-      } as unknown as ChatwootClient;
-      const makeClient = async () => c;
-      let pageHasNote = false;
-      let heard: string | null = OTHER;
-      const memory = new MemorySaver();
-      const deps = {
-        makeClient,
-        makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
-        checkpointer: memory,
-        sleep: async () => {},
-        sttFetch: (async () =>
-          heard === null
-            ? new Response("down", { status: 503 })
-            : new Response(JSON.stringify({ text: heard }), {
-                status: 200,
-                headers: { "content-type": "application/json" },
-              })) as unknown as typeof fetch,
-      };
-      clearMediaAnnotations();
-      for (const [id, text, audio] of [
-        [a, "oi", false],
-        [b, "", true],
-      ] as const) {
-        const n = event("message_created", id, text, audio);
-        if (!n) throw new Error("the creation did not normalize");
+        });
+        const c = {
+          getConversation: async (conversationId: number) => ({
+            id: conversationId,
+            status: "pending",
+            inbox_id: INBOX,
+            last_activity_at: SENT_AT,
+            timestamp: SENT_AT,
+            meta: { assignee: null, sender: { id: 77, name: "Cliente" } },
+          }),
+          // The page the flush reads still shows A without its note.
+          getMessages: async (_c: number, o?: { after?: number }) =>
+            o?.after !== undefined
+              ? { payload: [] }
+              : {
+                  payload: [
+                    row(a, "oi", pageHasNote ? "" : null),
+                    row(b, "", OTHER),
+                  ],
+                },
+          downloadAttachment: async () => ({
+            bytes: new ArrayBuffer(64),
+            contentType: "audio/ogg",
+          }),
+          updateAttachmentMeta: async () => ({}),
+          sendMessage: async () => ({}),
+          toggleTyping: async () => ({}),
+          sendPrivateNote: async () => ({}),
+          listLabels: async () => [],
+          listCustomAttributeDefinitions: async () => [],
+          kanbanTaskForConversation: async () => null,
+        } as unknown as ChatwootClient;
+        const makeClient = async () => c;
+        let pageHasNote = false;
+        let heard: string | null = OTHER;
+        const memory = new MemorySaver();
+        const deps = {
+          makeClient,
+          makeModel: () => new FakeListChatModel({ responses: ["Entendi."] }),
+          checkpointer: memory,
+          sleep: async () => {},
+          sttFetch: (async () =>
+            heard === null
+              ? new Response("down", { status: 503 })
+              : new Response(JSON.stringify({ text: heard }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                })) as unknown as typeof fetch,
+        };
+        clearMediaAnnotations();
+        for (const [id, text, audio] of [
+          [a, "oi", false],
+          [b, "", true],
+        ] as const) {
+          const n = event("message_created", id, text, audio);
+          if (!n) throw new Error("the creation did not normalize");
+          await recordAndProcessChatwootDelivery({
+            tenantId,
+            instanceId,
+            deliveryId: `rdl-${process.pid}-${id}-created`,
+            agentBotId: BOT,
+            normalized: n,
+            base: appDb,
+            deps,
+          });
+        }
+        // A's note, attached after the burst, cannot be read yet: its recovery owes it.
+        heard = null;
+        const updated = event("message_updated", a, "oi", true);
+        if (!updated) throw new Error("the update did not normalize");
         await recordAndProcessChatwootDelivery({
           tenantId,
           instanceId,
-          deliveryId: `rdl-${process.pid}-${id}-created`,
+          deliveryId: `rdl-${process.pid}-${a}-updated`,
           agentBotId: BOT,
-          normalized: n,
+          normalized: updated,
           base: appDb,
           deps,
         });
-      }
-      // A's note, attached after the burst, cannot be read yet: its recovery owes it.
-      heard = null;
-      const updated = event("message_updated", a, "oi", true);
-      if (!updated) throw new Error("the update did not normalize");
-      await recordAndProcessChatwootDelivery({
-        tenantId,
-        instanceId,
-        deliveryId: `rdl-${process.pid}-${a}-updated`,
-        agentBotId: BOT,
-        normalized: updated,
-        base: appDb,
-        deps,
-      });
-      const lateRow = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
-        where: { tenantId, deliveryId: `rdl-${process.pid}-${a}-updated` },
-        select: { id: true, status: true },
-      });
-      expect(lateRow.status).toBe("DEAD");
-      const job = await suDb.schedulerJob.findFirstOrThrow({
-        where: {
+        const lateRow = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+          where: { tenantId, deliveryId: `rdl-${process.pid}-${a}-updated` },
+          select: { id: true, status: true },
+        });
+        expect(lateRow.status).toBe("DEAD");
+        const job = await suDb.schedulerJob.findFirstOrThrow({
+          where: {
+            tenantId,
+            kind: "DEBOUNCE",
+            status: "PENDING",
+            dedupeKey: { contains: String(convId) },
+          },
+          select: { id: true, claimSeq: true, payload: true },
+        });
+        await suDb.schedulerJob.update({
+          where: { id: job.id },
+          data: { status: "CLAIMED", runAt: new Date() },
+        });
+        await flushDebounceJob({
+          job: {
+            id: job.id,
+            tenantId,
+            kind: "DEBOUNCE",
+            payload: job.payload as Record<string, unknown>,
+            attempts: 0,
+            claimSeq: job.claimSeq,
+          },
+          base: appDb,
+          deps: { makeModel: deps.makeModel, makeClient, checkpointer: memory },
+        });
+        await suDb.schedulerJob.updateMany({
+          where: { id: job.id, status: "CLAIMED" },
+          data: { status: "DONE" },
+        });
+        // The flush read A's text and B's words, never A's note.
+        expect(
+          (
+            await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+              where: { id: lateRow.id },
+              select: { status: true },
+            })
+          ).status,
+        ).toBe("DEAD");
+        heard = WORDS;
+        pageHasNote = true;
+        clearMediaAnnotations();
+        await recoverStrandedDelivery({
           tenantId,
-          kind: "DEBOUNCE",
-          status: "PENDING",
-          dedupeKey: { contains: String(convId) },
-        },
-        select: { id: true, claimSeq: true, payload: true },
-      });
-      await suDb.schedulerJob.update({
-        where: { id: job.id },
-        data: { status: "CLAIMED", runAt: new Date() },
-      });
-      await flushDebounceJob({
-        job: {
-          id: job.id,
-          tenantId,
-          kind: "DEBOUNCE",
-          payload: job.payload as Record<string, unknown>,
-          attempts: 0,
-          claimSeq: job.claimSeq,
-        },
-        base: appDb,
-        deps: { makeModel: deps.makeModel, makeClient, checkpointer: memory },
-      });
-      await suDb.schedulerJob.updateMany({
-        where: { id: job.id, status: "CLAIMED" },
-        data: { status: "DONE" },
-      });
-      // The flush read A's text and B's words, never A's note.
-      expect(
-        (
-          await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
-            where: { id: lateRow.id },
-            select: { status: true },
-          })
-        ).status,
-      ).toBe("DEAD");
-      heard = WORDS;
-      pageHasNote = true;
-      clearMediaAnnotations();
-      await recoverStrandedDelivery({
-        tenantId,
-        deliveryRowId: lateRow.id,
-        base: appDb,
-        deps,
-      });
-      const ingests = await suDb.schedulerJob.findMany({
-        where: { tenantId, kind: "INGEST_MESSAGE", status: "PENDING" },
-        select: { id: true },
-      });
-      for (const j of ingests) {
-        const claimed = await suDb.schedulerJob.update({
-          where: { id: j.id },
-          data: { status: "CLAIMED" },
-          select: {
-            id: true,
-            payload: true,
-            payloadSecret: true,
-            claimSeq: true,
-            attempts: true,
+          deliveryRowId: lateRow.id,
+          base: appDb,
+          deps,
+        });
+        const ingests = await suDb.schedulerJob.findMany({
+          where: { tenantId, kind: "INGEST_MESSAGE", status: "PENDING" },
+          select: { id: true },
+        });
+        for (const j of ingests) {
+          const claimed = await suDb.schedulerJob.update({
+            where: { id: j.id },
+            data: { status: "CLAIMED" },
+            select: {
+              id: true,
+              payload: true,
+              payloadSecret: true,
+              claimSeq: true,
+              attempts: true,
+            },
+          });
+          await ingestHandler(
+            {
+              id: claimed.id,
+              tenantId,
+              kind: "INGEST_MESSAGE",
+              payload: claimed.payload as Record<string, unknown>,
+              payloadSecret: claimed.payloadSecret,
+              attempts: claimed.attempts,
+              claimSeq: claimed.claimSeq,
+            } as never,
+            appDb,
+            memory,
+          );
+        }
+        const state = await buildThreadStateGraph(memory).getState({
+          configurable: {
+            thread_id: contactInboxThreadId(
+              tenantId,
+              instanceId,
+              contactInboxId,
+            ),
           },
         });
-        await ingestHandler(
-          {
-            id: claimed.id,
-            tenantId,
-            kind: "INGEST_MESSAGE",
-            payload: claimed.payload as Record<string, unknown>,
-            payloadSecret: claimed.payloadSecret,
-            attempts: claimed.attempts,
-            claimSeq: claimed.claimSeq,
-          } as never,
-          appDb,
-          memory,
+        const texts = (
+          (state.values as { messages?: BaseMessage[] } | undefined)
+            ?.messages ?? []
+        ).map((m) =>
+          typeof m.content === "string" ? m.content : JSON.stringify(m.content),
         );
-      }
-      const state = await buildThreadStateGraph(memory).getState({
-        configurable: {
-          thread_id: contactInboxThreadId(tenantId, instanceId, contactInboxId),
-        },
-      });
-      const texts = (
-        (state.values as { messages?: BaseMessage[] } | undefined)?.messages ??
-        []
-      ).map((m) =>
-        typeof m.content === "string" ? m.content : JSON.stringify(m.content),
-      );
-      expect(texts.filter((t) => t.includes(OTHER))).toHaveLength(1);
-      expect(texts.filter((t) => t.includes(WORDS))).toHaveLength(1);
-    });
+        // Each note once: B's in the turn's input, A's in its own completion.
+        const notes = texts.filter(
+          (t) => t.includes(OTHER) || t.includes(WORDS),
+        );
+        expect(notes).toHaveLength(2);
+        expect(notes.filter((t) => t.includes(WORDS))).toHaveLength(
+          OTHER === WORDS ? 2 : 1,
+        );
+        // Each note read again on a later update is held by its id: B's by the turn's input, A's by
+        // its completion. Nothing is armed, and nothing is written twice.
+        for (const [id, words] of [
+          [a, WORDS],
+          [b, OTHER],
+        ] as const) {
+          heard = words;
+          clearMediaAnnotations();
+          const again = event(
+            "message_updated",
+            id,
+            id === a ? "oi" : "",
+            true,
+          );
+          if (!again) throw new Error("the update did not normalize");
+          await recordAndProcessChatwootDelivery({
+            tenantId,
+            instanceId,
+            deliveryId: `rdl-${process.pid}-${id}-updated-again`,
+            agentBotId: BOT,
+            normalized: again,
+            base: appDb,
+            deps,
+          });
+        }
+        expect(
+          await suDb.schedulerJob.count({
+            where: { tenantId, kind: "INGEST_MESSAGE", status: "PENDING" },
+          }),
+        ).toBe(0);
+      },
+    );
   },
 );

@@ -63,7 +63,11 @@ import {
   heldByAnotherParty,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
-import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
+import {
+  heardAudioOf,
+  lateParts,
+  renderInboundMessage,
+} from "@/modules/chatwoot/render";
 import { turnHadTheWords } from "@/modules/chatwoot/webhook";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import {
@@ -1261,11 +1265,13 @@ export async function coalesceAndRunTurn(
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
-  // The voice notes whose own words this turn read: a message seen with its text alone says nothing
-  // of a note its page did not carry yet.
-  const heardNotes = withWords.filter(
-    (m) => lateParts(toRenderable(m)).blocks.audio !== undefined,
+  // The voice notes this turn renders, by id: the proof the input carries, and the notes whose words
+  // it read are the ones whose recovery it closes. A message seen with its text alone says nothing of
+  // a note its page did not carry yet.
+  const heardAudio = heardAudioOf(
+    inTurn.map((m) => ({ id: m.id, m: toRenderable(m) })),
   );
+  const heardNotes = withWords.filter((m) => heardAudio[m.id] === "words");
   const outcome = await runLoadedTurn({
     signal: ctx.signal,
     afterThrow: ctx.afterThrow,
@@ -1334,6 +1340,7 @@ export async function coalesceAndRunTurn(
     inputPendingParts: Object.fromEntries(
       inTurn.map((m) => [m.id, lateParts(toRenderable(m)).pending]),
     ),
+    inputHeardAudio: heardAudio,
     userSentAudio: pending.some((m) => m.attachmentTypes.includes("audio")),
     base,
     deps,
@@ -2623,6 +2630,7 @@ export async function flushDebounceJob(
         conversationDbId: ctx.convDbId,
         throughMessageId: last,
         outcome: auth.outcome,
+        stage: auth.stage,
         includeMessageText: ctx.loaded.contactAuthConfig.includeMessageText,
         readsMedia: () =>
           turnReadsMedia(

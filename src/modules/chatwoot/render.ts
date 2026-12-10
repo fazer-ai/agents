@@ -1,4 +1,4 @@
-import type { LatePart } from "@/graph/markers";
+import type { HeardAudio, LatePart } from "@/graph/markers";
 import { clipText } from "@/lib/text";
 import type { UnreadCause, UnreadFile } from "@/modules/vision/unread";
 // Renders ONE inbound customer message into the text the agent sees, mirroring the n8n "Extrair
@@ -175,10 +175,33 @@ export function filesNotYetHeld(
   return out.length > 0 ? out.join("\n") : null;
 }
 
+// What an audio block of `lateParts` (or a completion's marker) carries: the note's words, or a
+// marker for a note nobody could read.
+export function audioBlockKind(block: string): HeardAudio {
+  return block.startsWith("<mensagem-de-audio>") ? "words" : "marker";
+}
+
+// What of each message's voice note a turn's input renders: its words where `lateParts` has them.
+export function heardAudioOf(
+  messages: readonly { id: number; m: RenderableMessage }[],
+): Record<number, HeardAudio> {
+  const out: Record<number, HeardAudio> = {};
+  for (const { id, m } of messages) {
+    const block = lateParts(m).blocks.audio;
+    if (block !== undefined) out[id] = audioBlockKind(block);
+  }
+  return out;
+}
+
 // The unread-audio marker alone, as the responder reads it after a caption: rendered from the
 // audio and nothing else, so a subject or a file read beside it stays out.
-export function unreadVoiceNoteBlock(): string {
-  return renderInboundMessage({ text: "", attachmentTypes: ["audio"] });
+export function unreadVoiceNoteBlock(m: RenderableMessage): string {
+  return renderInboundMessage({
+    text: "",
+    attachmentTypes: ["audio"],
+    transcriptionUnavailable: m.transcriptionUnavailable,
+    transcriptionLate: m.transcriptionLate,
+  });
 }
 
 const AMARA = /amara\.org/i;

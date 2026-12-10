@@ -43,7 +43,11 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { recordSends } from "@/modules/chatwoot/record-sends";
-import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
+import {
+  heardAudioOf,
+  lateParts,
+  renderInboundMessage,
+} from "@/modules/chatwoot/render";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import { withAuthContextSection } from "@/modules/contact-auth/context";
@@ -160,6 +164,8 @@ import {
   burstStartStamp,
   conversationDividerMessage,
   conversationStamp,
+  type HeardAudio,
+  heardAudioStamp,
   humanHandbackMessage,
   isSystemMarker,
   type LatePart,
@@ -468,6 +474,9 @@ export interface RunLoadedTurnParams {
   // as a placeholder, a file that could not be read), stamped so a later delivery of one adds only
   // what the input did not have.
   inputPendingParts?: Readonly<Record<number, readonly LatePart[]>>;
+  // The messages whose voice note this input renders, and as what, stamped by id so a later delivery
+  // of a note knows whether this turn heard that note and not another member's.
+  inputHeardAudio?: Readonly<Record<number, HeardAudio>>;
   // Whether the customer's turn included a voice note; drives the "mirror" TTS reply mode.
   userSentAudio?: boolean;
   base?: PrismaClient;
@@ -2802,6 +2811,7 @@ async function runScopedTurnBody(
                   ...conversationStamp(conversationId),
                   ...messageIdsStamp(params.inputMessageIds),
                   ...pendingPartsStamp(params.inputPendingParts ?? {}),
+                  ...heardAudioStamp(params.inputHeardAudio ?? {}),
                   ...sentAtStamp(loaded.promptOpts.messageAt),
                   ...burstStartStamp(loaded.burstStartedAt),
                   ...sourceStamp(
@@ -4024,6 +4034,11 @@ export async function runAgentTurn(
       typeof n.message?.id === "number"
         ? { [n.message.id]: lateParts(incomingRenderable(n)).pending }
         : {},
+    inputHeardAudio: heardAudioOf(
+      typeof n.message?.id === "number"
+        ? [{ id: n.message.id, m: incomingRenderable(n) }]
+        : [],
+    ),
     // NOTE: No job queued this turn, so the run is named by its episode, read off the message it
     // answers (./reset-episode.ts); a /reset then stops its tools. `null` without a mirrored
     // conversation, where nothing can reset it.

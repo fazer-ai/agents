@@ -381,66 +381,6 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
     },
   );
 
-  // The operator's click answers for the turn, not for the contact's consent to each file: the
-  // re-engage reads a file only on that message's own yes.
-  test.each([
-    ["its own gate allows", "allowed", 1, null],
-    ["its own gate refuses", "denied", 0, 1n],
-    ["its own gate does not answer", "error", 0, null],
-  ] as const)(
-    "the re-engage reads a customer's image only through its admission: %s",
-    async (_label, fileGate, expectedReads, expectedMark) => {
-      const convId = 1210 + expectedReads + (fileGate === "error" ? 5 : 0);
-      const id = await seedConversation(convId);
-      await clearFlowLog(suDb, { tenantId });
-      answers.push("allowed", fileGate);
-      const sent: Array<[number, string]> = [];
-      const client = {
-        getMessages: async () => ({
-          payload: [
-            {
-              id: 1,
-              content: "",
-              message_type: 0,
-              private: false,
-              attachments: [
-                {
-                  id: 11,
-                  file_type: "image",
-                  data_url: "https://chat.example.com/a/11.png",
-                },
-              ],
-            },
-          ],
-        }),
-        sendMessage: async (conversationId: number, content: string) => {
-          sent.push([conversationId, content]);
-          return {};
-        },
-        toggleTyping: async () => ({}),
-      } as unknown as ChatwootClient;
-      const res = await reengageConversation(
-        ctx(),
-        id,
-        {
-          makeModel: () => new FakeListChatModel({ responses: ["Certo."] }),
-          makeClient: async () => client,
-          checkpointer: new MemorySaver(),
-          contactAuthFetch,
-        },
-        appDb,
-      );
-      expect(res.outcome).toBe("posted");
-      expect(authCalls).toBe(2);
-      const reads = await flowLogRows(suDb, {
-        where: { tenantId, conversationId: id, stage: "vision" },
-        select: { id: true },
-        orderBy: { id: "asc" },
-      });
-      expect(reads.length).toBe(expectedReads);
-      expect(await markOf(id)).toBe(expectedMark);
-    },
-  );
   // The operator's click asks the gate for the tail first: its explicit no is the contact's
   // refusal, and raises the mark through the tail's newest message as a live refusal does. No
   // answer writes nothing, and neither does an endpoint's no to an ask without the text it is sent.
@@ -537,6 +477,77 @@ describe.skipIf(!dbUp)("the admission of a customer's media", () => {
       expect(await markOf(id)).toBe(expectedMark);
     },
   );
+  // An endpoint sent each message's text that finds no identity to ask about refuses the contact,
+  // not the missing text: that no raises the mark like any other.
+  test("the re-engage's gate finds no identity on an ask that sends text: the mark is raised", async () => {
+    const id = await seedConversation(1234);
+    const anonymous = await suDb.contact.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootContactId: 502,
+        name: "Sem contato",
+      },
+      select: { id: true },
+    });
+    await suDb.conversation.update({
+      where: { id },
+      data: { contactId: anonymous.id },
+    });
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentId },
+      select: { settings: true },
+    });
+    const settings = before.settings as Record<string, Record<string, unknown>>;
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          ...settings,
+          contactAuth: { ...settings.contactAuth, includeMessageText: true },
+        } as never,
+      },
+    });
+    const image = (n: number) => ({
+      id: n,
+      content: "",
+      message_type: 0,
+      private: false,
+      attachments: [
+        {
+          id: 10 + n,
+          file_type: "image",
+          data_url: `https://chat.example.com/a/${10 + n}.png`,
+        },
+      ],
+    });
+    const client = {
+      getMessages: async () => ({ payload: [image(1), image(2)] }),
+      sendMessage: async () => ({}),
+      toggleTyping: async () => ({}),
+    } as unknown as ChatwootClient;
+    try {
+      const res = await reengageConversation(
+        ctx(),
+        id,
+        {
+          makeModel: () => new FakeListChatModel({ responses: ["Certo."] }),
+          makeClient: async () => client,
+          checkpointer: new MemorySaver(),
+          contactAuthFetch,
+        },
+        appDb,
+      );
+      expect(res.outcome).toBe("not-authorized");
+      expect(authCalls).toBe(0);
+      expect(await markOf(id)).toBe(2n);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: before.settings as never },
+      });
+    }
+  });
   // A turn's gate records its refusal where the election cannot be read: in doubt the refusal is
   // kept, as a live refusal keeps it. A reader in doubt still reads nothing.
   test("an unreadable election counts as reading only where a refusal is recorded", async () => {

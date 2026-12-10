@@ -598,8 +598,8 @@ export async function dispatchRateAlert(
 
 // The outcomes that close a stranded delivery with nothing left for a person: a recovery that replayed
 // it (`recovered`), and a later turn that folded it in (`consumed_late`) or answered it
-// (`answered_late`). The losses (`unanswered`, `memory_unrecovered`, `media_unread`) and the stranded
-// line itself are not among them: those still need someone and page on their own.
+// (`answered_late`). The losses (`unanswered`, `memory_unrecovered`) and the stranded line itself are
+// not among them: those still need someone and page on their own.
 const RECOVERED_OUTCOMES: ReadonlySet<string> = new Set([
   "recovered",
   "consumed_late",

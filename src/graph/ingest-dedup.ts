@@ -1,8 +1,6 @@
 import type { BaseMessage } from "@langchain/core/messages";
-import { audioBlockKind } from "@/modules/chatwoot/render";
 import {
   type LatePart,
-  stampedHeardAudio,
   stampedMessageIds,
   stampedPendingParts,
 } from "./markers";
@@ -87,32 +85,6 @@ export function textNaming(
       typeof m.content === "string" ? m.content : JSON.stringify(m.content),
     )
     .join("\n");
-}
-
-// Whether the thread holds this voice note's block, by id: a thread message naming the message that
-// stamped its words, or its marker when the block is a marker. `legacyText` is the text of the naming
-// messages written before the stamp, which only the exact block can answer for.
-export function heldVoiceNote(
-  messages: readonly BaseMessage[],
-  messageId: number,
-  block: string,
-): { byId: boolean; legacyText: string | null } {
-  const kind = audioBlockKind(block);
-  const legacy: string[] = [];
-  let byId = false;
-  for (const m of messages) {
-    if (!namesMessage(m, messageId)) continue;
-    const stamp = stampedHeardAudio(m);
-    if (stamp === null) {
-      legacy.push(
-        typeof m.content === "string" ? m.content : JSON.stringify(m.content),
-      );
-      continue;
-    }
-    const held = stamp.get(messageId);
-    if (held === "words" || held === kind) byId = true;
-  }
-  return { byId, legacyText: legacy.length > 0 ? legacy.join("\n") : null };
 }
 
 // What the thread holds of one message, read from every thread message that names it: a turn's

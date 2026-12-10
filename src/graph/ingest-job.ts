@@ -6,7 +6,6 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { audioBlockKind } from "@/modules/chatwoot/render";
 import { mediaRefusedThrough } from "@/modules/contact-auth/media-refusal";
 import { armCompaction } from "@/modules/memory/compact";
 import {
@@ -191,26 +190,13 @@ async function withQueuedParts(
   const missing = LATE_PART_NAMES.filter(
     (p) => mine.blocks[p] === undefined && theirs.blocks[p] !== undefined,
   );
-  // A voice note's words outrank its unread marker: a last attempt that could not read the note
-  // never takes the place of a copy that did.
-  const mineAudio = mine.blocks.audio;
-  const theirAudio = theirs.blocks.audio;
-  const richerAudio =
-    mineAudio !== undefined &&
-    theirAudio !== undefined &&
-    audioBlockKind(mineAudio) === "marker" &&
-    audioBlockKind(theirAudio) === "words";
-  if (missing.length === 0 && !richerAudio) return params;
+  if (missing.length === 0) return params;
   const blocks = { ...mine.blocks };
   let text = params.text;
   for (const p of missing) {
     const block = theirs.blocks[p] as string;
     blocks[p] = block;
     text = `${text}\n${block}`;
-  }
-  if (richerAudio) {
-    blocks.audio = theirAudio;
-    text = text.replace(mineAudio, theirAudio);
   }
   return {
     ...params,

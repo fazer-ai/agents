@@ -63,11 +63,7 @@ import {
   heldByAnotherParty,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
-import {
-  heardAudioOf,
-  lateParts,
-  renderInboundMessage,
-} from "@/modules/chatwoot/render";
+import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
 import { turnHadTheWords } from "@/modules/chatwoot/webhook";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import {
@@ -369,9 +365,9 @@ const CATCH_UP_PAGE = 100;
 // A burst that fell this far behind its page is not one a reaction explains; the page alone answers.
 const CATCH_UP_MAX_READS = 5;
 
-// Asked by a fill before it sends a message's media to a provider: the per-message admission every
-// reader of a customer's media asks. The turn's yes answers for the turn, not for a file whose own
-// gate gave no answer. Unanswered or unaskable, the file stays unread.
+// Asked by the flush's voice-note fill before it sends a note to the provider: the per-message
+// admission a reader of a customer's media asks. The turn's yes answers for the turn, not for a file
+// whose own gate gave no answer. Unanswered or unaskable, the file stays unread.
 type MediaAdmit = (messageId: number, text: string | null) => Promise<boolean>;
 
 function fillAdmission(
@@ -705,7 +701,6 @@ export async function fillMissingVisuals(args: {
     agentId: bigint;
     inboxDbId: bigint | null;
     threadId: string;
-    admit?: MediaAdmit;
   };
   base: PrismaClient;
   deps?: RuntimeDeps;
@@ -783,8 +778,6 @@ export async function fillMissingVisuals(args: {
       Date.now() >= args.retryUntil &&
       mediaStillArriving({ ...m, transcriptionUnavailable: false })
     )
-      continue;
-    if (args.fill.admit && !(await args.fill.admit(m.id, m.content || null)))
       continue;
     try {
       const lido = await extractMessageVisuals({
@@ -878,7 +871,7 @@ export async function fillMissingAudio(args: {
   marksLost?: boolean;
   // Past this instant (epoch ms) no further voice note is tried: the media wait is over.
   retryUntil?: number;
-  // True once a transcription was attempted: the caller waited on the provider.
+  // True once an admission or a transcription was asked: the caller waited on the gate or the provider.
 }): Promise<boolean> {
   const cfg = readSttConfig(args.settings);
   if (!cfg.enabled) return false;
@@ -916,9 +909,10 @@ export async function fillMissingAudio(args: {
     if (recusadaAte !== null && m.id <= recusadaAte) continue;
     const audio = m.audio;
     if (!audio) continue;
+    // An admission asked is a wait whatever it answers: the gate may have taken its round trip.
+    attempted = true;
     if (args.fill.admit && !(await args.fill.admit(m.id, m.content || null)))
       continue;
-    attempted = true;
     try {
       const transcribe = args.deps?.transcribe ?? transcribeInboundAudio;
       const text = await transcribe({
@@ -1076,7 +1070,10 @@ export async function coalesceAndRunTurn(
               agentId: loaded.agentId,
               inboxDbId: loaded.inboxDbId,
               threadId,
-              admit: fillAdmission(ctx, base, deps),
+              // Only the flush asks it, and only its voice-note fill reads it (`fillMissingAudio`).
+              ...(ctx.fillMissingMedia === "untried"
+                ? { admit: fillAdmission(ctx, base, deps) }
+                : {}),
             },
           }
         : {}),
@@ -1265,13 +1262,11 @@ export async function coalesceAndRunTurn(
   // Only the messages whose words reached the turn's input: a voice note still waiting on STT is a
   // placeholder here, and claiming it would suppress the ingest its write-back arms.
   const withWords = inTurn.filter((m) => turnHadTheWords(toRenderable(m)));
-  // The voice notes this turn renders, by id: the proof the input carries, and the notes whose words
-  // it read are the ones whose recovery it closes. A message seen with its text alone says nothing of
-  // a note its page did not carry yet.
-  const heardAudio = heardAudioOf(
-    inTurn.map((m) => ({ id: m.id, m: toRenderable(m) })),
+  // The voice notes whose words this turn read are the ones whose recovery it closes. A message seen
+  // with its text alone says nothing of a note its page did not carry yet.
+  const heardNotes = withWords.filter((m) =>
+    m.attachmentTypes.includes("audio"),
   );
-  const heardNotes = withWords.filter((m) => heardAudio[m.id] === "words");
   const outcome = await runLoadedTurn({
     signal: ctx.signal,
     afterThrow: ctx.afterThrow,
@@ -1340,7 +1335,6 @@ export async function coalesceAndRunTurn(
     inputPendingParts: Object.fromEntries(
       inTurn.map((m) => [m.id, lateParts(toRenderable(m)).pending]),
     ),
-    inputHeardAudio: heardAudio,
     userSentAudio: pending.some((m) => m.attachmentTypes.includes("audio")),
     base,
     deps,

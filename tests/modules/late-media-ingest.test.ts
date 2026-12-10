@@ -93,6 +93,8 @@ function lateAudio(
     // NOTE: The conversation is the bot's and nobody has taken it: `act` is true, on an update too.
     ownedByBot?: boolean;
     createdAt?: Date;
+    // The attachment carries its words but no url: nothing to download, the words are all there is.
+    noDataUrl?: boolean;
   },
 ) {
   const convId =
@@ -108,7 +110,9 @@ function lateAudio(
       {
         id: 90 + messageId,
         file_type: "audio",
-        data_url: "https://chat.late.example/audio.ogg",
+        ...(opts.noDataUrl
+          ? {}
+          : { data_url: "https://chat.late.example/audio.ogg" }),
         ...(opts.transcribed
           ? { transcribed_text: opts.transcript ?? TRANSCRIPTION }
           : {}),
@@ -465,6 +469,26 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
         tenantId,
         kind: "INGEST_MESSAGE",
         payload: { path: ["messageId"], equals: 6003 },
+      },
+      select: { payloadSecret: true },
+    });
+    if (!row?.payloadSecret) throw new Error("the arm carried no text");
+    expect(decryptJson<string>(row.payloadSecret)).toContain(TRANSCRIPTION);
+  });
+
+  // The words are read by the attachment's file type: a url is needed only to download, and an
+  // attachment that already carries its words has nothing left to download.
+  test("a transcription on an audio attachment without a url is folded in", async () => {
+    const n = lateAudio(6191, { transcribed: true, noDataUrl: true });
+    if (!n) throw new Error("unreachable: the fixture is a valid event");
+
+    await deliver(n);
+
+    const row = await suDb.schedulerJob.findFirst({
+      where: {
+        tenantId,
+        kind: "INGEST_MESSAGE",
+        payload: { path: ["messageId"], equals: 6191 },
       },
       select: { payloadSecret: true },
     });
@@ -1119,9 +1143,8 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
   );
 
   // A watcher's fallback that comes due first writes the voice note's words, and then the owner's
-  // route replays the late transcription and queues the same words. A fallback the previous version
-  // armed has no parts, so its append writes no stamp and is read for the exact block, as a message
-  // from before the stamp. One armed with the block stamps the words. Either way they land once.
+  // route replays the late transcription and queues the same words. Armed with no parts, as the
+  // previous version armed it, or with the note's block, the words land once.
   test.each([
     ["armed with no parts", 6023, 9757, false],
     ["armed with the note's block", 6024, 9758, true],

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import { Prisma, type PrismaClient } from "@/../generated/prisma/client";
 import {
   broadcastAgentActivity,
@@ -16,7 +15,7 @@ import {
   resolveGraphThreadId,
 } from "@/graph/checkpointer";
 import { isTurnInFlight, type TurnReservation } from "@/graph/inflight";
-import { type IngestRole, threadLacksNoteBlock } from "@/graph/ingest";
+import type { IngestRole } from "@/graph/ingest";
 import {
   armIngest,
   ingestFallbackKeyPrefix,
@@ -271,19 +270,12 @@ import {
   visualAttachments,
 } from "./normalize";
 import { reconcileMirrorFromLive } from "./reconcile";
-import {
-  armDeliveryRecoveryOn,
-  deliveryRecoveryDedupeKey,
-  isRecoverableStrand,
-  MAX_RECOVERY_AGE_MS,
-} from "./recover-delivery";
+import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
   cleanTranscription,
   lateParts,
   renderAttendantMessage,
   renderInboundMessage,
-  renderUnreadVoiceNote,
-  unreadVoiceNoteBlock,
 } from "./render";
 import { isRepeatedMessageUpdate, recordOnSuccess } from "./repeated-update";
 import {
@@ -595,19 +587,6 @@ function lateTranscriptionHasNothing(
     attachmentTypes: ["audio"],
   });
   return renderInboundMessage(incomingRenderable(n)).trim() === bare.trim();
-}
-
-// The late parts an append carries. A note with no words that completes a covered message, or that
-// a recovery's last attempt folds in, carries the unread-audio marker as its audio block, since that
-// marker is all the thread will learn of it.
-function coveredNoteParts(
-  m: ReturnType<typeof incomingRenderable>,
-  marksAudio: boolean,
-): ReturnType<typeof lateParts> {
-  const parts = lateParts(m);
-  return marksAudio && parts.blocks.audio === undefined
-    ? { ...parts, blocks: { ...parts.blocks, audio: unreadVoiceNoteBlock(m) } }
-    : parts;
 }
 
 // Whether a turn already covered this message, asked of the ledger instead of inferred from who owns
@@ -1278,71 +1257,26 @@ async function returnUndecidedReplay(
   armRecovery: boolean,
   readerConfirmed: boolean,
   note: {
-    instanceId: bigint;
-    conversationId: number | null;
     messageId: number | null;
     // The conversation's row, when this process holds a refusal of its media covering the note.
     heldRefusalOn: bigint | null;
   },
-): Promise<"back" | "sibling" | "lost"> {
+): Promise<"back" | "lost"> {
   // NOTE: Each fact the row's new state rests on is written in this transaction or the row is not put
-  // back (`lateNoteFact`): `back` put it back, `sibling` closed it on the sibling that owes the note.
+  // back (`lateNoteFact`).
   return runScopedOn(base, sysCtx(tenantId), async (db) => {
-    // NOTE: The conversation's mirror lock, so two rows of one note cannot both record the debt.
-    if (note.conversationId !== null)
-      await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${chatwootThreadId(tenantId, note.instanceId, note.conversationId)})::bigint)`;
-    const owing =
-      readerConfirmed && note.messageId !== null
-        ? await db.chatwootWebhookDelivery.findMany({
-            where: {
-              tenantId,
-              chatwootInstanceId: note.instanceId,
-              conversationId: note.conversationId,
-              inboundMessageId: note.messageId,
-              lateMediaOwed: true,
-              status: { in: ["DEAD", "PROCESSING"] },
-              id: { not: deliveryRowId },
-              receivedAt: { gt: new Date(Date.now() - MAX_RECOVERY_AGE_MS) },
-            },
-            select: { id: true, status: true },
-          })
-        : [];
-    // A sibling holds the debt only while its recovery can still run: one in flight, or one whose job
-    // is still queued. One whose job died is a recovery that has ended.
-    const queued =
-      owing.length === 0
-        ? []
-        : await db.schedulerJob.findMany({
-            where: {
-              kind: "DELIVERY_RECOVERY",
-              dedupeKey: {
-                in: owing.map((r) => deliveryRecoveryDedupeKey(r.id)),
-              },
-              status: { in: ["PENDING", "CLAIMED"] },
-            },
-            select: { dedupeKey: true },
-          });
-    const sibling =
-      owing.find(
-        (r) =>
-          r.status === "PROCESSING" ||
-          queued.some((j) => j.dedupeKey === deliveryRecoveryDedupeKey(r.id)),
-      ) ?? null;
     const { count } = await db.chatwootWebhookDelivery.updateMany({
       where: { id: deliveryRowId, status: "PROCESSING", claimedAt },
       // NOTE: Only a row that owes its note is put back. Its debt is recorded only for a reader the
-      // election confirmed, and only once per note: a row whose sibling already owes it closes, and
-      // that sibling's recovery holds the one budget.
-      data: sibling
-        ? { status: "PROCESSED", payload: null }
-        : {
-            status: "DEAD",
-            ...(readerConfirmed ? { lateMediaOwed: true } : {}),
-          },
+      // election confirmed. Each row of a note owes it on its own, and the ingestion keeps the words
+      // once by the message's id.
+      data: {
+        status: "DEAD",
+        ...(readerConfirmed ? { lateMediaOwed: true } : {}),
+      },
     });
     if (count !== 1) return "lost";
-    // NOTE: A refusal this process could not write goes with either write, the close beside a
-    // sibling included, or the row stays claimed.
+    // NOTE: A refusal this process could not write goes with the put-back, or the row stays claimed.
     if (note.heldRefusalOn !== null && note.messageId !== null)
       await writeMediaRefusalOn(
         db,
@@ -1350,7 +1284,6 @@ async function returnUndecidedReplay(
         note.heldRefusalOn,
         note.messageId,
       );
-    if (sibling) return "sibling";
     if (armRecovery) await armDeliveryRecoveryOn(db, tenantId, deliveryRowId);
     return "back";
   });
@@ -1945,11 +1878,10 @@ export interface ProcessChatwootParams {
     outcome: LateMediaOutcome,
     readerAgentId: bigint | null,
   ) => void;
-  // What an undecided reading of that note does, only from a recovery. `hold`: nothing is folded in
-  // and the ingestion is not asked, so the row goes back for another attempt with no provisional
-  // marker. `mark`: the attempts are spent, and the unread-audio marker is folded in. A live delivery
-  // leaves it undefined and folds nothing, as before.
-  lateMediaUndecided?: "hold" | "mark";
+  // Set only by a recovery: an undecided reading of that note folds nothing in and asks no ingestion,
+  // so the row goes back for another attempt, until the last leaves it on the loss list. A live
+  // delivery leaves it undefined, and its undecided reading goes to the recovery.
+  lateMediaUndecided?: "hold";
   // A recovery's row whose first actual reading already decided it owes the note (`lateMediaOwed`).
   // Without it, a recovery's replay is the row's first reading and asks the election, once.
   lateMediaOwed?: boolean;
@@ -1984,13 +1916,7 @@ export { turnHadTheWords } from "./normalize";
 // Why the ingestion folded nothing in, as a late voice note's proof reads it (see `lateProof`).
 type LateNothing = "turn" | "ownership" | "unread" | "decided";
 // What closed an owed late voice note (see `lateProof`).
-export type LateProof =
-  | "words"
-  | "marker"
-  | "turn"
-  | "decided"
-  | "no-words"
-  | "not-owed";
+export type LateProof = "words" | "turn" | "decided" | "no-words" | "not-owed";
 
 export function hasPendingInboundMediaUpdate(
   n: NormalizedChatwootEvent,
@@ -2089,8 +2015,8 @@ export type AudioReading = "read" | "refused" | "off" | "undecided";
 
 // What a late update's reading settled, the one fact a recovery acts on: words to fold in, a decision
 // with nothing to fold (refused, nobody configured to read it, silence heard), or nothing decided.
-// Only the first two may close the row: an undecided one goes back to DEAD, and the last attempt
-// folds in the unread-audio marker instead.
+// Only the first two may close the row: an undecided one goes back to DEAD for the next attempt, and
+// after the last it stays on the loss list.
 export type LateMediaOutcome = "words" | "no_words" | "undecided";
 
 export function lateMediaOutcome(
@@ -2687,17 +2613,9 @@ async function ingestUnhandledMessage(args: {
   // The Chatwoot bot routes of the owner and of this watcher, so the fallback weighs the owner's
   // deliveries of the event against this route's own (`ArmIngestParams.routes`).
   fallbackRoutes?: { owner: number; watcher: number };
-  // A late update whose voice note no attempt could read: folded in with the unread-audio marker, as
-  // a creation whose transcription fails is (`ProcessChatwootDeliveryParams.lateMediaUndecided`).
-  unreadLateAudio?: boolean;
   // A recovery's replay of a late voice note: no turn is coming for it, so with no ledger row saying
   // a turn covered the message, its words are folded in rather than left to the conversation's owner.
   lateNoteReplay?: boolean;
-  // The update brought its voice note unread, so a turn that covered the message may have read it
-  // before the note existed: the append then completes what the thread holds of it.
-  noteArrivedUnread?: boolean;
-  // The thread memory that question reads (tests inject one).
-  checkpointer?: BaseCheckpointSaver;
   // Why a "nothing" was answered, for a late voice note's proof: the ledger says a turn covered the
   // message (`turn`), only the conversation's ownership says so (`ownership`, which proves nothing),
   // this route has the note unread and nothing to fold (`unread`, no proof either), or the message
@@ -2737,8 +2655,7 @@ async function ingestUnhandledMessage(args: {
   if (lateTranscription && n.message && !n.message.transcribedText) {
     n.message.transcribedText = lateTranscription;
   }
-  const lateMediaAnalyzed =
-    lateTranscription !== null || args.unreadLateAudio === true;
+  const lateMediaAnalyzed = lateTranscription !== null;
   // A late update of a message older than the ledger keeps is not taken up: its verdict, and the
   // fallback's count, read the creation's rows, which retention may have deleted, and without them
   // the gate would fold in again a message a turn already had (docs/chatwoot.md, "Ledger retention").
@@ -2773,28 +2690,13 @@ async function ingestUnhandledMessage(args: {
       )
     : null;
   const unhandledByOwnership = (act && consumed) || !act;
-  // A covered message whose voice note arrived unread: the turn may have answered the message
-  // before the note existed. Completed where the thread names the message without this note's own
-  // block, and an unreadable thread leaves it the turn's.
-  const completesCovered =
-    lateMediaAnalyzed &&
-    covered === true &&
-    args.noteArrivedUnread === true &&
-    (await threadLacksNoteBlock({
-      graphThreadId,
-      messageId,
-      block: coveredNoteParts(incomingRenderable(n), true).blocks.audio ?? "",
-      checkpointer: args.checkpointer,
-    }).catch(() => true));
-  // A recovery's replay of a late voice note, its words or its unread-audio marker, is not left to
-  // ownership: no turn is coming for it, so only the ledger's word that a turn covered the message
-  // stands it down, or the note leaves with neither its words nor its marker.
+  // A recovery's replay of a late voice note's words is not left to ownership: no turn is coming for
+  // it, so only the ledger's word that a turn covered the message stands it down, or the words are lost.
   const incomingUnhandled =
-    completesCovered ||
-    ((isNewIncomingMessage(n) || lateMediaAnalyzed) &&
-      (covered === null
-        ? args.lateNoteReplay === true || unhandledByOwnership
-        : !covered));
+    (isNewIncomingMessage(n) || lateMediaAnalyzed) &&
+    (covered === null
+      ? args.lateNoteReplay === true || unhandledByOwnership
+      : !covered);
   const role: IngestRole | null = incomingUnhandled
     ? "customer"
     : isNewHumanReplyToCustomer(n, {
@@ -2820,11 +2722,9 @@ async function ingestUnhandledMessage(args: {
   const text =
     role === "human_agent"
       ? renderAttendantMessage(attendantRenderable(n))
-      : args.unreadLateAudio === true
-        ? renderUnreadVoiceNote(incomingRenderable(n))
-        : // NOTE: Asked of `incomingRenderable`, the one mapping every reader
-          // shares: a second copy drifts (it dropped subject-only emails).
-          renderInboundMessage(incomingRenderable(n));
+      : // NOTE: Asked of `incomingRenderable`, the one mapping every reader
+        // shares: a second copy drifts (it dropped subject-only emails).
+        renderInboundMessage(incomingRenderable(n));
   if (!text.trim()) return nothing("decided");
   // QUEUED, not appended: a turn owning the channel erases anything written beside it, and the
   // append can say "not now" (../../graph/ingest-job.ts). The webhook keeps the RENDERING, which reads
@@ -2849,15 +2749,8 @@ async function ingestUnhandledMessage(args: {
         sentAt: n.message.createdAt ?? null,
         ...(role === "customer"
           ? {
-              // The unread marker is this delivery's audio block whoever covered the message: a
-              // thread that already holds its text would otherwise drop it as a duplicate.
-              lateParts: coveredNoteParts(
-                incomingRenderable(n),
-                completesCovered || args.unreadLateAudio === true,
-              ),
-              ...(args.completesOnly || completesCovered
-                ? { completesOnly: true }
-                : {}),
+              lateParts: lateParts(incomingRenderable(n)),
+              ...(args.completesOnly ? { completesOnly: true } : {}),
             }
           : {}),
         agentId: args.agentId,
@@ -5156,19 +5049,7 @@ async function processDelivery(
   // debounce, follow-up cancel and redirect arm all need `isNewIncoming` (or `hasLateMedia`); the
   // takeover needs a human reply; what is left is the ingestion, which `armIngest` dedupes by
   // (thread, message). The wire's answer is right here; later readers re-ask (`carriesTranscription`).
-  const wireTranscription = inboundTranscriptionOnUpdate(n);
-  const transcriptionOnTheWire = wireTranscription !== null;
-  // NOTE: A queued flush renders the note from Chatwoot's page, which can lag the update that carries
-  // the words, so the words go where the flush overlays its page from, whatever this route does next.
-  if (wireTranscription !== null && n.message?.id != null)
-    stashMediaAnnotation(
-      {
-        tenantId: params.tenantId,
-        instanceId: params.instanceId,
-        messageId: n.message.id,
-      },
-      { transcribedText: wireTranscription },
-    );
+  const transcriptionOnTheWire = inboundTranscriptionOnUpdate(n) !== null;
   // A late voice note as the route's decisions about one read it: unread on the wire, or recorded as
   // arriving unread and rebuilt with the words written back since.
   const lateVoiceNote =
@@ -7431,10 +7312,6 @@ async function processDelivery(
   // produced the words since. Read from the top, the retry and failure guard below would stand down
   // on the very delivery that paid for the transcription.
   const carriesTranscription = inboundTranscriptionOnUpdate(n) !== null;
-  // A recovery's last attempt that still could not read the note folds in its marker, under the same
-  // retry and failure guard as the words.
-  const unreadLateAudio =
-    lateOutcome === "undecided" && params.lateMediaUndecided === "mark";
   let ingested: IngestOutcome = "nothing";
   // Why the ingestion answered "nothing", the half of a late voice note's proof that is not an
   // append (see `lateProof`).
@@ -7494,17 +7371,10 @@ async function processDelivery(
       // enqueueing against a switch just turned off would declare success over it; the row stays
       // recoverable until the agent is back.
       (rt.enabled && params.owesMemoryOnly === true));
-  // A recovery's attempt whose reading decided nothing asks no ingestion, so the row goes back for
-  // the next one with nothing provisional in memory. So does the last attempt on a route that cannot
-  // fold in the unread-audio marker (an observer with no responder, a test responder): nothing was
-  // decided and nothing would be remembered, so the row stays on the loss list.
-  // A first reading (live, or the drain's from the stored body) that decided nothing is held the same
-  // way, and the row goes to the recovery, which owns the attempts and the marker at their end.
-  const holdLateMedia =
-    lateOutcome === "undecided" &&
-    (params.lateMediaUndecided === undefined ||
-      params.lateMediaUndecided === "hold" ||
-      (params.lateMediaUndecided === "mark" && !routeCouldIngest));
+  // A reading that decided nothing asks no ingestion, so nothing provisional goes to memory: a first
+  // reading (live, or the drain's from the stored body) hands the row to the recovery, and a
+  // recovery's attempt puts it back for the next one, until the last leaves it on the loss list.
+  const holdLateMedia = lateOutcome === "undecided";
   const routeIngests = routeCouldIngest && !holdLateMedia;
   // An unread copy appended because the election could not be read is a fallback, not the append
   // the reader stands down for: it states nothing, so the reader's route still writes what it read.
@@ -7618,16 +7488,12 @@ async function processDelivery(
         observing ||
         handedToObserver ||
         carriesTranscription ||
-        unreadLateAudio ||
         // NOTE: The append is the last chance here too: no turn will cover it.
         stoodDownUnread ||
         readerConsumed ||
         foldRedeliveryIn,
       completesOnly: foldRedeliveryIn && foldOnlyCompletes,
-      unreadLateAudio,
       lateNoteReplay: lateVoiceNote && params.lateMediaUndecided !== undefined,
-      noteArrivedUnread: lateVoiceNote,
-      checkpointer: params.deps?.checkpointer,
       onNothing: (why) => {
         nothingWhy = why;
       },
@@ -7641,15 +7507,14 @@ async function processDelivery(
     // left `true` the row would tell the observer beside it, and the recovery of a strand
     // (./recover-human-reply.ts re-arms the append), that the append happened. `nothing` breaks it only
     // on a late update, whose `true` the write above made before the ingestion answered: a refused or
-    // unconfigured note is decided (`false`), a reading that could not finish goes back to null.
-    // Guarded to move only `true`, best-effort like its twin above.
+    // unconfigured note is decided (`false`). Guarded to move only `true`, best-effort like its twin
+    // above.
     const lateNothing = hasLateMedia && ingested === "nothing";
-    const lateUndecided = lateNothing && lateOutcome === "undecided";
     if (ingested === "failed" || ingested === "no-thread" || lateNothing) {
       await runScopedOn(base, sysCtx(params.tenantId), (db) =>
         db.chatwootWebhookDelivery.updateMany({
           where: { id: params.deliveryRowId, routeRemembers: true },
-          data: { routeRemembers: lateUndecided ? null : false },
+          data: { routeRemembers: false },
         }),
       ).catch((err) => {
         logger.warn(
@@ -7756,7 +7621,7 @@ async function processDelivery(
       `chatwoot: a redelivery stood down before its model (conv=${convLabel}) and the ingestion of what it carries could not be armed; leaving the delivery for the sweep`,
     );
   }
-  if ((carriesTranscription || unreadLateAudio) && ingested === "failed") {
+  if (carriesTranscription && ingested === "failed") {
     throw new Error(
       `chatwoot: the late transcription could not be armed for ingestion (conv=${convLabel}); leaving the delivery for the sweep`,
     );
@@ -7950,9 +7815,8 @@ async function processDelivery(
   // other route closes as it always did. A replay does not ask the election again, and is let go only
   // by a switched-on route that remembers nothing by design (a test responder, a lone observer), as
   // its first reading would have been. A route switched off keeps the debt, retried to the cap. The
-  // proofs are the words queued for memory, the last attempt's marker queued with its loss line
-  // written, a turn covering the message on the ledger, a message with nothing left to remember, and
-  // the reading's decision without words.
+  // proofs are the words queued for memory, a turn covering the message on the ledger, a message with
+  // nothing left to remember, and the reading's decision without words.
   const firstReading = params.lateMediaUndecided === undefined;
   // The reading that fixes the debt: the first one this row actually gets, which for a row that died
   // before its reading is a recovery's replay.
@@ -7971,40 +7835,10 @@ async function processDelivery(
     (decidesDebt
       ? offOnFirstReplay || (routeCouldIngest && (await isReader(true)))
       : !(rt?.enabled === true && !routeCouldIngest));
-  let lossLine = false;
-  if (lateVoiceNote && unreadLateAudio && ingested === "queued" && rt !== null)
-    lossLine =
-      mirror.conversationRowId !== null &&
-      (
-        await writeFlowEvent(
-          {
-            tenantId: params.tenantId,
-            turnId: crypto.randomUUID(),
-            source: "inbox",
-            conversationId: mirror.conversationRowId,
-            agentId: rt.agentId,
-            base,
-          },
-          {
-            stage: "memory",
-            level: "error",
-            status: "error",
-            detail: {
-              reason: "media_recovery_undecidable",
-              deliveryRowId: String(params.deliveryRowId),
-              messageId: n.message?.id ?? null,
-            },
-          },
-        )
-      ).delivered;
   const lateProof = !lateVoiceNote
     ? "not-owed"
     : ingested === "queued"
-      ? unreadLateAudio
-        ? lossLine
-          ? "marker"
-          : null
-        : "words"
+      ? "words"
       : nothingWhy === "turn" || nothingWhy === "decided"
         ? nothingWhy
         : lateOutcome === "no_words"
@@ -8028,8 +7862,6 @@ async function processDelivery(
         readerUnreadable,
       ),
       {
-        instanceId: params.instanceId,
-        conversationId: n.conversationId,
         messageId: lateMessageId,
         heldRefusalOn:
           mirror.conversationRowId !== null &&
@@ -8043,7 +7875,6 @@ async function processDelivery(
             : null,
       },
     );
-    if (returned === "sibling") params.onLateProof?.("decided");
     if (returned === "back") {
       if (firstReading)
         logger.warn(

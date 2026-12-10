@@ -5,16 +5,8 @@
 // answers which of them some message already holds.
 import { describe, expect, test } from "bun:test";
 import { HumanMessage } from "@langchain/core/messages";
-import {
-  heldParts,
-  heldVoiceNote,
-  threadHoldsWords,
-} from "@/graph/ingest-dedup";
-import {
-  heardAudioStamp,
-  messageIdsStamp,
-  pendingPartsStamp,
-} from "@/graph/markers";
+import { heldParts, threadHoldsWords } from "@/graph/ingest-dedup";
+import { messageIdsStamp, pendingPartsStamp } from "@/graph/markers";
 import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
 
 const PIN = {
@@ -196,50 +188,5 @@ describe("threadHoldsWords", () => {
   test("the window still answers for an append the compaction took out of the channel", () => {
     expect(threadHoldsWords([], [7], [7])).toBe(true);
     expect(threadHoldsWords([], [], [7])).toBe(false);
-  });
-});
-
-describe("heldVoiceNote", () => {
-  const WORDS = "<mensagem-de-audio>sim</mensagem-de-audio>";
-  const MARKER =
-    "<mensagem de áudio não audível; peça que o cliente reenvie por texto>";
-
-  test("a burst's input that heard another member's identical words does not hold this one's", () => {
-    const input = new HumanMessage({
-      content: `oi\n${WORDS}`,
-      additional_kwargs: {
-        ...messageIdsStamp([7, 8]),
-        ...heardAudioStamp({ 8: "words" }),
-      },
-    });
-    expect(heldVoiceNote([input], 7, WORDS)).toEqual({
-      byId: false,
-      legacyText: null,
-    });
-    expect(heldVoiceNote([input], 8, WORDS).byId).toBe(true);
-  });
-
-  test("words hold a later marker, and a marker holds only a marker", () => {
-    const words = new HumanMessage({
-      id: "ingest:7",
-      content: WORDS,
-      additional_kwargs: heardAudioStamp({ 7: "words" }),
-    });
-    const marker = new HumanMessage({
-      id: "ingest:9",
-      content: MARKER,
-      additional_kwargs: heardAudioStamp({ 9: "marker" }),
-    });
-    expect(heldVoiceNote([words], 7, MARKER).byId).toBe(true);
-    expect(heldVoiceNote([marker], 9, MARKER).byId).toBe(true);
-    expect(heldVoiceNote([marker], 9, WORDS).byId).toBe(false);
-  });
-
-  test("a message written before the stamp is left to its text", () => {
-    const legacy = new HumanMessage({ id: "ingest:7", content: WORDS });
-    expect(heldVoiceNote([legacy], 7, WORDS)).toEqual({
-      byId: false,
-      legacyText: WORDS,
-    });
   });
 });

@@ -589,11 +589,10 @@ export function inboundTranscriptionOnUpdate(
 ): string | null {
   if (n.event !== LATE_TRANSCRIPTION_EVENT || !isIncomingMessage(n))
     return null;
-  return (
-    n.message?.transcribedText ??
-    firstAudioAttachment(n)?.transcribedText ??
-    null
-  );
+  // By the FILE TYPE, as `awaitsTranscription` asks: `firstAudioAttachment` wants a url to download,
+  // and words already written need no download.
+  const audio = n.message?.attachments?.find((a) => a.fileType === "audio");
+  return n.message?.transcribedText ?? audio?.transcribedText ?? null;
 }
 
 // A message the BUSINESS sent, typed by a HUMAN agent: the fork's `sender.type` is "user" for

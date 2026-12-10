@@ -11,7 +11,6 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
-import config from "@/config";
 import { chatwootThreadId, resolveGraphThreadId } from "@/graph/checkpointer";
 import { isTurnInFlight, reserveTurn } from "@/graph/inflight";
 import type { RuntimeDeps } from "@/graph/runtime";
@@ -27,7 +26,6 @@ import {
   announceFailedTurn,
   readDirectFence,
 } from "@/modules/conversations/failure-note";
-import { debounceDedupeKey } from "@/modules/debounce/service";
 import {
   foreignReplyBoundary,
   type ReplyIdentity,
@@ -134,9 +132,6 @@ export type RecoveryOutcome =
   // The same for a late voice note closed on a decision: nothing left to remember, or a reading
   // decided without words (a refusal, transcription switched off).
   | "decided"
-  // The last attempt closed a late voice note on its marker, the words lost: done, with a closing
-  // line that names the loss (the memory line beside it pages) instead of a recovery.
-  | "media_unread"
   // The row is not ours to recover: it is no longer DEAD, or another pass won the claim between the
   // read and the CAS. Somebody else is doing this work, so there is nothing to retry.
   | "superseded"
@@ -1237,13 +1232,9 @@ async function runRecovery(params: {
     );
     return "media_undecided";
   }
-  // The replay reads that note, and a reading that decides nothing is held until the last attempt,
-  // which folds in the unread-audio marker instead.
-  const lateMediaUndecided = !replaysUnreadNote
-    ? undefined
-    : row.attempts + 1 >= MAX_RECOVERY_ATTEMPTS
-      ? ("mark" as const)
-      : ("hold" as const);
+  // The replay reads that note, and a reading that decides nothing leaves the row owed for the next
+  // attempt, until the last leaves it on the loss list.
+  const lateMediaUndecided = replaysUnreadNote ? ("hold" as const) : undefined;
   let lateOutcome = null as LateMediaOutcome | null;
   if (!rebuiltInbound) {
     logger.warn(
@@ -1340,27 +1331,6 @@ async function runRecovery(params: {
       base,
     ));
   if (durablyHeld || isTurnInFlight(handoffKey) || isTurnInFlight(graphKey)) {
-    return "deferred";
-  }
-  // NOTE: A queued flush is a turn still coming for this conversation, and it reads the note's words
-  // in with the message: a replay that folded them in first would leave them twice in memory, and one
-  // whose route remembers nothing (a test responder) would spend its attempts on words the flush
-  // writes. The ledger answers after the flush, so the replay waits, while this process drains them.
-  if (
-    row.event !== TURN_BEARING_EVENT &&
-    (replaysUnreadNote || inboundTranscriptionOnUpdate(normalized) !== null) &&
-    config.debounceWorker.enabled &&
-    (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-      db.schedulerJob.findFirst({
-        where: {
-          kind: "DEBOUNCE",
-          dedupeKey: debounceDedupeKey(handoffKey),
-          status: { in: ["PENDING", "CLAIMED"] },
-        },
-        select: { id: true },
-      }),
-    )) !== null
-  ) {
     return "deferred";
   }
 
@@ -1583,35 +1553,9 @@ async function runRecovery(params: {
   // nothing, `no-thread` has nowhere to hold it, `covered` is the responder already having it).
   // Silence is no route having asked, so the row goes back to DEAD for an inbox bound and switched
   // on again. Only for the replay that posts nothing; where a turn was owed, `TURN_SETTLED` answers.
-  // A route that remembers nothing between turns (a test responder) asks no ledger: a turn that
-  // covered the message is still the proof the memory has it, read here for that route.
-  const noRouteAsked =
-    !replayPosts && ingestOutcome === null && lateProof === null;
-  if (
-    noRouteAsked &&
-    !replaysUnreadNote &&
-    (await runScopedOn(base, sysCtx(params.tenantId), (db) =>
-      db.chatwootWebhookDelivery.findFirst({
-        where: {
-          chatwootInstanceId: instanceId,
-          conversationId,
-          inboundMessageId: messageId,
-          turnCovered: true,
-        },
-        select: { id: true },
-      }),
-    )) !== null
-  ) {
-    logger.info(
-      "chatwoot recovery: %s (conversation %d) closed, a turn already covered the message",
-      row.deliveryId,
-      conversationId,
-    );
-    return "covered";
-  }
   const memoryUnsettled =
     // NOTE: A late voice note's proof is the delivery path's own answer, ingestion or not.
-    noRouteAsked ||
+    (!replayPosts && ingestOutcome === null && lateProof === null) ||
     // A reply replay the gate turned into memory (a person holds the conversation) still owes the
     // words to the shared memory, which `no-thread` says no pairing names. Every webhook carries the
     // pairing, so a row without one is a row no webhook reached, often the one an earlier attempt
@@ -1620,16 +1564,9 @@ async function runRecovery(params: {
   // The delivery path already put the row back to DEAD for a late voice note it found no proof to
   // close on (an undecided reading, or a route that could not remember the note): the attempt stays
   // spent and the next one replays it, until the last leaves the row on the loss list.
-  if (
-    lateOwed ||
-    (lateProof === null &&
-      lateOutcome === "undecided" &&
-      (lateMediaUndecided === "hold" || returned))
-  ) {
+  if (lateOwed || (lateProof === null && lateOutcome === "undecided")) {
     logger.warn(
-      lateMediaUndecided === "hold"
-        ? "chatwoot recovery: %s (conversation %d) could not remember the voice note the update brought; row %s, the next attempt replays it"
-        : "chatwoot recovery: %s (conversation %d) could not remember the voice note on its last attempt; row %s",
+      "chatwoot recovery: %s (conversation %d) could not remember the voice note the update brought; row %s, the next attempt replays it",
       row.deliveryId,
       conversationId,
       returned
@@ -1721,7 +1658,6 @@ async function runRecovery(params: {
     );
     return lateProof === "turn" ? "covered" : "decided";
   }
-  const lateMarked = lateProof === "marker";
   // The line that closes the loss, written HERE: `retireCoveredDeliveries` corrects only rows
   // it moves out of `DEAD` itself, and this row left `DEAD` at the claim, so without this it leaves
   // the worklist with the operator's page about it still open. "recovered" rather than "answered" or
@@ -1758,10 +1694,9 @@ async function runRecovery(params: {
     {
       stage: "delivery",
       level: "warn",
-      status: lateMarked ? "error" : "ok",
+      status: "ok",
       detail: {
-        // A note whose words never came closes on its marker: a loss, kept out of the recovery rate.
-        outcome: lateMarked ? "media_unread" : "recovered",
+        outcome: "recovered",
         deliveryEvent: row.event,
         // The three the sweep's own loss line carries, so the two can be read as one story, plus
         // the delivery id its log line named.
@@ -1782,7 +1717,7 @@ async function runRecovery(params: {
       conversationId,
     );
   }
-  return lateMarked ? "media_unread" : "recovered";
+  return "recovered";
 }
 
 // The contact's pairing a stored webhook body names, or null for a body that is gone, no longer
@@ -2379,7 +2314,6 @@ async function markedLocked(
 const DECIDING_OUTCOMES = [
   "unanswered",
   "memory_unrecovered",
-  "media_unread",
   "superseded",
   "unconfirmed",
 ];
@@ -2480,7 +2414,6 @@ export async function announceUnanswered(
           owesMemoryOnly: true,
           sendUnconfirmedAt: true,
           receivedAt: true,
-          lateMediaUnread: true,
         },
       }),
     );
@@ -2512,11 +2445,7 @@ export async function announceUnanswered(
     // Asked before the line, of the conversation and not the row (`supersededLive`). Where it
     // moved on, the line is `info` with `outcome: "superseded"`, which pages nobody: both outcomes
     // below describe a conversation that is still waiting on this message, and this one is not.
-    // A voice note owed to memory is no customer waiting: a person's reply or a resolve answers the
-    // customer, never the memory, so its loss is said whatever the conversation did since.
-    const noteLost = !reply && row.lateMediaUnread === true;
     const supersededBy =
-      !noteLost &&
       opts.readConversation !== false &&
       row.conversationId !== null &&
       row.inboundMessageId !== null
@@ -2535,9 +2464,7 @@ export async function announceUnanswered(
         ? "superseded"
         : reply
           ? "unanswered"
-          : row.lateMediaUnread === true
-            ? "media_unread"
-            : "memory_unrecovered";
+          : "memory_unrecovered";
     // An observer's delivery belongs to the observer, named by the bot route the receiver recorded; the
     // inbox names the responder. A route bot no persona carries any more names nobody.
     const observerBotId =
@@ -2645,12 +2572,7 @@ export async function announceUnanswered(
       },
       {
         stage: "delivery",
-        level:
-          supersededBy !== null
-            ? "info"
-            : reply || outcome === "media_unread"
-              ? "error"
-              : "warn",
+        level: supersededBy !== null ? "info" : reply ? "error" : "warn",
         status: supersededBy !== null ? "ok" : "error",
         detail: {
           outcome,
@@ -2665,13 +2587,11 @@ export async function announceUnanswered(
         errorMessage:
           supersededBy !== null
             ? undefined
-            : outcome === "media_unread"
-              ? "The customer's voice note's words never reached the agent's memory: its recovery ended without a reading it could use. The unread-audio marker may still be queued for the memory, or lost with them."
-              : !reply
-                ? "The message never reached the agent's memory: its recovery ended without replaying it. This delivery owed the memory only, not a reply."
-                : opts.leftProcessed
-                  ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
-                  : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
+            : !reply
+              ? "The message never reached the agent's memory: its recovery ended without replaying it. Nobody was owed a reply."
+              : opts.leftProcessed
+                ? "The customer's message went unanswered: its recovery could not put the delivery back to DEAD, and nothing revisits it."
+                : "The customer's message went unanswered: its recovery ended and the delivery stays DEAD.",
       },
       {
         // Once per ledger row (not `deliveryId`: Chatwoot's id is unique per instance only), checked

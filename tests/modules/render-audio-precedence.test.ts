@@ -6,8 +6,6 @@ import {
 import {
   type RenderableMessage,
   renderInboundMessage,
-  renderUnreadVoiceNote,
-  unreadVoiceNoteBlock,
 } from "@/modules/chatwoot/render";
 
 const PLACEHOLDER =
@@ -205,43 +203,5 @@ describe("awaitsTranscription pergunta pelo TIPO do anexo", () => {
     );
     if (!n) throw new Error("payload did not normalize");
     expect(awaitsTranscription(n)).toBe(false);
-  });
-});
-
-// Uma nota de voz que ninguém conseguiu ler leva o aviso de áudio não lido, e a legenda que veio com
-// ela fica ao lado como texto do cliente, nunca dentro da tag de transcrição.
-describe("nota de voz não lida com legenda", () => {
-  test("a legenda não vira transcrição", () => {
-    const out = renderUnreadVoiceNote(msg({ text: "ouve isso por favor" }));
-    expect(out).toBe(`ouve isso por favor\n${PLACEHOLDER}`);
-    expect(out).not.toContain("<mensagem-de-audio>");
-  });
-
-  test("sem legenda, só o aviso", () => {
-    expect(renderUnreadVoiceNote(msg())).toBe(PLACEHOLDER);
-  });
-});
-
-// O bloco que completa uma mensagem já respondida é só o aviso: o assunto de um e-mail, que abre a
-// renderização da mensagem inteira, não entra nele.
-describe("bloco do áudio não lido", () => {
-  test("é o aviso, mesmo numa mensagem de e-mail com assunto", () => {
-    const email = msg({
-      text: "segue o áudio",
-      emailSubject: "Remarcar entrega",
-    });
-    expect(renderInboundMessage(email).split("\n")[0]).toContain(
-      "Remarcar entrega",
-    );
-    expect(unreadVoiceNoteBlock(email)).toBe(PLACEHOLDER);
-  });
-
-  // O bloco sai do mesmo renderizador que escreve a mensagem: uma transcrição que atrasou é o aviso
-  // de atraso nos dois, e o bloco é achado no texto.
-  test("é o mesmo aviso que a mensagem renderiza quando a transcrição atrasou", () => {
-    const late = msg({ text: "", transcriptionLate: true });
-    const block = unreadVoiceNoteBlock(late);
-    expect(block).toContain("não ficou pronta a tempo");
-    expect(renderUnreadVoiceNote({ ...late, text: "oi" })).toContain(block);
   });
 });

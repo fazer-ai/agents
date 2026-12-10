@@ -312,7 +312,7 @@ async function deliver(p: {
   // A degraded payload with no `meta`, which says nothing about the assignee.
   noMeta?: boolean;
   // A recovery's handling of a late voice note it could not read, and what its reading made of it.
-  lateMediaUndecided?: "hold" | "mark";
+  lateMediaUndecided?: "hold";
   // The row's first actual reading already decided it owes the note.
   lateMediaOwed?: boolean;
   onLateMediaReading?: (reading: string) => void;
@@ -2201,6 +2201,64 @@ describe.skipIf(!dbUp)(
       expect(await fill(25)).toBe(0);
       expect(await fill(26)).toBe(1);
     });
+    // An admission that waited on the gate is a wait like a transcription, whatever it answered: the
+    // turn re-asks whose conversation it is before the model runs.
+    test("a fill whose admission waited and refused reports the wait", async () => {
+      await deliver({
+        convId: 119,
+        chatwootInboxId: INBOX_TEST,
+        bot: TEST_WATCHER_BOT,
+        text: "oi",
+      });
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: 119 },
+        data: { testActivatedAt: new Date() },
+      });
+      const tester = await suDb.agent.findUniqueOrThrow({
+        where: { id: agentOf.get(TESTER_BOT) as bigint },
+        select: { settings: true },
+      });
+      const conv = await suDb.conversation.findFirstOrThrow({
+        where: { tenantId, chatwootConversationId: 119 },
+        select: { id: true },
+      });
+      let calls = 0;
+      let asked = 0;
+      const waited = await fillMissingAudio({
+        tenantId,
+        instanceId,
+        conversationId: 119,
+        settings: tester.settings,
+        pending: [
+          {
+            id: 990_119,
+            audio: { id: 1, dataUrl: `${CW_BASE}/a.ogg` },
+            transcribedText: null,
+          },
+        ] as never,
+        fill: {
+          turnId: crypto.randomUUID(),
+          convDbId: conv.id,
+          agentId: agentOf.get(TESTER_BOT) as bigint,
+          inboxDbId: inboxRow.get(INBOX_TEST) as bigint,
+          threadId: "t-119",
+          admit: async () => {
+            asked += 1;
+            return false;
+          },
+        },
+        base: appDb,
+        deps: {
+          transcribe: (async () => {
+            calls += 1;
+            return "lido";
+          }) as never,
+        },
+      });
+      expect(asked).toBe(1);
+      expect(calls).toBe(0);
+      expect(waited).toBe(true);
+    });
     // A text reply has no media to read, so its answer path does not ask the election: an election
     // that cannot be read does not hold up a reply with nothing to read.
     test("a text reply does not wait on the reader election", async () => {
@@ -3554,7 +3612,7 @@ describe.skipIf(!dbUp)(
     });
 
     // The watcher's own gate answered no: that is a decision even when the mark could not be read,
-    // so a recovery's last attempt keeps the refusal rather than folding in an unread marker.
+    // so a recovery's attempt keeps the refusal rather than leaving the note undecided.
     test("a replay whose watcher gate denies keeps the refusal with the mark unreadable", async () => {
       const gate = spyOn(
         contactAuthService,
@@ -3570,7 +3628,7 @@ describe.skipIf(!dbUp)(
           human: true,
           ledger: true,
           event: "message_updated",
-          lateMediaUndecided: "mark",
+          lateMediaUndecided: "hold",
           onLateMediaReading: (r) => readings.push(r),
           base: markDownBase(),
         });

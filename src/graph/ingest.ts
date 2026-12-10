@@ -21,6 +21,7 @@ import {
   ingestVerdict,
   rememberIngested,
   textNaming,
+  voiceNoteHeld,
 } from "./ingest-dedup";
 import {
   conversationDividerMessage,
@@ -360,23 +361,23 @@ export async function ingestMessageIntoThread(
       const stillPending = params.lateParts?.pending ?? [];
       // A voice note the thread holds the message without: it came on a later update, after a turn
       // read the message whole, so no mention left it pending. Proved by id, since a turn's input
-      // over a burst carries every member's text. Only a thread message from before the proof is
-      // read for the exact block. Words still go in after a marker.
+      // over a burst carries every member's text. Only a text that is this message's alone, and whose
+      // stamp does not answer for it, is read for the exact block. Words still go in after a marker.
       const block = blocks.audio;
-      const noteHeld = (b: string) => {
-        const note = heldVoiceNote(channel, messageId, b);
-        return note.byId || (note.legacyText?.includes(b) ?? false);
-      };
+      const noteHeld =
+        block !== undefined && voiceNoteHeld(channel, messageId, block);
       const audioUnseen =
         held.mentioned &&
         !held.pending.includes("audio") &&
         block !== undefined &&
-        !noteHeld(block);
+        !noteHeld;
       const lacking: LatePart[] = audioUnseen
         ? [...held.pending, "audio"]
         : held.pending;
       const additions: Partial<Record<LatePart, string>> = {};
-      if (lacking.includes("audio") && blocks.audio !== undefined)
+      // NOTE: A part left pending whose exact block the message's own text already carries (a writer
+      // that rendered the words without knowing them as the note's) is not written twice.
+      if (lacking.includes("audio") && blocks.audio !== undefined && !noteHeld)
         additions.audio = blocks.audio;
       // Files come one by one: only those the thread does not hold yet are written, whether or
       // not a sibling is still unread on this delivery.

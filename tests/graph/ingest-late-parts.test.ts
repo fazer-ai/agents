@@ -9,6 +9,7 @@ import {
   heldParts,
   heldVoiceNote,
   threadHoldsWords,
+  voiceNoteHeld,
 } from "@/graph/ingest-dedup";
 import {
   heardAudioStamp,
@@ -214,7 +215,7 @@ describe("heldVoiceNote", () => {
     });
     expect(heldVoiceNote([input], 7, WORDS)).toEqual({
       byId: false,
-      legacyText: null,
+      ownText: null,
     });
     expect(heldVoiceNote([input], 8, WORDS).byId).toBe(true);
   });
@@ -235,11 +236,67 @@ describe("heldVoiceNote", () => {
     expect(heldVoiceNote([marker], 9, WORDS).byId).toBe(false);
   });
 
+  // A writer that rendered the words without knowing them as the note's stamps nothing for it: its
+  // text is that message's alone, so the exact block answers. A burst's input silent about the id
+  // is never read that way, since another member's identical words would pass for these.
+  test("an append silent about its own note is read for the exact block, and a burst's input is not", () => {
+    const append = new HumanMessage({
+      id: "ingest:7",
+      content: WORDS,
+      additional_kwargs: {
+        ...pendingPartsStamp({ 7: [] }),
+        ...heardAudioStamp({}),
+      },
+    });
+    expect(heldVoiceNote([append], 7, WORDS)).toEqual({
+      byId: false,
+      ownText: WORDS,
+    });
+    expect(voiceNoteHeld([append], 7, WORDS)).toBe(true);
+    expect(
+      voiceNoteHeld([append], 7, "<mensagem-de-audio>não</mensagem-de-audio>"),
+    ).toBe(false);
+    const alone = new HumanMessage({
+      content: WORDS,
+      additional_kwargs: { ...messageIdsStamp([7]), ...heardAudioStamp({}) },
+    });
+    expect(voiceNoteHeld([alone], 7, WORDS)).toBe(true);
+    const burst = new HumanMessage({
+      content: `${WORDS}\n${WORDS}`,
+      additional_kwargs: {
+        ...messageIdsStamp([7, 8]),
+        ...heardAudioStamp({ 8: "words" }),
+      },
+    });
+    expect(voiceNoteHeld([burst], 7, WORDS)).toBe(false);
+  });
+
+  // Only a text that names this message alone is read, and only where its stamp is silent: an input
+  // that also names a member still pending carries that member's text too, and a stamp that answers
+  // for the id is the answer even when the same words sit in its text.
+  test("a text is read for the block only where it is this message's alone and its stamp is silent", () => {
+    const alsoPending = new HumanMessage({
+      content: WORDS,
+      additional_kwargs: {
+        ...messageIdsStamp([7]),
+        ...pendingPartsStamp({ 7: [], 8: ["audio"] }),
+        ...heardAudioStamp({}),
+      },
+    });
+    expect(voiceNoteHeld([alsoPending], 7, WORDS)).toBe(false);
+    const answered = new HumanMessage({
+      id: "ingest:7",
+      content: `${WORDS}\n${MARKER}`,
+      additional_kwargs: heardAudioStamp({ 7: "marker" }),
+    });
+    expect(voiceNoteHeld([answered], 7, WORDS)).toBe(false);
+  });
+
   test("a message written before the stamp is left to its text", () => {
     const legacy = new HumanMessage({ id: "ingest:7", content: WORDS });
     expect(heldVoiceNote([legacy], 7, WORDS)).toEqual({
       byId: false,
-      legacyText: WORDS,
+      ownText: WORDS,
     });
   });
 });

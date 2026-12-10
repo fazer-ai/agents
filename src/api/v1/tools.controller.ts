@@ -37,6 +37,7 @@ import {
 // translate('errors.toolMaxResponseCharsOutOfRange', 'The response limit must be a whole number from {{min}} to {{max}} characters, or empty for the default.')
 // translate('errors.toolNameTaken', 'That tool name is already in use.')
 // translate('errors.toolNameReserved', 'That name belongs to a built-in tool; choose another.')
+// translate('errors.toolNameTakenForAgent', 'For agent "{{agent}}", another tool already answers to that name, so its rules and guards would reach that tool. Pick another name, or remove that tool from the agent first.')
 // translate('errors.urlTemplateNotAUrl', 'The request URL must be an http(s) URL, or a path starting with / when the credential carries a base URL')
 // translate('errors.urlTemplateNotHttp', 'The request URL must use http or https; {{protocol}} is not sent by this tool')
 // translate('errors.urlTemplateOriginInterpolated', 'The request URL may not put a placeholder in the scheme, host or port: the origin is fixed when the tool is written')

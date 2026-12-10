@@ -6,7 +6,7 @@ import { canonicalVaultRef, formatVaultRef } from "@/client/lib/credentialRef";
 import { readModelFallbackConfig } from "@/graph/fallback-settings";
 import { loadToolSelections } from "@/graph/tools/assemble";
 import { readChoiceCheckConfig } from "@/graph/tools/choice-check-settings";
-import { grantedToolNames } from "@/graph/tools/name-owners";
+import { configNativeNames, grantedToolNames } from "@/graph/tools/name-owners";
 import { requireDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
@@ -193,7 +193,10 @@ export async function readAgentConfigHealth(
         : Promise.resolve(null),
       decidesByRules
         ? runScopedOn(base ?? basePrisma, ctx, async (db) =>
-            grantedToolNames(await loadToolSelections(db, agentId)),
+            grantedToolNames(
+              await loadToolSelections(db, agentId),
+              configNativeNames(tts),
+            ),
           )
         : Promise.resolve(null),
     ]);

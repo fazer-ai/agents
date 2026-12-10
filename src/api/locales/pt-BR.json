@@ -420,6 +420,7 @@
     "toolMaxResponseCharsOutOfRange": "O limite da resposta deve ser um número inteiro de {{min}} a {{max}} caracteres, ou vazio para usar o padrão.",
     "toolNameReserved": "Esse nome é de uma ferramenta nativa; escolha outro.",
     "toolNameTaken": "Este nome de ferramenta já está em uso.",
+    "toolNameTakenForAgent": "No agente \"{{agent}}\", outra ferramenta já responde por esse nome, e as regras e proteções dele passariam a chamar essa ferramenta. Escolha outro nome ou remova essa ferramenta do agente antes.",
     "toolSecretFieldNeedsMultiField": "Um placeholder secret.<campo> lê um campo de uma credencial de vários campos, e a credencial desta ferramenta é do tipo \"{{kind}}\", que não tem campos. Use o placeholder secret sozinho ou escolha uma credencial de vários campos.",
     "toolSecretFieldWithoutCredential": "Um placeholder secret.<campo> lê um campo de uma credencial de vários campos, e esta ferramenta não tem credencial associada. Associe a credencial de vários campos ou remova o placeholder.",
     "toolSecretWholeOnMultiField": "A credencial desta ferramenta tem vários campos, então o placeholder secret sozinho não tem um valor único para enviar. Indique o campo (secret.<campo>).",

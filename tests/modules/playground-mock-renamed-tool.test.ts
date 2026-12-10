@@ -349,6 +349,52 @@ describe.skipIf(!dbUp)(
       });
       expect(model.answers).toEqual([MOCK]);
     });
+
+    // Runs after the case above. A third tool, granted only to another agent, takes the name and
+    // leaves it last: this agent's mock is still its own tool's.
+    test("and still when a tool of another agent leaves the name after it", async () => {
+      const other = (
+        await suDb.agent.create({
+          data: {
+            tenantId: historyTenant,
+            name: "Outro",
+            systemPrompt: "x",
+            modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+          },
+          select: { id: true },
+        })
+      ).id;
+      const third = await httpTool("abrir_ticket", "terceiro");
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId: historyTenant,
+          agentId: other,
+          source: "HTTP",
+          toolDefinitionId: third,
+          knowledgeBaseIds: [],
+          enabledTools: [],
+        },
+      });
+      await updateToolDefinition(
+        hctx(),
+        third,
+        { name: "abrir_outro" } as never,
+        appDb,
+      );
+      const model = new Scripted();
+      await runPlaygroundTurn({
+        ctx: hctx(),
+        agentId: historyAgent,
+        message: "abre um chamado pra mim",
+        base: appDb,
+        deps: {
+          makeModel: () => model as unknown as BaseChatModel,
+          checkpointer: new MemorySaver(),
+        },
+        overrides: { toolMocks: { abrir_ticket: MOCK } },
+      });
+      expect(model.answers).toEqual([MOCK]);
+    });
   },
 );
 

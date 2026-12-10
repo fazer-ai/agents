@@ -543,10 +543,13 @@ async function buildPlaygroundGraph(params: {
   // Whether the old name is still answered is asked of this turn's toolset, once it is assembled.
   const savedMocks = params.overrides?.toolMocks;
   const mockTargets = savedMocks
-    ? await runScopedOn(base, ctx, async (db) => ({
-        targets: await renamedMockTargets(db, savedMocks),
-        ids: await loadToolIdentities(db, agentId, loaded),
-      }))
+    ? await runScopedOn(base, ctx, async (db) => {
+        const ids = await loadToolIdentities(db, agentId, loaded);
+        return {
+          targets: await renamedMockTargets(db, savedMocks, ids.granted),
+          ids,
+        };
+      })
     : null;
   let toolMocks = savedMocks;
   // Which names are OURS in this turn's toolset rather than the operator's — the question every rule

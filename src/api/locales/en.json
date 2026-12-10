@@ -420,6 +420,7 @@
     "toolMaxResponseCharsOutOfRange": "The response limit must be a whole number from {{min}} to {{max}} characters, or empty for the default.",
     "toolNameReserved": "That name belongs to a built-in tool; choose another.",
     "toolNameTaken": "That tool name is already in use.",
+    "toolNameTakenForAgent": "For agent \"{{agent}}\", another tool already answers to that name, so its rules and guards would reach that tool. Pick another name, or remove that tool from the agent first.",
     "toolSecretFieldNeedsMultiField": "A secret.<field> placeholder reads one field of a multi-field credential, and the credential attached to this tool is of the \"{{kind}}\" type, which has no fields. Use the secret placeholder alone, or attach a multi-field credential.",
     "toolSecretFieldWithoutCredential": "A secret.<field> placeholder reads one field of a multi-field credential, and this tool has no credential attached. Attach the multi-field credential, or remove the placeholder.",
     "toolSecretWholeOnMultiField": "The credential attached to this tool has several fields, so the secret placeholder alone has no single value to send. Name the field instead (secret.<field>).",

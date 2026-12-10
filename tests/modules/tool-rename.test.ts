@@ -470,6 +470,23 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       }
     });
 
+    test("a tool under reply_as_text leaves the references of an agent whose text choice answers to that name", async () => {
+      const id = await httpRow(tenantId, "reply_as_text");
+      const a = await agent(tenantId, "A", {
+        ...settingsNaming("reply_as_text", { monitoring: { engine: "llm" } }),
+        tts: { mode: "mirror", textChoice: true },
+      });
+      await grant(tenantId, a, { http: id });
+      const before = await settingsOf(a);
+      await updateToolDefinition(
+        ctx(),
+        id,
+        { name: "responder_texto" } as never,
+        appDb,
+      );
+      expect(await settingsOf(a)).toEqual(before);
+    });
+
     test("a code tool takes them too", async () => {
       const ct = await createCodeTool(
         ctx(),
@@ -689,7 +706,7 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toEqual(["agendar_externo"]);
     });
 
-    test("a rule on a tool the agent does not grant stays on the old name when a toolpack of the agent answers to the new one", async () => {
+    test("a rename onto a name a toolpack of an agent answers to is refused when that agent's rule would reach the toolpack", async () => {
       const id = await httpRow(tenantId, "agendar_externo");
       const inst = await suDb.integrationInstance.create({
         data: { tenantId, catalogType: "GOOGLE_CALENDAR", name: "Agenda" },
@@ -708,15 +725,57 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       const d = await agent(tenantId, "D", settingsNaming("agendar_externo"));
       await grant(tenantId, d, { http: id });
       const cBefore = await settingsOf(c);
+      const dBefore = await settingsOf(d);
+      // C's rule would call the calendar after the rename: refused, naming C, and nothing moves.
+      await expect(
+        updateToolDefinition(
+          ctx(),
+          id,
+          { name: "calendar_create_event" } as never,
+          appDb,
+        ),
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        translationKey: "errors.toolNameTakenForAgent",
+        translationParams: { agent: "C" },
+      });
+      expect(await settingsOf(c)).toEqual(cBefore);
+      expect(await settingsOf(d)).toEqual(dBefore);
+      expect(
+        (await suDb.toolDefinition.findUnique({ where: { id } }))?.name,
+      ).toBe("agendar_externo");
+    });
+
+    test("a tool granted beside a toolpack keeps its references when renamed onto the toolpack's name, since it answers there", async () => {
+      const id = await httpRow(tenantId, "agendar_externo");
+      const inst = await suDb.integrationInstance.create({
+        data: { tenantId, catalogType: "GOOGLE_CALENDAR", name: "Agenda" },
+      });
+      const c = await agent(tenantId, "C", settingsNaming("agendar_externo"));
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId,
+          agentId: c,
+          source: "INTEGRATION",
+          integrationInstanceId: inst.id,
+          knowledgeBaseIds: [],
+          enabledTools: ["calendar_create_event"],
+        },
+      });
+      await grant(tenantId, c, { http: id });
       await updateToolDefinition(
         ctx(),
         id,
         { name: "calendar_create_event" } as never,
         appDb,
       );
-      // The rule would now call the calendar: it stays on a name that calls nothing.
-      expect(await settingsOf(c)).toEqual(cBefore);
-      expect(ruleTools(await settingsOf(d))).toEqual(["calendar_create_event"]);
+      // HTTP is assembled before the toolpack, so the renamed tool is the one answering to the
+      // name, and its rule and guard follow it there.
+      const s = await settingsOf(c);
+      expect(ruleTools(s)).toEqual(["calendar_create_event"]);
+      expect(Object.keys(s.toolPreconditions as object)).toEqual([
+        "calendar_create_event",
+      ]);
     });
 
     test("a disabled tool the agent grants beside a toolpack answering the same name leaves the guard on the toolpack", async () => {
@@ -1120,6 +1179,24 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toBe(`${NATIVE}_2`);
     });
 
+    test("a tool restored under the native after the mark leaves the native's guards and rules where they are", async () => {
+      await reserveNativeToolNames(appDb, [NATIVE]);
+      // No rule: one calling a native that is not a rule action moves off it on its own.
+      const a = await agent(
+        tenantId,
+        "A",
+        settingsNaming(NATIVE, { monitoring: { engine: "llm" } }),
+      );
+      const before = await settingsOf(a);
+      const id = await httpRow(tenantId, NATIVE);
+      await reserveNativeToolNames(appDb, [NATIVE]);
+      expect(
+        (await suDb.toolDefinition.findUniqueOrThrow({ where: { id } })).name,
+      ).toBe(`${NATIVE}_2`);
+      // Written while the native answered to the name: they are the native's, and stay on it.
+      expect(await settingsOf(a)).toEqual(before);
+    });
+
     test("another tenant's tool under the same name moves only in that tenant", async () => {
       const mine = await httpRow(tenantId, NATIVE);
       const theirs = await httpRow(otherTenantId, "abrir_ticket");
@@ -1484,6 +1561,35 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
         ),
       ).not.toContain("decisionsRuleNotGranted");
     });
+
+    // With text choice on, `reply_as_text` is the native the assembly binds: a rule on a custom tool
+    // granted under that name reaches nothing it can run, and the health says so.
+    test("a rule on a custom tool under reply_as_text is reported while text choice answers to it", async () => {
+      const id = await httpRow(tenantId, "reply_as_text");
+      const a = await agent(tenantId, "A", {
+        ...settingsNaming("reply_as_text"),
+        tts: { mode: "mirror", textChoice: true },
+      });
+      await grant(tenantId, a, { http: id });
+      const r = await agentConfigHealth(
+        {
+          userId: 1n,
+          tenantId,
+          role: "TENANT_ADMIN",
+          scopes: ["mcp:read"],
+          clientId: "c",
+          jti: "j",
+        },
+        { agent_id: String(a) },
+        { base: appDb },
+      );
+      if (!r.ok) throw new Error(r.error);
+      expect(
+        (r.data.health as { issues: { key: string }[] }).issues.map(
+          (i) => i.key,
+        ),
+      ).toContain("decisionsRuleNotGranted");
+    });
   });
 
   // A tick that read the rules before a rename and writes after it: every write names the rule by its
@@ -1809,12 +1915,36 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toBeNull();
       expect(
         await runScopedOn(appDb, ctx(), (db) =>
-          renamedMockTargets(db, { lookup: "ok" }),
+          renamedMockTargets(db, { lookup: "ok" }, new Set()),
         ),
       ).toEqual(new Map());
       const bundle = await bundleNaming("lookup", false);
       const got = await importedAgent(bundle);
       expect(got.grants).not.toContain(a);
+    });
+
+    test("an old name whose older owner was deleted resolves to the live one that left it last", async () => {
+      const bundle = await bundleNaming("lookup", false);
+      const a = await httpRow(tenantId, "lookup");
+      await updateToolDefinition(
+        ctx(),
+        a,
+        { name: "lookup_a" } as never,
+        appDb,
+      );
+      const b = await httpRow(tenantId, "lookup");
+      await updateToolDefinition(
+        ctx(),
+        b,
+        { name: "lookup_b" } as never,
+        appDb,
+      );
+      await suDb.toolDefinition.delete({ where: { id: a } });
+      expect(
+        await runScopedOn(appDb, ctx(), (db) => toolRenamedFrom(db, "lookup")),
+      ).toEqual({ kind: "http", id: b, name: "lookup_b" });
+      const got = await importedAgent(bundle);
+      expect(got.grants).toContain(b);
     });
 
     test("an old name two live tools were renamed off resolves to neither for an import, and to the last one for a mock", async () => {
@@ -1841,7 +1971,7 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       ).toBeNull();
       expect(
         await runScopedOn(appDb, ctx(), (db) =>
-          renamedMockTargets(db, { lookup: "ok" }),
+          renamedMockTargets(db, { lookup: "ok" }, new Set()),
         ),
       ).toEqual(
         new Map([["lookup", { kind: "http", id: b, name: "lookup_b" }]]),
@@ -1929,10 +2059,13 @@ describe.skipIf(!dbUp)("renaming a custom tool", () => {
       answering: string[],
     ): Promise<Record<string, string>> {
       const a = await agent(tenantId, "P", { monitoring: { engine: "llm" } });
-      const { targets, ids } = await runScopedOn(appDb, ctx(), async (db) => ({
-        targets: await renamedMockTargets(db, saved),
-        ids: await loadToolIdentities(db, a),
-      }));
+      const { targets, ids } = await runScopedOn(appDb, ctx(), async (db) => {
+        const ids = await loadToolIdentities(db, a);
+        return {
+          targets: await renamedMockTargets(db, saved, ids.granted),
+          ids,
+        };
+      });
       return mocksUnderCurrentNames(saved, targets, ids, new Set(answering));
     }
 

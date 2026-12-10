@@ -73,11 +73,13 @@ const target = (kind: CustomToolKind, id: bigint): string =>
   `${kind === "http" ? "tool" : "code_tool"}:${id}`;
 
 // Moves the custom tools under `name`, oldest assembly winner first, so each agent's references go
-// to the row its name resolved to (rename.ts, `targetOf`).
+// to the row its name resolved to (rename.ts). `repair` when the name was reserved already: the
+// references under it were written while the native answered to it, and they stay the native's.
 async function moveRows(
   db: ScopedDb,
   ctx: TenantContext,
   name: string,
+  repair: boolean,
 ): Promise<void> {
   for (;;) {
     const [row] = await rowsUnderModelName(db, name);
@@ -92,6 +94,7 @@ async function moveRows(
       to,
       label: nextLabel,
       reason: "upgrade",
+      repair,
     });
     await auditMutation(db, ctx, {
       action: "tool.renamed_by_upgrade",
@@ -121,16 +124,19 @@ async function moveRows(
   }
 }
 
-// A rule still calling the name after its tools moved names a tool the tenant no longer has. Under a
+// A rule still calling a name after its tools moved names a tool the tenant no longer has. Under a
 // native name that is not a rule action the reader refuses the whole block, stopping every other
-// rule; on a free suffix it reports `not_granted` alone.
-async function moveOrphanRules(db: ScopedDb, name: string): Promise<void> {
+// rule; on a free suffix it reports `not_granted` alone. One read of the agents for every name.
+async function moveOrphanRules(
+  db: ScopedDb,
+  names: readonly string[],
+): Promise<void> {
   const agents = await db.agent.findMany({
     select: { id: true, settings: true },
     orderBy: { id: "asc" },
   });
   for (const a of agents) {
-    const next = await moveRuleActionsOffBuiltIns(db, a.settings, [name]);
+    const next = await moveRuleActionsOffBuiltIns(db, a.settings, names);
     if (next === a.settings) continue;
     await db.agent.update({
       where: { id: a.id },
@@ -140,8 +146,10 @@ async function moveOrphanRules(db: ScopedDb, name: string): Promise<void> {
 }
 
 // Applies the reserved names to one tenant: moves whatever custom tool or orphan rule still holds
-// one (a restored backup can bring one back after the mark), and writes the mark the first time per
-// name. Exported for the tests.
+// one (a restored backup can bring one back after the mark), and writes the marks the first time.
+// The tool tables, the agents and the marks are read once for every name, so the work a tenant
+// transaction does grows with what there is to move, not with the size of the catalog. Exported
+// for the tests.
 export async function reserveTenantNativeNames(
   base: PrismaClient,
   tenantId: bigint,
@@ -156,14 +164,24 @@ export async function reserveTenantNativeNames(
         (r) => r.name,
       ),
     );
-    for (const name of names) {
-      await moveRows(db, ctx, name);
-      await moveOrphanRules(db, name);
-      if (done.has(nativeMark(name))) continue;
-      await db.tenantBootFix.create({
-        data: { tenantId, name: nativeMark(name) },
-      });
+    const reserved = new Set(names);
+    const held = new Set<string>();
+    for (const r of [
+      ...(await db.toolDefinition.findMany({ select: { name: true } })),
+      ...(await db.codeToolDefinition.findMany({ select: { name: true } })),
+    ]) {
+      const n = normalizeToolName(r.name);
+      if (reserved.has(n)) held.add(n);
     }
+    for (const name of names)
+      if (held.has(name))
+        await moveRows(db, ctx, name, done.has(nativeMark(name)));
+    await moveOrphanRules(db, names);
+    const missing = names.filter((n) => !done.has(nativeMark(n)));
+    if (missing.length > 0)
+      await db.tenantBootFix.createMany({
+        data: missing.map((n) => ({ tenantId, name: nativeMark(n) })),
+      });
   });
 }
 

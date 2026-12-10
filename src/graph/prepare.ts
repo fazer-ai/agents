@@ -245,15 +245,12 @@ import {
   type McpLoadDeps,
   type McpSelection,
 } from "./tools/mcp";
-import { inPrecedence } from "./tools/name-owners";
+import { claimNames, configNativeNames } from "./tools/name-owners";
 import { buildRagTools } from "./tools/rag";
 import { logSchemaRefusals } from "./tools/refusal-log";
 import { buildReplyAsTextTool, type ReplyChoice } from "./tools/reply-as-text";
 import { sensitiveDefNames } from "./tools/sensitive";
-import {
-  dropDuplicateToolNames,
-  droppedToolNamesEvent,
-} from "./tools/unique-names";
+import { droppedToolNamesEvent } from "./tools/unique-names";
 import {
   UsageCapture,
   type UsageNode,
@@ -2075,7 +2072,7 @@ export async function buildToolset(
   // operator switched this one on in the audio settings.
   const tts = cfg.ttsConfig;
   const replyAsText =
-    ctx.replyChoice && tts.textChoice && tts.mode !== "never"
+    ctx.replyChoice && configNativeNames(tts).length > 0
       ? [
           buildReplyAsTextTool({
             choice: ctx.replyChoice,
@@ -2083,8 +2080,9 @@ export async function buildToolset(
           }),
         ]
       : [];
-  const { tools, dropped } = dropDuplicateToolNames(
-    inPrecedence<StructuredToolInterface>({
+  // The same rule `resolveNameForAgent` reads a name's owner by (name-owners.ts), over the built tools.
+  const { kept: tools, dropped } = claimNames<StructuredToolInterface>(
+    {
       native: [...nativeTools, ...replyAsText],
       // NOTE: A DOCUMENT IS AN ATTACHMENT TO THE CUSTOMER, so a muted turn is not offered one:
       // without a turnState to queue into it refuses every call anyway, and with one it would
@@ -2169,7 +2167,8 @@ export async function buildToolset(
         },
         cfg.ragConfig?.tools,
       ),
-    }),
+    },
+    (t) => t.name,
     NATIVE_TOOL_NAMES.filter((n) => !builtNativeNames.has(n)),
   );
   // The precondition seam, and the reason the whole feature is six lines: every source's tools have

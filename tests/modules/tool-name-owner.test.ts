@@ -357,10 +357,13 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
       // The playground, after it.
       const after = await assembled(a.id);
       const saved = { [c.tool]: "ok" };
-      const { targets, ids } = await runScopedOn(appDb, ctx(), async (db) => ({
-        targets: await renamedMockTargets(db, saved),
-        ids: await loadToolIdentities(db, a.id),
-      }));
+      const { targets, ids } = await runScopedOn(appDb, ctx(), async (db) => {
+        const ids = await loadToolIdentities(db, a.id);
+        return {
+          targets: await renamedMockTargets(db, saved, ids.granted),
+          ids,
+        };
+      });
       const mocks = mocksUnderCurrentNames(
         saved,
         targets,
@@ -432,11 +435,28 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
         ]),
         rows: [row],
         granted: new Set(["http:1"]),
-        formerNames: new Map(),
       },
       new Set(["send_orcamento"]),
     );
     expect(mocks).toEqual({ consultar: "ok" });
+  });
+
+  // With text choice on, `reply_as_text` is the native the assembly binds, so a custom tool under
+  // that name is not what a rule on it reaches.
+  test("a custom tool under reply_as_text is not granted while text choice answers to it", () => {
+    const sel = {
+      documentSelections: [],
+      httpToolDefs: [{ id: 1n, name: "reply_as_text" }],
+      codeToolDefs: [],
+      mcpSelections: [],
+      integrationSelections: [],
+      ragConfig: null,
+      nativeToolsAllow: undefined,
+    } as unknown as Parameters<typeof grantedToolNames>[0];
+    expect(grantedToolNames(sel).has("reply_as_text")).toBe(true);
+    expect(grantedToolNames(sel, ["reply_as_text"]).has("reply_as_text")).toBe(
+      false,
+    );
   });
 
   // A native the agent's allowlist leaves out is not granted, so a rule on it is reported.
@@ -492,7 +512,6 @@ describe.skipIf(!dbUp)("who answers to a tool name", () => {
           { kind: "code", id: 2n, name: "consultar" },
         ],
         granted: new Set(["code:2"]),
-        formerNames: new Map(),
       },
       "consultar",
     );

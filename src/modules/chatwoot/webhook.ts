@@ -597,14 +597,15 @@ function lateTranscriptionHasNothing(
   return renderInboundMessage(incomingRenderable(n)).trim() === bare.trim();
 }
 
-// The late parts an append carries. A note completing a covered message with no words carries the
-// unread-audio marker as its audio block, since that marker is all the thread will learn of it.
+// The late parts an append carries. A note with no words that completes a covered message, or that
+// a recovery's last attempt folds in, carries the unread-audio marker as its audio block, since that
+// marker is all the thread will learn of it.
 function coveredNoteParts(
   m: ReturnType<typeof incomingRenderable>,
-  completesCovered: boolean,
+  marksAudio: boolean,
 ): ReturnType<typeof lateParts> {
   const parts = lateParts(m);
-  return completesCovered && parts.blocks.audio === undefined
+  return marksAudio && parts.blocks.audio === undefined
     ? { ...parts, blocks: { ...parts.blocks, audio: unreadVoiceNoteBlock(m) } }
     : parts;
 }
@@ -2848,9 +2849,11 @@ async function ingestUnhandledMessage(args: {
         sentAt: n.message.createdAt ?? null,
         ...(role === "customer"
           ? {
+              // The unread marker is this delivery's audio block whoever covered the message: a
+              // thread that already holds its text would otherwise drop it as a duplicate.
               lateParts: coveredNoteParts(
                 incomingRenderable(n),
-                completesCovered,
+                completesCovered || args.unreadLateAudio === true,
               ),
               ...(args.completesOnly || completesCovered
                 ? { completesOnly: true }

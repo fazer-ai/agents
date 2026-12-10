@@ -122,8 +122,8 @@ function webhook(
   messageId: number,
   text: string,
   audio: boolean,
-  // A person holds the conversation, and the words already ride on the attachment.
-  held?: { words: string },
+  // A person holds the conversation, and the words, when given, already ride on the attachment.
+  held?: { words?: string },
 ) {
   const n = normalizeChatwootEvent({
     event,
@@ -140,7 +140,7 @@ function webhook(
             id: 6000 + messageId,
             file_type: "audio",
             data_url: "https://chat.late-answer.example/a.ogg",
-            ...(held ? { transcribed_text: held.words } : {}),
+            ...(held?.words ? { transcribed_text: held.words } : {}),
           },
         ]
       : [],
@@ -824,6 +824,82 @@ describe.skipIf(!dbUp)(
       await runIngests(memory);
       const texts = await thread(memory, convId);
       expect(texts.filter((t) => t.includes(WORDS))).toHaveLength(1);
+    });
+    // A person holds the conversation, so no turn covers the message: its text is folded in on the
+    // creation, and the voice note Chatwoot attaches later is read by nobody, down to the recovery's
+    // last attempt. The marker completes the message the thread already holds.
+    test("an unread note on a message held while a person attended reaches memory as the marker", async () => {
+      const convId = 8411;
+      const messageId = convId * 10 + 1;
+      const memory = new MemorySaver();
+      let audioOnRest = false;
+      const makeClient = client(messageId, "oi", () => audioOnRest);
+      clearMediaAnnotations();
+      sttOk = true;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-created`,
+        agentBotId: BOT,
+        normalized: webhook(
+          "message_created",
+          convId,
+          messageId,
+          "oi",
+          false,
+          {},
+        ),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      await runIngests(memory);
+      expect(
+        (await thread(memory, convId)).filter((t) => t === "oi"),
+      ).toHaveLength(1);
+      audioOnRest = true;
+      clearMediaAnnotations();
+      sttOk = false;
+      await recordAndProcessChatwootDelivery({
+        tenantId,
+        instanceId,
+        deliveryId: `laa-${process.pid}-${convId}-updated`,
+        agentBotId: BOT,
+        normalized: webhook(
+          "message_updated",
+          convId,
+          messageId,
+          "oi",
+          true,
+          {},
+        ),
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      const row = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: {
+          tenantId,
+          deliveryId: `laa-${process.pid}-${convId}-updated`,
+        },
+        select: { id: true, status: true },
+      });
+      expect(row.status).toBe("DEAD");
+      await suDb.chatwootWebhookDelivery.update({
+        where: { id: row.id },
+        data: { attempts: MAX_RECOVERY_ATTEMPTS - 1 },
+      });
+      clearMediaAnnotations();
+      await recoverStrandedDelivery({
+        tenantId,
+        deliveryRowId: row.id,
+        base: appDb,
+        deps: deps(makeClient, memory),
+      });
+      await runIngests(memory);
+      const texts = await thread(memory, convId);
+      expect(
+        texts.filter((t) => t.includes("<mensagem de áudio não audível")),
+      ).toHaveLength(1);
+      expect(texts.filter((t) => t === "oi")).toHaveLength(1);
     });
   },
 );

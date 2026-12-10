@@ -157,6 +157,23 @@ describe("ingestedMessages", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  // What of its voice note an append's text carries is stamped only by a writer that knows: words or
+  // a marker, nothing heard when it knows the text has no voice note, and no stamp at all when it
+  // cannot tell (a payload with no late parts), which leaves the message to its text.
+  test("an append stamps what it heard only when it knows", () => {
+    const heard = (h?: "words" | "marker" | null) =>
+      ingestedMessages("customer", "oi", 10, false, 77, null, [], h)[0]
+        ?.additional_kwargs?.fazerHeardAudio;
+    expect(heard("words")).toEqual({ 77: "words" });
+    expect(heard("marker")).toEqual({ 77: "marker" });
+    expect(heard(null)).toEqual({});
+    expect(heard()).toBeUndefined();
+    const divided = ingestedMessages("customer", "oi", 10, true, 77, null, []);
+    expect(divided.some((m) => "fazerHeardAudio" in m.additional_kwargs)).toBe(
+      false,
+    );
+  });
+
   test("every message written here carries the conversation stamp", () => {
     for (const role of ["customer", "human_agent"] as const) {
       for (const writeDivider of [false, true]) {
@@ -425,6 +442,59 @@ describe.skipIf(!dbUp)("ingestMessageIntoThread", () => {
       }),
     ).toBe("ingested");
 
+    await suDb.conversation.deleteMany({
+      where: { tenantId, chatwootConversationId: convId },
+    });
+  });
+
+  // A message whose parts say it has no voice note is stamped as hearing none, so text that only
+  // looks like one (a customer typing the tag) is no proof: a voice note attached to that message
+  // later is still written.
+  test("a text that only looks like a voice note does not hold the note attached later", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 12467;
+    const convId = 871;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const words = "<mensagem-de-audio>pode ser amanhã</mensagem-de-audio>";
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: convId,
+        status: "open",
+        threadId: `chatwoot:${tenantId}:${instanceId}:${convId}`,
+        lastEventAt: new Date(),
+        contactInboxId,
+      },
+    });
+    const ingest = (block: boolean) =>
+      ingestMessageIntoThread({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        contactInboxId,
+        graphThreadId,
+        base: appDb,
+        checkpointer: saver,
+        role: "customer" as const,
+        messageId: 4201,
+        text: words,
+        lateParts: { pending: [], blocks: block ? { audio: words } : {} },
+      });
+    expect(await ingest(false)).toBe("ingested");
+    expect(await ingest(true)).toBe("ingested");
+    const saved = await saver.get({
+      configurable: { thread_id: graphThreadId },
+    });
+    const ids = (
+      (saved?.channel_values as { messages?: BaseMessage[] } | undefined)
+        ?.messages ?? []
+    ).map((m) => String(m.id));
+    expect(ids.filter((id) => id.startsWith("ingest:4201"))).toHaveLength(2);
     await suDb.conversation.deleteMany({
       where: { tenantId, chatwootConversationId: convId },
     });

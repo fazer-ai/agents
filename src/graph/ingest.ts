@@ -21,7 +21,6 @@ import {
   ingestVerdict,
   rememberIngested,
   textNaming,
-  voiceNoteHeld,
 } from "./ingest-dedup";
 import {
   conversationDividerMessage,
@@ -80,8 +79,10 @@ export function ingestedMessages(
   sentAt?: Date | null,
   // The late parts a customer message still lacks, stamped on the message that carries its text.
   pending: readonly LatePart[] = [],
-  // What of its voice note the text carries, stamped by id beside the pending parts.
-  heard?: HeardAudio,
+  // What of its voice note the text carries, stamped by id beside the pending parts: `null` when the
+  // writer knows the text carries none, omitted when it cannot tell (a payload armed with no parts),
+  // which leaves the message to be read for its text as one written before the stamp.
+  heard?: HeardAudio | null,
 ): BaseMessage[] {
   // Ids derived from the Chatwoot message make a retry safe: the checkpointer append and our
   // row write are not atomic, and the reducer replaces a same-id message in place, so a retried job
@@ -105,7 +106,9 @@ export function ingestedMessages(
       ? {}
       : {
           ...pendingPartsStamp({ [messageId]: pending }),
-          ...heardAudioStamp(heard ? { [messageId]: heard } : {}),
+          ...(heard === undefined
+            ? {}
+            : heardAudioStamp(heard === null ? {} : { [messageId]: heard })),
         };
   if (divides) {
     const divider = conversationDividerMessage(
@@ -361,23 +364,23 @@ export async function ingestMessageIntoThread(
       const stillPending = params.lateParts?.pending ?? [];
       // A voice note the thread holds the message without: it came on a later update, after a turn
       // read the message whole, so no mention left it pending. Proved by id, since a turn's input
-      // over a burst carries every member's text. Only a text that is this message's alone, and whose
-      // stamp does not answer for it, is read for the exact block. Words still go in after a marker.
+      // over a burst carries every member's text. Only a thread message from before the proof is
+      // read for the exact block. Words still go in after a marker.
       const block = blocks.audio;
-      const noteHeld =
-        block !== undefined && voiceNoteHeld(channel, messageId, block);
+      const noteHeld = (b: string) => {
+        const note = heldVoiceNote(channel, messageId, b);
+        return note.byId || (note.legacyText?.includes(b) ?? false);
+      };
       const audioUnseen =
         held.mentioned &&
         !held.pending.includes("audio") &&
         block !== undefined &&
-        !noteHeld;
+        !noteHeld(block);
       const lacking: LatePart[] = audioUnseen
         ? [...held.pending, "audio"]
         : held.pending;
       const additions: Partial<Record<LatePart, string>> = {};
-      // NOTE: A part left pending whose exact block the message's own text already carries (a writer
-      // that rendered the words without knowing them as the note's) is not written twice.
-      if (lacking.includes("audio") && blocks.audio !== undefined && !noteHeld)
+      if (lacking.includes("audio") && blocks.audio !== undefined)
         additions.audio = blocks.audio;
       // Files come one by one: only those the thread does not hold yet are written, whether or
       // not a sibling is still unread on this delivery.
@@ -557,10 +560,11 @@ export async function ingestMessageIntoThread(
               params.role === "customer"
                 ? (params.lateParts?.pending ?? [])
                 : [],
-              params.role === "customer" &&
-                params.lateParts?.blocks.audio !== undefined
-                ? audioBlockKind(params.lateParts.blocks.audio)
-                : undefined,
+              params.role !== "customer" || params.lateParts === undefined
+                ? undefined
+                : params.lateParts.blocks.audio === undefined
+                  ? null
+                  : audioBlockKind(params.lateParts.blocks.audio),
             ),
           },
           THREAD_STATE_NODE,

@@ -93,14 +93,12 @@ function lateAudio(
     // NOTE: The conversation is the bot's and nobody has taken it: `act` is true, on an update too.
     ownedByBot?: boolean;
     createdAt?: Date;
-    // The creation of the same message, where the update is the default.
-    created?: boolean;
   },
 ) {
   const convId =
     opts.conversationId ?? (opts.ownedByBot ? BOT_OWNED_CONV_ID : CONV_ID);
   return normalizeChatwootEvent({
-    event: opts.created ? "message_created" : "message_updated",
+    event: "message_updated",
     id: messageId,
     content: opts.content ?? "",
     message_type: "incoming",
@@ -1121,10 +1119,9 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
   );
 
   // A watcher's fallback that comes due first writes the voice note's words, and then the owner's
-  // route replays the late transcription and queues the same words. The fallback's writer may not know
-  // the block as the note's (an older build armed it with no parts) and then stamps nothing for it,
-  // but its text is that message's alone: the replay's append finds the exact block there and writes
-  // nothing. Whatever the fallback's build, the thread holds the words once.
+  // route replays the late transcription and queues the same words. A fallback the previous version
+  // armed has no parts, so its append writes no stamp and is read for the exact block, as a message
+  // from before the stamp. One armed with the block stamps the words. Either way they land once.
   test.each([
     ["armed with no parts", 6023, 9757, false],
     ["armed with the note's block", 6024, 9758, true],
@@ -1209,53 +1206,6 @@ describe.skipIf(!dbUp)("late media reaches memory", () => {
       expect(thread.split(TRANSCRIPTION).length - 1).toBe(1);
     },
   );
-
-  // A voice note created with its words as the message's text and none on the attachment renders
-  // them as the note's, while the note stays pending. The write-back's update brings the same words:
-  // the message's own text already holds that exact block, so nothing is written twice.
-  test("a note whose text already carried its words is not completed with them again", async () => {
-    const messageId = 6025;
-    const convId = 9759;
-    const graphThreadId = contactInboxThreadId(
-      tenantId,
-      instanceId,
-      70_000 + convId,
-    );
-    const saver = new MemorySaver();
-    const runAppends = async () => {
-      for (const job of (
-        await claimDueTrafficJobs(50, appDb, new Date(), tenantId)
-      ).filter(
-        (j) =>
-          j.kind === "INGEST_MESSAGE" &&
-          (j.payload as Record<string, unknown>).messageId === messageId,
-      ))
-        expect((await ingestHandler(job, appDb, saver)).outcome).toBe("done");
-    };
-    const created = lateAudio(messageId, {
-      transcribed: false,
-      content: TRANSCRIPTION,
-      conversationId: convId,
-      created: true,
-    });
-    if (!created) throw new Error("unreachable: the fixture is a valid event");
-    await deliver(created);
-    await runAppends();
-    const updated = lateAudio(messageId, {
-      transcribed: true,
-      content: TRANSCRIPTION,
-      conversationId: convId,
-    });
-    if (!updated) throw new Error("unreachable: the fixture is a valid event");
-    await deliver(updated);
-    await runAppends();
-    const thread = JSON.stringify(
-      (await saver.get({ configurable: { thread_id: graphThreadId } }))
-        ?.channel_values ?? null,
-    );
-    expect(thread).toContain(`<mensagem-de-audio>${TRANSCRIPTION}`);
-    expect(thread.split(TRANSCRIPTION).length - 1).toBe(1);
-  });
 
   // NOTE: WHEN THE WORDS ARE OURS, NOT THE WIRE'S. The insert names an update still waiting to be read, but
   // a row an older build wrote names nothing. The pass pays a provider for the words and stashes them on the event, and from that instant

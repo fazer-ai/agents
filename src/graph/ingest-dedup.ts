@@ -89,52 +89,30 @@ export function textNaming(
     .join("\n");
 }
 
-// Whether this thread message names that customer message and no other, so its text is that
-// message's alone: an append of it, or a turn's input over it alone.
-function namesOnly(m: BaseMessage, messageId: number): boolean {
-  const appended =
-    typeof m.id === "string" ? /^ingest:(\d+)(?::|$)/.exec(m.id) : null;
-  return (
-    (appended === null || Number(appended[1]) === messageId) &&
-    stampedMessageIds(m).every((id) => id === messageId) &&
-    [...stampedPendingParts(m).keys()].every((id) => id === messageId)
-  );
-}
-
 // Whether the thread holds this voice note's block, by id: a thread message naming the message that
-// stamped its words, or its marker when the block is a marker. `ownText` is the text of the naming
-// messages whose stamp does not answer for this id, which only the exact block can: one written before
-// the stamp, and one whose writer did not know the note's block but whose text is this message's alone.
+// stamped its words, or its marker when the block is a marker. `legacyText` is the text of the naming
+// messages written before the stamp, which only the exact block can answer for.
 export function heldVoiceNote(
   messages: readonly BaseMessage[],
   messageId: number,
   block: string,
-): { byId: boolean; ownText: string | null } {
+): { byId: boolean; legacyText: string | null } {
   const kind = audioBlockKind(block);
-  const own: string[] = [];
+  const legacy: string[] = [];
   let byId = false;
   for (const m of messages) {
     if (!namesMessage(m, messageId)) continue;
     const stamp = stampedHeardAudio(m);
-    const held = stamp?.get(messageId);
-    if (held === "words" || held === kind) byId = true;
-    else if (stamp === null || (held === undefined && namesOnly(m, messageId)))
-      own.push(
+    if (stamp === null) {
+      legacy.push(
         typeof m.content === "string" ? m.content : JSON.stringify(m.content),
       );
+      continue;
+    }
+    const held = stamp.get(messageId);
+    if (held === "words" || held === kind) byId = true;
   }
-  return { byId, ownText: own.length > 0 ? own.join("\n") : null };
-}
-
-// Whether the thread holds this voice note's block: proved by id, or the exact block in a text that
-// is this message's own (`heldVoiceNote`).
-export function voiceNoteHeld(
-  messages: readonly BaseMessage[],
-  messageId: number,
-  block: string,
-): boolean {
-  const note = heldVoiceNote(messages, messageId, block);
-  return note.byId || (note.ownText?.includes(block) ?? false);
+  return { byId, legacyText: legacy.length > 0 ? legacy.join("\n") : null };
 }
 
 // What the thread holds of one message, read from every thread message that names it: a turn's

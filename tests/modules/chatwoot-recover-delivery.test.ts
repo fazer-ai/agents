@@ -22,6 +22,12 @@ import {
   isTurnInFlight,
   markTurnInFlight,
 } from "@/graph/inflight";
+import {
+  armIngest,
+  fallbackHandler,
+  ingestFallbackKey,
+  ingestHandler,
+} from "@/graph/ingest-job";
 import type { RuntimeDeps } from "@/graph/runtime";
 import { FOLLOWUP_SKIP_SENTINEL } from "@/graph/silence";
 import {
@@ -76,7 +82,10 @@ import { claimReplyBurst } from "@/modules/debounce/watermark";
 import { recoverySubjectOf } from "@/modules/flowlog/alerts";
 import * as flowlogModule from "@/modules/flowlog/service";
 import { JOB_DEATH_LEVEL } from "@/modules/scheduler/lanes";
-import type { ClaimedJob } from "@/modules/scheduler/service";
+import {
+  type ClaimedJob,
+  claimDueTrafficJobs,
+} from "@/modules/scheduler/service";
 import {
   getDeadLetterHandler,
   getJobHandler,
@@ -4974,6 +4983,83 @@ describe.skipIf(!dbUp)("recovering a delivery the sweep gave up on", () => {
 
   // A recovery replays a late voice note that no turn is coming for: with no turn on the ledger over
   // the message, the words are folded in whoever holds the conversation now.
+  // A deploy runs appends the previous version queued, whose payload carries no late parts: the
+  // append cannot tell what of the voice note its text holds, so it stamps nothing about it, and the
+  // message is read by its text as one written before the stamp. The words such an append wrote
+  // first, then the recovery of the sibling row that reads the note again, land once.
+  test.each([
+    ["a watcher's fallback", 7895, true],
+    ["an append", 7896, false],
+  ] as const)(
+    "%s queued by the previous version keeps the recovery from writing the words again",
+    async (_label, convId, fallback) => {
+      const messageId = convId + 500;
+      const contactInboxId = 71_000 + convId;
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxId,
+      );
+      const words =
+        "<mensagem-de-audio>quero trocar o horário</mensagem-de-audio>";
+      await armIngest({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        contactInboxId,
+        graphThreadId,
+        messageId,
+        text: words,
+        role: "customer",
+        agentId: agentDbId,
+        compactionEnabled: false,
+        ...(fallback ? { fallbackAfterMs: 10 * 60_000 } : {}),
+        base: appDb,
+      });
+      const saver = new MemorySaver();
+      const queued = (
+        await claimDueTrafficJobs(
+          50,
+          appDb,
+          new Date(Date.now() + 11 * 60_000),
+          tenantId,
+        )
+      ).find((j) =>
+        fallback
+          ? j.dedupeKey === ingestFallbackKey(graphThreadId, messageId)
+          : j.kind === "INGEST_MESSAGE" &&
+            (j.payload as Record<string, unknown>).messageId === messageId,
+      );
+      if (!queued)
+        throw new Error("the previous version's job was not claimed");
+      expect(
+        (
+          await (fallback ? fallbackHandler : ingestHandler)(
+            queued,
+            appDb,
+            saver,
+          )
+        ).outcome,
+      ).toBe("done");
+      const r = await recoverUnreadNote({ convId, activated: true });
+      expect(r.outcome).toBe("recovered");
+      expect(r.armed).toHaveLength(1);
+      for (const job of (
+        await claimDueTrafficJobs(50, appDb, new Date(), tenantId)
+      ).filter(
+        (j) =>
+          j.kind === "INGEST_MESSAGE" &&
+          (j.payload as Record<string, unknown>).messageId === messageId,
+      ))
+        expect((await ingestHandler(job, appDb, saver)).outcome).toBe("done");
+      const thread = JSON.stringify(
+        (await saver.get({ configurable: { thread_id: graphThreadId } }))
+          ?.channel_values ?? null,
+      );
+      expect(thread.split("quero trocar o horário").length - 1).toBe(1);
+    },
+  );
+
   test("a stranded note read on a conversation the bot holds is remembered, not left to ownership", async () => {
     const r = await recoverUnreadNote({ convId: 7850, activated: true });
     expect(r.outcome).toBe("recovered");

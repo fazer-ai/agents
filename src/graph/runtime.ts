@@ -475,7 +475,8 @@ export interface RunLoadedTurnParams {
   // what the input did not have.
   inputPendingParts?: Readonly<Record<number, readonly LatePart[]>>;
   // The messages whose voice note this input renders, and as what, stamped by id so a later delivery
-  // of a note knows whether this turn heard that note and not another member's.
+  // of a note knows whether this turn heard that note and not another member's. Omitted by a caller
+  // that did not render the messages itself, which then stamps nothing.
   inputHeardAudio?: Readonly<Record<number, HeardAudio>>;
   // Whether the customer's turn included a voice note; drives the "mirror" TTS reply mode.
   userSentAudio?: boolean;
@@ -2811,7 +2812,9 @@ async function runScopedTurnBody(
                   ...conversationStamp(conversationId),
                   ...messageIdsStamp(params.inputMessageIds),
                   ...pendingPartsStamp(params.inputPendingParts ?? {}),
-                  ...heardAudioStamp(params.inputHeardAudio ?? {}),
+                  ...(params.inputHeardAudio === undefined
+                    ? {}
+                    : heardAudioStamp(params.inputHeardAudio)),
                   ...sentAtStamp(loaded.promptOpts.messageAt),
                   ...burstStartStamp(loaded.burstStartedAt),
                   ...sourceStamp(

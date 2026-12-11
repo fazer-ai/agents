@@ -5,9 +5,22 @@
 // answers which of them some message already holds.
 import { describe, expect, test } from "bun:test";
 import { HumanMessage } from "@langchain/core/messages";
-import { heldParts, threadHoldsWords } from "@/graph/ingest-dedup";
-import { messageIdsStamp, pendingPartsStamp } from "@/graph/markers";
-import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
+import {
+  filesHeld,
+  heldParts,
+  readingsNotYetHeld,
+  threadHoldsWords,
+} from "@/graph/ingest-dedup";
+import {
+  heldFilesStamp,
+  messageIdsStamp,
+  pendingPartsStamp,
+} from "@/graph/markers";
+import {
+  filesBlock,
+  lateParts,
+  renderInboundMessage,
+} from "@/modules/chatwoot/render";
 
 const PIN = {
   latitude: -23.55,
@@ -56,48 +69,84 @@ describe("lateParts", () => {
     expect(renderInboundMessage(m)).toContain(parts.blocks.audio ?? "∅");
   });
 
-  test("a file that could not be read is pending, and its text is the block once it is", () => {
+  test("a file that could not be read is pending, and its reading is the block once it is", () => {
     expect(
       lateParts({ text: "segue", attachmentTypes: ["file"] }).pending,
     ).toEqual(["files"]);
+    const reading = {
+      key: "701",
+      kind: "document" as const,
+      text: "conteudo do pdf",
+    };
     const read = {
       text: "segue",
       attachmentTypes: ["file"],
       extractedText: "conteudo do pdf",
+      fileReadings: [reading],
+      fileKeys: ["701"],
     };
     const parts = lateParts(read);
-    expect(parts).toEqual({
-      pending: [],
-      blocks: { files: "<documento>conteudo do pdf</documento>" },
-    });
-    expect(renderInboundMessage(read)).toContain(parts.blocks.files ?? "∅");
+    expect(parts).toEqual({ pending: [], blocks: { files: [reading] } });
+    expect(renderInboundMessage(read)).toContain(
+      filesBlock(parts.blocks.files ?? []),
+    );
   });
 
   test("one file read and one still unread stays pending, and the block carries what was read", () => {
+    const reading = {
+      key: "701",
+      kind: "document" as const,
+      text: "primeiro pdf",
+    };
     const m = {
       text: "",
       attachmentTypes: ["file", "file"],
       extractedText: "primeiro pdf",
+      fileReadings: [reading],
       attachmentsUnread: 1,
     };
     expect(lateParts(m)).toEqual({
       pending: ["files"],
-      blocks: { files: "<documento>primeiro pdf</documento>" },
+      blocks: { files: [reading] },
     });
   });
 
-  test("an image and a document read together are one block, as the renderer writes them", () => {
+  test("a file of the message with no reading keeps the files pending though nothing counted it unread", () => {
+    const reading = {
+      key: "701",
+      kind: "document" as const,
+      text: "primeiro pdf",
+    };
+    const m = {
+      text: "",
+      attachmentTypes: ["file", "file"],
+      extractedText: "primeiro pdf",
+      fileReadings: [reading],
+      fileKeys: ["701", "702"],
+    };
+    expect(lateParts(m).pending).toEqual(["files"]);
+    expect(lateParts({ ...m, fileKeys: ["701"] }).pending).toEqual([]);
+  });
+
+  test("an image and a document read together are written as the renderer writes them", () => {
+    const fileReadings = [
+      { key: "1", kind: "image" as const, text: "uma nota fiscal" },
+      { key: "2", kind: "document" as const, text: "valor total" },
+    ];
     const m = {
       text: "olha",
       attachmentTypes: ["image", "file"],
       imageDescription: "uma nota fiscal",
       extractedText: "valor total",
+      fileReadings,
+      fileKeys: ["1", "2"],
     };
     const parts = lateParts(m);
     expect(parts.pending).toEqual([]);
-    expect(renderInboundMessage(m)).toContain(parts.blocks.files ?? "∅");
-    expect(parts.blocks.files).toContain("<imagem>uma nota fiscal</imagem>");
-    expect(parts.blocks.files).toContain("<documento>valor total</documento>");
+    const block = filesBlock(parts.blocks.files ?? []);
+    expect(renderInboundMessage(m)).toContain(block);
+    expect(block).toContain("<imagem>uma nota fiscal</imagem>");
+    expect(block).toContain("<documento>valor total</documento>");
   });
 
   test("an image with no description is pending, and plain text has nothing to wait for", () => {
@@ -188,5 +237,43 @@ describe("threadHoldsWords", () => {
   test("the window still answers for an append the compaction took out of the channel", () => {
     expect(threadHoldsWords([], [7], [7])).toBe(true);
     expect(threadHoldsWords([], [], [7])).toBe(false);
+  });
+});
+
+describe("filesHeld", () => {
+  const a = {
+    key: "1",
+    kind: "document" as const,
+    text: "[a.pdf] Validade: 30 dias",
+  };
+  const b = {
+    key: "2",
+    kind: "document" as const,
+    text: "[b.pdf] Validade: 30 dias",
+  };
+
+  test("a reading is held by its attachment, whatever text the thread holds", () => {
+    const input = new HumanMessage({
+      content: "<documento>[a.pdf] Validade: 30 dias</documento>",
+      additional_kwargs: {
+        ...messageIdsStamp([7]),
+        ...pendingPartsStamp({ 7: ["files"] }),
+        ...heldFilesStamp({ 7: ["1"] }),
+      },
+    });
+    const held = filesHeld([input], 7);
+    expect(readingsNotYetHeld([a, b], held)).toEqual([b]);
+    expect(
+      readingsNotYetHeld([{ ...a, text: "[a.pdf] outra redação" }], held),
+    ).toEqual([]);
+  });
+
+  test("a message stamped before readings had keys holds a reading that appears in it whole", () => {
+    const legacy = new HumanMessage({
+      id: "ingest:7",
+      content: "<documento>[a.pdf] Validade: 30 dias</documento>",
+      additional_kwargs: pendingPartsStamp({ 7: ["files"] }),
+    });
+    expect(readingsNotYetHeld([a, b], filesHeld([legacy], 7))).toEqual([b]);
   });
 });

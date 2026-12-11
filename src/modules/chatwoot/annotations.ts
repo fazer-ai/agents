@@ -1,3 +1,4 @@
+import type { FileReading } from "@/graph/markers";
 import type { UnreadFile } from "@/modules/vision/unread";
 import type { ChatwootMessageRow } from "./messages";
 
@@ -23,6 +24,8 @@ export interface MediaAnnotation {
   transcriptionTimedOut?: boolean;
   imageDescription?: string;
   extractedText?: string;
+  // The two above, one reading per file and keyed by its attachment (`FileReading`).
+  fileReadings?: FileReading[];
   // How many attachments the eager pass did NOT read (over the cap, or failed): the model's move is
   // the same for both. A count, never text: it crosses the debounce re-fetch, and the renderer
   // phrases the notice like every other marker.
@@ -169,6 +172,7 @@ export function overlayMediaAnnotations(
     row.imageDescription =
       hit.note.imageDescription ?? row.imageDescription ?? null;
     row.extractedText = hit.note.extractedText ?? row.extractedText ?? null;
+    if (hit.note.fileReadings) row.fileReadings = hit.note.fileReadings;
     // Not `??=` on a field the fetched page never carries: the re-fetch cannot know what the eager
     // pass declined to open, so the stash is the only source and always wins here.
     if (hit.note.attachmentsUnread)

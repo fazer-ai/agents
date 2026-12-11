@@ -11,6 +11,7 @@ import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { contactInboxThreadId, getCheckpointer } from "@/graph/checkpointer";
 import { armIngest, ingestDedupeKey } from "@/graph/ingest-job";
+import type { LateBlocks } from "@/graph/markers";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
@@ -158,7 +159,8 @@ describe.skipIf(!dbUp)(
       if (!dbUp) return;
       const cp = await getCheckpointer();
       for (const conv of [
-        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812,
+        9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812, 9813,
+        9814, 9815, 9816,
       ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
@@ -234,6 +236,8 @@ describe.skipIf(!dbUp)(
     const sent: string[] = [];
     const reactions: number[] = [];
     const pages = new Map<number, number[]>();
+    // The attachments a re-fetched page shows for a message, with the meta Chatwoot keeps on each.
+    const pageAttachments = new Map<number, Attachment[]>();
     const client = {
       getMessages: async (conv: number) => ({
         payload: (pages.get(conv) ?? []).map((id) => ({
@@ -241,6 +245,9 @@ describe.skipIf(!dbUp)(
           content: `mensagem ${id}`,
           message_type: 0,
           private: false,
+          ...(pageAttachments.has(id)
+            ? { attachments: pageAttachments.get(id) }
+            : {}),
         })),
       }),
       getLatestIncomingMessage: async (conv: number) => ({
@@ -272,8 +279,10 @@ describe.skipIf(!dbUp)(
       attachments?: Attachment[];
       event?: "message_created" | "message_updated";
       // What the eager vision pass read from the file on this delivery. Set on the message as that
-      // pass sets it, since no vision provider is configured here.
+      // pass sets it, since no vision provider is configured here: the first file's reading.
       extracted?: string;
+      // The same, one reading per file, by the attachment it came from: `[attachment, kind, text]`.
+      readings?: [Attachment, "image" | "document", string][];
       // Files the eager pass could not read on this delivery.
       unread?: number;
       // The database the receiver runs on, when a case injects a failure.
@@ -317,7 +326,26 @@ describe.skipIf(!dbUp)(
         },
       });
       if (!n) throw new Error("payload did not normalize");
-      if (args.extracted && n.message) n.message.extractedText = args.extracted;
+      const firstFile = args.attachments?.find((a) => a.file_type === "file");
+      const readings: [Attachment, "image" | "document", string][] =
+        args.readings ??
+        (args.extracted && firstFile
+          ? [[firstFile, "document", args.extracted]]
+          : []);
+      if (readings.length > 0 && n.message) {
+        n.message.fileReadings = readings.map(([a, kind, text]) => ({
+          key: String(a.id),
+          kind,
+          text,
+        }));
+        const of = (kind: "image" | "document") =>
+          readings
+            .filter(([, k]) => k === kind)
+            .map(([, , t]) => t)
+            .join("\n\n") || null;
+        n.message.imageDescription = of("image");
+        n.message.extractedText = of("document");
+      }
       if (args.unread && n.message) n.message.attachmentsUnread = args.unread;
       deliverySeq += 1;
       const delivery = await suDb.chatwootWebhookDelivery.create({
@@ -584,15 +612,22 @@ describe.skipIf(!dbUp)(
     });
 
     test("files read only on later deliveries reach the thread one by one, and none is repeated", async () => {
-      // The vision pass writes one labelled extraction per file, joined by a blank line.
+      // The vision pass writes one labelled reading per file.
       const files = [pdf(62), pdf(63), pdf(64)];
+      const um = [files[0], "document", "[62.pdf] pdf-um"] as [
+        Attachment,
+        "document",
+        string,
+      ];
+      const dois = [files[1], "document", "[63.pdf] pdf-dois"] as typeof um;
+      const tres = [files[2], "document", "[64.pdf] pdf-tres"] as typeof um;
       expect(
         await deliver({
           conv: 9806,
           messageId: 62,
           heldByPerson: false,
           attachments: files,
-          extracted: "pdf-um",
+          readings: [um],
           unread: 2,
         }),
       ).toBe("posted");
@@ -603,7 +638,7 @@ describe.skipIf(!dbUp)(
         messageId: 62,
         heldByPerson: false,
         attachments: files,
-        extracted: "pdf-um",
+        readings: [um],
         unread: 2,
       });
       expect(await occurrences(9806, "pdf-um")).toBe(1);
@@ -613,7 +648,7 @@ describe.skipIf(!dbUp)(
         messageId: 62,
         heldByPerson: false,
         attachments: files,
-        extracted: "pdf-um\n\npdf-dois",
+        readings: [um, dois],
         unread: 1,
       });
       expect(await occurrences(9806, "pdf-dois")).toBe(1);
@@ -622,7 +657,7 @@ describe.skipIf(!dbUp)(
         messageId: 62,
         heldByPerson: false,
         attachments: files,
-        extracted: "pdf-um\n\npdf-dois\n\npdf-tres",
+        readings: [um, dois, tres],
       };
       await deliver(everything);
       await deliver(everything);
@@ -674,7 +709,7 @@ describe.skipIf(!dbUp)(
       const arm = (
         text: string,
         pending: ("audio" | "files")[],
-        blocks: Partial<Record<"audio" | "files", string>>,
+        blocks: LateBlocks,
       ) =>
         armIngest({
           tenantId,
@@ -693,7 +728,7 @@ describe.skipIf(!dbUp)(
       await arm(
         "<mensagem de áudio não audível>\n<documento>arquivo-k</documento>",
         ["audio"],
-        { files: "<documento>arquivo-k</documento>" },
+        { files: [{ key: "70082", kind: "document", text: "arquivo-k" }] },
       );
       await arm(
         "<mensagem-de-audio>palavras-k</mensagem-de-audio>",
@@ -827,6 +862,220 @@ describe.skipIf(!dbUp)(
       await suDb.schedulerJob.deleteMany({
         where: { tenantId, kind: "INGEST_MESSAGE" },
       });
+    });
+
+    test("a file whose reading shares a paragraph with a sibling held earlier keeps that paragraph", async () => {
+      const files = [pdf(130), pdf(131)];
+      const a = [
+        files[0],
+        "document",
+        "[130.pdf] Proposta A: preço-a\n\nValidade: 30 dias",
+      ] as [Attachment, "document", string];
+      const b = [
+        files[1],
+        "document",
+        "[131.pdf] Proposta B: preço-b\n\nValidade: 30 dias",
+      ] as typeof a;
+      expect(
+        await deliver({
+          conv: 9813,
+          messageId: 130,
+          heldByPerson: false,
+          attachments: files,
+          readings: [a],
+          unread: 1,
+        }),
+      ).toBe("posted");
+      const before = snapshot();
+      await deliver({
+        conv: 9813,
+        messageId: 130,
+        heldByPerson: false,
+        attachments: files,
+        readings: [a, b],
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9813, "Proposta B: preço-b")).toBe(1);
+      expect(await occurrences(9813, "Validade: 30 dias")).toBe(2);
+      expect(await occurrences(9813, "Proposta A: preço-a")).toBe(1);
+    });
+
+    test("an image the thread holds is not written again when a later delivery words it differently", async () => {
+      const foto = {
+        id: 80_140,
+        file_type: "image",
+        data_url: "https://chat.fold-in.example/140.jpg",
+      };
+      const doc = pdf(141);
+      expect(
+        await deliver({
+          conv: 9814,
+          messageId: 140,
+          heldByPerson: false,
+          attachments: [foto, doc],
+          readings: [[foto, "image", "[140.jpg] um boleto azul"]],
+          unread: 1,
+        }),
+      ).toBe("posted");
+      await deliver({
+        conv: 9814,
+        messageId: 140,
+        heldByPerson: false,
+        attachments: [foto, doc],
+        readings: [
+          [foto, "image", "[140.jpg] boleto bancário em tons de azul"],
+          [doc, "document", "[141.pdf] contrato-n"],
+        ],
+      });
+      expect(await occurrences(9814, "contrato-n")).toBe(1);
+      expect(await occurrences(9814, "boleto bancário em tons de azul")).toBe(
+        0,
+      );
+      expect(await occurrences(9814, "um boleto azul")).toBe(1);
+    });
+
+    for (const [conv, heldByPerson] of [
+      [9817, false],
+      [9818, true],
+    ] as const) {
+      test(`an image first kept by ${heldByPerson ? "an append" : "a completion"} is not written again when a later delivery words it differently`, async () => {
+        const foto = {
+          id: 80_000 + conv,
+          file_type: "image",
+          data_url: `https://chat.fold-in.example/${conv}.jpg`,
+        };
+        const doc = pdf(conv);
+        const id = conv - 9000;
+        const reading = (text: string) =>
+          [foto, "image", text] as [Attachment, "image", string];
+        if (!heldByPerson)
+          expect(
+            await deliver({
+              conv,
+              messageId: id,
+              heldByPerson,
+              attachments: [foto, doc],
+              unread: 2,
+            }),
+          ).toBe("posted");
+        await deliver({
+          conv,
+          messageId: id,
+          heldByPerson,
+          attachments: [foto, doc],
+          readings: [reading(`[${conv}.jpg] primeira-${conv}`)],
+          unread: 1,
+        });
+        expect(await occurrences(conv, `primeira-${conv}`)).toBe(1);
+        await deliver({
+          conv,
+          messageId: id,
+          heldByPerson,
+          attachments: [foto, doc],
+          readings: [
+            reading(`[${conv}.jpg] segunda-${conv}`),
+            [doc, "document", `[${conv}.pdf] doc-${conv}`],
+          ],
+        });
+        expect(await occurrences(conv, `doc-${conv}`)).toBe(1);
+        expect(await occurrences(conv, `segunda-${conv}`)).toBe(0);
+      });
+    }
+
+    test("a queued copy with two files is not cut by a later copy that carries only one of them", async () => {
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxOf(9815),
+      );
+      const arm = (
+        text: string,
+        pending: ("audio" | "files")[],
+        blocks: LateBlocks,
+      ) =>
+        armIngest({
+          tenantId,
+          instanceId,
+          conversationId: 9815,
+          contactInboxId: contactInboxOf(9815),
+          graphThreadId,
+          messageId: 150,
+          text,
+          role: "customer",
+          agentId,
+          compactionEnabled: false,
+          lateParts: { pending, blocks },
+          base: appDb,
+        });
+      const a = {
+        key: "70150",
+        kind: "document" as const,
+        text: "[a.pdf] arquivo-a",
+      };
+      const b = {
+        key: "70151",
+        kind: "document" as const,
+        text: "[b.pdf] arquivo-b",
+      };
+      await arm(
+        "<documento>[a.pdf] arquivo-a\n\n[b.pdf] arquivo-b</documento>",
+        [],
+        { files: [a, b] },
+      );
+      await arm("<documento>[a.pdf] arquivo-a</documento>", ["files"], {
+        files: [a],
+      });
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(graphThreadId, 150),
+        },
+        select: { payloadSecret: true, payload: true },
+      });
+      const text = decryptJson<string>(row.payloadSecret ?? "");
+      expect(text).toContain("arquivo-a");
+      expect(text).toContain("arquivo-b");
+      expect(text.split("arquivo-a").length - 1).toBe(1);
+      expect((row.payload as Record<string, unknown>).latePending).toEqual([]);
+      await suDb.schedulerJob.deleteMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+      });
+    });
+
+    test("a page re-fetched with no record of an unread file still waits for it, and its reading arrives later", async () => {
+      // What the flush reads after a restart: Chatwoot's page, whose first file carries its reading
+      // in its meta and whose second has none yet, and no in-process record of the arrival pass.
+      const a = { ...pdf(160), meta: { extracted_text: "arquivo-lido-p" } };
+      const b = pdf(161);
+      pageAttachments.set(160, [a, b]);
+      await setDebounce(true);
+      try {
+        await deliver({
+          conv: 9816,
+          messageId: 160,
+          heldByPerson: false,
+          attachments: [a, b],
+        });
+        await drainJobs(new Date(Date.now() + 60_000));
+      } finally {
+        await setDebounce(false);
+      }
+      expect(await occurrences(9816, "arquivo-lido-p")).toBe(1);
+      const before = snapshot();
+      await deliver({
+        conv: 9816,
+        messageId: 160,
+        heldByPerson: false,
+        attachments: [a, b],
+        readings: [
+          [a, "document", "[160.pdf] arquivo-lido-p"],
+          [b, "document", "[161.pdf] arquivo-tardio-p"],
+        ],
+      });
+      expect(snapshot()).toEqual(before);
+      expect(await occurrences(9816, "arquivo-tardio-p")).toBe(1);
+      expect(await occurrences(9816, "arquivo-lido-p")).toBe(1);
     });
 
     test("a redelivery whose append cannot be queued leaves its row for the sweep, owing memory only", async () => {

@@ -9,6 +9,7 @@
 
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
+import type { FileReading } from "@/graph/markers";
 import {
   mediaAnnotationFor,
   stashMediaAnnotation,
@@ -67,6 +68,20 @@ export interface MessageVisuals {
   unreadFiles: UnreadFile[];
   // Esta passagem percorreu as imagens do corpo do e-mail, mesmo que fossem todas ornamento.
   bodyRead: boolean;
+  // As mesmas leituras, uma por arquivo, cada uma com a chave do anexo de onde veio: os dois agregados
+  // acima são estas, juntadas por `readingsText`.
+  fileReadings: FileReading[];
+}
+
+// A chave de uma leitura (`FileReading.key`): o id do anexo, ou, para uma imagem do corpo do e-mail,
+// que não tem anexo, um hash do endereço dela.
+export function fileReadingKey(visual: {
+  id: number | null;
+  dataUrl: string;
+}): string {
+  return visual.id !== null
+    ? String(visual.id)
+    : `body:${Bun.hash(visual.dataUrl).toString(36)}`;
 }
 
 // SE SOBROU ALGUMA COISA PARA ABRIR nesta mensagem. Exportada porque quem decide CHAMAR a extração
@@ -184,6 +199,7 @@ export async function extractMessageVisuals(params: {
       ? Promise.resolve({
           nome: visual.name,
           id: visual.id,
+          chave: fileReadingKey(visual),
           r: visual.imageDescription
             ? ({ kind: "image", text: visual.imageDescription } as const)
             : ({
@@ -228,7 +244,12 @@ export async function extractMessageVisuals(params: {
               ? ({ unread: "failed", retryable: true } as const)
               : ({ unread: "failed" } as const);
           })
-          .then((r) => ({ nome: visual.name, id: visual.id, r }));
+          .then((r) => ({
+            nome: visual.name,
+            id: visual.id,
+            chave: fileReadingKey(visual),
+            r,
+          }));
 
   // EM PARALELO, porque o orçamento por arquivo é de 20s para imagem e 60s para documento: cinco
   // deles em série é um turno que ninguém espera, cinco de uma vez custam um.
@@ -294,10 +315,11 @@ export async function extractMessageVisuals(params: {
   const unreadFiles: UnreadFile[] = [];
   // Ornamento do corpo do e-mail, ou imagem que não é deste Chatwoot: não foi enviada pelo
   // cliente, então não é lida, não rotula as outras e não entra na contagem de não lidos.
-  const doCliente = extraidos.flatMap(({ nome, id, r }) =>
-    r === BODY_IMAGE_IGNORED ? [] : [{ nome, id, r }],
+  const doCliente = extraidos.flatMap(({ nome, id, chave, r }) =>
+    r === BODY_IMAGE_IGNORED ? [] : [{ nome, id, chave, r }],
   );
-  for (const { nome, id, r } of doCliente) {
+  const fileReadings: FileReading[] = [];
+  for (const { nome, id, chave, r } of doCliente) {
     // Arquivo que não deu para ler NÃO é arquivo que não foi enviado. Contado junto com os que
     // passaram do teto porque o movimento do modelo é o mesmo: nomear o que falta e pedir de novo.
     if (isUnread(r)) {
@@ -310,9 +332,9 @@ export async function extractMessageVisuals(params: {
       });
       continue;
     }
-    (r.kind === "image" ? imagens : documentos).push(
-      rotulado(nome, r.text, doCliente.length),
-    );
+    const texto = rotulado(nome, r.text.trim(), doCliente.length);
+    (r.kind === "image" ? imagens : documentos).push(texto);
+    fileReadings.push({ key: chave, kind: r.kind, text: texto });
   }
 
   const naoLidos = sobraram + unreadFiles.length;
@@ -337,6 +359,7 @@ export async function extractMessageVisuals(params: {
       {
         ...(descricao ? { imageDescription: descricao } : {}),
         ...(documento ? { extractedText: documento } : {}),
+        fileReadings,
         // NOTE: SEMPRE, inclusive zero. A loja mescla campo a campo: omitir o campo na passagem que
         // leu tudo deixaria de pé a contagem positiva anterior ao lado da extração completa.
         attachmentsUnread: naoLidos,
@@ -351,5 +374,6 @@ export async function extractMessageVisuals(params: {
     attachmentsUnread: naoLidos,
     unreadFiles,
     bodyRead: leuCorpo,
+    fileReadings,
   };
 }

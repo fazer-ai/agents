@@ -43,7 +43,11 @@ import {
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
 import { recordSends } from "@/modules/chatwoot/record-sends";
-import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
+import {
+  inputLateStamps,
+  lateParts,
+  renderInboundMessage,
+} from "@/modules/chatwoot/render";
 import type { NormalizedChatwootEvent } from "@/modules/chatwoot/types";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import { withAuthContextSection } from "@/modules/contact-auth/context";
@@ -160,6 +164,7 @@ import {
   burstStartStamp,
   conversationDividerMessage,
   conversationStamp,
+  heldFilesStamp,
   humanHandbackMessage,
   isSystemMarker,
   type LatePart,
@@ -468,6 +473,9 @@ export interface RunLoadedTurnParams {
   // as a placeholder, a file that could not be read), stamped so a later delivery of one adds only
   // what the input did not have.
   inputPendingParts?: Readonly<Record<number, readonly LatePart[]>>;
+  // Which files' readings the input carries, per message (`FileReading.key`), stamped so a later
+  // delivery adds only the files the input did not read.
+  inputHeldFiles?: Readonly<Record<number, readonly string[]>>;
   // Whether the customer's turn included a voice note; drives the "mirror" TTS reply mode.
   userSentAudio?: boolean;
   base?: PrismaClient;
@@ -2801,6 +2809,7 @@ async function runScopedTurnBody(
                   ...conversationStamp(conversationId),
                   ...messageIdsStamp(params.inputMessageIds),
                   ...pendingPartsStamp(params.inputPendingParts ?? {}),
+                  ...heldFilesStamp(params.inputHeldFiles ?? {}),
                   ...sentAtStamp(loaded.promptOpts.messageAt),
                   ...burstStartStamp(loaded.burstStartedAt),
                   ...sourceStamp(
@@ -4019,10 +4028,9 @@ export async function runAgentTurn(
       typeof n.message?.id === "number" && messageHadTheWords(n)
         ? [n.message.id]
         : [],
-    inputPendingParts:
-      typeof n.message?.id === "number"
-        ? { [n.message.id]: lateParts(incomingRenderable(n)).pending }
-        : {},
+    ...(typeof n.message?.id === "number"
+      ? inputLateStamps([[n.message.id, lateParts(incomingRenderable(n))]])
+      : {}),
     // NOTE: No job queued this turn, so the run is named by its episode, read off the message it
     // answers (./reset-episode.ts); a /reset then stops its tools. `null` without a mirrored
     // conversation, where nothing can reset it.

@@ -62,7 +62,11 @@ import {
   heldByAnotherParty,
   shouldBotHandle,
 } from "@/modules/chatwoot/normalize";
-import { lateParts, renderInboundMessage } from "@/modules/chatwoot/render";
+import {
+  inputLateStamps,
+  lateParts,
+  renderInboundMessage,
+} from "@/modules/chatwoot/render";
 import { turnHadTheWords } from "@/modules/chatwoot/webhook";
 import type { AuthContext } from "@/modules/contact-auth/check";
 import { mediaRefusedThrough } from "@/modules/contact-auth/media-refusal";
@@ -775,6 +779,7 @@ export async function fillMissingVisuals(args: {
       if (lido) {
         if (lido.imageDescription) m.imageDescription = lido.imageDescription;
         if (lido.extractedText) m.extractedText = lido.extractedText;
+        if (lido.fileReadings.length > 0) m.fileReadings = lido.fileReadings;
         m.attachmentsUnread = lido.attachmentsUnread;
         m.unreadFiles = lido.unreadFiles;
       }
@@ -1250,8 +1255,8 @@ export async function coalesceAndRunTurn(
     // messages it is given, so passing only the newest leaves the ones before it on grey ticks.
     readMessageIds: pending.map((m) => m.id),
     inputMessageIds: withWords.map((m) => m.id),
-    inputPendingParts: Object.fromEntries(
-      inTurn.map((m) => [m.id, lateParts(toRenderable(m)).pending]),
+    ...inputLateStamps(
+      inTurn.map((m) => [m.id, lateParts(toRenderable(m))] as const),
     ),
     userSentAudio: pending.some((m) => m.attachmentTypes.includes("audio")),
     base,

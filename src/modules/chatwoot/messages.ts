@@ -1,3 +1,4 @@
+import type { FileReading } from "@/graph/markers";
 import type { VisualAttachment } from "@/modules/vision/extract-message";
 import type { UnreadFile } from "@/modules/vision/unread";
 import {
@@ -28,6 +29,7 @@ import {
   cleanTranscription,
   type RenderableLocation,
   type RenderableMessage,
+  readingsText,
 } from "./render";
 
 // Pure parser for the Chatwoot conversation-messages REST response (admin-token getMessages). The
@@ -62,6 +64,9 @@ export interface ChatwootMessageRow {
   // absent (vision off/failed/unsupported, or not an image/document).
   imageDescription: string | null;
   extractedText: string | null;
+  // The same readings one per file, keyed by attachment (`RenderableMessage.fileReadings`). Optional
+  // because a hand-built row carries none.
+  fileReadings?: readonly FileReading[] | null;
   // How many attachments the eager vision pass did not open (over the per-message cap). OPTIONAL
   // because the fetched page can never carry it: `overlayMediaAnnotations` fills it from the
   // in-process stash, which is why the notice is a COUNT here and a marker only at render time.
@@ -189,24 +194,37 @@ function metaStringFrom(attachments: unknown, key: string): string | null {
   return null;
 }
 
-// Every attachment that carries the key, labelled by file name when there is more than one (vision
-// writes back per attachment, so reading only the first throws the others away). One attachment
-// returns exactly what `metaStringFrom` returns, so the common case keeps its wording.
-function metaJoinedFrom(attachments: unknown, key: string): string | null {
-  if (!Array.isArray(attachments)) return null;
-  const partes: { nome: string | null; texto: string }[] = [];
-  for (const a of attachments) {
-    if (!isRecord(a)) continue;
-    const meta = isRecord(a.meta) ? a.meta : null;
-    const t = meta?.[key];
-    if (typeof t === "string" && t.trim())
-      partes.push({ nome: fileNameOfUrl(a.data_url), texto: t });
+// What an earlier pass read of each file, from the attachments' meta, keyed by attachment
+// (`FileReading`) and labelled by file name when more than one of the same kind was read (vision
+// writes back per attachment, so reading only the first throws the others away). One reading keeps
+// exactly the meta's text, so the common case keeps its wording.
+function metaReadingsFrom(attachments: unknown): FileReading[] {
+  if (!Array.isArray(attachments)) return [];
+  const out: FileReading[] = [];
+  for (const [kind, key] of [
+    ["image", "image_description"],
+    ["document", "extracted_text"],
+  ] as const) {
+    const partes: { id: number; nome: string | null; texto: string }[] = [];
+    for (const a of attachments) {
+      if (!isRecord(a)) continue;
+      const meta = isRecord(a.meta) ? a.meta : null;
+      const t = meta?.[key];
+      const id = num(a.id);
+      if (id !== null && typeof t === "string" && t.trim())
+        partes.push({ id, nome: fileNameOfUrl(a.data_url), texto: t.trim() });
+    }
+    for (const [i, p] of partes.entries())
+      out.push({
+        key: String(p.id),
+        kind,
+        text:
+          partes.length === 1
+            ? p.texto
+            : `[${p.nome ?? `arquivo ${i + 1}`}] ${p.texto}`,
+      });
   }
-  if (partes.length === 0) return null;
-  if (partes.length === 1) return partes[0]?.texto ?? null;
-  return partes
-    .map((p, i) => `[${p.nome ?? `arquivo ${i + 1}`}] ${p.texto}`)
-    .join("\n\n");
+  return out;
 }
 
 // The basename of an attachment's data url, or null. Best-effort like `fileNameFrom`:
@@ -358,6 +376,7 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
     const ca = isRecord(item.content_attributes)
       ? item.content_attributes
       : null;
+    const fileReadings = metaReadingsFrom(item.attachments);
     out.push({
       id,
       content: typeof item.content === "string" ? item.content : "",
@@ -366,8 +385,9 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       private: item.private === true,
       attachmentTypes: attachmentTypesFrom(item.attachments),
       transcribedText: metaStringFrom(item.attachments, "transcribed_text"),
-      imageDescription: metaJoinedFrom(item.attachments, "image_description"),
-      extractedText: metaJoinedFrom(item.attachments, "extracted_text"),
+      imageDescription: readingsText(fileReadings, "image"),
+      extractedText: readingsText(fileReadings, "document"),
+      ...(fileReadings.length > 0 ? { fileReadings } : {}),
       attachmentName: fileNameFrom(item.attachments),
       ...visualsWithBody(item.attachments, ca),
       audio: audioFrom(item.attachments),
@@ -441,6 +461,10 @@ export function toRenderable(row: ChatwootMessageRow): RenderableMessage {
     transcriptionLate: row.transcriptionLate,
     imageDescription: row.imageDescription,
     extractedText: row.extractedText,
+    fileReadings: row.fileReadings,
+    fileKeys: (row.visuals ?? [])
+      .filter((v) => v.id !== null)
+      .map((v) => String(v.id)),
     attachmentsUnread: row.attachmentsUnread,
     unreadFiles: row.unreadFiles,
     attachmentTypes: row.attachmentTypes,

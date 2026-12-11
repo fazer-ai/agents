@@ -51,6 +51,25 @@ describe("media annotations (issue #49)", () => {
     clearMediaAnnotations();
   });
 
+  test("the stash's readings, one per file, replace the page's with the aggregate they make up", () => {
+    const fileReadings = [
+      { key: "7", kind: "document" as const, text: "[a.pdf] um" },
+      { key: "8", kind: "document" as const, text: "[b.pdf] dois" },
+    ];
+    stashMediaAnnotation(
+      { tenantId: T1, instanceId: I1, messageId: 1 },
+      { extractedText: "[a.pdf] um\n\n[b.pdf] dois", fileReadings },
+    );
+    const r = row({
+      attachmentTypes: ["file", "file"],
+      extractedText: "um",
+      fileReadings: [{ key: "7", kind: "document", text: "um" }],
+    });
+    overlayMediaAnnotations(T1, I1, [r]);
+    expect(r.extractedText).toBe("[a.pdf] um\n\n[b.pdf] dois");
+    expect(r.fileReadings).toEqual(fileReadings);
+  });
+
   test("overlay fills only the fields the meta is missing", () => {
     stashMediaAnnotation(
       { tenantId: T1, instanceId: I1, messageId: 1 },

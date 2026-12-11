@@ -194,6 +194,60 @@ export function stampedPendingParts(
   return out;
 }
 
+// What vision read of ONE file of a customer message, named by the attachment it came from (an email
+// body image, which has no attachment, by its address). The attachment is the reading's identity:
+// two files can say the same thing, and one file read twice can be worded differently, so neither the
+// text nor a paragraph of it says which file a thread already holds. `text` is written exactly as it
+// sits inside the message's rendered `<imagem>`/`<documento>` block, file label included.
+export interface FileReading {
+  key: string;
+  kind: "image" | "document";
+  text: string;
+}
+
+// The blocks one delivery carries for each late part: a voice note's words as rendered, and the
+// readings of the files read so far, one per attachment.
+export interface LateBlocks {
+  audio?: string;
+  files?: readonly FileReading[];
+}
+
+// Which files' readings a thread message holds, per customer message, by `FileReading.key`: written
+// beside the pending-parts stamp on a turn's input and on every ingestion append. A message named
+// without it was written before readings had keys, and is read by its text (`filesHeld`).
+const HELD_FILES_KWARG = "fazerHeldFiles";
+
+export function heldFilesStamp(
+  held: Readonly<Record<number, readonly string[]>>,
+): Record<string, unknown> {
+  const entries = Object.entries(held).filter(([, keys]) => keys.length > 0);
+  if (entries.length === 0) return {};
+  return {
+    [HELD_FILES_KWARG]: Object.fromEntries(
+      entries.map(([id, keys]) => [id, [...keys]]),
+    ),
+  };
+}
+
+// The stamp above, read back, or null when this thread message carries none at all.
+export function stampedHeldFiles(
+  message: BaseMessage,
+): Map<number, string[]> | null {
+  const raw = message.additional_kwargs?.[HELD_FILES_KWARG];
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return null;
+  const out = new Map<number, string[]>();
+  for (const [key, keys] of Object.entries(raw as Record<string, unknown>)) {
+    const id = Number(key);
+    if (!Number.isInteger(id) || !Array.isArray(keys)) continue;
+    out.set(
+      id,
+      keys.filter((k): k is string => typeof k === "string"),
+    );
+  }
+  return out;
+}
+
 // Which attendance the thread is on: the last stamped message's, not "any message stamped with X". A
 // conversation can be REOPENED after another ran on this thread (an operator picking an old one back
 // up, a human agent replying in it), so an earlier stamp says nothing about where the thread is now.

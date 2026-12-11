@@ -6,6 +6,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { parseDbId } from "@/lib/db-id";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { filesBlock } from "@/modules/chatwoot/render";
 import { armCompaction } from "@/modules/memory/compact";
 import {
   type ClaimedJob,
@@ -16,7 +17,7 @@ import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { getCheckpointer } from "./checkpointer";
 import { type IngestRole, ingestMessageIntoThread } from "./ingest";
 import { heldParts } from "./ingest-dedup";
-import type { LatePart } from "./markers";
+import type { FileReading, LateBlocks, LatePart } from "./markers";
 import { buildThreadStateGraph } from "./thread-state";
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -95,11 +96,12 @@ export interface ArmIngestParams {
   // settles the one with the words, so one settled delivery of the event proves nothing about the
   // later update: the fallback stands down only once the owner settled as many as this route received.
   routes?: { owner: number; watcher: number };
-  // A customer message's late parts (`IngestMessageParams.lateParts`). Each block is a substring of
-  // `text`, so the payload carries only where it sits, never the words.
+  // A customer message's late parts (`IngestMessageParams.lateParts`). The voice note's block and each
+  // file's reading are substrings of `text`, so the payload carries only where they sit, never the
+  // words.
   lateParts?: {
     pending: readonly LatePart[];
-    blocks: Partial<Record<LatePart, string>>;
+    blocks: LateBlocks;
   };
   // See `IngestMessageParams.completesOnly`.
   completesOnly?: boolean;
@@ -108,23 +110,42 @@ export interface ArmIngestParams {
 
 const LATE_PART_NAMES: readonly LatePart[] = ["audio", "files"];
 
-// Where each block sits in the text, as `[start, end)`. A block not found in the text is left out,
-// which reads as this delivery not carrying it.
+type Range = [number, number];
+
+// Where the voice note's block and each file's reading sit in the text, as `[start, end)`. One not
+// found in the text is left out, which reads as this delivery not carrying it.
 function lateRanges(
   text: string,
-  blocks: Partial<Record<LatePart, string>>,
-): Partial<Record<LatePart, [number, number]>> {
-  const out: Partial<Record<LatePart, [number, number]>> = {};
-  for (const part of LATE_PART_NAMES) {
-    const block = blocks[part];
-    if (block === undefined) continue;
-    const at = text.indexOf(block);
-    if (at >= 0) out[part] = [at, at + block.length];
-  }
-  return out;
+  blocks: LateBlocks,
+): {
+  audio?: Range;
+  files: { key: string; kind: FileReading["kind"]; at: Range }[];
+} {
+  const where = (s: string): Range | null => {
+    const at = text.indexOf(s);
+    return at >= 0 ? [at, at + s.length] : null;
+  };
+  const audio = blocks.audio === undefined ? null : where(blocks.audio);
+  return {
+    ...(audio ? { audio } : {}),
+    files: (blocks.files ?? []).flatMap((r) => {
+      const at = where(r.text);
+      return at ? [{ key: r.key, kind: r.kind, at }] : [];
+    }),
+  };
+}
+
+function isRange(r: unknown): r is Range {
+  return (
+    Array.isArray(r) &&
+    r.length === 2 &&
+    Number.isInteger(r[0]) &&
+    Number.isInteger(r[1])
+  );
 }
 
 // The parts back from the payload. A payload armed before they existed has none, and reads as whole.
+// One armed before readings had keys carries its files only in its text.
 function latePartsFrom(
   payload: Record<string, unknown>,
   text: string,
@@ -132,20 +153,24 @@ function latePartsFrom(
   const pending = payload.latePending;
   const ranges = payload.lateRanges;
   if (!Array.isArray(pending)) return undefined;
-  const blocks: Partial<Record<LatePart, string>> = {};
+  const blocks: LateBlocks = {};
   if (ranges !== null && typeof ranges === "object" && !Array.isArray(ranges)) {
-    for (const part of LATE_PART_NAMES) {
-      const r = (ranges as Record<string, unknown>)[part];
-      if (
-        Array.isArray(r) &&
-        r.length === 2 &&
-        Number.isInteger(r[0]) &&
-        Number.isInteger(r[1])
-      ) {
-        blocks[part] = text.slice(r[0] as number, r[1] as number);
-      }
-    }
+    const audio = (ranges as Record<string, unknown>).audio;
+    if (isRange(audio)) blocks.audio = text.slice(audio[0], audio[1]);
   }
+  const files = Array.isArray(payload.lateFiles) ? payload.lateFiles : [];
+  const readings: FileReading[] = [];
+  for (const f of files) {
+    if (f === null || typeof f !== "object") continue;
+    const { key, kind, at } = f as Record<string, unknown>;
+    if (
+      typeof key === "string" &&
+      (kind === "image" || kind === "document") &&
+      isRange(at)
+    )
+      readings.push({ key, kind, text: text.slice(at[0], at[1]) });
+  }
+  if (readings.length > 0) blocks.files = readings;
   return {
     pending: pending.filter((p): p is LatePart =>
       LATE_PART_NAMES.includes(p as LatePart),
@@ -156,9 +181,9 @@ function latePartsFrom(
 
 // This arm with what the copy still waiting for the same message carries and this one lacks. A
 // re-arm replaces the waiting row, so an older delivery arriving after a richer one (the creation's
-// placeholder after the update with the words) would otherwise put the poorer copy in its place. A
-// late block only the waiting copy has is appended to this arm's text, and a part stays pending only
-// when both lack it.
+// placeholder after the update with the words) would otherwise put the poorer copy in its place. The
+// voice note's block and each file's reading, by attachment, that only the waiting copy has are
+// appended to this arm's text, and a part stays pending only when both lack it.
 async function withQueuedParts(
   params: ArmIngestParams,
   kind: "INGEST_MESSAGE" | "INGEST_FALLBACK",
@@ -186,24 +211,38 @@ async function withQueuedParts(
     decryptJson<string>(queued.payloadSecret),
   );
   if (theirs === undefined) return params;
-  const missing = LATE_PART_NAMES.filter(
-    (p) => mine.blocks[p] === undefined && theirs.blocks[p] !== undefined,
-  );
-  if (missing.length === 0) return params;
-  const blocks = { ...mine.blocks };
-  let text = params.text;
-  for (const p of missing) {
-    const block = theirs.blocks[p] as string;
-    blocks[p] = block;
-    text = `${text}\n${block}`;
-  }
+  const audio =
+    mine.blocks.audio === undefined ? theirs.blocks.audio : undefined;
+  const myKeys = new Set((mine.blocks.files ?? []).map((r) => r.key));
+  const files = (theirs.blocks.files ?? []).filter((r) => !myKeys.has(r.key));
+  if (audio === undefined && files.length === 0) return params;
   return {
     ...params,
-    text,
+    text: [params.text, audio ?? "", files.length > 0 ? filesBlock(files) : ""]
+      .filter(Boolean)
+      .join("\n"),
     lateParts: {
       pending: mine.pending.filter((p) => theirs.pending.includes(p)),
-      blocks,
+      blocks: {
+        ...mine.blocks,
+        ...(audio !== undefined ? { audio } : {}),
+        ...(files.length > 0
+          ? { files: [...(mine.blocks.files ?? []), ...files] }
+          : {}),
+      },
     },
+  };
+}
+
+function latePayload(
+  text: string,
+  late: NonNullable<ArmIngestParams["lateParts"]>,
+): Record<string, unknown> {
+  const { audio, files } = lateRanges(text, late.blocks);
+  return {
+    latePending: [...late.pending],
+    lateRanges: audio ? { audio } : {},
+    ...(files.length > 0 ? { lateFiles: files } : {}),
   };
 }
 
@@ -229,12 +268,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
       : {}),
     agentId: String(params.agentId),
     compactionEnabled: params.compactionEnabled,
-    ...(params.lateParts
-      ? {
-          latePending: [...params.lateParts.pending],
-          lateRanges: lateRanges(params.text, params.lateParts.blocks),
-        }
-      : {}),
+    ...(params.lateParts ? latePayload(params.text, params.lateParts) : {}),
     ...(params.completesOnly ? { completesOnly: true } : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined

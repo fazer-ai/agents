@@ -1,3 +1,4 @@
+import type { FileReading } from "@/graph/markers";
 // Chatwoot Agent Bot webhook payload shapes (the subset we consume) and our normalized event.
 // Per the fork's EventDataPresenter#webhook_data and Message#webhook_data: conversation_* events
 // carry the conversation fields at the TOP level; message_created/message_updated carry the message
@@ -115,6 +116,8 @@ export interface NormalizedChatwootMessage {
   // path. The debounce flush reads these back from the attachment meta on re-fetch.
   imageDescription?: string | null;
   extractedText?: string | null;
+  // The same readings one per file, keyed by attachment (`FileReading`), from the same pass.
+  fileReadings?: FileReading[] | null;
   // How many attachments the eager vision pass did not open (over the per-message cap). The
   // renderer turns it into the marker that tells the model files are missing, so it must reach the
   // flush as well as the direct path — it rides the annotation store, not the payload.

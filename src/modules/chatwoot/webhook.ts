@@ -2324,6 +2324,8 @@ export async function runEagerMedia(
           if (r.imageDescription)
             n.message.imageDescription = r.imageDescription;
           if (r.extractedText) n.message.extractedText = r.extractedText;
+          if (r.fileReadings.length > 0)
+            n.message.fileReadings = r.fileReadings;
         }
       }
     } catch (err) {

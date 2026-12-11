@@ -5,7 +5,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
-import { filesNotYetHeld } from "@/modules/chatwoot/render";
+import { filesBlock } from "@/modules/chatwoot/render";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import {
   attendanceHasStarted,
@@ -15,16 +15,19 @@ import {
 } from "./attendance-boundary";
 import { getCheckpointer } from "./checkpointer";
 import {
+  filesHeld,
   heldParts,
   INGEST_ID_WINDOW,
   ingestVerdict,
+  readingsNotYetHeld,
   rememberIngested,
-  textNaming,
 } from "./ingest-dedup";
 import {
   conversationDividerMessage,
   conversationStamp,
+  heldFilesStamp,
   humanAgentMessage,
+  type LateBlocks,
   type LatePart,
   pendingPartsStamp,
   sentAtStamp,
@@ -76,6 +79,8 @@ export function ingestedMessages(
   sentAt?: Date | null,
   // The late parts a customer message still lacks, stamped on the message that carries its text.
   pending: readonly LatePart[] = [],
+  // The keys of the file readings that text carries (`FileReading.key`), stamped beside them.
+  heldFiles: readonly string[] = [],
 ): BaseMessage[] {
   // Ids derived from the Chatwoot message make a retry safe: the checkpointer append and our
   // row write are not atomic, and the reducer replaces a same-id message in place, so a retried job
@@ -95,7 +100,12 @@ export function ingestedMessages(
       : [reply];
   }
   const partial =
-    messageId === undefined ? {} : pendingPartsStamp({ [messageId]: pending });
+    messageId === undefined
+      ? {}
+      : {
+          ...pendingPartsStamp({ [messageId]: pending }),
+          ...heldFilesStamp({ [messageId]: heldFiles }),
+        };
   if (divides) {
     const divider = conversationDividerMessage(
       conversationId,
@@ -159,7 +169,7 @@ export interface IngestMessageParams {
   // armed before the parts existed does.
   lateParts?: {
     pending: readonly LatePart[];
-    blocks: Partial<Record<LatePart, string>>;
+    blocks: LateBlocks;
   };
   // Write only what completes a message the thread already names, never the message itself. Set
   // for a redelivery whose reply another turn claimed.
@@ -218,7 +228,7 @@ export async function ingestMessageIntoThread(
           ? (preRow?.recentAgentMessageIds ?? [])
           : (preRow?.recentSyncedMessageIds ?? []);
       // The late blocks this delivery carries, which may complete a message the window remembers.
-      const blocks =
+      const blocks: LateBlocks =
         params.role === "customer" ? (params.lateParts?.blocks ?? {}) : {};
       // NOTE: `duplicate` ONLY; `ancient` falls through to the claim. A duplicate is work already done,
       // while an `ancient` is an append that will NOT land and must be reported, from the answer taken
@@ -330,13 +340,13 @@ export async function ingestMessageIntoThread(
       const additions: Partial<Record<LatePart, string>> = {};
       if (held.pending.includes("audio") && blocks.audio !== undefined)
         additions.audio = blocks.audio;
-      // Files come one by one: only those the thread does not hold yet are written, whether or
-      // not a sibling is still unread on this delivery.
+      // Files come one by one, each named by its attachment: only those the thread does not hold
+      // yet are written, whether or not a sibling is still unread on this delivery.
       const newFiles =
         held.pending.includes("files") && blocks.files !== undefined
-          ? filesNotYetHeld(blocks.files, textNaming(channel, messageId))
-          : null;
-      if (newFiles !== null) additions.files = newFiles;
+          ? readingsNotYetHeld(blocks.files, filesHeld(channel, messageId))
+          : [];
+      if (newFiles.length > 0) additions.files = filesBlock(newFiles);
       const completes = held.pending.filter((p) => additions[p] !== undefined);
       const completion = completes.length > 0;
       const completionText = completes.map((p) => additions[p]).join("\n");
@@ -481,6 +491,9 @@ export async function ingestMessageIntoThread(
                       (p) => !completes.includes(p) || stillPending.includes(p),
                     ),
                   }),
+                  ...heldFilesStamp({
+                    [messageId]: newFiles.map((r) => r.key),
+                  }),
                 },
               }),
             ],
@@ -503,6 +516,7 @@ export async function ingestMessageIntoThread(
               params.role === "customer"
                 ? (params.lateParts?.pending ?? [])
                 : [],
+              (blocks.files ?? []).map((r) => r.key),
             ),
           },
           THREAD_STATE_NODE,

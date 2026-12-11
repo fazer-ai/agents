@@ -1,6 +1,8 @@
 import type { BaseMessage } from "@langchain/core/messages";
 import {
+  type FileReading,
   type LatePart,
+  stampedHeldFiles,
   stampedMessageIds,
   stampedPendingParts,
 } from "./markers";
@@ -73,18 +75,37 @@ function namesMessage(m: BaseMessage, messageId: number): boolean {
   );
 }
 
-// The text of every thread message that names this customer message, for telling which of the files
-// a later delivery reads the thread already has.
-export function textNaming(
+// Which of this customer message's file readings the thread holds, by `FileReading.key`: every key a
+// thread message naming it stamped, plus, for a naming message stamped before readings had keys,
+// its text, which a reading is held by when it appears there whole.
+export function filesHeld(
   messages: readonly BaseMessage[],
   messageId: number,
-): string {
-  return messages
-    .filter((m) => namesMessage(m, messageId))
-    .map((m) =>
-      typeof m.content === "string" ? m.content : JSON.stringify(m.content),
-    )
-    .join("\n");
+): { keys: Set<string>; unkeyedText: string } {
+  const keys = new Set<string>();
+  const unkeyed: string[] = [];
+  for (const m of messages) {
+    if (!namesMessage(m, messageId)) continue;
+    const stamp = stampedHeldFiles(m);
+    if (stamp === null) {
+      unkeyed.push(
+        typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+      );
+      continue;
+    }
+    for (const key of stamp.get(messageId) ?? []) keys.add(key);
+  }
+  return { keys, unkeyedText: unkeyed.join("\n") };
+}
+
+// The readings of `readings` the thread does not hold yet (`filesHeld`).
+export function readingsNotYetHeld(
+  readings: readonly FileReading[],
+  held: { keys: Set<string>; unkeyedText: string },
+): FileReading[] {
+  return readings.filter(
+    (r) => !held.keys.has(r.key) && !held.unkeyedText.includes(r.text),
+  );
 }
 
 // What the thread holds of one message, read from every thread message that names it: a turn's

@@ -11,7 +11,7 @@ import {
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { toRenderable } from "@/modules/chatwoot/messages";
-import { renderInboundMessage } from "@/modules/chatwoot/render";
+import { readingsText, renderInboundMessage } from "@/modules/chatwoot/render";
 import { extractMessageVisuals } from "@/modules/vision/extract-message";
 import { resolveVisionConfig } from "@/modules/vision/service";
 import type { VisionConfig } from "@/modules/vision/settings";
@@ -281,6 +281,20 @@ describe.skipIf(!dbUp)(
       expect(out).toContain('motivo="formato"');
       expect(out).toContain("IMG_200MP.heic");
       expect(out).toContain('motivo="grande-demais"');
+    });
+
+    test("each file's reading is kept with the attachment it came from, and makes up the aggregate", async () => {
+      const { r } = await run(9, ["doc.png", "fotos.zip", "falha.png"]);
+      expect(r?.fileReadings.map((f) => [f.key, f.kind])).toEqual([
+        ["90", "image"],
+        ["92", "image"],
+      ]);
+      expect(readingsText(r?.fileReadings ?? [], "image")).toBe(
+        r?.imageDescription ?? "∅",
+      );
+      expect(mediaAnnotationFor(tenantId, instanceId, 9)?.fileReadings).toEqual(
+        r?.fileReadings,
+      );
     });
 
     test("the file name never reaches the flow log", async () => {

@@ -96,11 +96,9 @@ export function renderAttendantMessage(m: AttendantRenderable): string {
     ? cleanTranscription(m.transcribedText ?? "")
     : "";
   const written = (m.text ?? "").trim();
-  // The words of a voice note beside a written body (an email), not instead of it.
-  const text =
-    written && spoken && written !== spoken
-      ? `${written}\n${spoken}`
-      : written || spoken;
+  // The words go in the same block the customer's voice note gets, beside the marker as a file's
+  // reading does: loose, they read as typed text and the marker as an audio nobody heard.
+  const text = written === spoken ? "" : written;
   const imageDescription = (m.imageDescription ?? "").trim();
   const extractedText = (m.extractedText ?? "").trim();
   // Named even when there IS a caption: the caption alone loses the fact that a file went with it,
@@ -111,6 +109,7 @@ export function renderAttendantMessage(m: AttendantRenderable): string {
     ...[...new Set(types)].map(
       (type) => `<atendente enviou um arquivo do tipo '${type}'>`,
     ),
+    spoken ? `<mensagem-de-audio>${spoken}</mensagem-de-audio>` : "",
     imageDescription ? `<imagem>${imageDescription}</imagem>` : "",
     extractedText ? `<documento>${extractedText}</documento>` : "",
     (m.attachmentsUnread ?? 0) > 0

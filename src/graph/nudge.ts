@@ -2266,7 +2266,9 @@ async function runAgentNudgeBody(
   const sendHandoffTemplate = async (): Promise<
     { name: string; content: string } | null | "stale"
   > => {
-    if (!cfg.serviceWindowConfig.templates.handoff) return null;
+    // A run that may only leave notes never reaches the customer, a transfer's template included.
+    if (!canMessagePre || !cfg.serviceWindowConfig.templates.handoff)
+      return null;
     let definitions: TemplateDefinition[] = [];
     if (cfg.chatwootInboxId !== null) {
       try {

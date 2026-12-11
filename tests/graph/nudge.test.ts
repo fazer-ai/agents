@@ -8600,6 +8600,41 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
   });
 
+  // A run that may only leave notes (a person holds the conversation) never reaches the customer
+  // through the transfer either: the template is a message like any other.
+  test("outside the 24h window, a handoff on a conversation a person holds sends no template", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(18654, "User", new Date(Date.now() - 48 * 3_600_000));
+        const s = stub();
+        await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:18654`,
+          nudge: { source: "ASAAS", status: "paid" },
+          base: appDb,
+          deps: {
+            makeModel: () =>
+              new HandoffThenReplyModel(
+                "Vou te encaminhar para o time!",
+                "Um humano vai te atender.",
+              ) as never,
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(s.templates).toEqual([]);
+        expect(s.messages).toEqual([]);
+      },
+      {
+        serviceWindow: {
+          templates: { handoff: { name: "aviso_transferencia" } },
+        },
+      },
+    );
+  });
+
   test("outside the 24h window, a transfer template the channel refuses leaves the not-told note", async () => {
     await withGuardrails(
       { enabled: false },

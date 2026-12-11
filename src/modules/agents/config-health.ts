@@ -76,6 +76,9 @@ export type ConfigIssueKey =
   | "modelFallback"
   | "vision"
   | "decisions"
+  // Not a credential either: a rule that runs a tool the agent is not granted, so it never acts
+  // (`not_granted` on every decision). A rename can leave one there, which nothing else says.
+  | "decisionsRuleNotGranted"
   | "guardrails"
   // The guardrails chat model needs an endpoint it does not have, or has one that is not http(s).
   | "guardrailsNoEndpoint"
@@ -151,6 +154,8 @@ export interface ConfigIssue {
   // name CHATWOOT gives them. Named rather than counted because the fix is on the other product's
   // screen, and "two of your inboxes" does not tell anyone which two to open.
   inboxNames?: string[];
+  // For "decisionsRuleNotGranted": the tools the rules run that the agent is not granted, by name.
+  tools?: string[];
 }
 
 // Whether the warning row can offer an action. Everything else in this list has a fix the editor can
@@ -181,6 +186,9 @@ function textCapIssues(
 }
 
 export interface ConfigHealthInput {
+  // The tools the agent is granted AS SAVED, by the name a rule calls them (what the decisions
+  // engine checks). Absent when the caller has not read the grants, and then no rule is judged.
+  decisionsGrantedTools?: ReadonlySet<string> | null;
   // The agent's settings AS STORED. The question here is about the row, not about the pending edit:
   // a field the operator is typing into already shows its own counter, and a warning that reacted to
   // keystrokes would flicker while they type.
@@ -847,6 +855,38 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
       vault,
     ),
   );
+  // The rules of that same classifier, each against the grants: a rule whose tool the agent is not
+  // granted decides and never acts.
+  const storedRules: unknown = monitoring.decisions?.rules;
+  const decidingRules =
+    input.agentMonitoring &&
+    monitoring.engine === "decisions" &&
+    Array.isArray(storedRules)
+      ? (storedRules as unknown[])
+      : [];
+  const ungranted = input.decisionsGrantedTools
+    ? [
+        ...new Set(
+          decidingRules.flatMap((r) => {
+            const tool = (r as { action?: { tool?: unknown } } | null)?.action
+              ?.tool;
+            return typeof tool === "string" &&
+              tool !== "" &&
+              !input.decisionsGrantedTools?.has(tool)
+              ? [tool]
+              : [];
+          }),
+        ),
+      ]
+    : [];
+  if (ungranted.length > 0) {
+    issues.push({
+      key: "decisionsRuleNotGranted",
+      tab: "decisions",
+      sectionId: "decisions-rules",
+      tools: ungranted,
+    });
+  }
   // NOTE: gated on the ref being present, so "missing" can never fire for this feature: enabled
   // without a credential is a legitimate configuration here, unlike the blocks above.
   push(

@@ -8,6 +8,10 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { buildToolset, loadAgentConfig } from "@/graph/prepare";
 import type { McpLoadDeps } from "@/graph/tools/mcp";
+import {
+  customToolKeying,
+  loadToolIdentities,
+} from "@/graph/tools/name-owners";
 import { applyLabelDelta, buildNativeTools } from "@/graph/tools/native";
 import { preconditionStateLoader } from "@/graph/tools/precondition";
 import { recordDirectUsage } from "@/graph/usage";
@@ -17,7 +21,11 @@ import {
   TenantTargetRequiredError,
 } from "@/lib/errors";
 import { providerFailure } from "@/lib/provider-failure";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  runScopedOn,
+  SCOPED_SNAPSHOT_TX_OPTIONS,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { getAgent } from "@/modules/agents/service";
@@ -81,6 +89,9 @@ export async function tryDecisionsAgent(
   conversationId: bigint,
   deps: DecisionsTryDeps = {},
   base: PrismaClient = basePrisma,
+  // Runs the test again from the start, once, when the saved block changed while it gathered
+  // evidence (see `loaded` below).
+  attempt = 0,
 ): Promise<DecisionTick> {
   const tenantId = ctx.tenantId;
   if (tenantId === null) throw new TenantTargetRequiredError();
@@ -180,24 +191,53 @@ export async function tryDecisionsAgent(
 
   // The values a rule fills its tool's arguments from, built as the tick builds them: without them a
   // filled argument is dropped, and two rules that differ only by what they fill would read as one.
-  const cfg = await runScopedOn(base, ctx, (db) =>
-    loadAgentConfig(
-      db,
-      {
-        tenantId,
-        instanceId,
-        conversationId: conv.chatwootConversationId,
-        agentId,
-        threadId: conv.threadId,
-      },
-      {
-        ignoreDisabled: true,
-        ignoreMode: true,
-        skipExperiment: true,
-        chatModelUnused: true,
-      },
-    ),
+  // And what a rule's tool name resolves to, read with them, which keys the rule's trigger state
+  // (`customToolKeying`) as the tick keys it. The block is read again in the same snapshot: when a
+  // save or a rename changed it since the test began, the questions asked, the credential and the
+  // rules would come from two versions, so the test starts over on the one saved now.
+  const loaded = await runScopedOn(
+    base,
+    ctx,
+    async (db) => {
+      const row = await db.agent.findUnique({
+        where: { id: agentId },
+        select: { settings: true },
+      });
+      const block = readMonitoringConfig(row?.settings).decisions;
+      if (JSON.stringify(block) !== JSON.stringify(mon.decisions))
+        return "changed" as const;
+      const cfg = await loadAgentConfig(
+        db,
+        {
+          tenantId,
+          instanceId,
+          conversationId: conv.chatwootConversationId,
+          agentId,
+          threadId: conv.threadId,
+        },
+        {
+          ignoreDisabled: true,
+          ignoreMode: true,
+          skipExperiment: true,
+          chatModelUnused: true,
+        },
+      );
+      return cfg
+        ? {
+            cfg,
+            identities: await loadToolIdentities(db, agentId, cfg),
+          }
+        : null;
+    },
+    SCOPED_SNAPSHOT_TX_OPTIONS,
   );
+  if (loaded === "changed" && attempt === 0)
+    return tryDecisionsAgent(ctx, agentId, conversationId, deps, base, 1);
+  // Saved again during the second run too: no one version to answer from.
+  if (loaded === "changed")
+    return line({ failed: "decisions_config_changed" }, "error");
+  const cfg = loaded?.cfg ?? null;
+  const rules = config.rules;
   const logValues = readDebugModes(agent.settings, null).logToolValues;
   const latched = await readLatchedRules(base, {
     tenantId,
@@ -304,7 +344,7 @@ export async function tryDecisionsAgent(
   });
 
   const report = await applyDecisions(
-    config,
+    { rules },
     result.answers,
     tools,
     [],
@@ -326,8 +366,9 @@ export async function tryDecisionsAgent(
       questions: config.questions,
       logValues,
     },
+    (tool) => (loaded ? customToolKeying(loaded.identities, tool) : undefined),
   );
-  const actions = await withFences(report.actions, config.rules, {
+  const actions = await withFences(report.actions, rules, {
     preconditions: cfg.toolPreconditions,
     loadAttributes: preconditionStateLoader({
       base,

@@ -15,18 +15,30 @@ export function dropDuplicateToolNames(
   tools: StructuredToolInterface[];
   dropped: string[];
 } {
+  const { kept, dropped } = firstClaims(tools, (t) => t.name, reserved);
+  return { tools: kept, dropped };
+}
+
+// The rule itself, over anything that claims a name: a built tool at assembly, a grant when the
+// question is asked without building (name-owners.ts). One rule, so the two cannot disagree.
+export function firstClaims<T>(
+  claims: readonly T[],
+  nameOf: (claim: T) => string,
+  reserved: readonly string[] = [],
+): { kept: T[]; dropped: string[] } {
   const seen = new Set<string>(reserved);
-  const kept: StructuredToolInterface[] = [];
+  const kept: T[] = [];
   const dropped: string[] = [];
-  for (const tool of tools) {
-    if (seen.has(tool.name)) {
-      dropped.push(tool.name);
+  for (const claim of claims) {
+    const name = nameOf(claim);
+    if (seen.has(name)) {
+      dropped.push(name);
       continue;
     }
-    seen.add(tool.name);
-    kept.push(tool);
+    seen.add(name);
+    kept.push(claim);
   }
-  return { tools: kept, dropped };
+  return { kept, dropped };
 }
 
 // The flow-log line for a tool that lost its name, so the operator sees the missing tool in the Logs

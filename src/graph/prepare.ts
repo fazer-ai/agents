@@ -245,14 +245,12 @@ import {
   type McpLoadDeps,
   type McpSelection,
 } from "./tools/mcp";
+import { claimNames, configNativeNames } from "./tools/name-owners";
 import { buildRagTools } from "./tools/rag";
 import { logSchemaRefusals } from "./tools/refusal-log";
 import { buildReplyAsTextTool, type ReplyChoice } from "./tools/reply-as-text";
 import { sensitiveDefNames } from "./tools/sensitive";
-import {
-  dropDuplicateToolNames,
-  droppedToolNamesEvent,
-} from "./tools/unique-names";
+import { droppedToolNamesEvent } from "./tools/unique-names";
 import {
   UsageCapture,
   type UsageNode,
@@ -2074,7 +2072,7 @@ export async function buildToolset(
   // operator switched this one on in the audio settings.
   const tts = cfg.ttsConfig;
   const replyAsText =
-    ctx.replyChoice && tts.textChoice && tts.mode !== "never"
+    ctx.replyChoice && configNativeNames(tts).length > 0
       ? [
           buildReplyAsTextTool({
             choice: ctx.replyChoice,
@@ -2082,33 +2080,35 @@ export async function buildToolset(
           }),
         ]
       : [];
-  const { tools, dropped } = dropDuplicateToolNames(
-    [
-      ...nativeTools,
-      ...replyAsText,
+  // The same rule `resolveNameForAgent` reads a name's owner by (name-owners.ts), over the built tools.
+  const { kept: tools, dropped } = claimNames<StructuredToolInterface>(
+    {
+      native: [...nativeTools, ...replyAsText],
       // NOTE: A DOCUMENT IS AN ATTACHMENT TO THE CUSTOMER, so a muted turn is not offered one:
       // without a turnState to queue into it refuses every call anyway, and with one it would
       // deliver through the very send this client exists to refuse. Same reading
       // `buildNativeTools` and the toolpacks make.
-      ...(ctx.client.muted || deps.documents === "omitted"
-        ? []
-        : buildDocumentTools(cfg.documentSelections, {
-            tenantId: ctx.tenantId,
-            turnState: ctx.turnState,
-            // NOTE: The document is bound to the conversation by its THREAD key, never by the conversation id
-            // alone: that id only identifies a conversation within one Chatwoot account, and a tenant can
-            // have several. Absent off a real conversation, and the document is then issued unbound.
-            threadId: apptThreadId ?? undefined,
-            chatwootInstanceId: ctx.conversationId > 0 ? ctx.instanceId : null,
-            conversationDbId: cfg.conversationDbId,
-            base: ctx.base,
-            storageDir: ctx.documentsStorageDir,
-            // NOTE: The same zone the agent tells the time in, so a document's date and a message saying "hoje"
-            // cannot disagree by a day.
-            timezone: cfg.timezone,
-            simulate: deps.documents === "simulated",
-          })),
-      ...buildHttpTools(cfg.httpToolDefs, {
+      document:
+        ctx.client.muted || deps.documents === "omitted"
+          ? []
+          : buildDocumentTools(cfg.documentSelections, {
+              tenantId: ctx.tenantId,
+              turnState: ctx.turnState,
+              // NOTE: The document is bound to the conversation by its THREAD key, never by the conversation id
+              // alone: that id only identifies a conversation within one Chatwoot account, and a tenant can
+              // have several. Absent off a real conversation, and the document is then issued unbound.
+              threadId: apptThreadId ?? undefined,
+              chatwootInstanceId:
+                ctx.conversationId > 0 ? ctx.instanceId : null,
+              conversationDbId: cfg.conversationDbId,
+              base: ctx.base,
+              storageDir: ctx.documentsStorageDir,
+              // NOTE: The same zone the agent tells the time in, so a document's date and a message saying "hoje"
+              // cannot disagree by a day.
+              timezone: cfg.timezone,
+              simulate: deps.documents === "simulated",
+            }),
+      http: buildHttpTools(cfg.httpToolDefs, {
         resolveCredential,
         resolveCredentialFields: (ref: string) =>
           resolveCredentialFields(ctx.base, ctx.tenantId, ref),
@@ -2139,7 +2139,7 @@ export async function buildToolset(
         conversationRef: conversationRefFn,
         onSideEffectError,
       }),
-      ...buildCodeTools(cfg.codeToolDefs, {
+      code: buildCodeTools(cfg.codeToolDefs, {
         timezone: cfg.timezone,
         context: turnContext,
         // NOTE: The two attribute bags, read when the tool is CALLED, through the same loader a
@@ -2153,9 +2153,9 @@ export async function buildToolset(
         }),
         onSideEffectError,
       }),
-      ...mcpTools,
-      ...toolpackTools,
-      ...buildRagTools(
+      mcp: mcpTools,
+      toolpack: toolpackTools,
+      rag: buildRagTools(
         {
           tenantId: ctx.tenantId,
           base: ctx.base,
@@ -2167,7 +2167,8 @@ export async function buildToolset(
         },
         cfg.ragConfig?.tools,
       ),
-    ],
+    },
+    (t) => t.name,
     NATIVE_TOOL_NAMES.filter((n) => !builtNativeNames.has(n)),
   );
   // The precondition seam, and the reason the whole feature is six lines: every source's tools have

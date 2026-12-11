@@ -1,11 +1,14 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import type { Locale } from "@/api/lib/i18n";
 import logger from "@/api/lib/logger";
+import basePrisma from "@/api/lib/prisma";
 import { canonicalVaultRef, formatVaultRef } from "@/client/lib/credentialRef";
 import { readModelFallbackConfig } from "@/graph/fallback-settings";
+import { loadToolSelections } from "@/graph/tools/assemble";
 import { readChoiceCheckConfig } from "@/graph/tools/choice-check-settings";
+import { configNativeNames, grantedToolNames } from "@/graph/tools/name-owners";
 import { requireDbId } from "@/lib/db-id";
-import type { TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import {
   type ConfigIssue,
   computeConfigIssues,
@@ -36,6 +39,7 @@ import {
   readGuardrailsConfig,
 } from "@/modules/guardrails/settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
+import { readMonitoringConfig } from "@/modules/observe/settings";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
 import { readSttConfig } from "@/modules/stt/settings";
 import { getTenantSettings } from "@/modules/tenant-settings/service";
@@ -173,7 +177,11 @@ export async function readAgentConfigHealth(
   const memory = readMemoryConfig(settings);
   const redirect = readChannelRedirectConfig(settings);
 
-  const [tenantSettings, knowledgeBasesNeedingIndex, schedule] =
+  // The grants a Decisions rule is checked against, read only for an agent that decides by rules.
+  const decidesByRules =
+    agent.mode === "monitoring" &&
+    readMonitoringConfig(settings).engine === "decisions";
+  const [tenantSettings, knowledgeBasesNeedingIndex, schedule, granted] =
     await Promise.all([
       getTenantSettings(ctx, base),
       // Not `getAgentToolSelections`: that view is the editor's, and it loads the tenant's entire
@@ -182,6 +190,14 @@ export async function readAgentConfigHealth(
       listKnowledgeBasesNeedingIndex(ctx, agentId, base),
       agent.businessHoursId
         ? readSchedule(ctx, agent.businessHoursId, base)
+        : Promise.resolve(null),
+      decidesByRules
+        ? runScopedOn(base ?? basePrisma, ctx, async (db) =>
+            grantedToolNames(
+              await loadToolSelections(db, agentId),
+              configNativeNames(tts),
+            ),
+          )
         : Promise.resolve(null),
     ]);
 
@@ -293,6 +309,7 @@ export async function readAgentConfigHealth(
     redirectWidgetInboxId: redirect.widgetInboxId,
     outOfOfficeInboxes: outOfOffice,
     savedSchedule: schedule,
+    decisionsGrantedTools: granted,
   });
 
   // A voice agent answers calls only (VOICE_AGENT_ISSUES says which warnings still apply to it).

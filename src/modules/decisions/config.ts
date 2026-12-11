@@ -673,11 +673,13 @@ function markOf(value: unknown): string {
 
 // WHICH RULE A TRIGGER'S STATE BELONGS TO (decision_rule_states): its conditions, its action and
 // its trigger, not its index. Editing any of them is a different rule whose state starts empty, a
-// reorder keeps every rule's state, and editing one rule leaves the others' alone.
-export function ruleStateKey(rule: DecisionRule): string {
-  return markOf(
-    canon({ when: rule.when, action: rule.action, trigger: triggerOf(rule) }),
-  );
+// reorder keeps every rule's state, and editing one rule leaves the others' alone. With `identity`
+// (`http:<id>` or `code:<id>`), the key of a rule on a custom tool by the tool's row, which no rename
+// changes. The engine writes it next to the key by name (docs/decisions.md).
+export function ruleStateKey(rule: DecisionRule, identity?: string): string {
+  const action =
+    identity === undefined ? rule.action : { ...rule.action, tool: identity };
+  return markOf(canon({ when: rule.when, action, trigger: triggerOf(rule) }));
 }
 
 // The same mark for a stored block, or null when the block could not run (no tick ran it).

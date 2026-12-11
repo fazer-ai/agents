@@ -35,6 +35,8 @@ export interface RagConfig {
 }
 
 export interface LoadedHttpToolDef {
+  // The row: who owns the name (`toolNameOwners`), and what a rule's trigger state is keyed by.
+  id: bigint;
   name: string;
   description: string | null;
   method: string;
@@ -88,6 +90,8 @@ export interface LoadedHttpToolDef {
 // An operator-authored code tool, as the turn builds it (tools/code.ts). Required fields for the
 // same reason `LoadedHttpToolDef` keeps them required: the `select` below enumerates the columns.
 export interface LoadedCodeToolDef {
+  // The row, as `LoadedHttpToolDef.id`.
+  id: bigint;
   name: string;
   description: string;
   inputSchema: unknown;
@@ -158,6 +162,7 @@ const GRANT_SELECT = {
   knowledgeBaseIds: true,
   toolDefinition: {
     select: {
+      id: true,
       name: true,
       description: true,
       method: true,
@@ -204,6 +209,7 @@ const GRANT_SELECT = {
   },
   codeToolDefinition: {
     select: {
+      id: true,
       name: true,
       description: true,
       inputSchema: true,
@@ -275,7 +281,7 @@ export async function selectionsFromGrants(
   // One after another: these run on the scoped transaction's single connection.
   const http = await db.toolDefinition.findMany({
     where: { id: { in: idsOf("toolDefinitionId") } },
-    select: { id: true, ...GRANT_SELECT.toolDefinition.select },
+    select: GRANT_SELECT.toolDefinition.select,
   });
   const mcp = await db.mcpServerConnection.findMany({
     where: { id: { in: idsOf("mcpServerConnectionId") } },
@@ -287,7 +293,7 @@ export async function selectionsFromGrants(
   });
   const code = await db.codeToolDefinition.findMany({
     where: { id: { in: idsOf("codeToolDefinitionId") } },
-    select: { id: true, ...GRANT_SELECT.codeToolDefinition.select },
+    select: GRANT_SELECT.codeToolDefinition.select,
   });
   const document = await db.documentTemplate.findMany({
     where: { id: { in: idsOf("documentTemplateId") } },
@@ -352,6 +358,7 @@ export async function selectionsFromRows(
         const td = row.toolDefinition;
         if (!td?.enabled) break;
         result.httpToolDefs.push({
+          id: td.id,
           name: td.name,
           description: td.description,
           method: td.method,
@@ -430,6 +437,7 @@ export async function selectionsFromRows(
         const cd = row.codeToolDefinition;
         if (!cd?.enabled) break;
         result.codeToolDefs.push({
+          id: cd.id,
           name: cd.name,
           description: cd.description,
           inputSchema: cd.inputSchema,

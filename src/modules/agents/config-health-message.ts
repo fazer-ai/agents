@@ -146,6 +146,13 @@ export function configIssueMessage(
           { inboxes },
         );
   }
+  if (issue.key === "decisionsRuleNotGranted") {
+    return t(
+      "editor.configIssueDecisionsRuleNotGranted",
+      "This agent is not allowed to use {{tools}}, so the rules that run it do not run. Allow it on the Tools tab, or point those rules at another tool.",
+      { tools: (issue.tools ?? []).join(", ") },
+    );
+  }
   if (deps.watcher) {
     const said = watcherModelMessage(issue, t);
     if (said !== null) return said;

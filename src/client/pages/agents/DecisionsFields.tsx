@@ -2147,7 +2147,7 @@ export function DecisionsFields({
         </div>
       </div>
 
-      <div className="flex flex-col gap-3">
+      <div id="decisions-rules" className="flex scroll-mt-4 flex-col gap-3">
         <div>
           <h4 className="text-text-primary text-sm font-medium">
             {t("editor.decisionsRules", "Rules")}

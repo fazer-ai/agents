@@ -225,6 +225,7 @@ describe("the turn's builder", () => {
       const [tool] = buildHttpTools(
         [
           {
+            id: 1n,
             name: "evento",
             description: null,
             method: "GET",

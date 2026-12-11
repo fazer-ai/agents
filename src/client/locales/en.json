@@ -1881,6 +1881,7 @@
       "turnReview": "Turn review is on but the guardrails chat model it runs on has no API key set, so the reviewer checks no step (your rules still run): calls run and replies go out without its review, unless “When a check cannot run” is set to hold them.",
       "vision": "Image/document reading is on but has no API key set."
     },
+    "configIssueDecisionsRuleNotGranted": "This agent is not allowed to use {{tools}}, so the rules that run it do not run. Allow it on the Tools tab, or point those rules at another tool.",
     "configIssueGuardrailsFailing": "Guardrails are on, but {{failures}} of the Checks could not run in the last {{hours}} hours (the most recent {{when}}). A check that could not run judged nothing: the message went on unchecked, or was held if “When a check cannot run” is set to hold. Check “Guardrails model”, “Base URL” and “API key”.",
     "configIssueGuardrailsFailingCause": "Guardrails are on, but {{failures}} of the Checks could not run in the last {{hours}} hours (the most recent {{when}}). A check that could not run judged nothing: the message went on unchecked, or was held if “When a check cannot run” is set to hold. The last one said: {{error}}",
     "configIssueKnowledge": "Knowledge base \"{{name}}\" has documents that need indexing.",

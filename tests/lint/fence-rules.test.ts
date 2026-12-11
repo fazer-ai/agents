@@ -51,6 +51,7 @@ const RULES = {
   drain: "A scheduler drain without",
   bareTenant: "not its bare id",
   vault: "Write vault entries through",
+  toolRename: "Rename a custom tool through renameCustomTool",
   secretRef: "Only the owning service writes",
   staleness: "makes the check a tautology",
   marker: "Write an audit marker through",
@@ -278,6 +279,14 @@ const PROBES: Record<string, string> = {
   [P("vault-read.ts")]:
     `${ANY}await db.vaultEntry.findMany({ where: x });\nawait db.vaultEntry.createManyAndReturn({ data: x });\n`,
 
+  // no-tool-rename-outside-owner
+  [P("tool-rename-write.ts")]:
+    `${ANY}await db.toolDefinition.update({ where: x, data: { name: w } });\nawait db.codeToolDefinition.updateMany({ where: x, data: { label: w, name } });\nawait x.db.toolDefinition.upsert({ where: x, create: x, update: { name: w } });\n`,
+  [P("tool-rename-type.ts")]:
+    "import type { Prisma } from 'x';\nexport const a: Prisma.ToolDefinitionUpdateInput = {};\nexport const b: Prisma.CodeToolDefinitionUncheckedUpdateInput = {};\n",
+  [P("tool-rename-innocent.ts")]:
+    `${ANY}await db.toolDefinition.update({ where: { name: x }, data: { label: w }, select: { name: true } });\nawait db.toolDefinition.findMany({ where: { name: x } });\nawait db.toolDefinition.create({ data: { name: x } });\n`,
+
   // no-secret-ref-write-outside-owner
   [P("secret-ref-webhook.ts")]:
     `${ANY}await db.webhookSubscription.create({ data: x });\n`,
@@ -310,6 +319,7 @@ const OWNERS = [
   `${SRC}/modules/chatwoot/gate-close.ts`,
   `${SRC}/modules/scheduler/service.ts`,
   `${SRC}/modules/vault/service.ts`,
+  `${SRC}/modules/tool-definitions/rename.ts`,
   `${SRC}/modules/webhooks/outbound/subscriptions.ts`,
   `${SRC}/modules/flowlog/channels.ts`,
   `${SRC}/graph/tools/native.ts`,
@@ -326,6 +336,7 @@ const OWNERS = [
 const PLUGIN: Partial<Record<Rule, string>> = {
   schedulerRow: "no-scheduler-row-outside-service.grit",
   vault: "no-vault-entry-write-outside-service.grit",
+  toolRename: "no-tool-rename-outside-owner.grit",
   secretRef: "no-secret-ref-write-outside-owner.grit",
   marker: "no-raw-audit-marker.grit",
   verify: "no-verify-password-outside-login.grit",
@@ -337,6 +348,7 @@ const PLUGIN: Partial<Record<Rule, string>> = {
 const EXEMPTED: Array<[string, Rule]> = [
   [`${SRC}/modules/scheduler/service.ts`, "schedulerRow"],
   [`${SRC}/modules/vault/service.ts`, "vault"],
+  [`${SRC}/modules/tool-definitions/rename.ts`, "toolRename"],
   [`${SRC}/modules/webhooks/outbound/subscriptions.ts`, "secretRef"],
   [`${SRC}/modules/flowlog/channels.ts`, "secretRef"],
   [`${SRC}/graph/tools/native.ts`, "marker"],
@@ -531,6 +543,9 @@ describe("each fence refuses its shape and nothing else", () => {
     ["bare-tenant-context.ts", {}],
     ["vault-write.ts", { vault: 2 }],
     ["vault-read.ts", {}],
+    ["tool-rename-write.ts", { toolRename: 3 }],
+    ["tool-rename-type.ts", { toolRename: 2 }],
+    ["tool-rename-innocent.ts", {}],
     ["secret-ref-webhook.ts", { secretRef: 1 }],
     ["secret-ref-alert.ts", { secretRef: 1 }],
     ["secret-ref-read.ts", {}],

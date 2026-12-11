@@ -564,6 +564,14 @@ export interface AgentSettingsSetArgs extends BehaviorSettingsPatch {
 // like REST/UI) and RE-READ through the typed readers so the persisted value is always clamped/
 // validated (a bad value collapses to a safe default — never a raw write). Tenant-fenced; dry-run by
 // default (previews a normalized diff); audited on apply.
+// The optimistic-concurrency refusal of `updateAgent` (409, `errors.agentModifiedElsewhere`).
+function modifiedElsewhere(e: unknown): boolean {
+  return (
+    e instanceof AppError &&
+    e.translationKey === "errors.agentModifiedElsewhere"
+  );
+}
+
 export async function agentSettingsSet(
   principal: VerifiedToken,
   args: AgentSettingsSetArgs,
@@ -641,175 +649,191 @@ export async function agentSettingsSet(
         }
       }
     }
-    const current = await getAgent(ctx, agentId, base);
-    const before = dropOutputOnlyInputFields(
-      readBehaviorSettings(current.settings),
-    );
-    // On the PATCH, before the merge: mergeBehaviorSettings re-reads each touched block through its
-    // typed reader, so by the time the merged bag exists an over-cap note has already been clamped
-    // and there is nothing left to refuse. Before the dry run too, not only before the apply — a
-    // preview that promises a write the apply would refuse is worse than no preview. Against the
-    // stored bag, so re-sending a legacy value untouched is not a refusal.
-    assertSettingsTextSizes(patch, current.settings);
-    assertSettingsDebugWindow(patch, current.settings);
-    assertSettingsModelFallback(patch, current.settings, "merge");
-    // NOTE: on the PATCH and before the merge, as above, and also because this reader is a FILTER:
-    // a condition that does not parse is DROPPED, so after the merge the call would answer ok
-    // having replaced a working guard with nothing.
-    assertSettingsToolPreconditions(patch, current.settings);
-    // NOTE: same reason: the contactAuth reader drops a rule it cannot parse.
-    assertSettingsContactAuthRule(patch, current.settings);
-    // NOTE: same reason (the reader drops a writable field outside context), but asked of the block as
-    // it will be stored: a patch naming only `writable` is checked against the stored `context`.
-    if (patch.contactFields) {
-      const stored = (current.settings as Record<string, unknown> | null)
-        ?.contactFields;
-      assertSettingsContactFields(
-        {
-          contactFields: {
-            ...(stored && typeof stored === "object" ? stored : {}),
-            ...patch.contactFields,
-          },
-        },
-        current.settings,
-      );
-    }
-    // NOTE: same reason: `mergeBehaviorSettings` normalizes through readers that no longer know the
-    // retired taxonomy keys, so they would vanish and both halves answer ok for configuration that
-    // does nothing. Asked of the PATCH, the only place the key still exists.
-    assertSettingsRetiredLabelKeys(patch);
-    assertSettingsRemovedFields(patch);
-    // NOTE: same reason: the service window's reader drops an unknown kind, a bad offset and a
-    // malformed choice, so after the merge `templates.followup: { name: "" }` would remove the
-    // override and answer ok.
-    if (patch.serviceWindow) {
-      const stored = (current.settings as Record<string, unknown> | null)
-        ?.serviceWindow;
-      assertSettingsServiceWindow(
-        {
-          serviceWindow: mergeBlock(
-            stored && typeof stored === "object"
-              ? (stored as Record<string, unknown>)
-              : {},
-            patch.serviceWindow as Record<string, unknown>,
-          ),
-        },
-        current.settings,
-      );
-    }
-    assertSettingsProtectedLabels(patch, current.settings);
-    // A delay's range follows its unit, which the arguments cannot publish and a patch may name only
-    // half of: asked of the raw block before the merge, whose readers would clamp `40` under a stored
-    // `days` to 30 and answer ok.
-    for (const block of [
-      "followUp",
-      "snoozedFollowUp",
-      "channelRedirect",
-    ] as const) {
-      if (patch[block] === undefined) continue;
-      const stored = (current.settings as Record<string, unknown> | null)?.[
-        block
-      ];
-      assertSettingsClosedValues(
-        {
-          [block]: {
-            ...(stored && typeof stored === "object" ? stored : {}),
-            ...patch[block],
-          },
-        },
-        current.settings,
-      );
-    }
-    const nextBag = mergeBehaviorSettings(
-      (current.settings ?? {}) as Record<string, unknown>,
-      patch,
-    );
-    // The server-owned id on the voice provider, as the apply keeps it (`updateAgent`): the preview's
-    // diff would otherwise promise a change the write ignores.
-    keepCallsSystemFields(nextBag, current.settings);
-    // On the MERGED bag, not the patch: fields merge within a block, so a stored fence survives a
-    // patch that touches the same block, and the preview must refuse what the apply would.
-    assertResolveLabelsNotProtected(nextBag);
-    assertSettingsStepTemplates(nextBag, current.settings);
-    // The blocks refined only whole (monitoring's decisions block, guardrails' classifier against
-    // its actions) are asked merged here, where the preview can refuse what the apply's write
-    // boundary would.
-    for (const block of ["monitoring", "guardrails"] as const) {
-      if (patch[block] !== undefined) {
-        assertSettingsClosedValues(
-          { [block]: nextBag[block] },
-          current.settings,
+    // The patch is merged into the bag as read, and the whole bag is written: under the version read
+    // (`expectedUpdatedAt`), so a write that landed in between (a tool rename carrying a guard, the
+    // console's Save) is not overwritten with the stale copy. On that conflict the patch is merged
+    // again into the bag as it is now, once, and a second conflict is answered as one.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const current = await getAgent(ctx, agentId, base);
+        const before = dropOutputOnlyInputFields(
+          readBehaviorSettings(current.settings),
         );
+        // On the PATCH, before the merge: mergeBehaviorSettings re-reads each touched block through its
+        // typed reader, so by the time the merged bag exists an over-cap note has already been clamped
+        // and there is nothing left to refuse. Before the dry run too, not only before the apply — a
+        // preview that promises a write the apply would refuse is worse than no preview. Against the
+        // stored bag, so re-sending a legacy value untouched is not a refusal.
+        assertSettingsTextSizes(patch, current.settings);
+        assertSettingsDebugWindow(patch, current.settings);
+        assertSettingsModelFallback(patch, current.settings, "merge");
+        // NOTE: on the PATCH and before the merge, as above, and also because this reader is a FILTER:
+        // a condition that does not parse is DROPPED, so after the merge the call would answer ok
+        // having replaced a working guard with nothing.
+        assertSettingsToolPreconditions(patch, current.settings);
+        // NOTE: same reason: the contactAuth reader drops a rule it cannot parse.
+        assertSettingsContactAuthRule(patch, current.settings);
+        // NOTE: same reason (the reader drops a writable field outside context), but asked of the block as
+        // it will be stored: a patch naming only `writable` is checked against the stored `context`.
+        if (patch.contactFields) {
+          const stored = (current.settings as Record<string, unknown> | null)
+            ?.contactFields;
+          assertSettingsContactFields(
+            {
+              contactFields: {
+                ...(stored && typeof stored === "object" ? stored : {}),
+                ...patch.contactFields,
+              },
+            },
+            current.settings,
+          );
+        }
+        // NOTE: same reason: `mergeBehaviorSettings` normalizes through readers that no longer know the
+        // retired taxonomy keys, so they would vanish and both halves answer ok for configuration that
+        // does nothing. Asked of the PATCH, the only place the key still exists.
+        assertSettingsRetiredLabelKeys(patch);
+        assertSettingsRemovedFields(patch);
+        // NOTE: same reason: the service window's reader drops an unknown kind, a bad offset and a
+        // malformed choice, so after the merge `templates.followup: { name: "" }` would remove the
+        // override and answer ok.
+        if (patch.serviceWindow) {
+          const stored = (current.settings as Record<string, unknown> | null)
+            ?.serviceWindow;
+          assertSettingsServiceWindow(
+            {
+              serviceWindow: mergeBlock(
+                stored && typeof stored === "object"
+                  ? (stored as Record<string, unknown>)
+                  : {},
+                patch.serviceWindow as Record<string, unknown>,
+              ),
+            },
+            current.settings,
+          );
+        }
+        assertSettingsProtectedLabels(patch, current.settings);
+        // A delay's range follows its unit, which the arguments cannot publish and a patch may name only
+        // half of: asked of the raw block before the merge, whose readers would clamp `40` under a stored
+        // `days` to 30 and answer ok.
+        for (const block of [
+          "followUp",
+          "snoozedFollowUp",
+          "channelRedirect",
+        ] as const) {
+          if (patch[block] === undefined) continue;
+          const stored = (current.settings as Record<string, unknown> | null)?.[
+            block
+          ];
+          assertSettingsClosedValues(
+            {
+              [block]: {
+                ...(stored && typeof stored === "object" ? stored : {}),
+                ...patch[block],
+              },
+            },
+            current.settings,
+          );
+        }
+        const nextBag = mergeBehaviorSettings(
+          (current.settings ?? {}) as Record<string, unknown>,
+          patch,
+        );
+        // The server-owned id on the voice provider, as the apply keeps it (`updateAgent`): the preview's
+        // diff would otherwise promise a change the write ignores.
+        keepCallsSystemFields(nextBag, current.settings);
+        // On the MERGED bag, not the patch: fields merge within a block, so a stored fence survives a
+        // patch that touches the same block, and the preview must refuse what the apply would.
+        assertResolveLabelsNotProtected(nextBag);
+        assertSettingsStepTemplates(nextBag, current.settings);
+        // The blocks refined only whole (monitoring's decisions block, guardrails' classifier against
+        // its actions) are asked merged here, where the preview can refuse what the apply's write
+        // boundary would.
+        for (const block of ["monitoring", "guardrails"] as const) {
+          if (patch[block] !== undefined) {
+            assertSettingsClosedValues(
+              { [block]: nextBag[block] },
+              current.settings,
+            );
+          }
+        }
+        // The rewrite's cap against the agent's turn limit, which may come from the stored bag or this
+        // same patch: only the merged bag holds both.
+        assertSettingsReviseToolCalls(nextBag, current.settings);
+        // PROJECTED, like the read — the same question asked in a third place. A client is expected to
+        // reuse the preview's `after` (that is what a dry run is for), so a diff carrying the fields the
+        // write refuses hands back a document that the apply rejects.
+        const afterPreview = dropOutputOnlyInputFields(
+          readBehaviorSettings(nextBag),
+        );
+        const target = `agent:${agentId}`;
+        // Diff only the touched blocks (normalized before → normalized after).
+        const beforeProj: Record<string, unknown> = {};
+        const afterProj: Record<string, unknown> = {};
+        for (const key of Object.keys(
+          patch,
+        ) as (keyof BehaviorSettingsPatch)[]) {
+          beforeProj[key] = before[key];
+          afterProj[key] = afterPreview[key];
+        }
+        const diff = diffFields(beforeProj, afterProj);
+
+        // dry-run is the default: apply ONLY when dry_run is explicitly false. The credential kinds are
+        // asked first, as the apply asks them, so the preview refuses what the apply refuses.
+        if (args.dry_run !== false) {
+          await assertCredentialRefsUsable(ctx, { settings: nextBag }, base, {
+            settings: current.settings,
+          });
+          await assertDecisionActionArgsUsable(
+            ctx,
+            nextBag,
+            current.settings,
+            base,
+          );
+          await assertReferenceKnowledgeBasesUsable(
+            ctx,
+            nextBag,
+            current.settings,
+            base,
+          );
+          await assertServiceWindowTemplatesUsable(
+            ctx,
+            agentId,
+            nextBag,
+            current.settings,
+            {},
+            base,
+          );
+          return ok({ dryRun: true, target, diff });
+        }
+
+        const updated = await updateAgent(
+          ctx,
+          agentId,
+          { settings: nextBag },
+          base,
+          { expectedUpdatedAt: current.updatedAt },
+        );
+        const afterApplied = dropOutputOnlyInputFields(
+          readBehaviorSettings(updated.settings),
+        );
+        const afterAppliedProj: Record<string, unknown> = {};
+        for (const key of Object.keys(
+          patch,
+        ) as (keyof BehaviorSettingsPatch)[]) {
+          afterAppliedProj[key] = afterApplied[key];
+        }
+        return ok({
+          dryRun: false,
+          applied: true,
+          target,
+          diff: diffFields(beforeProj, afterAppliedProj),
+          ...(await configHealthAfterWrite(ctx, agentId, base)),
+        });
+      } catch (e) {
+        if (attempt === 0 && modifiedElsewhere(e)) continue;
+        throw e;
       }
     }
-    // The rewrite's cap against the agent's turn limit, which may come from the stored bag or this
-    // same patch: only the merged bag holds both.
-    assertSettingsReviseToolCalls(nextBag, current.settings);
-    // PROJECTED, like the read — the same question asked in a third place. A client is expected to
-    // reuse the preview's `after` (that is what a dry run is for), so a diff carrying the fields the
-    // write refuses hands back a document that the apply rejects.
-    const afterPreview = dropOutputOnlyInputFields(
-      readBehaviorSettings(nextBag),
-    );
-    const target = `agent:${agentId}`;
-    // Diff only the touched blocks (normalized before → normalized after).
-    const beforeProj: Record<string, unknown> = {};
-    const afterProj: Record<string, unknown> = {};
-    for (const key of Object.keys(patch) as (keyof BehaviorSettingsPatch)[]) {
-      beforeProj[key] = before[key];
-      afterProj[key] = afterPreview[key];
-    }
-    const diff = diffFields(beforeProj, afterProj);
-
-    // dry-run is the default: apply ONLY when dry_run is explicitly false. The credential kinds are
-    // asked first, as the apply asks them, so the preview refuses what the apply refuses.
-    if (args.dry_run !== false) {
-      await assertCredentialRefsUsable(ctx, { settings: nextBag }, base, {
-        settings: current.settings,
-      });
-      await assertDecisionActionArgsUsable(
-        ctx,
-        nextBag,
-        current.settings,
-        base,
-      );
-      await assertReferenceKnowledgeBasesUsable(
-        ctx,
-        nextBag,
-        current.settings,
-        base,
-      );
-      await assertServiceWindowTemplatesUsable(
-        ctx,
-        agentId,
-        nextBag,
-        current.settings,
-        {},
-        base,
-      );
-      return ok({ dryRun: true, target, diff });
-    }
-
-    const updated = await updateAgent(
-      ctx,
-      agentId,
-      { settings: nextBag },
-      base,
-    );
-    const afterApplied = dropOutputOnlyInputFields(
-      readBehaviorSettings(updated.settings),
-    );
-    const afterAppliedProj: Record<string, unknown> = {};
-    for (const key of Object.keys(patch) as (keyof BehaviorSettingsPatch)[]) {
-      afterAppliedProj[key] = afterApplied[key];
-    }
-    return ok({
-      dryRun: false,
-      applied: true,
-      target,
-      diff: diffFields(beforeProj, afterAppliedProj),
-      ...(await configHealthAfterWrite(ctx, agentId, base)),
-    });
   } catch (e) {
     if (e instanceof AppError) return err(e.message);
     if (e instanceof ZodError) return err(zodIssuesMessage(e));

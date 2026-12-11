@@ -22,6 +22,11 @@ import { modelVisibleLabels } from "@/graph/tools/label-view";
 import type { LabelWrite } from "@/graph/tools/label-writes";
 import type { McpLoadDeps } from "@/graph/tools/mcp";
 import {
+  customToolKeying,
+  loadToolIdentities,
+  type ToolIdentities,
+} from "@/graph/tools/name-owners";
+import {
   buildNativeTools,
   type HandoffTurnState,
   sharedWriteKey,
@@ -32,7 +37,11 @@ import { parseDbId } from "@/lib/db-id";
 import { withEntityLock } from "@/lib/locks";
 import { failureDetail, providerFailure } from "@/lib/provider-failure";
 import { withSensitiveScope } from "@/lib/sensitive-scope";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import {
+  runScopedOn,
+  SCOPED_SNAPSHOT_TX_OPTIONS,
+  type TenantContext,
+} from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow } from "@/modules/agents/speaks";
@@ -488,6 +497,9 @@ type DecisionsSetup =
       config: DecisionsConfig;
       apiKey: string;
       baseURL: string | null;
+      // What a rule's tool name resolves to, read with the rules in one snapshot, so a rule on a custom
+      // tool is keyed by the tool's row too (`customToolKeying`) and a rename keeps its state.
+      identities: ToolIdentities;
     }
   | {
       ok: false;
@@ -1108,92 +1120,103 @@ export async function runObserve(
   };
   if (await claimLost()) return { outcome: "done" };
 
-  const loaded = await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const agent = await db.agent.findUnique({
-      where: { id: agentId },
-      select: { name: true, enabled: true, mode: true, settings: true },
-    });
-    if (!agent?.enabled || !isMonitoring(agent.mode)) return null;
-    const settings = agent.settings;
-    const mon = readMonitoringConfig(agent.settings);
-    // NOTE: THE ARM'S OWN REFUSAL, asked again against the configuration now: a burst queued while
-    // the agent was `incremental` outlives a flip to `on_resolve`, which does not retire the row.
-    if (p.reason === "burst" && mon.analysis !== "incremental") return null;
-    const fills = attributeFillsOf(mon);
-    const conv = await db.conversation.findUnique({
-      where: {
-        tenantId_chatwootInstanceId_chatwootConversationId: {
-          tenantId,
-          chatwootInstanceId: instanceId,
-          chatwootConversationId: conversationId,
+  const loaded = await runScopedOn(
+    base,
+    sysCtx(tenantId),
+    async (db) => {
+      const agent = await db.agent.findUnique({
+        where: { id: agentId },
+        select: { name: true, enabled: true, mode: true, settings: true },
+      });
+      if (!agent?.enabled || !isMonitoring(agent.mode)) return null;
+      const settings = agent.settings;
+      const mon = readMonitoringConfig(agent.settings);
+      // NOTE: THE ARM'S OWN REFUSAL, asked again against the configuration now: a burst queued while
+      // the agent was `incremental` outlives a flip to `on_resolve`, which does not retire the row.
+      if (p.reason === "burst" && mon.analysis !== "incremental") return null;
+      const fills = attributeFillsOf(mon);
+      const conv = await db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootConversationId: conversationId,
+          },
         },
-      },
-      select: {
-        id: true,
-        inboxId: true,
-        status: true,
-        resetAtMessageId: true,
-        // NOTE: read with the boundary, from the same row, so a second `/reset` cannot land between
-        // them.
-        resetClearedLabels: true,
-        // Whether a phone-echo marker can be trusted to name a person (`providerReservesEchoIds`).
-        inbox: { select: { provider: true } },
-        // The mirror's attribute bags, which a rule's custom tool may fill an argument from
-        // (decisions/tool-args.ts): refreshed by the event that queued this tick. Unbounded, so read
-        // only when a rule fills from them.
-        customAttributes: fills.conversation,
-        // Left out whole when unused: Prisma refuses a nested select with nothing selected.
-        ...(fills.contact
-          ? { contact: { select: { customAttributes: true } } }
-          : {}),
-      },
-    });
-    const cfg = await loadAgentConfig(
-      db,
-      { tenantId, instanceId, conversationId, agentId, threadId },
-      {
-        skipExperiment: true,
-        ignoreMode: true,
-        // The decisions engine asks its classification API and never builds the chat model, so an
-        // agent configured only for it observes (agents#1224).
-        chatModelUnused: mon.engine === "decisions",
-      },
-    );
-    // NOTE: A CONFIG THAT DOES NOT BUILD IS NOT AN AGENT THAT STOPPED OBSERVING: the checks above
-    // are operator states and end the job; this is a credential the vault cannot hand over, and it
-    // retries. The CONV goes with it, so the stale-state fences below run before the retry.
-    if (!cfg) return { noModel: true as const, conv, settings };
-    let decisions: DecisionsSetup | null = null;
-    if (mon.engine === "decisions") {
-      const read = readDecisionsConfig({ decisions: mon.decisions });
-      if (!read.ok) {
-        decisions = {
-          ok: false,
-          skipped: "decisions_config_invalid",
-          problem: read.problem,
-          provider: null,
-          model: null,
-        };
-      } else {
-        const key = await tryResolveApiKeyEntry(db, read.config.credentialRef);
-        decisions =
-          key.state === "ok"
-            ? {
-                ok: true,
-                config: read.config,
-                apiKey: key.secret,
-                baseURL: key.baseUrl ?? null,
-              }
-            : {
-                ok: false,
-                skipped: "decisions_credential_unresolved",
-                provider: read.config.provider,
-                model: read.config.model,
-              };
+        select: {
+          id: true,
+          inboxId: true,
+          status: true,
+          resetAtMessageId: true,
+          // NOTE: read with the boundary, from the same row, so a second `/reset` cannot land between
+          // them.
+          resetClearedLabels: true,
+          // Whether a phone-echo marker can be trusted to name a person (`providerReservesEchoIds`).
+          inbox: { select: { provider: true } },
+          // The mirror's attribute bags, which a rule's custom tool may fill an argument from
+          // (decisions/tool-args.ts): refreshed by the event that queued this tick. Unbounded, so read
+          // only when a rule fills from them.
+          customAttributes: fills.conversation,
+          // Left out whole when unused: Prisma refuses a nested select with nothing selected.
+          ...(fills.contact
+            ? { contact: { select: { customAttributes: true } } }
+            : {}),
+        },
+      });
+      const cfg = await loadAgentConfig(
+        db,
+        { tenantId, instanceId, conversationId, agentId, threadId },
+        {
+          skipExperiment: true,
+          ignoreMode: true,
+          // The decisions engine asks its classification API and never builds the chat model, so an
+          // agent configured only for it observes (agents#1224).
+          chatModelUnused: mon.engine === "decisions",
+        },
+      );
+      // NOTE: A CONFIG THAT DOES NOT BUILD IS NOT AN AGENT THAT STOPPED OBSERVING: the checks above
+      // are operator states and end the job; this is a credential the vault cannot hand over, and it
+      // retries. The CONV goes with it, so the stale-state fences below run before the retry.
+      if (!cfg) return { noModel: true as const, conv, settings };
+      let decisions: DecisionsSetup | null = null;
+      if (mon.engine === "decisions") {
+        const read = readDecisionsConfig({ decisions: mon.decisions });
+        if (!read.ok) {
+          decisions = {
+            ok: false,
+            skipped: "decisions_config_invalid",
+            problem: read.problem,
+            provider: null,
+            model: null,
+          };
+        } else {
+          const key = await tryResolveApiKeyEntry(
+            db,
+            read.config.credentialRef,
+          );
+          decisions =
+            key.state === "ok"
+              ? {
+                  ok: true,
+                  config: read.config,
+                  apiKey: key.secret,
+                  baseURL: key.baseUrl ?? null,
+                  identities: await loadToolIdentities(db, agentId, cfg),
+                }
+              : {
+                  ok: false,
+                  skipped: "decisions_credential_unresolved",
+                  provider: read.config.provider,
+                  model: read.config.model,
+                };
+        }
       }
-    }
-    return { mon, cfg, conv, settings, decisions };
-  });
+      return { mon, cfg, conv, settings, decisions };
+    },
+    // NOTE: One snapshot: a rename commits the rules and the tool's name together, and a tick that read
+    // one before it and the other after would key its rule by name and drop the state kept by row.
+    SCOPED_SNAPSHOT_TX_OPTIONS,
+  );
   if (loaded !== null && loaded.conv?.inboxId != null) {
     const onInbox = await agentStillOnInbox(
       tenantId,
@@ -1983,6 +2006,7 @@ export async function runObserve(
           questions: config.questions,
           logValues: cfg.logToolValues,
         },
+        (tool) => customToolKeying(setup.identities, tool),
       );
       applying = run;
       report = await underSignal(run, deadline);

@@ -17,6 +17,8 @@ import { tryDecisionsAgent } from "@/modules/decisions/try";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
 import { flowLogCount } from "../utils/flowlog";
+import { until } from "../utils/poll";
+import { renameMidRead } from "../utils/rename-mid-read";
 
 // Testing a "Questions and rules" observer on one conversation from the conversation page
 // (docs/decisions.md, "Testing an agent on a conversation"): the saved block runs once on the
@@ -53,6 +55,7 @@ let otherTenantId = 0n;
 let instanceId = 0n;
 let agentId = 0n;
 let convRowId = 0n;
+let caseToolId = 0n;
 let keyRef = "";
 
 const RULE = {
@@ -245,6 +248,7 @@ describe.skipIf(!dbUp)("testing a decisions agent on a conversation", () => {
         },
       },
     });
+    caseToolId = td.id;
     const td2 = await suDb.toolDefinition.create({
       data: {
         tenantId,
@@ -363,6 +367,106 @@ describe.skipIf(!dbUp)("testing a decisions agent on a conversation", () => {
     expect(tick.held).toHaveLength(1);
     // Read, not claimed: the latch the real tick wrote is still there and unchanged.
     expect(await suDb.decisionRuleState.count({ where: { tenantId } })).toBe(1);
+  });
+
+  // The bug: the dry run keys a custom tool's rule by the tool's name, so a rule the tick latched
+  // under the tool's row (which a rename does not change) reads as about to act again.
+  test("a rule on a custom tool latched under the tool's row is reported as held", async () => {
+    const rule = {
+      when: [{ question: "pede_reembolso", minProbability: 0.7 }],
+      action: { tool: "registrar_caso", args: {} },
+    };
+    await setSettings(monitoring([rule]));
+    await suDb.decisionRuleState.create({
+      data: {
+        tenantId,
+        agentId,
+        conversationId: convRowId,
+        ruleKey: ruleStateKey(rule as never, `http:${caseToolId}`),
+      },
+    });
+    const { tick } = await runTest(classifier(yes).fetchImpl);
+    expect(tick.actions).toEqual([]);
+    expect(tick.held).toHaveLength(1);
+  });
+
+  // The rules and the tool's name are read in one snapshot: a rename committing between them would
+  // key the rule by its old name alone, which the rename moved, and report it as about to act.
+  for (const [when, table] of [
+    ["between the rules and the tool's name", "tool_definitions"],
+    ["between the first read of the rules and the snapshot", "vault_entries"],
+  ] as const) {
+    test(`a rename committing ${when} keeps the rule held`, async () => {
+      const rule = {
+        when: [{ question: "pede_reembolso", minProbability: 0.7 }],
+        action: { tool: "registrar_caso", args: {} },
+      };
+      await setSettings(monitoring([rule]));
+      for (const ruleKey of [
+        ruleStateKey(rule as never, `http:${caseToolId}`),
+        ruleStateKey(rule as never),
+      ]) {
+        await suDb.decisionRuleState.create({
+          data: { tenantId, agentId, conversationId: convRowId, ruleKey },
+        });
+      }
+      try {
+        const { tick } = await renameMidRead(
+          appDb,
+          suDb,
+          tenantId,
+          { id: caseToolId, from: "registrar_caso", to: "registrar_caso_v2" },
+          () => runTest(classifier(yes).fetchImpl),
+          table,
+        );
+        expect(tick.actions).toEqual([]);
+        expect(tick.held).toHaveLength(1);
+      } finally {
+        await suDb.toolDefinition.update({
+          where: { id: caseToolId },
+          data: { name: "registrar_caso" },
+        });
+        await suDb.toolRename.deleteMany({ where: { tenantId } });
+      }
+    });
+  }
+
+  // A save committing while the test gathers evidence: the questions, the credential and the rules
+  // come from one version, the one saved now, and the classifier is paid once.
+  test("a block saved while the test reads the conversation runs from the start on the saved one", async () => {
+    await setSettings(
+      monitoring([
+        {
+          when: [{ question: "pede_reembolso", minProbability: 0.7 }],
+          action: { tool: "registrar_caso", args: {} },
+        },
+      ]),
+    );
+    const llm = classifier(yes);
+    let testing: ReturnType<typeof runTest> | undefined;
+    await suDb.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        `LOCK TABLE "vault_entries" IN ACCESS EXCLUSIVE MODE`,
+      );
+      testing = runTest(llm.fetchImpl);
+      await until("the test to wait on vault_entries", async () => {
+        const [w] = await suDb.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'
+             AND query ILIKE '%vault_entries%'`;
+        return (w?.n ?? 0n) > 0n;
+      });
+      await tx.agent.update({
+        where: { id: agentId },
+        data: { settings: monitoring([RULE]) as never },
+      });
+    });
+    if (!testing) throw new Error("no test");
+    const { tick } = await testing;
+    expect(tick.actions).toEqual([
+      { rule: 0, tool: "set_labels", outcome: "decided" },
+    ]);
+    expect(llm.calls.n).toBe(1);
   });
 
   // The bug: the dry run drops what a rule FILLS its tool's arguments from, so two rules that call

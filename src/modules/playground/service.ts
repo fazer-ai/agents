@@ -61,6 +61,7 @@ import {
   type McpLoadDeps,
   type McpServerMeta,
 } from "@/graph/tools/mcp";
+import { loadToolIdentities } from "@/graph/tools/name-owners";
 import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
 import type { ReplyChoice } from "@/graph/tools/reply-as-text";
 import {
@@ -126,6 +127,10 @@ import { attachSignature, signatureFor } from "@/modules/signature/service";
 import { assertPlaygroundSpendCeiling } from "@/modules/spend-ceiling/service";
 import { transcribePlaygroundAudio } from "@/modules/stt/service";
 import { normalizeAudioUpload } from "@/modules/stt/upload";
+import {
+  mocksUnderCurrentNames,
+  renamedMockTargets,
+} from "@/modules/tool-definitions/rename";
 import { plannedReplyIsAudio, spokenNoticeFor } from "@/modules/tts/modality";
 import { synthesizeReply } from "@/modules/tts/service";
 import { shouldReplyWithAudio } from "@/modules/tts/settings";
@@ -533,7 +538,20 @@ async function buildPlaygroundGraph(params: {
       base,
       overrides: params.overrides,
     }));
-  const toolMocks = params.overrides?.toolMocks;
+  // A mock saved under a name the tool has since been renamed off keeps standing in for that tool:
+  // the browser keeps mocks by name, and a mock that stopped matching would let the real call out.
+  // Whether the old name is still answered is asked of this turn's toolset, once it is assembled.
+  const savedMocks = params.overrides?.toolMocks;
+  const mockTargets = savedMocks
+    ? await runScopedOn(base, ctx, async (db) => {
+        const ids = await loadToolIdentities(db, agentId, loaded);
+        return {
+          targets: await renamedMockTargets(db, savedMocks, ids.granted),
+          ids,
+        };
+      })
+    : null;
+  let toolMocks = savedMocks;
   // Which names are OURS in this turn's toolset rather than the operator's — the question every rule
   // below asks, and the one a name alone cannot answer.
   const protocol = inertToolsFor(loaded);
@@ -547,7 +565,18 @@ async function buildPlaygroundGraph(params: {
     mcp: params.deps?.mcp,
     flow: params.flow,
     makeModel: params.deps?.makeModel,
-    replaceTools: (assembled) => applyToolMocks(assembled, toolMocks, protocol),
+    replaceTools: (assembled) => {
+      toolMocks =
+        savedMocks && mockTargets
+          ? mocksUnderCurrentNames(
+              savedMocks,
+              mockTargets.targets,
+              mockTargets.ids,
+              new Set(assembled.map((tl) => tl.name)),
+            )
+          : savedMocks;
+      return applyToolMocks(assembled, toolMocks, protocol);
+    },
     replyChoice: params.replyChoice,
     natives: PLAYGROUND_NATIVES,
     // NOTE: simulated, so the operator sees the agent choose a document, which is what they came to see.

@@ -24,6 +24,12 @@ import {
   normalizeToolShapes,
 } from "@/modules/tool-definitions/normalize";
 import {
+  announceFollowedAgents,
+  type CodeToolRowPatch,
+  type RenameToolResult,
+  renameCustomTool,
+} from "@/modules/tool-definitions/rename";
+import {
   type ResourceReferences,
   TOOL_LABEL_MAX,
 } from "@/modules/tool-definitions/service";
@@ -369,6 +375,7 @@ export async function updateCodeTool(
   const data = assertCodeToolPatchValid(patch);
   const warnings =
     data.code !== undefined ? await checkCodeToolSyntax(data.code) : [];
+  let followed: RenameToolResult["agents"] = [];
   const tool = await runScopedOn(base, ctx, async (db) => {
     // The namespace lock before the row lock, for the ordering reason `updateToolDefinition` in
     // tool-definitions/service.ts spells out.
@@ -384,8 +391,7 @@ export async function updateCodeTool(
       throw new NotFoundError("code tool not found", "errors.codeToolNotFound");
     }
     if (data.name) await assertNameFree(db, data.name, id, current.name);
-    const patchData: Prisma.CodeToolDefinitionUpdateInput = {};
-    if (data.name !== undefined) patchData.name = data.name;
+    const patchData: CodeToolRowPatch = {};
     if (data.label !== undefined) patchData.label = data.label;
     if (data.description !== undefined)
       patchData.description = data.description;
@@ -396,6 +402,18 @@ export async function updateCodeTool(
     if (data.silenceTruncationAlert !== undefined)
       patchData.silenceTruncationAlert = data.silenceTruncationAlert;
     if (data.sensitive !== undefined) patchData.sensitive = data.sensitive;
+    // NOTE: The rename first, against the row as it was (updateToolDefinition says why).
+    if (data.name !== undefined && data.name !== current.name) {
+      followed = (
+        await renameCustomTool(db, {
+          kind: "code",
+          id,
+          from: current.name,
+          to: data.name,
+          reason: "console",
+        })
+      ).agents;
+    }
     await db.codeToolDefinition.update({ where: { id }, data: patchData });
     const row = await db.codeToolDefinition.findUniqueOrThrow({
       where: { id },
@@ -414,6 +432,7 @@ export async function updateCodeTool(
     }
     return toDto(row);
   });
+  announceFollowedAgents(ctx, followed);
   return { tool, warnings };
 }
 

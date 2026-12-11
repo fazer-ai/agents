@@ -14,7 +14,6 @@ import {
   assertDecisionActionArgs,
   DecisionToolUnknownError,
 } from "@/modules/agents/service";
-import { renameDecisionActionTools } from "@/modules/agents/transfer";
 import {
   type DecisionQuestion,
   decisionsIssues,
@@ -30,6 +29,7 @@ import {
   type FillContext,
 } from "@/modules/decisions/tool-args";
 import { attributeFillsOf } from "@/modules/observe/job";
+import { carryToolRenames } from "@/modules/tool-definitions/rename";
 
 // A decisions rule calling one of the tenant's own tools (agents#1223): the arguments are fixed or
 // filled from what the observation knows, checked against the tool's schema when the rule is saved,
@@ -980,13 +980,13 @@ describe("an imported rule on a renamed tool", () => {
     };
     // A bundled custom tool named after a native is stored under another name; the native's own
     // rules keep naming the native.
-    const out = renameDecisionActionTools(
+    const out = carryToolRenames(
       bag,
       new Map([
         ["Lookup", "lookup_2"],
         ["set_labels", "set_labels_2"],
       ]),
-    );
+    ) as typeof bag;
     const rules = (
       (out.monitoring as Record<string, unknown>).decisions as {
         rules: { action: { tool: string } }[];

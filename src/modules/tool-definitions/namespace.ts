@@ -12,6 +12,13 @@ export async function lockToolNames(db: ScopedDb): Promise<void> {
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(current_setting('app.tenant_id') || ':tool-names', 0))`;
 }
 
+// The same lock in shared mode, for a writer that stores references by tool name without writing a
+// tool row (an import that brings no components): it waits for a rename in flight and holds the next
+// one until it commits, without queueing behind another holder of the shared mode.
+export async function lockToolNamesShared(db: ScopedDb): Promise<void> {
+  await db.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(current_setting('app.tenant_id') || ':tool-names', 0))`;
+}
+
 // The rest of the namespace, which is not two tables but four kinds. `dropDuplicateToolNames` is
 // the backstop for all of them and it decides by ASSEMBLY ORDER, so the loser is silent: a code
 // tool named `search_knowledge` exists in the console, is granted, and never reaches the model

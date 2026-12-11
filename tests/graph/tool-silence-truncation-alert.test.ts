@@ -162,6 +162,7 @@ describe("the turn's HTTP builder", () => {
       const [tool] = buildHttpTools(
         [
           {
+            id: 1n,
             name: "busca",
             description: null,
             method: "GET",

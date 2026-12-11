@@ -86,6 +86,7 @@ import { registerSuggestionReviewHandler } from "@/modules/rag/suggestion-review
 import { startScheduler, stopScheduler } from "@/modules/scheduler/worker";
 import { ensureAllSpendPolls } from "@/modules/spend-ceiling/arm";
 import { registerSpendPollHandler } from "@/modules/spend-ceiling/poll";
+import { keepReservingNativeToolNames } from "@/modules/tool-definitions/reserve-native-names";
 import {
   ensureAllInboundSweeps,
   registerInboundSweepHandlers,
@@ -117,6 +118,12 @@ for (const { line, checked } of await assertConnectionBudget()) {
   if (checked) logger.info("Connection budget %s", line);
   else logger.warn("Connection budget %s (DB unavailable?); continuing", line);
 }
+
+// Before the port is bound, so no turn assembles a custom tool still under a native name
+// (src/modules/tool-definitions/reserve-native-names.ts). Each tenant is marked per name, so a boot
+// after the first finds nothing to do. A tenant left unsettled (a lock timeout, a database that did
+// not answer) is tried again in the background with a growing wait, and the boot goes on.
+const stopNativeReservation = await keepReservingNativeToolNames();
 
 // NOTE: The openapi plugin builds its document once, on the first request for it, from route schemas
 // that Elysia rewrites in place as it compiles each route's validators (it adds
@@ -350,6 +357,7 @@ installShutdownHandlers({
   stop: () => {
     stopOutboundWorker();
     stopScheduler();
+    stopNativeReservation();
     stopDebounceWorker();
     stopCompactionWorker();
     stopAlertWorker();

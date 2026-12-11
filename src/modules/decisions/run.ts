@@ -16,6 +16,7 @@ import {
   withFenceReporter,
 } from "@/graph/tools/fence-report";
 import { AMBIGUOUS_MCP_NAME, isMcpArgumentRefusal } from "@/graph/tools/mcp";
+import type { CustomToolKeying } from "@/graph/tools/name-owners";
 import { isSensitiveTool } from "@/graph/tools/sensitive";
 import { sentNothing } from "@/modules/chatwoot/client";
 import { prepareArgs } from "./arguments";
@@ -158,13 +159,55 @@ export async function applyDecisions(
   progress: DecisionProgress = {},
   latchAhead: LatchAhead = async () => true,
   fill: DecisionFill | null = null,
+  // The custom tool row a rule's tool name resolves to in this agent's toolset, and the names a
+  // recorded rename moved that row off (`customToolKeying`). Undefined keys the rule by the name.
+  identityOf: (tool: string) => CustomToolKeying | undefined = () => undefined,
 ): Promise<DecisionTickReport> {
-  const keys = config.rules.map(ruleStateKey);
+  // Each rule's trigger state keys (docs/decisions.md, "Trigger state across a rename"). A rule is
+  // named to the writers by its identity: a rule on a custom tool by the tool's row, which no rename
+  // changes, and every writer adds the key by the name the rule has at that moment
+  // (`withCurrentNameKeys`). It is held by either, and also by a key under a name the row had
+  // before, which an earlier release left state under, released and kept with it but never written,
+  // unless a rule here has that key as its own or another row that bore the name has its key beside
+  // it: a tool does not inherit state from the tool that took its old name.
+  const ownNames = new Set(config.rules.map((r) => ruleStateKey(r)));
+  const identityKeys = config.rules.map((r) => {
+    const identity = identityOf(r.action.tool);
+    return identity === undefined
+      ? ruleStateKey(r)
+      : ruleStateKey(r, identity.row);
+  });
+  // A key under a former name is this row's only when no other row that bore the name has its own
+  // key beside it: this release writes a row key with every name key, and an earlier release wrote
+  // the name key alone, so a name key with a rival's row key next to it is the rival's state.
+  const formerKeys = config.rules.map((r) =>
+    (identityOf(r.action.tool)?.former ?? [])
+      .filter(
+        (was) =>
+          !was.rivals.some((rival) => latched.has(ruleStateKey(r, rival))),
+      )
+      .map((was) =>
+        ruleStateKey({ ...r, action: { ...r.action, tool: was.name } }),
+      )
+      .filter((k) => !ownNames.has(k)),
+  );
+  // What a write names for each rule: the identity, and the former keys to release and keep.
+  const stateKeys = config.rules.map((_, at) => [
+    identityKeys[at] ?? "",
+    ...(formerKeys[at] ?? []),
+  ]);
+  // What holds a rule back: those, and the key by the name it has in the rules this tick read.
+  const heldBy = config.rules.map((r, at) => [
+    ...(stateKeys[at] ?? []),
+    ruleStateKey(r),
+  ]);
   const triggers = config.rules.map(triggerOf);
   const { fired, missed, held } = evaluateRules(
     config.rules,
     answers,
-    (rule) => triggers[rule] === "each_time" || !latched.has(keys[rule] ?? ""),
+    (rule) =>
+      triggers[rule] === "each_time" ||
+      !(heldBy[rule] ?? []).some((k) => latched.has(k)),
   );
   const withMerged = (r: ActionReport, f: FiredAction): ActionReport =>
     f.merged.length > 0 ? { ...r, merged: [...f.merged] } : r;
@@ -182,8 +225,7 @@ export async function applyDecisions(
     const f = fired[at];
     if (!f) return [];
     return [f.rule, ...f.merged].flatMap((rule) => {
-      const key = keys[rule];
-      return key && triggers[rule] !== "each_time" ? [key] : [];
+      return triggers[rule] !== "each_time" ? [identityKeys[rule] ?? ""] : [];
     });
   };
   // Latched ahead of dispatch, by fired action (LatchAhead).
@@ -218,7 +260,7 @@ export async function applyDecisions(
   const quiet = new Set<number>();
   const missedReleases = (): string[] =>
     missed.flatMap(({ rule }) =>
-      triggers[rule] === "on_start" && keys[rule] ? [keys[rule]] : [],
+      triggers[rule] === "on_start" ? (stateKeys[rule] ?? []) : [],
     );
   const settled = () => {
     progress.release = missedReleases();
@@ -333,7 +375,7 @@ export async function applyDecisions(
       latch: [...latch],
       release: missedReleases(),
       undo: [...new Set(undone())],
-      keep: [...new Set(keys)],
+      keep: [...new Set(stateKeys.flat())],
     };
   };
   // A group is a RUN of consecutive actions whose tool commits calls that arrive together as one

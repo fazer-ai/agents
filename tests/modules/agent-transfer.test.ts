@@ -2302,9 +2302,8 @@ describe.skipIf(!dbUp)("agent export/import with components", () => {
       (g) => g?.source === "HTTP" && g.tool === "lookup_order",
     );
     if (grant?.source === "HTTP") grant.tool = "skip_reply";
-    // `skip_reply_2` already exists on the destination: it is REUSED, warned, the way any
-    // same-name component is, so a second import of the same bundle lands on the same row and the
-    // bundle's tool is not stored under a third name.
+    // `skip_reply_2` already exists on the destination and is some other tool: the bundled one is
+    // not stored onto it, and a second import of the same bundle lands on the row the first wrote.
     const existing = await suDb.toolDefinition.create({
       data: {
         tenantId: dstTenant,
@@ -2315,38 +2314,46 @@ describe.skipIf(!dbUp)("agent export/import with components", () => {
         allowedHosts: ["api.example.com"],
       },
     });
-    const { agent, warnings } = await importAgent(dstCtx(), bundle, appDb);
+    const first = await importAgent(dstCtx(), structuredClone(bundle), appDb);
+    const second = await importAgent(dstCtx(), structuredClone(bundle), appDb);
+    expect(
+      await suDb.toolDefinition.findUnique({
+        where: { id: existing.id },
+        select: { name: true, label: true },
+      }),
+    ).toEqual({ name: "skip_reply_2", label: "Já existia" });
     const row = await suDb.toolDefinition.findFirst({
-      where: { tenantId: dstTenant, name: "skip_reply_2" },
+      where: { tenantId: dstTenant, name: "skip_reply_3" },
     });
-    expect(row?.id).toBe(existing.id);
-    expect(row?.label).toBe("Já existia");
+    expect(row).not.toBeNull();
     expect(
       await suDb.toolDefinition.count({
         where: {
           tenantId: dstTenant,
-          name: { in: ["skip_reply", "skip_reply_3"] },
+          name: { in: ["skip_reply", "skip_reply_4"] },
         },
       }),
     ).toBe(0);
     expect(
-      warnings.some(
+      first.warnings.some(
         (w) =>
           w.code === "httpToolRenamed" &&
           w.params?.name === "skip_reply" &&
-          w.params?.renamed === "skip_reply_2",
+          w.params?.renamed === "skip_reply_3",
       ),
     ).toBe(true);
     expect(
-      warnings.some(
-        (w) => w.code === "httpToolReused" && w.params?.name === "skip_reply_2",
+      second.warnings.some(
+        (w) => w.code === "httpToolReused" && w.params?.name === "skip_reply_3",
       ),
     ).toBe(true);
-    const grants = await suDb.agentToolSelection.findMany({
-      where: { agentId: BigInt(agent.id), source: "HTTP" },
-      select: { toolDefinitionId: true },
-    });
-    expect(grants.map((g) => g.toolDefinitionId)).toEqual([row?.id ?? null]);
+    for (const { agent } of [first, second]) {
+      const grants = await suDb.agentToolSelection.findMany({
+        where: { agentId: BigInt(agent.id), source: "HTTP" },
+        select: { toolDefinitionId: true },
+      });
+      expect(grants.map((g) => g.toolDefinitionId)).toEqual([row?.id ?? null]);
+    }
   });
 
   // A bundle can carry the suffix itself (`calculator` and `calculator_2` side by side). Choosing the

@@ -370,6 +370,22 @@ A person on the team can address a watcher through a private note, and the watch
 
 **Fences.** The tick asks `reasonStillWanted` at load and at every tool hop: a note queued before the trigger was switched off (or the engine changed to `decisions`) is withdrawn as `analysis_changed`, like a burst queued before a switch to `on_resolve`.
 
+### Who is attending (issue #1984)
+
+A watcher beside an answering AI agent (an SDR that moves the card and fills the fields itself) would otherwise run a model call on every customer burst only to decide it has nothing to do, and act on the same card as the agent. `settings.monitoring.attendedBy` narrows which bursts the watcher looks at, per agent, on the console's Observation block (Behavior tab), over REST and through `agent_settings_set`:
+
+- `any` (the default, and what a missing or unknown value reads as): every burst, as before the key existed.
+- `human`: only while a person is attending. While an AI agent holds the conversation, a burst arms nothing and no model or classifier call is made.
+- `ai`: only while an AI agent is attending, for a watcher that reviews the AI's work.
+
+**Bursts only.** The final pass on resolve (`analysis: "on_resolve"`, and the one `incremental` adds) runs whoever was attending: the mirror says `resolved` by then, and no resolve event names the status before it (the fork dispatches `conversation_status_changed` after commit, with no `changed_attributes`). A note turn (`notes.trigger`) is a person's request and runs whoever is attending. The console disables the select under `on_resolve` and hides it under `notes_only`.
+
+**Who is attending** is read off the mirror (`attendanceOf` in `src/modules/observe/settings.ts` and `attendanceNow` in `src/modules/observe/job.ts`): an AI agent while the conversation is `pending`, no person is assigned, and whoever answers it is an AI. That is the inbox's bound responder, whichever of our bots holds the conversation (the receiver answers a held conversation with the inbox's current responder, `observerRuntimeForRoute`), or the holding bot's own agent on an inbox with no responder, and it counts when its agent is enabled and not monitoring. A bot this instance did not provision is taken as answering. Anything else is a person: `open` or `snoozed`, a person assigned, a handoff, a reply from the phone (the takeover moves it to `open`), or a pending conversation whose answerer is a watcher or is switched off.
+
+**Where it is asked.** At the arm (`armObserve`), so a burst while the other side attends leaves no row. Again in the tick after the contact gate, before Chatwoot is read and before any model call, because a debounce window can span a handoff and the setting may have changed since. And at every tool hop (the fence, refusal `attended_by`), so a conversation handed back while the model answered gets no write. The hop right after the watcher's own transfer is not asked, since its status change would cancel the assignment the transfer is making. A skipped tick leaves an `observe` line with `skipped: "attended_by"` and the attendance it read. An unreadable attendance runs, as before the key existed.
+
+The watcher's memory keeps receiving every message regardless (continuous ingestion), so when it runs after a handoff it reads the whole conversation.
+
 ## A person answering the customer ends the attendance (`takeover.onHumanReply`, issue #430)
 
 The gate above reads status and assignee, and **nothing writes them when a colleague simply answers**. Measured on a live fork: a reply typed in the Chatwoot composer leaves the conversation `pending` with no assignee even with `enable_auto_assignment` on, and so does a reply typed on the phone paired to the number the inbox is connected to. Chatwoot's own `mark_pending_conversation_as_open_for_human_response` is guarded by `captain_pending_conversation?`, which the fork hard-returns `false`. So the next customer message drives a full turn and the agent speaks into a thread a person is already holding.

@@ -32,6 +32,16 @@ export const NOTE_PREFIX_MAX_CHARS = 40;
 // row written before the key existed, or with a value this build does not know, keeps today's path.
 export type MonitoringEngine = "llm" | "decisions";
 
+// WHO MUST BE HANDLING THE CONVERSATION for the watcher to look at a burst. `any` is every
+// conversation, the default, so an agent that observed before this key existed does exactly what it
+// did. `human` skips while an AI agent holds the conversation (a monitor that works the team's
+// conversations while an SDR agent does its own bookkeeping), `ai` skips while a person does (a
+// monitor reviewing the AI). Asked of customer bursts only: the final pass on resolve and a note a
+// person wrote to the watcher run whoever was attending (docs/chatwoot.md, "Who is attending").
+export type MonitoringAttendedBy = "any" | "human" | "ai";
+
+export type Attendance = "human" | "ai";
+
 export interface MonitoringConfig {
   engine: MonitoringEngine;
   // The `decisions` engine's block, CARRIED as stored and validated where it is used
@@ -43,6 +53,7 @@ export interface MonitoringConfig {
   // trigger `off` it reads as `all`, since a watcher told to run on notes only and deaf to notes would
   // never run, which nobody configures on purpose.
   analysis: MonitoringAnalysis;
+  attendedBy: MonitoringAttendedBy;
   notes: MonitoringNotes;
   // How much of the conversation the model reads, in messages, newest first.
   window: { messages: number };
@@ -55,6 +66,7 @@ export const MONITORING_DEFAULTS: Readonly<MonitoringConfig> = Object.freeze({
   engine: "llm",
   decisions: null,
   analysis: "incremental",
+  attendedBy: "any" as MonitoringAttendedBy,
   notes: { trigger: "off" as MonitoringNoteTrigger, prefix: "" },
   window: { messages: 20 },
   debounce: { windowSeconds: 20, maxWindowSeconds: 60 },
@@ -126,10 +138,15 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
     notesBag.trigger === "all" || notesBag.trigger === "prefix"
       ? notesBag.trigger
       : "off";
+  const attendedBy: MonitoringAttendedBy =
+    bag.attendedBy === "human" || bag.attendedBy === "ai"
+      ? bag.attendedBy
+      : "any";
   return {
     engine,
     decisions: projectDecisionsBlock(bag.decisions),
     analysis,
+    attendedBy,
     notes: {
       trigger:
         analysis === "notes_only" && storedTrigger === "off"
@@ -169,3 +186,27 @@ export const burstsArm = (cfg: MonitoringConfig) =>
   cfg.analysis === "incremental";
 export const resolveArms = (cfg: MonitoringConfig) =>
   cfg.analysis !== "notes_only";
+
+// WHO HOLDS THE CONVERSATION, read off the mirror: an AI agent while it is `pending`, nobody on the
+// team is assigned, and whoever answers it is an AI (`holderAnswers`: the inbox's responder, or the
+// holding bot's agent on an inbox with none, enabled and not monitoring, or a bot this instance does
+// not know). Anything else is the team's: `open` or `snoozed`, a person assigned, a handoff made, a
+// reply sent from the phone (the takeover moves it to `open`), or a pending conversation whose
+// answerer is a watcher or is switched off.
+export function attendanceOf(
+  conv: { status: string | null; assigneeType: string | null },
+  holderAnswers: boolean,
+): Attendance {
+  if (conv.status !== "pending" || conv.assigneeType === "User") return "human";
+  return holderAnswers ? "ai" : "human";
+}
+
+// Whether the setting lets the watcher look at a conversation held this way. Unknown (null) runs:
+// a reading nobody could make is not a reason to drop a verdict.
+export function attendanceAllows(
+  cfg: Pick<MonitoringConfig, "attendedBy">,
+  attendance: Attendance | null,
+): boolean {
+  if (cfg.attendedBy === "any" || attendance === null) return true;
+  return cfg.attendedBy === attendance;
+}

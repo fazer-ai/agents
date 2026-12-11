@@ -115,6 +115,9 @@ import {
 } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
 import {
+  type Attendance,
+  attendanceAllows,
+  attendanceOf,
   burstsArm,
   type MonitoringConfig,
   readMonitoringConfig,
@@ -197,6 +200,7 @@ const REFUSAL_ENDING = {
   agent_no_longer_on_inbox: "info",
   contact_auth_refused: "info",
   contact_auth_unreadable: "retry",
+  attended_by: "info",
 } as const satisfies Record<string, "retry" | "info" | "warn">;
 type Refusal = keyof typeof REFUSAL_ENDING;
 
@@ -351,6 +355,72 @@ function readNoteIds(
     : [];
 }
 
+// WHO IS ATTENDING THE CONVERSATION NOW, for `monitoring.attendedBy` (docs/chatwoot.md, "Who is
+// attending"): the mirror's status and assignee, and whether whoever answers it is an AI. That is the
+// inbox's bound responder, or the holding bot's own agent on an inbox with none; a bot this instance
+// did not provision is somebody else's and taken as answering. Null when nothing could be read (no
+// mirror row, a failed read), which the setting treats as "run".
+export async function attendanceNow(p: {
+  tenantId: bigint;
+  instanceId: bigint;
+  conversationId: number;
+  base: PrismaClient;
+}): Promise<Attendance | null> {
+  try {
+    return await runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
+      const conv = await db.conversation.findUnique({
+        where: {
+          tenantId_chatwootInstanceId_chatwootConversationId: {
+            tenantId: p.tenantId,
+            chatwootInstanceId: p.instanceId,
+            chatwootConversationId: p.conversationId,
+          },
+        },
+        select: {
+          status: true,
+          assigneeType: true,
+          assigneeId: true,
+          inbox: { select: { agentId: true } },
+        },
+      });
+      if (!conv) return null;
+      if (conv.status !== "pending" || conv.assigneeType === "User")
+        return attendanceOf(conv, false);
+      // A bot of ours holding it is answered by the inbox's CURRENT responder, as the receiver
+      // routes it (`observerRuntimeForRoute`), and by its own agent only where the inbox has none.
+      let answerer = conv.inbox?.agentId ?? null;
+      if (conv.assigneeType === "AgentBot" && conv.assigneeId !== null) {
+        const bot = await db.chatwootAgentBot.findFirst({
+          where: {
+            tenantId: p.tenantId,
+            chatwootInstanceId: p.instanceId,
+            chatwootAgentBotId: conv.assigneeId,
+          },
+          select: { agentId: true },
+        });
+        if (bot === null) return attendanceOf(conv, true);
+        answerer ??= bot.agentId;
+      }
+      const agent =
+        answerer === null
+          ? null
+          : await db.agent.findUnique({
+              where: { id: answerer },
+              select: { enabled: true, mode: true },
+            });
+      const holderAnswers =
+        agent?.enabled === true && !isMonitoring(agent.mode);
+      return attendanceOf(conv, holderAnswers);
+    });
+  } catch (err) {
+    logger.warn(
+      { err },
+      `observe: could not read who is attending (conv=${String(p.conversationId)})`,
+    );
+    return null;
+  }
+}
+
 function readResolveMark(payload: unknown): number | null {
   if (!payload || typeof payload !== "object") return null;
   const v = (payload as Record<string, unknown>).resolveMark;
@@ -368,6 +438,24 @@ export async function armObserve(
   // NOTE: OBSERVATION IS THE MODE, and nothing else switches it on: an enabled monitoring agent on
   // the inbox is one the operator wants looking. Switching it off is disabling it or taking it off.
   if (!reasonStillWanted(p.reason, p.cfg)) return "off";
+  // WHO IS ATTENDING (`monitoring.attendedBy`), asked of a burst before a row exists: a burst while
+  // the other side holds the conversation arms nothing, and the tick asks again (a window can span a
+  // handoff). The resolve and a person's note are not asked.
+  if (
+    p.reason === "burst" &&
+    !attendanceAllows(
+      p.cfg,
+      p.cfg.attendedBy === "any"
+        ? null
+        : await attendanceNow({
+            tenantId: p.tenantId,
+            instanceId: p.instanceId,
+            conversationId: p.conversationId,
+            base: p.base,
+          }),
+    )
+  )
+    return "off";
   const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
   const dedupeKey =
     p.reason === "note"
@@ -532,6 +620,7 @@ export async function armObserve(
             ...(p.reason === "resolved" && p.mark != null
               ? { resolveMark: p.mark }
               : {}),
+
             ...(p.attaching === true ? { attaching: true } : {}),
             // Carried across re-arms, so an allow asked before the refusal and landing after a newer
             // one still finds it.
@@ -1686,6 +1775,26 @@ export async function runObserve(
     return { outcome: "done" };
   }
 
+  // NOTE: WHO IS ATTENDING, asked again before anything is spent (`monitoring.attendedBy`): the arm
+  // asked it, but a debounce window can span a handoff, and the setting may have changed since. Only
+  // a burst is asked; the fence asks again before each write.
+  if (reason === "burst" && mon.attendedBy !== "any") {
+    const attendance = await attendanceNow({
+      tenantId,
+      instanceId,
+      conversationId,
+      base,
+    });
+    if (!attendanceAllows(mon, attendance)) {
+      line(
+        "skipped",
+        { skipped: "attended_by", attendedBy: mon.attendedBy, attendance },
+        "info",
+      );
+      return { outcome: "done" };
+    }
+  }
+
   const bot = await loadAgentBot(tenantId, instanceId, agentId, base);
   // MUTED: this is where the guarantee that a watcher never answers lives. `loadAgentConfig`
   // keeps refusing monitoring agents for every customer-facing caller; here `ignoreMode` plus a
@@ -1847,6 +1956,22 @@ export async function runObserve(
         ruledNow === "unreadable"
           ? "contact_auth_unreadable"
           : "contact_auth_refused";
+      return false;
+    }
+    // Who is attending, against the mirror now: a conversation handed back to the AI while the model
+    // answered is out of a `human` watcher's scope before its next write. Not asked right after this
+    // tick's own transfer, whose status change would otherwise cancel the assignment it is making.
+    if (
+      reason === "burst" &&
+      !afterOwnTransfer &&
+      monNow !== null &&
+      monNow.attendedBy !== "any" &&
+      !attendanceAllows(
+        monNow,
+        await attendanceNow({ tenantId, instanceId, conversationId, base }),
+      )
+    ) {
+      refusal = "attended_by";
       return false;
     }
     const rows = await runScopedOn(base, sysCtx(tenantId), async (db) => {

@@ -200,6 +200,7 @@ const REFUSAL_ENDING = {
   agent_no_longer_on_inbox: "info",
   contact_auth_refused: "info",
   contact_auth_unreadable: "retry",
+  attended_by: "info",
 } as const satisfies Record<string, "retry" | "info" | "warn">;
 type Refusal = keyof typeof REFUSAL_ENDING;
 
@@ -325,12 +326,6 @@ export interface ArmObserveParams {
   // command's id is about the erased episode. Null on a resolve, which the reopen check covers (the
   // command reopens it).
   atMessageId?: number | null;
-  // A resolve's STATUS BEFORE IT, as the delivery states it (`changed_attributes`, or the mirror's
-  // own transition): who was attending before the resolve is what `monitoring.attendedBy` asks of the
-  // final pass. Null when this delivery cannot say (`conversation_resolved` carries no
-  // `changed_attributes`), and then an agent with a non-default setting leaves the arm to the
-  // delivery that can (`conversation_status_changed`, sent for the same resolve).
-  previousStatus?: string | null;
   // WHEN THE GATE'S ALLOW WAS ASKED (`observerArmPermit`). A refusal asked at or after it has
   // retired the row and left its own ask time there (`retireRefusedObserve`); this arm then arms
   // nothing, since the newer answer is the refusal. Absent, the arm is not fenced.
@@ -360,24 +355,16 @@ function readNoteIds(
     : [];
 }
 
-function readAttendedBefore(payload: unknown): Attendance | null {
-  if (!payload || typeof payload !== "object") return null;
-  const v = (payload as Record<string, unknown>).attendedBefore;
-  return v === "human" || v === "ai" ? v : null;
-}
-
 // WHO IS ATTENDING THE CONVERSATION NOW, for `monitoring.attendedBy` (docs/chatwoot.md, "Who is
-// attending"): the mirror's status and assignee, the watcher's own bot, and whether it is the inbox's
-// bound agent, in one read. `status` replaces the mirror's for a resolve, whose row already says
-// `resolved`: the question there is about the status before it. Null when nothing could be read (no
-// mirror row, a failed read), which the setting treats as "run".
+// attending"): the mirror's status and assignee, and whether the bot holding it answers, in one
+// read. The holder is the assigned bot, or the inbox's bound agent when the mirror names no assignee;
+// a bot this instance did not provision is somebody else's and taken as answering. Null when nothing
+// could be read (no mirror row, a failed read), which the setting treats as "run".
 export async function attendanceNow(p: {
   tenantId: bigint;
   instanceId: bigint;
   conversationId: number;
-  agentId: bigint;
   base: PrismaClient;
-  status?: string;
 }): Promise<Attendance | null> {
   try {
     return await runScopedOn(p.base, sysCtx(p.tenantId), async (db) => {
@@ -397,27 +384,33 @@ export async function attendanceNow(p: {
         },
       });
       if (!conv) return null;
-      const bot = await db.chatwootAgentBot.findUnique({
-        where: {
-          tenantId_chatwootInstanceId_agentId: {
+      if (conv.status !== "pending" || conv.assigneeType === "User")
+        return attendanceOf(conv, false);
+      const answers = (a: { enabled: boolean; mode: string } | null) =>
+        a?.enabled === true && !isMonitoring(a.mode);
+      let holderAnswers: boolean;
+      if (conv.assigneeType === "AgentBot" && conv.assigneeId !== null) {
+        const bot = await db.chatwootAgentBot.findFirst({
+          where: {
             tenantId: p.tenantId,
             chatwootInstanceId: p.instanceId,
-            agentId: p.agentId,
+            chatwootAgentBotId: conv.assigneeId,
           },
-        },
-        select: { chatwootAgentBotId: true },
-      });
-      return attendanceOf(
-        {
-          status: p.status ?? conv.status,
-          assigneeType: conv.assigneeType,
-          assigneeId: conv.assigneeId,
-        },
-        {
-          ownAgentBotId: bot?.chatwootAgentBotId ?? null,
-          isInboxResponder: conv.inbox?.agentId === p.agentId,
-        },
-      );
+          select: { agent: { select: { enabled: true, mode: true } } },
+        });
+        holderAnswers = bot === null ? true : answers(bot.agent);
+      } else {
+        const bound = conv.inbox?.agentId ?? null;
+        holderAnswers =
+          bound !== null &&
+          answers(
+            await db.agent.findUnique({
+              where: { id: bound },
+              select: { enabled: true, mode: true },
+            }),
+          );
+      }
+      return attendanceOf(conv, holderAnswers);
     });
   } catch (err) {
     logger.warn(
@@ -445,30 +438,24 @@ export async function armObserve(
   // NOTE: OBSERVATION IS THE MODE, and nothing else switches it on: an enabled monitoring agent on
   // the inbox is one the operator wants looking. Switching it off is disabling it or taking it off.
   if (!reasonStillWanted(p.reason, p.cfg)) return "off";
-  // WHO IS ATTENDING (`monitoring.attendedBy`), asked before a row exists: a burst while the wrong
-  // party holds the conversation arms nothing, and the tick asks again (a window can span a handoff).
-  // A resolve is asked about the status BEFORE it, and recorded on the row for the tick; one no
-  // delivery can place is left to the delivery that can under a non-default setting. A note is a
-  // request from a person, never fenced here.
-  const ids = {
-    tenantId: p.tenantId,
-    instanceId: p.instanceId,
-    conversationId: p.conversationId,
-    agentId: p.agentId,
-    base: p.base,
-  };
-  let attendedBefore: Attendance | null = null;
-  if (p.reason === "resolved") {
-    const prev = p.previousStatus ?? null;
-    attendedBefore =
-      prev !== null && prev !== "resolved"
-        ? await attendanceNow({ ...ids, status: prev })
-        : null;
-    if (p.cfg.attendedBy !== "any" && attendedBefore === null) return "off";
-    if (!attendanceAllows(p.cfg, attendedBefore)) return "off";
-  } else if (p.reason === "burst" && p.cfg.attendedBy !== "any") {
-    if (!attendanceAllows(p.cfg, await attendanceNow(ids))) return "off";
-  }
+  // WHO IS ATTENDING (`monitoring.attendedBy`), asked of a burst before a row exists: a burst while
+  // the other side holds the conversation arms nothing, and the tick asks again (a window can span a
+  // handoff). The resolve and a person's note are not asked.
+  if (
+    p.reason === "burst" &&
+    !attendanceAllows(
+      p.cfg,
+      p.cfg.attendedBy === "any"
+        ? null
+        : await attendanceNow({
+            tenantId: p.tenantId,
+            instanceId: p.instanceId,
+            conversationId: p.conversationId,
+            base: p.base,
+          }),
+    )
+  )
+    return "off";
   const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
   const dedupeKey =
     p.reason === "note"
@@ -633,11 +620,7 @@ export async function armObserve(
             ...(p.reason === "resolved" && p.mark != null
               ? { resolveMark: p.mark }
               : {}),
-            // Who was attending before this resolve, for the tick's own ask: the mirror then says
-            // `resolved`, which names nobody.
-            ...(p.reason === "resolved" && attendedBefore !== null
-              ? { attendedBefore }
-              : {}),
+
             ...(p.attaching === true ? { attaching: true } : {}),
             // Carried across re-arms, so an allow asked before the refusal and landing after a newer
             // one still finds it.
@@ -687,8 +670,6 @@ export interface ObservePayload {
   // The notes a note turn reads whole, oldest first. Absent or empty for any other reason.
   noteIds?: number[];
   attaching?: boolean;
-  // A resolve's attendance before it, recorded by the arm (`ArmObserveParams.previousStatus`).
-  attendedBefore?: Attendance | null;
 }
 
 export function parseObservePayload(
@@ -721,7 +702,6 @@ export function parseObservePayload(
         ? payload.atMessageId
         : null,
     ...(payload.attaching === true ? { attaching: true } : {}),
-    attendedBefore: readAttendedBefore(payload),
   };
 }
 
@@ -1795,21 +1775,16 @@ export async function runObserve(
     return { outcome: "done" };
   }
 
-  // NOTE: WHO IS ATTENDING, asked again before anything is spent (`monitoring.attendedBy`): the arm asked
-  // it, but a debounce window can span a handoff, and the setting may have changed since. A burst is
-  // asked of the mirror now, a resolve of the attendance its arm recorded before the resolve (the
-  // mirror now says `resolved`). A note turn is a person's request and is not asked.
-  if (reason !== "note" && mon.attendedBy !== "any") {
-    const attendance =
-      reason === "resolved"
-        ? (p.attendedBefore ?? null)
-        : await attendanceNow({
-            tenantId,
-            instanceId,
-            conversationId,
-            agentId,
-            base,
-          });
+  // NOTE: WHO IS ATTENDING, asked again before anything is spent (`monitoring.attendedBy`): the arm
+  // asked it, but a debounce window can span a handoff, and the setting may have changed since. Only
+  // a burst is asked; the fence asks again before each write.
+  if (reason === "burst" && mon.attendedBy !== "any") {
+    const attendance = await attendanceNow({
+      tenantId,
+      instanceId,
+      conversationId,
+      base,
+    });
     if (!attendanceAllows(mon, attendance)) {
       line(
         "skipped",
@@ -1981,6 +1956,20 @@ export async function runObserve(
         ruledNow === "unreadable"
           ? "contact_auth_unreadable"
           : "contact_auth_refused";
+      return false;
+    }
+    // Who is attending, against the mirror now: a conversation handed back to the AI while the model
+    // answered is out of a `human` watcher's scope before its next write.
+    if (
+      reason === "burst" &&
+      monNow !== null &&
+      monNow.attendedBy !== "any" &&
+      !attendanceAllows(
+        monNow,
+        await attendanceNow({ tenantId, instanceId, conversationId, base }),
+      )
+    ) {
+      refusal = "attended_by";
       return false;
     }
     const rows = await runScopedOn(base, sysCtx(tenantId), async (db) => {

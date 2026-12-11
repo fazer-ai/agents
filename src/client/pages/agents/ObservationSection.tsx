@@ -21,6 +21,8 @@ export function ObservationSection({
 }) {
   const decides = observation.engine === "decisions";
   const notesOnly = !decides && observation.analysis === "notes_only";
+  // The setting fences customer bursts, and `on_resolve` arms none.
+  const onResolveOnly = observation.analysis === "on_resolve";
   const { t } = useTranslation();
   const lim = OBSERVATION_LIMITS;
   const patch = (p: Partial<ObservationState>) =>
@@ -101,12 +103,20 @@ export function ObservationSection({
         {!notesOnly && (
           <FormField
             label={t("editor.observationAttendedBy", "Who is attending")}
-            description={t(
-              "editor.observationAttendedByHint",
-              "While the other side is attending, the conversation is skipped with no model call, asked again right before each pass. Team notes that trigger this agent always run.",
-            )}
+            description={
+              onResolveOnly
+                ? t(
+                    "editor.observationAttendedByOnResolve",
+                    "Applies to the pass after each burst only, so not when this agent looks only at the resolve.",
+                  )
+                : t(
+                    "editor.observationAttendedByHint",
+                    "While the other side is attending, a burst is skipped with no model call, asked again right before each pass. The final pass on resolve and team notes always run.",
+                  )
+            }
           >
             <Select
+              disabled={onResolveOnly}
               value={observation.attendedBy}
               onChange={(e) => {
                 const v = e.target.value;

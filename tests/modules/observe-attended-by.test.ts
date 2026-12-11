@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { AIMessage } from "@langchain/core/messages";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
@@ -10,15 +11,13 @@ import {
 import { chatwootThreadId } from "@/graph/checkpointer";
 import { assertSettingsClosedValues } from "@/modules/agents/service";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
-import {
-  normalizeChatwootEvent,
-  previousStatusOf,
-} from "@/modules/chatwoot/normalize";
+import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
 import { agentSettingsSet } from "@/modules/mcp/write";
 import {
   armObserve,
+  attendanceNow,
   observeDedupeKey,
   observeNoteDedupeKey,
   runObserve,
@@ -51,27 +50,20 @@ describe("the setting and the reading", () => {
     ).toBe("ai");
   });
 
-  const observer = { ownAgentBotId: 77, isInboxResponder: false };
-  const responder = { ownAgentBotId: 77, isInboxResponder: true };
-
-  test("`pending` held by another bot is the AI; everything else is a person", () => {
+  test("`pending` held by a bot that answers is the AI, everything else is a person", () => {
     const at = (
       status: string | null,
       assigneeType: string | null,
-      assigneeId: number | null,
-      w = observer,
-    ) => attendanceOf({ status, assigneeType, assigneeId }, w);
-    expect(at("pending", "AgentBot", 12)).toBe("ai");
-    expect(at("pending", null, null)).toBe("ai");
-    expect(at("open", "AgentBot", 12)).toBe("human");
-    expect(at("open", null, null)).toBe("human");
-    expect(at("snoozed", null, null)).toBe("human");
-    expect(at("pending", "User", 3)).toBe("human");
-    // The watcher's own bot holds new conversations without answering any.
-    expect(at("pending", "AgentBot", 77)).toBe("human");
-    expect(at("pending", null, null, responder)).toBe("human");
-    // ...but another bot on an inbox it is the responder of is still an AI attending.
-    expect(at("pending", "AgentBot", 12, responder)).toBe("ai");
+      holderAnswers: boolean,
+    ) => attendanceOf({ status, assigneeType }, holderAnswers);
+    expect(at("pending", "AgentBot", true)).toBe("ai");
+    expect(at("pending", null, true)).toBe("ai");
+    // A watcher holding it answers nobody.
+    expect(at("pending", "AgentBot", false)).toBe("human");
+    expect(at("pending", null, false)).toBe("human");
+    expect(at("open", "AgentBot", true)).toBe("human");
+    expect(at("snoozed", null, true)).toBe("human");
+    expect(at("pending", "User", true)).toBe("human");
   });
 
   test("`any` lets everything through, the others only their side, and an unknown reading runs", () => {
@@ -84,18 +76,6 @@ describe("the setting and the reading", () => {
     expect(attendanceAllows(cfg("ai"), "ai")).toBe(true);
     expect(attendanceAllows(cfg("ai"), "human")).toBe(false);
     expect(attendanceAllows(cfg("human"), null)).toBe(true);
-  });
-
-  test("the status a resolve moved from is read off `changed_attributes`", () => {
-    expect(
-      previousStatusOf([
-        { updated_at: { previous_value: 1, current_value: 2 } },
-        { status: { previous_value: "pending", current_value: "resolved" } },
-      ]),
-    ).toBe("pending");
-    expect(previousStatusOf(undefined)).toBeNull();
-    expect(previousStatusOf([{ status: {} }])).toBeNull();
-    expect(previousStatusOf({ status: { previous_value: "open" } })).toBeNull();
   });
 
   test("the write boundary takes the three values and refuses anything else", () => {
@@ -154,6 +134,7 @@ const AI_BOT = 19_841;
 let tenantId = 0n;
 let instanceId = 0n;
 let monitorId = 0n;
+let sdrId = 0n;
 let inboxA = 0n;
 let inboxB = 0n;
 let nextConv = 19_840_000;
@@ -230,6 +211,7 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
         settings: {},
       },
     });
+    sdrId = sdr.id;
     for (const [agentId, bot, name] of [
       [monitorId, MONITOR_BOT, "Monitor"],
       [sdr.id, AI_BOT, "SDR"],
@@ -370,7 +352,7 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     convId: number,
     reason: "burst" | "resolved" | "note",
     monitoring: Record<string, unknown>,
-    extra: { previousStatus?: string | null; mark?: number } = {},
+    extra: { mark?: number } = {},
   ) =>
     armObserve({
       tenantId,
@@ -410,14 +392,108 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     expect(await arm(c.convId, "burst", { attendedBy: "ai" })).toBe("armed");
   });
 
-  test("on the inbox the monitor itself is bound to, its own pending conversations are the team's", async () => {
+  test("a monitor holding the conversation is nobody answering, wherever it is bound", async () => {
     const a = await seedConversation(
       { status: "pending", assigneeType: "AgentBot", assigneeId: MONITOR_BOT },
       "B",
     );
     expect(await arm(a.convId, "burst", { attendedBy: "human" })).toBe("armed");
+    expect(await arm(a.convId, "burst", { attendedBy: "ai" })).toBe("off");
+    // On inbox B the bound agent is the monitor itself, so an unassigned pending is the team's.
     const b = await seedConversation({ status: "pending" }, "B");
     expect(await arm(b.convId, "burst", { attendedBy: "ai" })).toBe("off");
+    // On inbox A the bound agent is the SDR, which answers.
+    const c = await seedConversation({ status: "pending" }, "A");
+    expect(await arm(c.convId, "burst", { attendedBy: "human" })).toBe("off");
+    // Another monitor holding it on inbox A is no AI attending either.
+    const d = await seedConversation(
+      { status: "pending", assigneeType: "AgentBot", assigneeId: MONITOR_BOT },
+      "A",
+    );
+    expect(await arm(d.convId, "burst", { attendedBy: "human" })).toBe("armed");
+  });
+
+  test("an answering agent switched off or put on monitoring is no AI attending, a bot nobody here knows is", async () => {
+    const a = await seedConversation(aiHolds);
+    await suDb.agent.update({ where: { id: sdrId }, data: { enabled: false } });
+    try {
+      expect(await arm(a.convId, "burst", { attendedBy: "human" })).toBe(
+        "armed",
+      );
+    } finally {
+      await suDb.agent.update({
+        where: { id: sdrId },
+        data: { enabled: true },
+      });
+    }
+    await suDb.agent.update({
+      where: { id: sdrId },
+      data: { mode: "monitoring" },
+    });
+    try {
+      expect(await arm(a.convId, "burst", { attendedBy: "ai" })).toBe("off");
+    } finally {
+      await suDb.agent.update({
+        where: { id: sdrId },
+        data: { mode: "production" },
+      });
+    }
+    const b = await seedConversation({ ...aiHolds, assigneeId: 99_999 });
+    expect(await arm(b.convId, "burst", { attendedBy: "human" })).toBe("off");
+  });
+
+  test("an unassigned pending conversation on an inbox nobody answers is the team's", async () => {
+    const inboxC = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 1986,
+        name: "Sem agente",
+      },
+      select: { id: true },
+    });
+    const convId = nextConv++;
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: convId,
+        status: "pending",
+        inboxId: inboxC.id,
+        threadId: chatwootThreadId(tenantId, instanceId, convId),
+      },
+    });
+    expect(
+      await attendanceNow({
+        tenantId,
+        instanceId,
+        conversationId: convId,
+        base: appDb,
+      }),
+    ).toBe("human");
+  });
+
+  test("an attendance that cannot be read runs", async () => {
+    expect(
+      await attendanceNow({
+        tenantId,
+        instanceId,
+        conversationId: 1,
+        base: {} as PrismaClient,
+      }),
+    ).toBeNull();
+    // No mirror row either: nothing says the other side holds it.
+    expect(
+      await attendanceNow({
+        tenantId,
+        instanceId,
+        conversationId: 1_998_400,
+        base: appDb,
+      }),
+    ).toBeNull();
+    expect(await arm(1_998_401, "burst", { attendedBy: "human" })).toBe(
+      "armed",
+    );
   });
 
   const runBurst = async (convId: number, model: ScriptedCaptureModel) =>
@@ -487,54 +563,66 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     expect(again.seen.length).toBeGreaterThan(0);
   });
 
-  test("a resolve is asked about who attended before it, and records it for the tick", async () => {
-    const human = { attendedBy: "human" };
-    const a = await seedConversation({ ...aiHolds, status: "resolved" });
-    expect(
-      await arm(a.convId, "resolved", human, {
-        previousStatus: "pending",
-        mark: 1,
+  test("the fence: a conversation handed to the AI while the model answered gets no write", async () => {
+    await setMonitoring({ attendedBy: "human" });
+    const a = await seedConversation(personHolds);
+    const notes: string[] = [];
+    let n = 0;
+    const model = {
+      invoke: async () => new AIMessage(""),
+      bindTools: () => ({
+        invoke: async () => {
+          n++;
+          if (n > 1) return new AIMessage("");
+          await heldBy(a.convId, aiHolds);
+          return new AIMessage({
+            content: "",
+            tool_calls: [
+              { name: "private_note", args: { content: "visto" }, id: "c1" },
+            ],
+          });
+        },
       }),
-    ).toBe("off");
-    expect(await mainRow(a.convId)).toBeNull();
-    // A person had taken it before the resolve: armed, with who attended carried on the row.
-    expect(
-      await arm(a.convId, "resolved", human, {
-        previousStatus: "open",
-        mark: 2,
-      }),
-    ).toBe("armed");
-    expect((await mainRow(a.convId))?.payload).toMatchObject({
-      reason: "resolved",
-      attendedBefore: "human",
+    };
+    const res = await runObserve(
+      tenantId,
+      {
+        instanceId,
+        conversationId: a.convId,
+        agentId: monitorId,
+        reason: "burst",
+        atMessageId: a.convId,
+      },
+      appDb,
+      {
+        makeClient: async () =>
+          ({
+            ...stubClient([fromCustomer(a.convId, "Quero fechar o pedido.")]),
+            sendPrivateNote: async (_id: number, text: string) => {
+              notes.push(text);
+              return {};
+            },
+          }) as unknown as ChatwootClient,
+        makeModel: () => model as never,
+      },
+    );
+    expect(res).toEqual({ outcome: "done" });
+    expect(n).toBeGreaterThan(0);
+    expect(notes).toEqual([]);
+    expect((await observeLines(a.rowId)).at(-1)?.detail).toMatchObject({
+      skipped: "attended_by",
     });
-    // A delivery that cannot place the previous status leaves the arm to the one that can.
-    const b = await seedConversation({ ...aiHolds, status: "resolved" });
-    expect(
-      await arm(b.convId, "resolved", human, { previousStatus: null, mark: 1 }),
-    ).toBe("off");
-    // ...under `any` it arms as before.
-    expect(
-      await arm(b.convId, "resolved", {}, { previousStatus: null, mark: 1 }),
-    ).toBe("armed");
+    await setMonitoring({});
   });
 
-  test("the resolve tick asks the attendance its arm recorded, not the resolved mirror", async () => {
+  test("the final pass on resolve runs whoever was attending", async () => {
+    const human = { attendedBy: "human" };
+    await setMonitoring(human);
     const a = await seedConversation({ ...aiHolds, status: "resolved" });
-    // Armed under `any` with the AI attending before the resolve; then switched to `human`.
-    await setMonitoring({});
-    expect(
-      await arm(
-        a.convId,
-        "resolved",
-        {},
-        { previousStatus: "pending", mark: 1 },
-      ),
-    ).toBe("armed");
-    expect((await mainRow(a.convId))?.payload).toMatchObject({
-      attendedBefore: "ai",
-    });
-    await setMonitoring({ attendedBy: "human" });
+    expect(await arm(a.convId, "resolved", human, { mark: 1 })).toBe("armed");
+    // ...also when the mirror still names the AI as the holder when the resolve arms.
+    const b = await seedConversation(aiHolds);
+    expect(await arm(b.convId, "resolved", human, { mark: 1 })).toBe("armed");
     const model = new ScriptedCaptureModel([{ reply: "" }]);
     await runObserve(
       tenantId,
@@ -544,7 +632,6 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
         agentId: monitorId,
         reason: "resolved",
         atMessageId: null,
-        attendedBefore: "ai",
       },
       appDb,
       {
@@ -553,11 +640,7 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
         makeModel: () => model as never,
       },
     );
-    expect(model.seen.length).toBe(0);
-    expect((await observeLines(a.rowId)).at(-1)?.detail).toMatchObject({
-      skipped: "attended_by",
-      attendance: "ai",
-    });
+    expect(model.seen.length).toBeGreaterThan(0);
     await setMonitoring({});
   });
 
@@ -621,77 +704,24 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
       base: appDb,
     });
   }
-  const resolvedPayload = (
-    convId: number,
-    inboxId: number,
-    updatedAt: number,
-    previous?: string,
-  ) => ({
-    id: convId,
-    inbox_id: inboxId,
-    status: "resolved",
-    contact_inbox: { id: convId + 500_000 },
-    meta: { assignee_type: null, assignee: null },
-    channel: "Channel::Api",
-    updated_at: updatedAt,
-    ...(previous
-      ? {
-          changed_attributes: [
-            { status: { previous_value: previous, current_value: "resolved" } },
-          ],
-        }
-      : {}),
-  });
-
-  test("the receiver: a resolve the AI was attending arms nothing under `human`, by either event", async () => {
+  test("the receiver: a resolve the AI was attending still arms under `human`", async () => {
     await setMonitoring({ attendedBy: "human" });
     const a = await seedConversation(aiHolds);
     await deliver(
       "conversation_resolved",
-      resolvedPayload(a.convId, INBOX_A, 1_000.5),
-      MONITOR_BOT,
-    );
-    await deliver(
-      "conversation_status_changed",
-      resolvedPayload(a.convId, INBOX_A, 1_000.5, "pending"),
-      MONITOR_BOT,
-    );
-    expect(await mainRow(a.convId)).toBeNull();
-    await setMonitoring({});
-  });
-
-  test("the receiver: a resolve a person was attending arms under `human`, even after `conversation_resolved` came first", async () => {
-    await setMonitoring({ attendedBy: "human" });
-    const a = await seedConversation(personHolds);
-    await deliver(
-      "conversation_resolved",
-      resolvedPayload(a.convId, INBOX_A, 2_000.5),
-      MONITOR_BOT,
-    );
-    await deliver(
-      "conversation_status_changed",
-      resolvedPayload(a.convId, INBOX_A, 2_000.5, "open"),
+      {
+        id: a.convId,
+        inbox_id: INBOX_A,
+        status: "resolved",
+        contact_inbox: { id: a.convId + 500_000 },
+        meta: { assignee_type: null, assignee: null },
+        channel: "Channel::Api",
+        updated_at: 1_000.5,
+      },
       MONITOR_BOT,
     );
     expect((await mainRow(a.convId))?.payload).toMatchObject({
       reason: "resolved",
-      attendedBefore: "human",
-    });
-    await setMonitoring({});
-  });
-
-  test("the receiver: on the route that did not move the mirror, the event's own previous status decides", async () => {
-    await setMonitoring({ attendedBy: "human" });
-    // Another route already mirrored the resolve, so this delivery's transition replaces nothing.
-    const a = await seedConversation({ ...personHolds, status: "resolved" });
-    await deliver(
-      "conversation_status_changed",
-      resolvedPayload(a.convId, INBOX_A, 3_000.5, "open"),
-      MONITOR_BOT,
-    );
-    expect((await mainRow(a.convId))?.payload).toMatchObject({
-      reason: "resolved",
-      attendedBefore: "human",
     });
     await setMonitoring({});
   });

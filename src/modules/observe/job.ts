@@ -356,10 +356,10 @@ function readNoteIds(
 }
 
 // WHO IS ATTENDING THE CONVERSATION NOW, for `monitoring.attendedBy` (docs/chatwoot.md, "Who is
-// attending"): the mirror's status and assignee, and whether the bot holding it answers, in one
-// read. The holder is the assigned bot, or the inbox's bound agent when the mirror names no assignee;
-// a bot this instance did not provision is somebody else's and taken as answering. Null when nothing
-// could be read (no mirror row, a failed read), which the setting treats as "run".
+// attending"): the mirror's status and assignee, and whether whoever answers it is an AI. That is the
+// inbox's bound responder, or the holding bot's own agent on an inbox with none; a bot this instance
+// did not provision is somebody else's and taken as answering. Null when nothing could be read (no
+// mirror row, a failed read), which the setting treats as "run".
 export async function attendanceNow(p: {
   tenantId: bigint;
   instanceId: bigint;
@@ -386,9 +386,9 @@ export async function attendanceNow(p: {
       if (!conv) return null;
       if (conv.status !== "pending" || conv.assigneeType === "User")
         return attendanceOf(conv, false);
-      const answers = (a: { enabled: boolean; mode: string } | null) =>
-        a?.enabled === true && !isMonitoring(a.mode);
-      let holderAnswers: boolean;
+      // A bot of ours holding it is answered by the inbox's CURRENT responder, as the receiver
+      // routes it (`observerRuntimeForRoute`), and by its own agent only where the inbox has none.
+      let answerer = conv.inbox?.agentId ?? null;
       if (conv.assigneeType === "AgentBot" && conv.assigneeId !== null) {
         const bot = await db.chatwootAgentBot.findFirst({
           where: {
@@ -396,20 +396,20 @@ export async function attendanceNow(p: {
             chatwootInstanceId: p.instanceId,
             chatwootAgentBotId: conv.assigneeId,
           },
-          select: { agent: { select: { enabled: true, mode: true } } },
+          select: { agentId: true },
         });
-        holderAnswers = bot === null ? true : answers(bot.agent);
-      } else {
-        const bound = conv.inbox?.agentId ?? null;
-        holderAnswers =
-          bound !== null &&
-          answers(
-            await db.agent.findUnique({
-              where: { id: bound },
-              select: { enabled: true, mode: true },
-            }),
-          );
+        if (bot === null) return attendanceOf(conv, true);
+        answerer ??= bot.agentId;
       }
+      const agent =
+        answerer === null
+          ? null
+          : await db.agent.findUnique({
+              where: { id: answerer },
+              select: { enabled: true, mode: true },
+            });
+      const holderAnswers =
+        agent?.enabled === true && !isMonitoring(agent.mode);
       return attendanceOf(conv, holderAnswers);
     });
   } catch (err) {
@@ -1959,9 +1959,11 @@ export async function runObserve(
       return false;
     }
     // Who is attending, against the mirror now: a conversation handed back to the AI while the model
-    // answered is out of a `human` watcher's scope before its next write.
+    // answered is out of a `human` watcher's scope before its next write. Not asked right after this
+    // tick's own transfer, whose status change would otherwise cancel the assignment it is making.
     if (
       reason === "burst" &&
+      !afterOwnTransfer &&
       monNow !== null &&
       monNow.attendedBy !== "any" &&
       !attendanceAllows(

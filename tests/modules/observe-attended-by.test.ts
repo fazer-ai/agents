@@ -392,7 +392,7 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     expect(await arm(c.convId, "burst", { attendedBy: "ai" })).toBe("armed");
   });
 
-  test("a monitor holding the conversation is nobody answering, wherever it is bound", async () => {
+  test("the inbox's responder answers whichever of our bots holds it", async () => {
     const a = await seedConversation(
       { status: "pending", assigneeType: "AgentBot", assigneeId: MONITOR_BOT },
       "B",
@@ -405,12 +405,12 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     // On inbox A the bound agent is the SDR, which answers.
     const c = await seedConversation({ status: "pending" }, "A");
     expect(await arm(c.convId, "burst", { attendedBy: "human" })).toBe("off");
-    // Another monitor holding it on inbox A is no AI attending either.
+    // On inbox A the monitor's bot holding it is answered by the inbox's responder, the SDR.
     const d = await seedConversation(
       { status: "pending", assigneeType: "AgentBot", assigneeId: MONITOR_BOT },
       "A",
     );
-    expect(await arm(d.convId, "burst", { attendedBy: "human" })).toBe("armed");
+    expect(await arm(d.convId, "burst", { attendedBy: "human" })).toBe("off");
   });
 
   test("an answering agent switched off or put on monitoring is no AI attending, a bot nobody here knows is", async () => {
@@ -442,7 +442,7 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     expect(await arm(b.convId, "burst", { attendedBy: "human" })).toBe("off");
   });
 
-  test("an unassigned pending conversation on an inbox nobody answers is the team's", async () => {
+  test("on an inbox with no responder, an unassigned conversation is the team's and a held one its bot's", async () => {
     const inboxC = await suDb.inbox.create({
       data: {
         tenantId,
@@ -471,6 +471,35 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
         base: appDb,
       }),
     ).toBe("human");
+    // ...while the SDR's bot holding a conversation there is answered by the SDR itself.
+    const heldId = nextConv++;
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: heldId,
+        status: "pending",
+        assigneeType: "AgentBot",
+        assigneeId: AI_BOT,
+        inboxId: inboxC.id,
+        threadId: chatwootThreadId(tenantId, instanceId, heldId),
+      },
+    });
+    expect(
+      await attendanceNow({
+        tenantId,
+        instanceId,
+        conversationId: heldId,
+        base: appDb,
+      }),
+    ).toBe("ai");
+  });
+
+  test("after a rebind, the old answering bot still holding it is answered by the new responder", async () => {
+    // The SDR's bot holds a pending conversation on inbox B, whose responder is now the monitor.
+    const a = await seedConversation(aiHolds, "B");
+    expect(await arm(a.convId, "burst", { attendedBy: "human" })).toBe("armed");
+    expect(await arm(a.convId, "burst", { attendedBy: "ai" })).toBe("off");
   });
 
   test("an attendance that cannot be read runs", async () => {
@@ -612,6 +641,58 @@ describe.skipIf(!dbUp)("who is attending, against a database", () => {
     expect((await observeLines(a.rowId)).at(-1)?.detail).toMatchObject({
       skipped: "attended_by",
     });
+    await setMonitoring({});
+  });
+
+  test("the fence: a watcher's own handoff still assigns after its status change", async () => {
+    await setMonitoring({ attendedBy: "ai" });
+    await suDb.agent.update({
+      where: { id: monitorId },
+      data: {
+        settings: {
+          monitoring: { attendedBy: "ai" },
+          handoff: { mode: "pinned", targetAgentId: 7 },
+        } as never,
+      },
+    });
+    const a = await seedConversation(aiHolds);
+    const assigned: number[] = [];
+    const model = new ScriptedCaptureModel([
+      {
+        call: "handoff_to_human",
+        args: { reason: "cliente pediu uma pessoa", customerMessage: "" },
+      },
+      { reply: "" },
+    ]);
+    await runObserve(
+      tenantId,
+      {
+        instanceId,
+        conversationId: a.convId,
+        agentId: monitorId,
+        reason: "burst",
+        atMessageId: a.convId,
+      },
+      appDb,
+      {
+        makeClient: async () =>
+          ({
+            ...stubClient([fromCustomer(a.convId, "Quero falar com alguém.")]),
+            muted: true,
+            // The status webhook lands before the assignment: the mirror already says `open`.
+            toggleStatus: async () => {
+              await heldBy(a.convId, { status: "open" });
+              return {};
+            },
+            assignToAgent: async (_id: number, agent: number) => {
+              assigned.push(agent);
+              return {};
+            },
+          }) as unknown as ChatwootClient,
+        makeModel: () => model as never,
+      },
+    );
+    expect(assigned).toEqual([7]);
     await setMonitoring({});
   });
 

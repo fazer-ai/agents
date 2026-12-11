@@ -188,10 +188,11 @@ export const resolveArms = (cfg: MonitoringConfig) =>
   cfg.analysis !== "notes_only";
 
 // WHO HOLDS THE CONVERSATION, read off the mirror: an AI agent while it is `pending`, nobody on the
-// team is assigned, and the bot holding it ANSWERS (`holderAnswers`: an enabled agent that is not
-// monitoring, or a bot this instance does not know). Anything else is the team's: `open` or
-// `snoozed`, a person assigned, a handoff made, a reply sent from the phone (the takeover moves it to
-// `open`), or a pending conversation held by a watcher, which answers nobody.
+// team is assigned, and whoever answers it is an AI (`holderAnswers`: the inbox's responder, or the
+// holding bot's agent on an inbox with none, enabled and not monitoring, or a bot this instance does
+// not know). Anything else is the team's: `open` or `snoozed`, a person assigned, a handoff made, a
+// reply sent from the phone (the takeover moves it to `open`), or a pending conversation whose
+// answerer is a watcher or is switched off.
 export function attendanceOf(
   conv: { status: string | null; assigneeType: string | null },
   holderAnswers: boolean,

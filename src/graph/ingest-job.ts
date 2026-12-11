@@ -241,19 +241,24 @@ async function withQueuedParts(
   const myKeys = new Set((mine.blocks.files ?? []).map((r) => r.key));
   const files = (theirs.blocks.files ?? []).filter((r) => !myKeys.has(r.key));
   if (audio === undefined && files.length === 0) return params;
+  // NOTE: The files go in as ONE block, where this arm's own block is whole in its text, so the
+  // payload can still name the whole block for a worker that reads it as before readings had keys.
+  const mineFiles = mine.blocks.files ?? [];
+  const merged = [...mineFiles, ...files];
+  const ownBlock = mineFiles.length > 0 ? filesBlock(mineFiles) : "";
+  let text = params.text;
+  if (files.length > 0 && ownBlock && text.includes(ownBlock))
+    text = text.replace(ownBlock, () => filesBlock(merged));
+  else if (files.length > 0) text = `${text}\n${filesBlock(files)}`;
   return {
     ...params,
-    text: [params.text, audio ?? "", files.length > 0 ? filesBlock(files) : ""]
-      .filter(Boolean)
-      .join("\n"),
+    text: audio === undefined ? text : `${text}\n${audio}`,
     lateParts: {
       pending: mine.pending.filter((p) => theirs.pending.includes(p)),
       blocks: {
         ...mine.blocks,
         ...(audio !== undefined ? { audio } : {}),
-        ...(files.length > 0
-          ? { files: [...(mine.blocks.files ?? []), ...files] }
-          : {}),
+        ...(files.length > 0 ? { files: merged } : {}),
       },
     },
   };

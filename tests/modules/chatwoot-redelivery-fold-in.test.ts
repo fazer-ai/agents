@@ -1056,6 +1056,15 @@ describe.skipIf(!dbUp)(
       expect(text).toContain("arquivo-b");
       expect(text.split("arquivo-a").length - 1).toBe(1);
       expect((row.payload as Record<string, unknown>).latePending).toEqual([]);
+      // After the merge too, the whole files block sits in one piece where an older worker reads it.
+      const merged = (
+        (row.payload as Record<string, unknown>).lateRanges as {
+          files?: [number, number];
+        }
+      ).files;
+      expect(merged && text.slice(merged[0], merged[1])).toBe(
+        "<documento>[a.pdf] arquivo-a\n\n[b.pdf] arquivo-b</documento>",
+      );
       await suDb.schedulerJob.deleteMany({
         where: { tenantId, kind: "INGEST_MESSAGE" },
       });

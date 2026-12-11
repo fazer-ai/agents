@@ -85,7 +85,7 @@ describe("an attendant's message, rendered for memory", () => {
     expect(text).not.toContain("reenvie");
   });
 
-  test("a photo's description, and a voice note's words as the reply itself", () => {
+  test("a photo's description, and a voice note's words in its own block", () => {
     expect(
       renderAttendantMessage({
         text: "",
@@ -101,7 +101,9 @@ describe("an attendant's message, rendered for memory", () => {
         attachmentTypes: ["audio"],
         transcribedText: "fica 480 reais",
       }),
-    ).toBe("fica 480 reais\n<atendente enviou um arquivo do tipo 'audio'>");
+    ).toBe(
+      "<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>fica 480 reais</mensagem-de-audio>",
+    );
   });
 
   test("a voice note's words and a file's content, whatever order the files came in", () => {
@@ -113,7 +115,7 @@ describe("an attendant's message, rendered for memory", () => {
         extractedText: "Total: 480 reais.",
       }),
     ).toBe(
-      "segue o valor\n<atendente enviou um arquivo do tipo 'file'>\n<atendente enviou um arquivo do tipo 'audio'>\n<documento>Total: 480 reais.</documento>",
+      "<atendente enviou um arquivo do tipo 'file'>\n<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>segue o valor</mensagem-de-audio>\n<documento>Total: 480 reais.</documento>",
     );
     expect(
       renderAttendantMessage({
@@ -132,7 +134,7 @@ describe("an attendant's message, rendered for memory", () => {
         transcribedText: "o prazo é de dez dias",
       }),
     ).toBe(
-      "Segue o áudio com os detalhes.\no prazo é de dez dias\n<atendente enviou um arquivo do tipo 'audio'>",
+      "Segue o áudio com os detalhes.\n<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>o prazo é de dez dias</mensagem-de-audio>",
     );
   });
 
@@ -189,6 +191,57 @@ describe("the monitoring transcript", () => {
     expect(lines[0]?.role).toBe("person");
     expect(lines[0]?.text).toContain(
       "<documento>Total: 480 reais.</documento>",
+    );
+  });
+
+  // The reader transcribed both voice notes, and the observer listed the customer's as
+  // transcribed and the attendant's as the marker alone: the attendant's words came loose, as if
+  // typed, with nothing tying them to the audio.
+  test("a person's voice note reaches the observer in the block the customer's arrives in", () => {
+    const base = {
+      content: "",
+      private: false,
+      attachmentTypes: ["audio"],
+      imageDescription: null,
+      extractedText: null,
+      attachmentName: null,
+      visuals: [],
+      location: null,
+      inReplyTo: null,
+      isReaction: false,
+      emailSubject: null,
+      activityType: null,
+      externalSenderName: null,
+      imported: false,
+      sendId: null,
+    };
+    const lines = transcriptFromRows(
+      [
+        {
+          ...base,
+          id: 1,
+          messageType: "outgoing",
+          transcribedText: "o valor fica 480 reais",
+          senderType: "user",
+          senderId: 5,
+        } as ChatwootMessageRow,
+        {
+          ...base,
+          id: 2,
+          messageType: "incoming",
+          transcribedText: "pode ser na quinta",
+          senderType: "contact",
+          senderId: 9,
+        } as ChatwootMessageRow,
+      ],
+      10,
+    );
+    expect(lines.map((l) => l.role)).toEqual(["person", "customer"]);
+    expect(lines[0]?.text).toBe(
+      "<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>o valor fica 480 reais</mensagem-de-audio>",
+    );
+    expect(lines[1]?.text).toBe(
+      "<mensagem-de-audio>pode ser na quinta</mensagem-de-audio>",
     );
   });
 });
@@ -610,7 +663,9 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
     const remembered = await rememberedText(messageId);
     expect(remembered.length).toBeGreaterThan(0);
     for (const text of remembered) {
-      expect(text).toContain(TRANSCRIPT);
+      expect(text).toContain(
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      );
       expect(text).toContain(`<documento>${DESCRIPTION}</documento>`);
       expect(text).toContain("<atendente enviou um arquivo do tipo 'audio'>");
     }

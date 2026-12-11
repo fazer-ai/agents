@@ -269,7 +269,7 @@ describe("renderAttendantMessage", () => {
   // NOTE: an outgoing voice note carries an empty `content` (the WhatsApp connector refuses a
   // caption on audio), so without the transcription the marker would be the whole record and the
   // observer tick, which renders outgoing messages through here, would read it as unanswered.
-  test("an audio reply speaks its words, and still names the attachment", () => {
+  test("an audio reply carries its words in the voice note's block, beside the marker", () => {
     expect(
       renderAttendantMessage({
         text: "",
@@ -277,7 +277,7 @@ describe("renderAttendantMessage", () => {
         transcribedText: "Confirmei sua consulta para quinta às 14h.",
       }),
     ).toBe(
-      "Confirmei sua consulta para quinta às 14h.\n<atendente enviou um arquivo do tipo 'audio'>",
+      "<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>Confirmei sua consulta para quinta às 14h.</mensagem-de-audio>",
     );
   });
 
@@ -291,7 +291,21 @@ describe("renderAttendantMessage", () => {
         transcribedText: "Confirmei sua consulta.",
       }),
     ).toBe(
-      "segue o áudio\nConfirmei sua consulta.\n<atendente enviou um arquivo do tipo 'audio'>",
+      "segue o áudio\n<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>Confirmei sua consulta.</mensagem-de-audio>",
+    );
+  });
+
+  // NOTE: a body that IS the transcription (a connector that copies it into the content) is said
+  // once, in the voice note's block.
+  test("a body that repeats the transcription is not written twice", () => {
+    expect(
+      renderAttendantMessage({
+        text: "Confirmei sua consulta.",
+        attachmentTypes: ["audio"],
+        transcribedText: "Confirmei sua consulta.",
+      }),
+    ).toBe(
+      "<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>Confirmei sua consulta.</mensagem-de-audio>",
     );
   });
 

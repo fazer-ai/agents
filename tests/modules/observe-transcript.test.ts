@@ -254,7 +254,7 @@ describe("what the observer reads", () => {
     );
     expect(lines[0]?.role).toBe("attendant");
     expect(lines[0]?.text).toBe(
-      "Confirmei para quinta às 14h\n<atendente enviou um arquivo do tipo 'audio'>",
+      "<atendente enviou um arquivo do tipo 'audio'>\n<mensagem-de-audio>Confirmei para quinta às 14h</mensagem-de-audio>",
     );
   });
 

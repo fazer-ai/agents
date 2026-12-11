@@ -2039,7 +2039,7 @@ export function ToolGrantsEditor({
                 {handoff.destinations.length > 0
                   ? t(
                       "editor.handoffAgentChoiceListHint",
-                      "The AI picks one of the destinations ticked below when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
+                      "The AI picks one of the destinations selected below when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
                     )
                   : t(
                       "editor.handoffAgentChoiceHint",

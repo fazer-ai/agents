@@ -1,7 +1,13 @@
 /// <reference lib="dom" />
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { useState } from "react";
 import { HandoffDestinationsFields } from "@/client/pages/agents/HandoffDestinationsFields";
 import {
@@ -53,24 +59,38 @@ function mount(initial: HandoffUiState, instanceId: number | null = 5) {
 
 const box = (name: string) =>
   screen.getByRole("checkbox", { name: new RegExp(`^${name}`) });
+const on = (name: string) => box(name).getAttribute("aria-checked") === "true";
+const DEFAULT_LABEL =
+  "If the AI picks none, or one off the list, the conversation goes to";
+const defaultField = () => screen.getByRole("button", { name: DEFAULT_LABEL });
+// The default is one Dropdown under the list: opened as a pointer opens it, then an item picked.
+function pickDefault(name: string) {
+  fireEvent.pointerDown(defaultField(), { button: 0, ctrlKey: false });
+  const menu = screen.getByRole("menu");
+  fireEvent.click(
+    within(menu).getByRole("menuitem", { name: new RegExp(`^${name}`) }),
+  );
+}
 
 describe("ticking destinations", () => {
   test("every team and inbox member is offered, none ticked", () => {
     mount(BASE);
-    const names = screen
-      .getAllByRole("checkbox")
-      .map((c) => (c.closest("label")?.textContent ?? "").trim());
-    expect(names).toEqual([
+    const cards = screen.getAllByRole("checkbox");
+    expect(cards.map((c) => (c.textContent ?? "").trim())).toEqual([
       "SalesTeam",
       "SupportTeam",
       "BillingTeam",
       "AnaAgent",
     ]);
+    expect(cards.map((c) => c.getAttribute("aria-checked"))).toEqual([
+      "false",
+      "false",
+      "false",
+      "false",
+    ]);
     expect(
-      screen
-        .getAllByRole("checkbox")
-        .map((c) => (c as HTMLInputElement).checked),
-    ).toEqual([false, false, false, false]);
+      screen.queryAllByRole("button", { name: DEFAULT_LABEL }).length,
+    ).toBe(0);
   });
 
   test("ticked items carry a description and one default, saved with the account", () => {
@@ -80,9 +100,8 @@ describe("ticking destinations", () => {
     fireEvent.change(screen.getByLabelText("When to send to Sales"), {
       target: { value: "quotes" },
     });
-    const defaults = () => screen.getAllByRole("checkbox", { name: "Default" });
-    fireEvent.click(defaults()[1] as HTMLElement);
-    fireEvent.click(defaults()[0] as HTMLElement);
+    pickDefault("Ana");
+    pickDefault("Sales");
     expect(serializeHandoff(state())).toEqual({
       mode: "agent_choice",
       targetAgentId: null,
@@ -169,27 +188,54 @@ describe("ticking destinations", () => {
       },
       5,
     );
-    expect((box("Old sales") as HTMLInputElement).checked).toBe(true);
-    expect((box("Support") as HTMLInputElement).disabled).toBe(true);
+    expect(on("Old sales")).toBe(true);
+    expect((box("Support") as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
-describe("the help under the list", () => {
-  test("one sentence says what the list does, and it follows the default", () => {
+describe("the default under the list", () => {
+  test("it offers Chatwoot routing and the selected destinations only", () => {
+    mount(BASE);
+    fireEvent.click(box("Sales"));
+    fireEvent.click(box("Ana"));
+    expect(defaultField().textContent).toContain("Chatwoot routing");
+    fireEvent.pointerDown(defaultField(), { button: 0, ctrlKey: false });
+    const items = within(screen.getByRole("menu"))
+      .getAllByRole("menuitem")
+      .map((m) => (m.textContent ?? "").trim());
+    expect(items).toEqual(["Chatwoot routing", "SalesTeam", "AnaAgent"]);
+  });
+
+  test("deselecting the default puts the choice back on Chatwoot routing", () => {
+    const state = mount(BASE);
+    fireEvent.click(box("Sales"));
+    fireEvent.click(box("Support"));
+    pickDefault("Support");
+    expect(state().destinations.map((d) => d.isDefault)).toEqual([false, true]);
+    fireEvent.click(box("Support"));
+    expect([
+      state().destinations.map((d) => d.isDefault),
+      defaultField().textContent?.includes("Chatwoot routing"),
+    ]).toEqual([[false], true]);
+  });
+
+  test("picking Chatwoot routing leaves no default", () => {
+    const state = mount(BASE);
+    fireEvent.click(box("Sales"));
+    pickDefault("Sales");
+    pickDefault("Chatwoot routing");
+    expect(state().destinations.map((d) => d.isDefault)).toEqual([false]);
+  });
+
+  test("the help under the list does not repeat where an unnamed call goes", () => {
     mount(BASE);
     const said = (re: RegExp) => screen.queryAllByText(re).length;
-    expect([
-      said(/With none ticked, it sees/),
-      said(/goes to the default/),
-    ]).toEqual([1, 0]);
+    expect(said(/With none selected, it sees/)).toBe(1);
     fireEvent.click(box("Sales"));
-    expect([said(/Chatwoot routing/), said(/goes to the default/)]).toEqual([
-      1, 0,
-    ]);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Default" }));
-    expect([said(/Chatwoot routing/), said(/goes to the default/)]).toEqual([
-      0, 1,
-    ]);
+    expect([
+      said(/The AI sees only the selected destinations/),
+      said(/goes to the default|Chatwoot routing\./),
+    ]).toEqual([1, 0]);
   });
 });
 

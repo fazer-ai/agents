@@ -1,6 +1,11 @@
 import { useTranslation } from "react-i18next";
-import { FormField, Input } from "@/client/components";
-import { cn } from "@/client/lib/utils";
+import {
+  Badge,
+  Dropdown,
+  FormField,
+  Input,
+  SelectableCard,
+} from "@/client/components";
 import { clipText } from "@/lib/text";
 import {
   HANDOFF_DESTINATION_DESCRIPTION_MAX,
@@ -14,8 +19,9 @@ type Target = { kind: "agent" | "team"; id: number; name: string };
 const keyOf = (t: { kind: string; id: number }) => `${t.kind}:${t.id}`;
 
 // The closed list "Let the AI choose" picks from: the account's teams and the members of this agent's
-// inboxes, each ticked with when to use it, one of them the default. Picking needs the single account
-// the ids belong to (`instanceId`); a list saved elsewhere is shown and can only be unticked.
+// inboxes, each selected with when to use it, plus where a call naming none of them goes. Picking
+// needs the single account the ids belong to (`instanceId`); a list saved elsewhere is shown and can
+// only be deselected.
 export function HandoffDestinationsFields({
   handoff,
   setHandoff,
@@ -96,117 +102,133 @@ export function HandoffDestinationsFields({
       ]);
   };
   const update = (k: string, patch: Partial<HandoffDestinationUi>) =>
-    write(
-      saved.map((d) =>
-        keyOf(d) === k
-          ? { ...d, ...patch }
-          : patch.isDefault
-            ? { ...d, isDefault: false }
-            : d,
-      ),
-    );
+    write(saved.map((d) => (keyOf(d) === k ? { ...d, ...patch } : d)));
+  // The default is one choice over the selected destinations, and Chatwoot routing is the choice of
+  // none: `isDefault` stays on the item, as stored.
+  const ROUTE = "route";
+  const setDefault = (value: string) =>
+    write(saved.map((d) => ({ ...d, isDefault: keyOf(d) === value })));
+  const defaultKey = saved.find((d) => d.isDefault);
+  const kindLabel = (kind: "agent" | "team") =>
+    kind === "team"
+      ? t("editor.handoffDestinationTeam", "Team")
+      : t("editor.handoffDestinationAgent", "Agent");
 
-  const hasDefault = saved.some((d) => d.isDefault);
   return (
-    <FormField
-      label={t("editor.handoffDestinations", "Destinations the AI can choose")}
-      group
-      description={
-        saved.length === 0
-          ? t(
-              "editor.handoffDestinationsHint",
-              "Optional. Tick where the AI may send a conversation and say when to use each one: it sees only these. With none ticked, it sees the members of the conversation's inbox and all your teams.",
-            )
-          : hasDefault
+    <>
+      <FormField
+        label={t(
+          "editor.handoffDestinations",
+          "Destinations the AI can choose",
+        )}
+        group
+        description={
+          saved.length === 0
             ? t(
-                "editor.handoffDestinationsDefaultHint",
-                "The AI sees only the ticked destinations. A choice off the list, or no choice, goes to the default. With none ticked, it sees the inbox's members and all your teams.",
+                "editor.handoffDestinationsHint",
+                "Optional. Select where the AI may send a conversation and say when to use each one: it sees only these. With none selected, it sees the members of the conversation's inbox and all your teams.",
               )
             : t(
-                "editor.handoffDestinationsNoDefaultHint",
-                "The AI sees only the ticked destinations. With no default, a choice off the list, or no choice, goes to Chatwoot routing. With none ticked, it sees the inbox's members and all your teams.",
+                "editor.handoffDestinationsListHint",
+                "The AI sees only the selected destinations. With none selected, it sees the members of the conversation's inbox and all your teams.",
               )
-      }
-    >
-      {rows.length === 0 ? (
-        <p className="text-text-muted text-xs">
-          {t(
-            "editor.handoffDestinationsNone",
-            "No team or inbox member to choose from in Chatwoot.",
-          )}
-        </p>
-      ) : (
-        <ul
-          className="divide-border border-border flex flex-col divide-y rounded-md border"
-          aria-label={t(
-            "editor.handoffDestinations",
-            "Destinations the AI can choose",
-          )}
-        >
-          {rows.map((row) => {
-            const k = keyOf(row);
-            const d = savedOf.get(k);
-            const kindLabel =
-              row.kind === "team"
-                ? t("editor.handoffDestinationTeam", "Team")
-                : t("editor.handoffDestinationAgent", "Agent");
-            return (
-              <li key={k} className="flex flex-col gap-2 px-3 py-2">
-                <div className="flex items-center gap-3">
-                  <label className="flex min-w-0 flex-1 items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      className="accent-accent"
-                      checked={!!d}
-                      disabled={!d && (full || row.unlisted)}
-                      onChange={() => toggle(row)}
-                    />
-                    <span className={cn("truncate", d && "text-text-primary")}>
-                      {row.name}
-                    </span>
-                    <span className="text-text-muted text-xs">{kindLabel}</span>
-                    {row.unlisted && (
-                      <span className="text-warning text-xs" role="status">
-                        {t(
-                          "editor.handoffDestinationUnlisted",
-                          "Not in this agent's Chatwoot list",
-                        )}
-                      </span>
-                    )}
-                  </label>
-                  {d && (
-                    <label className="text-text-secondary flex items-center gap-1.5 text-xs">
-                      <input
-                        type="checkbox"
-                        className="accent-accent"
-                        checked={d.isDefault}
-                        onChange={() => update(k, { isDefault: !d.isDefault })}
-                      />
-                      {t("editor.handoffDestinationDefault", "Default")}
-                    </label>
-                  )}
-                </div>
-                {d && (
-                  <Input
-                    value={d.description}
-                    onChange={(e) => update(k, { description: e.target.value })}
-                    maxLength={HANDOFF_DESTINATION_DESCRIPTION_MAX}
-                    aria-label={t(
-                      "editor.handoffDestinationDescriptionAria",
-                      "When to send to {{name}}",
-                      { name: row.name },
-                    )}
-                    placeholder={t(
-                      "editor.handoffDestinationDescription",
-                      "When to send here, e.g. quotes, prices and purchases",
-                    )}
+        }
+      >
+        {rows.length === 0 ? (
+          <p className="text-text-muted text-xs">
+            {t(
+              "editor.handoffDestinationsNone",
+              "No team or inbox member to choose from in Chatwoot.",
+            )}
+          </p>
+        ) : (
+          <ul
+            className="flex flex-col gap-2"
+            aria-label={t(
+              "editor.handoffDestinations",
+              "Destinations the AI can choose",
+            )}
+          >
+            {rows.map((row) => {
+              const k = keyOf(row);
+              const d = savedOf.get(k);
+              return (
+                <li key={k} className="flex flex-col gap-2">
+                  <SelectableCard
+                    selected={!!d}
+                    onToggle={() => toggle(row)}
+                    disabled={!d && (full || row.unlisted)}
+                    title={row.name}
+                    badge={
+                      <Badge variant="secondary">{kindLabel(row.kind)}</Badge>
+                    }
+                    description={
+                      row.unlisted ? (
+                        <span className="text-warning" role="status">
+                          {t(
+                            "editor.handoffDestinationUnlisted",
+                            "Not in this agent's Chatwoot list",
+                          )}
+                        </span>
+                      ) : undefined
+                    }
                   />
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  {d && (
+                    <Input
+                      value={d.description}
+                      onChange={(e) =>
+                        update(k, { description: e.target.value })
+                      }
+                      maxLength={HANDOFF_DESTINATION_DESCRIPTION_MAX}
+                      aria-label={t(
+                        "editor.handoffDestinationDescriptionAria",
+                        "When to send to {{name}}",
+                        { name: row.name },
+                      )}
+                      placeholder={t(
+                        "editor.handoffDestinationDescription",
+                        "When to send here, e.g. quotes, prices and purchases",
+                      )}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </FormField>
+      {saved.length > 0 && (
+        <FormField
+          label={t(
+            "editor.handoffDestinationsDefault",
+            "If the AI picks none, or one off the list, the conversation goes to",
+          )}
+          group
+        >
+          <Dropdown
+            value={defaultKey ? keyOf(defaultKey) : ROUTE}
+            ariaLabel={t(
+              "editor.handoffDestinationsDefault",
+              "If the AI picks none, or one off the list, the conversation goes to",
+            )}
+            onChange={setDefault}
+            items={[
+              {
+                value: ROUTE,
+                label: t(
+                  "editor.handoffDestinationsDefaultRoute",
+                  "Chatwoot routing",
+                ),
+              },
+              ...saved.map((d) => ({
+                value: keyOf(d),
+                label: d.name,
+                description: kindLabel(d.kind),
+              })),
+            ]}
+          />
+        </FormField>
       )}
-    </FormField>
+    </>
   );
 }

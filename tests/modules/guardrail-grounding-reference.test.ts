@@ -627,6 +627,60 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
     ]).toEqual(["", "", GROUNDING_LEGACY_STORE_SCOPE, "Própria."]);
   });
 
+  // The bug it catches: a bundle exported while the model reviewer was the default carries no `judge`,
+  // and an import read it as rules only, so an agent whose turn review ran the reviewer lost it.
+  test("an export names the turn reviewer, and a bundle from before the default changed keeps it on", async () => {
+    const ctx = { tenantId, userId: null, role: "TENANT_ADMIN" } as never;
+    const source = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Revisão",
+        systemPrompt: "x",
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        settings: { guardrails: { turnReview: { enabled: true } } },
+      },
+    });
+    const exp = await exportAgent(ctx, source.id, appDb);
+    const exported = (
+      exp.agent.settings.guardrails as { turnReview: Record<string, unknown> }
+    ).turnReview;
+    const judgeAfterImport = async (turnReview: Record<string, unknown>) => {
+      const { agent } = await importAgent(
+        ctx,
+        {
+          ...exp,
+          agent: {
+            ...exp.agent,
+            settings: {
+              ...exp.agent.settings,
+              guardrails: { turnReview: structuredClone(turnReview) },
+            },
+          },
+        },
+        appDb,
+      );
+      const stored = await suDb.agent.findUniqueOrThrow({
+        where: { id: BigInt(agent.id) },
+        select: { settings: true },
+      });
+      return (
+        (
+          stored.settings as {
+            guardrails?: { turnReview?: { judge?: unknown } };
+          }
+        ).guardrails?.turnReview?.judge ?? "absent"
+      );
+    };
+    const { judge: _named, ...legacy } = exported;
+    expect([
+      exported.judge,
+      await judgeAfterImport(exported),
+      await judgeAfterImport(legacy),
+      await judgeAfterImport({ ...legacy, enabled: false }),
+      await judgeAfterImport({ ...legacy, judge: true }),
+    ]).toEqual([false, false, true, "absent", true]);
+  });
+
   test("an import keeps at most the write's limit of reference bases, and says it dropped the rest", async () => {
     const ctxB = {
       tenantId: otherTenantId,

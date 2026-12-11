@@ -70,6 +70,7 @@ import { parseAuthoredTemplate } from "@/modules/documents/validate";
 import { disarmFullDetail } from "@/modules/flowlog/settings";
 import {
   GROUNDING_LEGACY_STORE_SCOPE,
+  GUARDRAILS_DEFAULTS,
   MAX_REFERENCE_KNOWLEDGE_BASES,
   readReferenceKnowledgeBaseIds,
 } from "@/modules/guardrails/settings";
@@ -706,6 +707,37 @@ export function legacyGroundingScopeInPlace(settings: unknown): void {
     fg.scopeGuidance = GROUNDING_LEGACY_STORE_SCOPE;
 }
 
+function turnReviewBlock(settings: unknown): Record<string, unknown> | null {
+  const gr = (settings as Record<string, unknown> | null)?.guardrails;
+  const tr =
+    gr && typeof gr === "object"
+      ? (gr as Record<string, unknown>).turnReview
+      : undefined;
+  return tr && typeof tr === "object" && !Array.isArray(tr)
+    ? (tr as Record<string, unknown>)
+    : null;
+}
+
+// The turn review always names its model reviewer on export, with the value it reads (no key reads
+// the default), so an import can tell a bundle written while the reviewer was the default (no key)
+// from one that chose it off.
+function turnReviewJudgeNamed(
+  settings: Record<string, unknown>,
+): Record<string, unknown> {
+  const tr = turnReviewBlock(settings);
+  if (!tr || "judge" in tr) return settings;
+  const gr = settings.guardrails as Record<string, unknown>;
+  const judge = GUARDRAILS_DEFAULTS.turnReview.judge;
+  return { ...settings, guardrails: { ...gr, turnReview: { ...tr, judge } } };
+}
+
+// In place: a turn review switched on in a bundle exported before the reviewer was off by default ran
+// the reviewer, so it keeps it, as the migration kept it for the agents stored then.
+export function legacyTurnReviewJudgeInPlace(settings: unknown): void {
+  const tr = turnReviewBlock(settings);
+  if (tr && tr.enabled === true && !("judge" in tr)) tr.judge = true;
+}
+
 async function referenceBasesById(
   db: ScopedDb,
   settings: unknown,
@@ -1222,8 +1254,10 @@ export async function exportAgent(
       string,
       unknown
     >;
-    const settings = groundingScopeNamed(
-      referenceBasesByName(withoutCallsAgentId(exported), kbNameById),
+    const settings = turnReviewJudgeNamed(
+      groundingScopeNamed(
+        referenceBasesByName(withoutCallsAgentId(exported), kbNameById),
+      ),
     );
 
     // Translate component credential refs id→name (deletes the ref when the id no longer resolves).
@@ -1549,6 +1583,7 @@ export async function importAgent(
     // over a long note, and the readers would clip it on every read anyway. Clamping also keeps the
     // imported agent saveable: an over-cap value stored here would make its first save fail.
     legacyGroundingScopeInPlace(settings);
+    legacyTurnReviewJudgeInPlace(settings);
     for (const clipped of clampOversizedTextInPlace(settings)) {
       warnings.push({
         code: "guidanceClipped",

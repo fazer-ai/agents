@@ -1643,7 +1643,7 @@ export function GuardrailsTab({
                 title={t("editor.guardrails.turnReview", "Turn review")}
                 description={t(
                   "editor.guardrails.turnReviewDesc",
-                  "Checks each step of a turn before it takes effect. A reviewer model reads the agent's instructions, the conversation and the turn's tool results, and judges each call that changes something (a handoff, a booking, a label) before it runs, and the final reply before it is sent. Only the tools that cannot change anything skip it: the knowledge search, the time, the calculator, code tools and an HTTP GET. MCP and integration calls are reviewed, since nothing guarantees they only read. Your own rules check the final reply with no model, for a phrase the agent must not say without calling a tool.",
+                  "Checks each step of a turn before it takes effect. Your rules check the final reply with no model, for a phrase the agent must not say without calling a tool. With the guardrails model switched on below, a reviewer model also reads the agent's instructions, the conversation and the turn's tool results, and judges each call that changes something (a handoff, a booking, a label) before it runs, and the final reply before it is sent. Only the tools that cannot change anything skip it: the knowledge search, the time, the calculator, code tools and an HTTP GET. MCP and integration calls are reviewed, since nothing guarantees they only read. With no rule and the model off, nothing is checked.",
                 )}
               >
                 <SwitchField
@@ -1686,7 +1686,7 @@ export function GuardrailsTab({
                         tr.action === "revise"
                           ? t(
                               "editor.guardrails.turnReviewActionReviseHint",
-                              "A flagged call does not run and a flagged reply is not sent: the agent reads why and redoes the step, with its tools. One reviewer call per reviewed step, plus one generation per redo.",
+                              "A flagged call does not run and a flagged reply is not sent: the agent reads why and redoes the step, with its tools. With the model on, one reviewer call per step, plus one generation per redo.",
                             )
                           : t(
                               "editor.guardrails.turnReviewActionObserveHint",

@@ -1,5 +1,6 @@
 import { parseToolPrecondition } from "@/modules/agents/tool-preconditions";
 import { parseContactAuthRule } from "@/modules/contact-auth/settings";
+import { GUARDRAILS_DEFAULTS } from "@/modules/guardrails/settings";
 import { normalizeSettingsForStorage } from "@/modules/images/settings";
 
 function plain(v: unknown): v is Record<string, unknown> {
@@ -63,18 +64,37 @@ export function withStoredToolPreconditions(settings: unknown): unknown {
   return changed ? { ...settings, toolPreconditions: out } : settings;
 }
 
+// The turn review's model reviewer stored as this release reads it: a block with no `judge` is written
+// with the default. The previous release read a missing `judge` as on, and the upgrade's backfill
+// (and its documented re-run, docs/deploy.md) writes `true` into every block switched on without one,
+// so a block left without it would run the reviewer the operator did not choose.
+export function withStoredTurnReviewJudge(settings: unknown): unknown {
+  if (!plain(settings) || !plain(settings.guardrails)) return settings;
+  const tr = settings.guardrails.turnReview;
+  if (!plain(tr) || "judge" in tr) return settings;
+  return {
+    ...settings,
+    guardrails: {
+      ...settings.guardrails,
+      turnReview: { ...tr, judge: GUARDRAILS_DEFAULTS.turnReview.judge },
+    },
+  };
+}
+
 // What a write of `agent.settings` stores, on every path that writes one (update, create, import):
 // `sendImage` keeps hosts only, so a pasted signed URL never reaches the row, and the contact gate's
-// rule is stored as the reader reads it.
+// rule is stored as the reader reads it, and so is the turn review's model reviewer.
 export function settingsForStorage(
   settings: unknown,
 ): Record<string, unknown> | undefined {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
     return undefined;
   }
-  return withStoredToolPreconditions(
-    withStoredContactAuthRule(
-      normalizeSettingsForStorage(settings) ?? settings,
+  return withStoredTurnReviewJudge(
+    withStoredToolPreconditions(
+      withStoredContactAuthRule(
+        normalizeSettingsForStorage(settings) ?? settings,
+      ),
     ),
   ) as Record<string, unknown>;
 }

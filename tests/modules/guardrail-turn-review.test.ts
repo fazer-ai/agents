@@ -24,6 +24,7 @@ import { setAsideRevisionCalls } from "@/graph/revision-calls";
 import { buildDocumentTools } from "@/graph/tools/documents";
 import { buildHttpTool } from "@/graph/tools/http";
 import { buildReplyAsTextTool } from "@/graph/tools/reply-as-text";
+import { createAgent, updateAgent } from "@/modules/agents/service";
 import type { FlowContext } from "@/modules/flowlog/service";
 import type { GuardrailReport } from "@/modules/guardrails/gate";
 import {
@@ -736,6 +737,63 @@ describe("the gate", () => {
     await suDb.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tenantId}`);
     await suDb.$disconnect();
   });
+
+  // The bug it catches: a turn review switched on with no `judge` was stored as written, so a release
+  // that reads a missing `judge` as on (the previous one, or a re-run of the upgrade's backfill) ran
+  // the model reviewer on an agent configured for rules only.
+  test.skipIf(!dbUp)(
+    "every write stores the reviewer it reads, and a stored judge is kept",
+    async () => {
+      const ctx = { tenantId, userId: null, role: "TENANT_ADMIN" } as never;
+      const judgeOf = async (id: bigint | string) => {
+        const row = await suDb.agent.findUniqueOrThrow({
+          where: { id: BigInt(id) },
+          select: { settings: true },
+        });
+        const tr = (
+          row.settings as {
+            guardrails?: { turnReview?: Record<string, unknown> };
+          }
+        ).guardrails?.turnReview;
+        return tr && "judge" in tr ? tr.judge : "absent";
+      };
+      const on = { guardrails: { turnReview: { enabled: true } } };
+      const created = await createAgent(
+        ctx,
+        { name: `judge-${process.pid}`, settings: on } as never,
+        appDb,
+      );
+      const updated = await updateAgent(
+        ctx,
+        BigInt(created.id),
+        {
+          settings: {
+            guardrails: { turnReview: { enabled: true, action: "revise" } },
+          },
+        } as never,
+        appDb,
+        { settingsMode: "replace" },
+      );
+      const createdJudge = await judgeOf(created.id);
+      const updatedJudge = await judgeOf(updated.id);
+      await updateAgent(
+        ctx,
+        BigInt(created.id),
+        {
+          settings: {
+            guardrails: { turnReview: { enabled: true, judge: true } },
+          },
+        } as never,
+        appDb,
+        { settingsMode: "replace" },
+      );
+      expect([createdJudge, updatedJudge, await judgeOf(created.id)]).toEqual([
+        false,
+        false,
+        true,
+      ]);
+    },
+  );
 
   test("off, either switch, there is no hook at all", () => {
     const r = reviewer([CLEAN]);

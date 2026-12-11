@@ -678,7 +678,7 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
       await judgeAfterImport(legacy),
       await judgeAfterImport({ ...legacy, enabled: false }),
       await judgeAfterImport({ ...legacy, judge: true }),
-    ]).toEqual([false, false, true, "absent", true]);
+    ]).toEqual([false, false, true, false, true]);
   });
 
   test("an import keeps at most the write's limit of reference bases, and says it dropped the rest", async () => {

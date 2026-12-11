@@ -1673,7 +1673,7 @@ export function GuardrailsTab({
                       )}
                       help={t(
                         "editor.guardrails.turnReviewJudgeHelp",
-                        "One model call per reviewed step, off by default.\n\nMeasured on a small model that was also the agent's, the reviewer made the agent worse and each conversation cost more, while one rule below closed the case that mattered at no model cost.\n\nStart with the rules, and turn this on only with a stronger guardrails model.",
+                        "One model call per reviewed step, off by default.\n\nMeasured on a small model that was also the agent's, the reviewer made the agent worse and each conversation cost more, while one rule below closed the case that mattered with no reviewer call.\n\nStart with the rules, and turn this on only with a stronger guardrails model.",
                       )}
                       id="gr-turn-review-judge"
                     />
@@ -1686,7 +1686,7 @@ export function GuardrailsTab({
                         tr.action === "revise"
                           ? t(
                               "editor.guardrails.turnReviewActionReviseHint",
-                              "A flagged call does not run and a flagged reply is not sent: the agent reads why and redoes the step, with its tools. With the model on, one reviewer call per step, plus one generation per redo.",
+                              "A flagged call does not run and a flagged reply is not sent: the agent reads why and redoes the step, with its tools. One generation per redo, plus one reviewer call per step with the model on.",
                             )
                           : t(
                               "editor.guardrails.turnReviewActionObserveHint",

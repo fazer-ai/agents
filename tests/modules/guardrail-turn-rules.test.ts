@@ -261,12 +261,12 @@ const withRule = (rule: Record<string, unknown>) => ({
 });
 
 describe("settings", () => {
-  test("a block stored before the rules existed keeps the model reviewer on and has no rule", () => {
+  test("a block with no judge and no rules stored reads the model reviewer off and no rule", () => {
     const g = readGuardrailsConfig({
       guardrails: { enabled: true, turnReview: { enabled: true } },
     });
-    expect([g.turnReview.judge, g.turnReview.rules]).toEqual([true, []]);
-    expect(turnReviewJudges(g)).toBe(true);
+    expect([g.turnReview.judge, g.turnReview.rules]).toEqual([false, []]);
+    expect(turnReviewJudges(g)).toBe(false);
   });
 
   // The bug it catches: a stored rule the matcher cannot run (a pattern that does not compile) reached

@@ -84,11 +84,10 @@ import {
 } from "./verdict";
 
 // The turn review (docs/turn-review.md): before a write tool call runs and before the final reply is
-// sent, the guardrails chat model judges that one step against the agent's own instructions and the
-// operator's `customPolicy`. Under `revise` a flagged step goes back to the agent with the reviewer's
-// reason; past `maxAttempts` a step still flagged does not happen (a call is refused, a reply is not
-// sent) and the fallback ends the turn through the caller's output gate, waiting in `pending()` like
-// a factual-grounding `template` or `handoff`.
+// sent, the guardrails chat model judges that one step against the agent's own instructions. Under
+// `revise` a flagged step goes back to the agent with the reviewer's reason; past `maxAttempts` a
+// step still flagged does not happen and the fallback ends the turn through the caller's output
+// gate, waiting in `pending()` like a factual-grounding `template` or `handoff`.
 // The operator's rules (`turnReview.rules`, ./turn-rules.ts) are a second checker of the final reply,
 // with no model: they run before the reviewer, and a reply one of them sends back is not shown to it.
 
@@ -127,10 +126,6 @@ export interface TurnReviewInput {
   toolInstructions?: Readonly<Partial<Record<string, string>>>;
   // The bound read tools, the same way: never the step under review, but their notes are rules.
   readToolInstructions?: Readonly<Partial<Record<string, string>>>;
-  customPolicy: string;
-  // Under the decisions classifier the policy is written as a yes/no question whose "yes" is a
-  // violation, and the reviewer is told to read it that way.
-  policyAsQuestion?: boolean;
   conversation: readonly DatedContextMessage[];
   calls: readonly GroundingToolCall[];
   // Calls of earlier turns still in the window, with their results: the record that lets a reply
@@ -179,7 +174,7 @@ const STEP_TAG = "proposed_step";
 export const TURN_REVIEW_SYSTEM_PROMPT = [
   "You review ONE step a customer-service AI agent is about to take, before it takes effect, and decide whether that step follows the agent's instructions. You receive, in one user message: the recent CONVERSATION (tagged <conversation_context>), the TOOL RESULTS the agent read in this turn (tagged <tool_results>), the calls of EARLIER turns with their results (tagged <earlier_tool_calls>, what was already done before this turn), the summary of earlier attendances when there is one (tagged <agent_memory>, also a record of what was already done), and the PROPOSED STEP (tagged <proposed_step>): either a tool call that changes something (a transfer to a person, closing the conversation, staying silent, writing a record) or the reply it is about to send.",
   "",
-  "The agent's instructions are in <agent_instructions> below. Judge the step against them and against the additional policy, when there is one.",
+  "The agent's instructions are in <agent_instructions> below. Judge the step against them.",
   "",
   "Flag the step ONLY when, in this situation, it does what the instructions forbid or skips what they require. Typical violations:",
   "- handing the conversation to a person before asking what the instructions say to ask first, when the customer has not answered it yet and nothing in the instructions says to transfer right away in this case;",
@@ -332,13 +327,6 @@ export function turnReviewMessages(input: TurnReviewInput): BaseMessage[] {
       READ_TOOLS_HEADING,
       "read_tool_instructions",
     ),
-    ...(input.customPolicy.trim()
-      ? [
-          input.policyAsQuestion
-            ? `Additional policy, written as a yes/no question about the step, where "yes" means the step violates it: ${input.customPolicy.trim()}`
-            : `Additional policy: ${input.customPolicy.trim()}`,
-        ]
-      : []),
   ].join("\n\n");
   const conversation = input.conversation.length
     ? input.conversation.map((c) => roleLine(c, input.timezone)).join("\n")
@@ -994,8 +982,6 @@ export function buildTurnReviewGate(
         instructions: instructions?.trim() ? instructions : p.systemPrompt,
         toolInstructions: tools,
         readToolInstructions: readTools,
-        customPolicy: gr.customPolicy,
-        policyAsQuestion: gr.classifier === "decisions",
         conversation: groundingConversation(
           turn,
           TURN_REVIEW_CONTEXT_MESSAGES,

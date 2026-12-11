@@ -260,13 +260,14 @@ export function turnRulePatternProblem(
 
 // The review of each step the agent is about to take (a write tool call, the final reply) before the
 // step takes effect, by two checkers: the guardrails chat model (`judge`), which reads the step
-// against the agent's instructions and `customPolicy`, and the operator's `rules` on the final reply.
+// against the agent's instructions, and the operator's `rules` on the final reply.
 export interface GuardrailTurnReviewConfig {
   enabled: boolean;
   action: TurnReviewAction;
   maxAttempts: number;
   fallback: TurnReviewFallback;
-  // The model reviewer. On by default, so a block stored before the rules existed keeps reviewing.
+  // The model reviewer. Off by default: on a small model shared with the agent it made the agent
+  // worse, and the rules caught what mattered at no model cost (docs/turn-review.md).
   judge: boolean;
   rules: TurnReviewRule[];
 }
@@ -551,7 +552,7 @@ export const GUARDRAILS_DEFAULTS: GuardrailsConfig = {
     action: "observe",
     maxAttempts: 1,
     fallback: "handoff",
-    judge: true,
+    judge: false,
     rules: [],
   },
 };

@@ -69,7 +69,7 @@ const agentWith = async (name: string, guardrails: object) =>
         settings: {
           guardrails: {
             enabled: true,
-            turnReview: { enabled: true },
+            turnReview: { enabled: true, judge: true },
             ...guardrails,
           },
         },

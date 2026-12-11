@@ -22,6 +22,7 @@ import { GuardrailsTab } from "@/client/pages/agents/GuardrailsTab";
 import {
   type LastWholeTurnRules,
   noTurnRuleRefusals,
+  readGuardrailsFormState,
   type TurnRuleRefusals,
 } from "@/client/pages/agents/guardrailsFormState";
 import type { GuardrailsRefusals } from "@/client/pages/agents/types";
@@ -1051,16 +1052,29 @@ describe("GuardrailsTab turn review rules", () => {
     ]);
   });
 
-  test("the model reviewer has its own switch, on by default, and the rules do not depend on it", () => {
-    render(<Dirty initial={reviewing()} />);
-    const judge = document.getElementById("gr-turn-review-judge");
-    const on = judge?.getAttribute("aria-checked");
-    fireEvent.click(judge as HTMLElement);
+  // The bug it catches: an agent whose turn review was switched on with no `judge` stored was drawn,
+  // and saved, with the model reviewer on.
+  test("the model reviewer has its own switch, off unless stored on, and the rules do not depend on it", () => {
+    const stored = (turnReview: Record<string, unknown>) =>
+      readGuardrailsFormState({ guardrails: { enabled: true, turnReview } });
+    const drawn = (turnReview: Record<string, unknown>) => {
+      cleanup();
+      render(<Dirty initial={stored(turnReview)} />);
+      return document
+        .getElementById("gr-turn-review-judge")
+        ?.getAttribute("aria-checked");
+    };
     expect([
-      on,
-      form?.turnReview.judge,
-      at("gr-turn-rule-add") !== null,
-    ]).toEqual(["true", false, true]);
+      drawn({ enabled: true, judge: true }),
+      drawn({ enabled: true, judge: false }),
+      drawn({ enabled: true }),
+    ]).toEqual(["true", "false", "false"]);
+    const judge = document.getElementById("gr-turn-review-judge");
+    fireEvent.click(judge as HTMLElement);
+    expect([form?.turnReview.judge, at("gr-turn-rule-add") !== null]).toEqual([
+      true,
+      true,
+    ]);
   });
 
   // The bug it catches: a half-written rule hidden by switching the section off still went in the

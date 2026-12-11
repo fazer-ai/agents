@@ -1643,7 +1643,7 @@ export function GuardrailsTab({
                 title={t("editor.guardrails.turnReview", "Turn review")}
                 description={t(
                   "editor.guardrails.turnReviewDesc",
-                  "Checks each step of a turn before it takes effect. A reviewer model reads the agent's instructions, the Policy above, the conversation and the turn's tool results, and judges each call that changes something (a handoff, a booking, a label) before it runs, and the final reply before it is sent. Only the tools that cannot change anything skip it: the knowledge search, the time, the calculator, code tools and an HTTP GET. MCP and integration calls are reviewed, since nothing guarantees they only read. Your own rules check the final reply with no model, for a phrase the agent must not say without calling a tool.",
+                  "Checks each step of a turn before it takes effect. A reviewer model reads the agent's instructions, the conversation and the turn's tool results, and judges each call that changes something (a handoff, a booking, a label) before it runs, and the final reply before it is sent. Only the tools that cannot change anything skip it: the knowledge search, the time, the calculator, code tools and an HTTP GET. MCP and integration calls are reviewed, since nothing guarantees they only read. Your own rules check the final reply with no model, for a phrase the agent must not say without calling a tool.",
                 )}
               >
                 <SwitchField
@@ -1672,8 +1672,8 @@ export function GuardrailsTab({
                         "Review with the guardrails model",
                       )}
                       help={t(
-                        "editor.guardrails.turnReviewJudgeHint",
-                        "One model call per reviewed step. Off, only the rules below check the reply, at no model cost.",
+                        "editor.guardrails.turnReviewJudgeHelp",
+                        "One model call per reviewed step, off by default.\n\nMeasured on a small model that was also the agent's, the reviewer made the agent worse and each conversation cost more, while one rule below closed the case that mattered at no model cost.\n\nStart with the rules, and turn this on only with a stronger guardrails model.",
                       )}
                       id="gr-turn-review-judge"
                     />

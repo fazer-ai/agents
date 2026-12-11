@@ -137,7 +137,12 @@ describe.skipIf(!dbUp)("the turn review in the playground trace", () => {
               credentialRef: guardRef,
               input: { enabled: false },
               output: { enabled: false },
-              turnReview: { enabled: true, action: "revise", maxAttempts: 2 },
+              turnReview: {
+                enabled: true,
+                judge: true,
+                action: "revise",
+                maxAttempts: 2,
+              },
             },
           } as never,
         },
@@ -164,6 +169,7 @@ describe.skipIf(!dbUp)("the turn review in the playground trace", () => {
               output: { enabled: false, templateMessage: "TEMPLATE-PG" },
               turnReview: {
                 enabled: true,
+                judge: true,
                 action: "revise",
                 maxAttempts: 1,
                 fallback: "template",
@@ -194,6 +200,7 @@ describe.skipIf(!dbUp)("the turn review in the playground trace", () => {
               output: { enabled: false },
               turnReview: {
                 enabled: true,
+                judge: true,
                 action: "revise",
                 maxAttempts: 1,
                 fallback: "silent",

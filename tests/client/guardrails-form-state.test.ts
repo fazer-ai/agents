@@ -143,7 +143,7 @@ describe("guardrailsChatModelShown", () => {
       guardrailsChatModelShown(decisions),
       guardrailsChatModelShown({
         ...decisions,
-        turnReview: { ...on.turnReview, enabled: true },
+        turnReview: { ...on.turnReview, enabled: true, judge: true },
       }),
       guardrailsChatModelShown({ ...on, enabled: false }),
     ]).toEqual([true, false, true, false]);
@@ -399,7 +399,7 @@ describe("playgroundGuardrailsUsable", () => {
       decisions: { ...on.decisions, credentialRef: null },
       provider: "anthropic" as const,
       credentialRef: "vault:3",
-      turnReview: { ...on.turnReview, enabled: true },
+      turnReview: { ...on.turnReview, enabled: true, judge: true },
     };
     expect([
       playgroundGuardrailsUsable(reviewer),

@@ -50,6 +50,18 @@ export interface HandoffUiState {
   // Operator-authored transfer guidance, appended to the handoff_to_human tool description.
   // Persisted in agent.settings.handoff.instructions.
   instructions: string;
+  // The closed list "Let the AI choose" picks from (agent.settings.handoff.destinations), saved only in
+  // that mode, with the account it was picked from (stored as targetInstanceId there).
+  destinations: HandoffDestinationUi[];
+  destinationsInstanceId: number | null;
+}
+
+export interface HandoffDestinationUi {
+  kind: "agent" | "team";
+  id: number;
+  name: string;
+  description: string;
+  isDefault: boolean;
 }
 
 // One condition of a tool's rule, as the editor holds it.

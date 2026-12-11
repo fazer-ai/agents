@@ -6200,6 +6200,7 @@
             "groundingReferenceAmbiguous",
             "groundingReferenceNotFound",
             "guidanceClipped",
+            "handoffDestinationsCleared",
             "hoursExceptionsDropped",
             "hoursNotFound",
             "hoursReused",

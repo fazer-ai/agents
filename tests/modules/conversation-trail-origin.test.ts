@@ -344,4 +344,35 @@ describe.skipIf(!dbUp)("where a proactive turn came from (issue #846)", () => {
       ["tool", "consulta_pedido"],
     ]);
   });
+
+  // Where a handoff through the closed list went is a line of that call, not a second handoff.
+  test("a handoff's destination line is not a call on the trail", async () => {
+    await clearFlowLog(suDb, { tenantId });
+    for (const detail of [
+      { tool: "handoff_to_human" },
+      {
+        tool: "handoff_to_human",
+        phase: "destination",
+        outcome: "chosen",
+        destination: { kind: "team", id: 11 },
+      },
+    ]) {
+      await suDb.executionLog.create({
+        data: {
+          tenantId,
+          conversationId: convId,
+          turnId: "t-handoff-destination",
+          source: "inbox",
+          stage: "tool",
+          level: "info",
+          status: "ok",
+          detail,
+        },
+      });
+    }
+    const entries = await trail();
+    expect(entries.map((e) => [e.kind, e.name])).toEqual([
+      ["tool", "handoff_to_human"],
+    ]);
+  });
 });

@@ -65,6 +65,34 @@ describe.skipIf(!dbUp)("the four blocks reach the agent through MCP", () => {
     await app?.$disconnect();
   });
 
+  // The handoff block's reader drops a repeated destination, so the patch is judged before the merge,
+  // and the preview refuses what the apply would.
+  test("a handoff list with a repeated name is refused, not trimmed", async () => {
+    const call = (dry_run: boolean) =>
+      agentSettingsSet(
+        principal(),
+        {
+          agent_id: String(agentId),
+          dry_run,
+          handoff: {
+            mode: "agent_choice",
+            destinationsInstanceId: 5,
+            destinations: [
+              { kind: "team", id: 11, name: "Sales", isDefault: true },
+              { kind: "team", id: 12, name: "sales" },
+            ],
+          },
+        } as never,
+        { base: appDb },
+      ).then(
+        (r) => (r.ok ? "ok" : JSON.stringify(r)),
+        (e: Error) => e.message,
+      );
+    const [preview, apply] = [await call(true), await call(false)];
+    expect(preview).toContain("handoff.destinations.1.name");
+    expect(apply).toContain("handoff.destinations.1.name");
+  });
+
   test("all four apply in one call, and land in the stored bag", async () => {
     const r = await agentSettingsSet(
       principal(),

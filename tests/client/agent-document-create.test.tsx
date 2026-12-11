@@ -181,6 +181,8 @@ function renderEditor(
                 target: "",
                 targetInstanceId: null,
                 instructions: "",
+                destinations: [],
+                destinationsInstanceId: null,
               }}
               setHandoff={noop}
               kanbanInstructions=""

@@ -34,6 +34,8 @@ import { RESOLVE_LABELS_MAX } from "@/modules/agents/resolve-labels";
 import {
   CUSTOM_POLICY_MAX,
   GENERATION_PROMPT_MAX,
+  HANDOFF_DESTINATION_DESCRIPTION_MAX,
+  HANDOFF_DESTINATION_NAME_MAX,
   SNOOZED_FOLLOW_UP_MAX_CADENCES,
   SNOOZED_FOLLOW_UP_MAX_LABELED_CADENCES,
   TEMPLATE_MESSAGE_MAX,
@@ -85,7 +87,10 @@ import {
   TURN_RULE_PATTERN_MAX,
   turnRulePatternProblem,
 } from "@/modules/guardrails/settings";
-import { HANDOFF_MODES } from "@/modules/handoff/settings";
+import {
+  HANDOFF_DESTINATIONS_MAX,
+  HANDOFF_MODES,
+} from "@/modules/handoff/settings";
 import {
   OTHER_INBOXES_LIMITS,
   OTHER_INBOXES_MAX_INBOXES,
@@ -558,6 +563,92 @@ const snoozedFollowUpOf = <S extends z.ZodType>(step: S) => {
 const followUp = followUpOf(followUpStep);
 const snoozedFollowUp = snoozedFollowUpOf(followUpStep);
 
+const handoffDestination = z.looseObject({
+  kind: z.enum(["agent", "team"]),
+  id: z.number().int().positive().max(2_147_483_647),
+  name: nonBlank("must not be blank").describe(
+    `the name the model picks. Max ${HANDOFF_DESTINATION_NAME_MAX} chars`,
+  ),
+  description: toolNote()
+    .nullable()
+    .optional()
+    .describe(
+      `when to send here, shown to the model. Max ${HANDOFF_DESTINATION_DESCRIPTION_MAX} chars`,
+    ),
+  isDefault: z.boolean().optional(),
+});
+
+// A name leads the model's pick to one target, so names repeat in no case, and neither do targets.
+// Asked of the raw block, also when an item fails its own shape (BLOCK_REFINEMENTS), and each issue
+// says what an edit has to change for it to count (`wholeBlock`, see closedValueIssues): an item
+// without its target is judged as the item, a repeat or a second default as the whole list (the item
+// that repeats may be the one left untouched), and a list without its account as the block.
+function refineHandoffDestinations(
+  block: Record<string, unknown>,
+  ctx: z.RefinementCtx,
+): void {
+  const list = block.destinations;
+  if (!Array.isArray(list)) return;
+  if (list.length > 0 && typeof block.destinationsInstanceId !== "number")
+    ctx.addIssue({
+      code: "custom",
+      path: ["destinationsInstanceId"],
+      message: "the account the destinations were picked in is required",
+      params: { wholeBlock: 1, expected: "required" },
+    });
+  const targets = new Set<string>();
+  const names = new Set<string>();
+  let defaults = 0;
+  list.forEach((raw, i) => {
+    const d = (raw && typeof raw === "object" ? raw : {}) as Record<
+      string,
+      unknown
+    >;
+    for (const key of ["kind", "id", "name"] as const) {
+      const ok =
+        key === "kind"
+          ? d.kind === "agent" || d.kind === "team"
+          : key === "id"
+            ? typeof d.id === "number" && Number.isInteger(d.id) && d.id > 0
+            : typeof d.name === "string" && /\S/.test(d.name);
+      if (!ok)
+        ctx.addIssue({
+          code: "custom",
+          path: ["destinations", i, key],
+          message: `${key} is required`,
+          params: { wholeBlock: 1, expected: "required" },
+        });
+    }
+    const whole = { wholeBlock: 2 };
+    const target = `${String(d.kind)}:${String(d.id)}`;
+    if (targets.has(target))
+      ctx.addIssue({
+        code: "custom",
+        path: ["destinations", i, "id"],
+        message: "this target is already on the list",
+        params: whole,
+      });
+    targets.add(target);
+    const name =
+      typeof d.name === "string" ? d.name.trim().toLowerCase() : null;
+    if (name && names.has(name))
+      ctx.addIssue({
+        code: "custom",
+        path: ["destinations", i, "name"],
+        message: "another destination has this name",
+        params: whole,
+      });
+    if (name) names.add(name);
+    if (d.isDefault === true && ++defaults > 1)
+      ctx.addIssue({
+        code: "custom",
+        path: ["destinations", i, "isDefault"],
+        message: "only one destination can be the default",
+        params: whole,
+      });
+  });
+}
+
 const handoff = z.looseObject({
   mode: oneOf(HANDOFF_MODES)
     .optional()
@@ -576,6 +667,16 @@ const handoff = z.looseObject({
     .optional()
     .describe(
       "appended to the handoff_to_human tool description; null clears it",
+    ),
+  destinationsInstanceId: chatwootId().describe(
+    "the ChatwootInstance the destinations came from; required with them",
+  ),
+  destinations: z
+    .array(handoffDestination)
+    .max(HANDOFF_DESTINATIONS_MAX)
+    .optional()
+    .describe(
+      "agent_choice only: the only targets the model may pick; off the list or none goes to the one isDefault item (else Chatwoot routing). Empty = the live list",
     ),
 });
 
@@ -1645,6 +1746,9 @@ const delayPairs = (...pairs: [value: string, unit: string][]) =>
   });
 const stepDelays = z.array(delayPairs(["delayValue", "delayUnit"]));
 export const BLOCK_REFINEMENTS: Record<string, z.ZodType> = {
+  // The closed handoff list, asked of the raw block: an item that fails its own shape must not hide a
+  // repeat or a second default, and a write is judged by what it changed (refineHandoffDestinations).
+  handoff: z.looseObject({}).superRefine(refineHandoffDestinations),
   followUp: z.looseObject({ steps: stepDelays.optional() }),
   snoozedFollowUp: z.looseObject({
     cadences: z

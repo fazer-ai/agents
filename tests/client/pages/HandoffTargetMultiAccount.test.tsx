@@ -471,6 +471,8 @@ function renderPinned(
       target,
       targetInstanceId,
       instructions: "",
+      destinations: [],
+      destinationsInstanceId: null,
     });
     return (
       <ToolGrantsEditor

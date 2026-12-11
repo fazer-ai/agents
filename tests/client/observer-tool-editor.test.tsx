@@ -118,6 +118,8 @@ function Editor({
                 target: "",
                 targetInstanceId: null,
                 instructions: "",
+                destinations: [],
+                destinationsInstanceId: null,
               }}
               setHandoff={noop}
               kanbanInstructions=""
@@ -339,6 +341,8 @@ function renderToolsTab(
                 target: "",
                 targetInstanceId: null,
                 instructions: "",
+                destinations: [],
+                destinationsInstanceId: null,
               }}
               setHandoff={noop}
               kanbanInstructions=""

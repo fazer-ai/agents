@@ -17,6 +17,10 @@ export const FOLLOW_UP_INSTRUCTIONS_MAX = 2000;
 // closes a turn with. 500 is around six lines, which is a closing; past that it stops being a
 // signature and starts being a paragraph the customer reads again on every reply.
 export const SIGNATURE_MAX = 500;
+// A handoff destination's "when to use it", one line the model reads next to the name, and the name
+// itself (Chatwoot's agent or team name).
+export const HANDOFF_DESTINATION_DESCRIPTION_MAX = 300;
+export const HANDOFF_DESTINATION_NAME_MAX = 100;
 
 // Not a text cap: how many follow-up steps readFollowUpConfig keeps. It lives here because the walker
 // below has to stop where the reader stops — text in a step the reader discards is text nothing reads.
@@ -89,6 +93,24 @@ function cappedFields(settings: unknown): CappedField[] {
   const handoff = bagOf(root.handoff);
   if (handoff) {
     add(handoff, "instructions", "handoff.instructions", TOOL_INSTRUCTIONS_MAX);
+    if (Array.isArray(handoff.destinations)) {
+      handoff.destinations.forEach((d, i) => {
+        const item = bagOf(d);
+        if (!item) return;
+        add(
+          item,
+          "name",
+          `handoff.destinations[${i}].name`,
+          HANDOFF_DESTINATION_NAME_MAX,
+        );
+        add(
+          item,
+          "description",
+          `handoff.destinations[${i}].description`,
+          HANDOFF_DESTINATION_DESCRIPTION_MAX,
+        );
+      });
+    }
   }
   // Same shape as guardrails.templateMessage: fixed operator copy the CUSTOMER reads when a gate
   // trips, so it gets the same ceiling.

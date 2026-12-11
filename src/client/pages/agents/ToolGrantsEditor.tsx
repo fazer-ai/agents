@@ -73,6 +73,7 @@ import {
   type CrossInboxCaseState,
 } from "./CrossInboxCaseFields";
 import { nativeToolAnchor } from "./editorTabs";
+import { HandoffDestinationsFields } from "./HandoffDestinationsFields";
 import {
   ResolveConversationFields,
   type ResolveConversationState,
@@ -2035,12 +2036,30 @@ export function ToolGrantsEditor({
             )}
             {handoff.mode === "agent_choice" && !decides && (
               <p className="text-text-muted text-xs">
-                {t(
-                  "editor.handoffAgentChoiceHint",
-                  "The AI sees the members of the conversation's inbox and your Chatwoot teams, and picks one when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
-                )}
+                {handoff.destinations.length > 0
+                  ? t(
+                      "editor.handoffAgentChoiceListHint",
+                      "The AI picks one of the destinations selected below when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
+                    )
+                  : t(
+                      "editor.handoffAgentChoiceHint",
+                      "The AI sees the members of the conversation's inbox and your Chatwoot teams, and picks one when handing off. Optionally steer it from the instructions (e.g. send billing questions to Finance).",
+                    )}
               </p>
             )}
+            {handoff.mode === "agent_choice" &&
+              !decides &&
+              handoffData &&
+              !handoffFailed &&
+              (pinnedOfferable || handoff.destinations.length > 0) && (
+                <HandoffDestinationsFields
+                  handoff={handoff}
+                  setHandoff={setHandoff}
+                  teams={handoffData.teams}
+                  agents={handoffData.agents}
+                  instanceId={pinnedInstanceId}
+                />
+              )}
             {!decides && (
               <FormField
                 label={t("editor.handoffInstructions", "Transfer instructions")}

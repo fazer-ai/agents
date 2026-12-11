@@ -75,7 +75,11 @@ import {
   openingAsksMessage,
   subjectAsksSummary,
 } from "@/modules/cross-inbox-case/settings";
-import type { HandoffConfig } from "@/modules/handoff/settings";
+import {
+  type HandoffConfig,
+  type HandoffDestination,
+  matchHandoffDestination,
+} from "@/modules/handoff/settings";
 import {
   type HandoffTargets,
   matchHandoffTarget,
@@ -104,6 +108,7 @@ import {
 import { CalculatorError, evaluateExpression } from "./calculator";
 import type {
   ConversationPriorityValue,
+  HandoffDestinationReporter,
   NativeToolName,
   PriorityCallReporter,
 } from "./catalog";
@@ -514,6 +519,11 @@ export interface ToolCtx {
   // in the tool description so the model picks a real name, and used to resolve that name → id.
   // Absent ⇒ nothing was offered (the description falls back to generic text) and no name resolves.
   handoffTargets?: HandoffTargets;
+  // For agent_choice: the operator's closed list for this turn (`handoffDestinationsFor`). Non-empty,
+  // it replaces `handoffTargets`: the model names one of these, and nothing else is assigned.
+  handoffDestinations?: HandoffDestination[];
+  // Called when the closed list decided where a call went. prepare.ts binds it to an info `tool` line.
+  onHandoffDestination?: HandoffDestinationReporter;
   // For set_voice_preference (a DB write to Contact.voiceReply, RLS-scoped). Absent on paths
   // without a mirrored contact (the tool then no-ops with a message).
   tenantId?: bigint;
@@ -761,6 +771,16 @@ function handoffTargetsXml(targets: HandoffTargets | undefined): string {
   return `<handoff_targets>\n${lines.join("\n")}\n</handoff_targets>`;
 }
 
+// Renders the operator's closed list: each destination by the name the model passes as `assignTo`,
+// with its "when to use it" as the element's text and the default marked.
+function handoffDestinationsXml(destinations: HandoffDestination[]): string {
+  const lines = destinations.map(
+    (d) =>
+      `  <destination${xmlAttr("name", d.name)}${d.isDefault ? ' default="true"' : ""}>${xmlEscape(d.description ?? "")}</destination>`,
+  );
+  return `<handoff_destinations>\n${lines.join("\n")}\n</handoff_destinations>`;
+}
+
 // How every native tool is built: `outcomeTool` and `failableTool` (failure.ts), whose handlers
 // answer an `Outcome`, so each answer says whether the call acted or did nothing.
 const nativeTool = outcomeTool;
@@ -772,12 +792,26 @@ function handoffTool(ctx: ToolCtx) {
   // Live target names, surfaced as an XML block at the end of the description so the model routes to a
   // REAL agent/team without the operator having to list them in the prompt. Empty when none were
   // resolved (degrade to generic text + a private note on a miss, never a silent no-op).
-  const targetsXml = agentChoice ? handoffTargetsXml(ctx.handoffTargets) : "";
-  const coreDescription = agentChoice
-    ? targetsXml
-      ? "Escalate the conversation to a human agent. Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing. Optionally include a short summary (posted as a private note)."
-      : "Escalate the conversation to a human agent. No agent or team could be listed for this turn, so omit `assignTo`: the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
-    : "Escalate the conversation to a human agent. Optionally include a short summary that is posted as a private note before the handoff. Use when the customer needs human help or asks for it.";
+  // The closed list, when one applies: present and empty means the list left nothing this
+  // conversation can reach, which is still the operator's offer, not the live roster.
+  const destinations =
+    agentChoice && ctx.handoffDestinations ? ctx.handoffDestinations : null;
+  const fallback = destinations?.find((d) => d.isDefault) ?? null;
+  const targetsXml = destinations
+    ? handoffDestinationsXml(destinations)
+    : agentChoice
+      ? handoffTargetsXml(ctx.handoffTargets)
+      : "";
+  const coreDescription =
+    destinations?.length === 0
+      ? "Escalate the conversation to a human agent. No destination is available for this conversation, so the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
+      : destinations
+        ? `Escalate the conversation to a human agent. Set \`assignTo\` to the name of the destination in \`<handoff_destinations>\` below whose description fits the case; no other name is accepted. ${fallback ? `Omit it and the conversation goes to ${fallback.name}.` : "Omit it and the conversation goes to default routing."} Optionally include a short summary (posted as a private note).`
+        : agentChoice
+          ? targetsXml
+            ? "Escalate the conversation to a human agent. Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing. Optionally include a short summary (posted as a private note)."
+            : "Escalate the conversation to a human agent. No agent or team could be listed for this turn, so omit `assignTo`: the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
+          : "Escalate the conversation to a human agent. Optionally include a short summary that is posted as a private note before the handoff. Use when the customer needs human help or asks for it.";
   // Always ask for a customer-facing reply before the handoff so the persona does not go
   // silent, EXCEPT on a muted turn: the line is RECORDED on `handoffState` for the caller to deliver,
   // and an observation throws its final output away, so the model would be told the customer was
@@ -805,6 +839,63 @@ function handoffTool(ctx: ToolCtx) {
           ),
       }
     : {};
+  // The closed list's half of the assignment: the named destination, else the default, else Chatwoot
+  // routing. A name off the list is never assigned; it is reported, and said in a private note. The
+  // caller has just checked the run is still wanted, so the assignment goes first, with no other await
+  // in between, and the note after it: a note that fails neither skips the assignment nor fails the
+  // handoff.
+  async function assignDestination(
+    list: HandoffDestination[],
+    assignTo: string | undefined,
+    wanted: (afterOwnTransfer?: boolean) => Promise<boolean>,
+  ): Promise<string> {
+    const asked = assignTo?.trim() || null;
+    const picked = asked ? matchHandoffDestination(list, asked) : null;
+    const target = picked ?? fallback;
+    // Reported once Chatwoot took the assignment: a refused one throws to the caller, which logs it
+    // as the assignment's failure.
+    if (target?.kind === "agent")
+      await ctx.client.assignToAgent(ctx.conversationId, target.id);
+    else if (target) await ctx.client.assignTeam(ctx.conversationId, target.id);
+    ctx.onHandoffDestination?.({
+      asked,
+      outcome: picked ? "chosen" : target ? "fallback" : "routing",
+      destination: target
+        ? { kind: target.kind, id: target.id, name: target.name }
+        : null,
+    });
+    // The note is one more write, so the withdrawal fence is asked again before it.
+    if (asked && !picked && (await wanted(true))) {
+      try {
+        await ctx.client.sendPrivateNote(
+          ctx.conversationId,
+          target
+            ? `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos oferecidos nesta conversa. Encaminhei para o destino padrão, ${literalForChatwoot(target.name)}.`
+            : `Tentei encaminhar para "${literalForChatwoot(asked)}", que não está entre os destinos oferecidos nesta conversa. Deixei no roteamento padrão.`,
+        );
+      } catch (e) {
+        logger.warn(
+          "handoff destination note failed (conv=%d): %s",
+          ctx.conversationId,
+          e instanceof Error ? e.message : String(e),
+        );
+        ctx.onSideEffectError?.({
+          tool: "handoff_to_human",
+          phase: "destination_note",
+          detail: { mode },
+          err: e,
+        });
+      }
+    }
+    if (!target)
+      return asked
+        ? ` "${asked}" is not one of the destinations; left for default routing.`
+        : "";
+    if (picked) return ` Assigned to ${target.name}.`;
+    return asked
+      ? ` "${asked}" is not one of the destinations; sent to the default, ${target.name}.`
+      : ` Sent to the default destination, ${target.name}.`;
+  }
   return nativeTool(
     async (
       {
@@ -918,6 +1009,8 @@ function handoffTool(ctx: ToolCtx) {
               );
               assigned = " Assigned to the configured team.";
             }
+          } else if (destinations) {
+            assigned = await assignDestination(destinations, assignTo, wanted);
           } else if (agentChoice && assignTo?.trim()) {
             // Resolved only against the list offered this turn (capped as the description shows
             // it). No list was offered when the turn prep could not read one: then no name resolves,
@@ -988,18 +1081,45 @@ function handoffTool(ctx: ToolCtx) {
       // NOTE: The two shapes differ ONLY by `assignTo`, and the shared fields are defined once above:
       // written twice, the `agent_choice` copy could regain `.optional()` with no test noticing,
       // because the test exercises the other shape.
-      schema: agentChoice
+      // NOTE: With the closed list, the enum is declared to the provider and NOT parsed: a name off the
+      // list reaches the handler and goes to the default, instead of the schema refusing the transfer.
+      schema: destinations?.length
         ? z.object({
             reason: reasonField,
             ...customerMessageField,
             assignTo: z
               .string()
+              .meta({ enum: destinations.map((d) => d.name) })
               .optional()
               .describe(
-                "Name of the agent or team to route to; see the tool description for the valid names. Omit to use default routing.",
+                fallback
+                  ? `One of the destination names in the tool description. Omit to send it to ${fallback.name}.`
+                  : "One of the destination names in the tool description. Omit to use default routing.",
               ),
           })
-        : z.object({ reason: reasonField, ...customerMessageField }),
+        : destinations
+          ? z.object({
+              reason: reasonField,
+              ...customerMessageField,
+              // NOTE: Declared so a name the model passes anyway reaches the handler, which says in
+              // the note that it was not offered; nothing is offered to pick.
+              assignTo: z
+                .string()
+                .optional()
+                .describe("No destination is available: omit it."),
+            })
+          : agentChoice
+            ? z.object({
+                reason: reasonField,
+                ...customerMessageField,
+                assignTo: z
+                  .string()
+                  .optional()
+                  .describe(
+                    "Name of the agent or team to route to; see the tool description for the valid names. Omit to use default routing.",
+                  ),
+              })
+            : z.object({ reason: reasonField, ...customerMessageField }),
     },
   );
 }

@@ -711,6 +711,24 @@ export async function agentSettingsSet(
             current.settings,
           );
         }
+        // NOTE: same reason: the monitoring reader turns a `notes_only` under the decisions engine into
+        // `incremental`, so after the merge the pair REST refuses would be stored as a watcher that bills
+        // on every burst. Asked of the block as it will be stored, an engine set earlier included.
+        if (patch.monitoring) {
+          const stored = (current.settings as Record<string, unknown> | null)
+            ?.monitoring;
+          assertSettingsClosedValues(
+            {
+              monitoring: mergeBlock(
+                stored && typeof stored === "object"
+                  ? (stored as Record<string, unknown>)
+                  : {},
+                patch.monitoring as Record<string, unknown>,
+              ),
+            },
+            current.settings,
+          );
+        }
         assertSettingsProtectedLabels(patch, current.settings);
         // A delay's range follows its unit, which the arguments cannot publish and a patch may name only
         // half of: asked of the raw block before the merge, whose readers would clamp `40` under a stored

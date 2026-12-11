@@ -26,8 +26,9 @@ const CUT_MARK = "[…]";
 // Every block tag the prompt fences. `notas-internas` is written by people (a pasted prompt, a
 // quoted customer) and `mudancas-de-etiqueta` wraps labels the model wrote (Chatwoot's tag list
 // accepts what the catalog refuses), so a closing tag can arrive inside either and end it early.
+// `nota-da-equipe` wraps the question of a note turn, so no other source may open or close one.
 const FENCE_TAG =
-  /<\s*\/?\s*(transcricao|etiquetas-atuais|notas-internas|mudancas-de-etiqueta)[^>]*>/gi;
+  /<\s*\/?\s*(transcricao|etiquetas-atuais|notas-internas|mudancas-de-etiqueta|nota-da-equipe)[^>]*>/gi;
 
 // A ROW THE TRANSCRIPT CAN USE. Factored out of `transcriptFromRows` so the paging below counts the
 // same thing the window measures: private notes, reactions and activity rows are not messages.
@@ -62,8 +63,13 @@ export async function readWindowRows(
   maxPages: number = DEFAULT_MAX_PAGES,
   // A degraded page (a body that is not a list, or rows that do not parse) throws instead of
   // reading as the start of the conversation: for a caller that stores what it read as covered.
-  opts: { strict?: boolean } = {},
+  // `untilIds`: messages the caller must have whatever the window holds (the notes a person asked
+  // the observer, which twenty customer lines after them push out of it). Paging goes on, within
+  // `maxPages`, until each is read or the pages are older than all of them.
+  opts: { strict?: boolean; untilIds?: readonly number[] } = {},
 ): Promise<ChatwootMessageRow[]> {
+  const untilIds = opts.untilIds ?? [];
+  const oldestWanted = untilIds.length > 0 ? Math.min(...untilIds) : null;
   const seen = new Map<number, ChatwootMessageRow>();
   let before: number | undefined;
   for (let page = 0; page < maxPages; page++) {
@@ -92,7 +98,14 @@ export async function readWindowRows(
     // NOTE: ...AND THE MESSAGES THE WINDOW QUOTES: a reply can quote something on an older page,
     // and a "sim" without its question is what the quote resolver exists for. Only rendered rows
     // are asked about, within the same page bound.
-    if (usable >= want && quotesResolved(seen, want)) break;
+    if (
+      usable >= want &&
+      quotesResolved(seen, want) &&
+      (oldestWanted === null ||
+        oldest < oldestWanted ||
+        untilIds.every((id) => seen.has(id)))
+    )
+      break;
     before = oldest;
   }
   return [...seen.values()];

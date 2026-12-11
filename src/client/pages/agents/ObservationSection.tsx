@@ -1,7 +1,7 @@
 import { Eye } from "lucide-react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
-import { FormField, NumberInput, Select } from "@/client/components";
+import { FormField, Input, NumberInput, Select } from "@/client/components";
 import { MONITORING_RANGES } from "@/modules/agents/number-ranges";
 import {
   OBSERVATION_LIMITS,
@@ -20,6 +20,7 @@ export function ObservationSection({
   setObservation: React.Dispatch<React.SetStateAction<ObservationState>>;
 }) {
   const decides = observation.engine === "decisions";
+  const notesOnly = !decides && observation.analysis === "notes_only";
   const { t } = useTranslation();
   const lim = OBSERVATION_LIMITS;
   const patch = (p: Partial<ObservationState>) =>
@@ -42,7 +43,7 @@ export function ObservationSection({
             )
           : t(
               "editor.observationHelp",
-              "A monitoring agent reads every message of the inboxes it observes and answers none of them. It is the ordinary agent, with its prompt, its tools, its knowledge and its MCP servers, minus the one thing it cannot do: post something the customer sees.\n\nSo what it DOES is configured where every agent's behaviour is: the prompt says what to watch for, and the Tools tab says what it may act with. Labelling the conversation, leaving a private note, setting an attribute and moving a card are all tools it can be given.\n\nThis block is only about when it looks. It runs after each burst of customer messages, or only when the conversation is resolved. To switch it off, disable the agent or take it off the inbox.",
+              "A monitoring agent reads every message of the inboxes it observes and answers none of them. It is the ordinary agent, with its prompt, its tools, its knowledge and its MCP servers, minus the one thing it cannot do: post something the customer sees.\n\nSo what it DOES is configured where every agent's behaviour is: the prompt says what to watch for, and the Tools tab says what it may act with. Labelling the conversation, leaving a private note, setting an attribute and moving a card are all tools it can be given.\n\nThis block is only about when it looks. It runs after each burst of customer messages, or only when the conversation is resolved, and it can answer in a private note a note your team writes to it (Private notes). To switch it off, disable the agent or take it off the inbox.",
             )
       }
     >
@@ -56,14 +57,22 @@ export function ObservationSection({
         >
           <Select
             value={observation.analysis}
-            onChange={(e) =>
-              patch({
-                analysis:
-                  e.target.value === "on_resolve"
-                    ? "on_resolve"
-                    : "incremental",
-              })
-            }
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "notes_only")
+                // Notes only with the note trigger off would never run: the reader takes it as
+                // every note, and the form shows what the reader runs.
+                patch({
+                  analysis: "notes_only",
+                  ...(observation.noteTrigger === "off"
+                    ? { noteTrigger: "all" as const }
+                    : {}),
+                });
+              else
+                patch({
+                  analysis: v === "on_resolve" ? "on_resolve" : "incremental",
+                });
+            }}
           >
             <option value="incremental">
               {t(
@@ -77,8 +86,67 @@ export function ObservationSection({
                 "Only when the conversation is resolved",
               )}
             </option>
+            {/* The decisions engine answers no note: notes only is offered to the model engine. */}
+            {!decides && (
+              <option value="notes_only">
+                {t(
+                  "editor.observationAnalysisNotesOnly",
+                  "Only when asked in a note",
+                )}
+              </option>
+            )}
           </Select>
         </FormField>
+        {!decides && (
+          <FormField
+            label={t("editor.observationNotes", "Private notes")}
+            description={t(
+              "editor.observationNotesHint",
+              "Which private notes written by your team make this agent read the conversation and answer in a private note. Its own notes, other bots' and automations' never do.",
+            )}
+          >
+            <Select
+              value={observation.noteTrigger}
+              onChange={(e) => {
+                const v = e.target.value;
+                patch({
+                  noteTrigger: v === "all" || v === "prefix" ? v : "off",
+                });
+              }}
+            >
+              {observation.analysis !== "notes_only" && (
+                <option value="off">
+                  {t("editor.observationNotesOff", "None")}
+                </option>
+              )}
+              <option value="all">
+                {t("editor.observationNotesAll", "Every note")}
+              </option>
+              <option value="prefix">
+                {t(
+                  "editor.observationNotesPrefix",
+                  "Only notes starting with a prefix",
+                )}
+              </option>
+            </Select>
+          </FormField>
+        )}
+        {!decides && observation.noteTrigger === "prefix" && (
+          <FormField
+            label={t("editor.observationNotesPrefixField", "Prefix")}
+            description={t(
+              "editor.observationNotesPrefixHint",
+              "A note starting with this text, ignoring case, for example /ask.",
+            )}
+          >
+            <Input
+              value={observation.notePrefix}
+              maxLength={lim.notePrefixMax}
+              placeholder="/ask"
+              onChange={(e) => patch({ notePrefix: e.target.value })}
+            />
+          </FormField>
+        )}
         <FormField
           label={t("editor.observationWindow", "Messages read")}
           description={
@@ -104,17 +172,24 @@ export function ObservationSection({
         <FormField
           label={t("editor.observationBurst", "Burst window (seconds)")}
           description={
-            decides
+            // Notes only: the window coalesces the team's notes, the only thing that starts a turn.
+            notesOnly
               ? t(
-                  "editor.observationBurstHintDecisions",
-                  "Customer messages closer than this are judged together. {{min}}-{{max}}. With 0 every message is judged as it arrives, one classifier call per message.",
+                  "editor.observationBurstHintNotes",
+                  "Team notes closer than this get one answer. {{min}}-{{max}}. With 0 every note is answered as it arrives.",
                   { min: lim.secondsMin, max: lim.secondsMax },
                 )
-              : t(
-                  "editor.observationBurstHint",
-                  "Customer messages closer than this are judged together. {{min}}-{{max}}. With 0 every message is judged as it arrives, one model call per message.",
-                  { min: lim.secondsMin, max: lim.secondsMax },
-                )
+              : decides
+                ? t(
+                    "editor.observationBurstHintDecisions",
+                    "Customer messages closer than this are judged together. {{min}}-{{max}}. With 0 every message is judged as it arrives, one classifier call per message.",
+                    { min: lim.secondsMin, max: lim.secondsMax },
+                  )
+                : t(
+                    "editor.observationBurstHint",
+                    "Customer messages closer than this are judged together. {{min}}-{{max}}. With 0 every message is judged as it arrives, one model call per message.",
+                    { min: lim.secondsMin, max: lim.secondsMax },
+                  )
           }
         >
           <NumberInput
@@ -125,10 +200,17 @@ export function ObservationSection({
         </FormField>
         <FormField
           label={t("editor.observationBurstMax", "Burst ceiling (seconds)")}
-          description={t(
-            "editor.observationBurstMaxHint",
-            "A customer who keeps writing is judged at the latest this long after the first message.",
-          )}
+          description={
+            notesOnly
+              ? t(
+                  "editor.observationBurstMaxHintNotes",
+                  "Someone writing note after note gets the answer at the latest this long after the first note.",
+                )
+              : t(
+                  "editor.observationBurstMaxHint",
+                  "A customer who keeps writing is judged at the latest this long after the first message.",
+                )
+          }
         >
           <NumberInput
             range={MONITORING_RANGES.maxWindowSeconds}

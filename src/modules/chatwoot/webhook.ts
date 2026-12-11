@@ -182,7 +182,10 @@ import { armCompaction } from "@/modules/memory/compact";
 import { clearContactMemory } from "@/modules/memory/reset";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { armObserve, observeKeyPrefix } from "@/modules/observe/job";
-import { readMonitoringConfig } from "@/modules/observe/settings";
+import {
+  noteStartsTurn,
+  readMonitoringConfig,
+} from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
 import {
@@ -250,6 +253,7 @@ import {
   inboundTranscriptionOnUpdate,
   incomingRenderable,
   isIncomingMessage,
+  isNewHumanNote,
   isNewHumanReplyToCustomer,
   isNewIncomingMessage,
   isNewPersonTemplate,
@@ -5597,6 +5601,71 @@ async function processDelivery(
     (heldByAnotherBot || observer !== null);
   const convLabel = n.conversationId === null ? "?" : String(n.conversationId);
 
+  // THE WATCHERS OF A CONVERSATION on this delivery's route, asked by the final verdict and the note
+  // trigger alike: the inbox's monitoring responder (the payload's inbox, else the mirror's), the
+  // observer this route resolves (attach window included) and the BOUND observer, whose bot still
+  // holding the conversation resolves to no reply route.
+  const observeWatchers = async (conversationId: number) => {
+    let inboxId = n.inboxId;
+    if (inboxId === null) {
+      try {
+        const stored = await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+          db.conversation.findUnique({
+            where: {
+              tenantId_chatwootInstanceId_chatwootConversationId: {
+                tenantId: params.tenantId,
+                chatwootInstanceId: params.instanceId,
+                chatwootConversationId: conversationId,
+              },
+            },
+            select: { inbox: { select: { chatwootInboxId: true } } },
+          }),
+        );
+        inboxId = stored?.inbox?.chatwootInboxId ?? null;
+      } catch (err) {
+        logger.warn(
+          "chatwoot: resolving the inbox for the observer's watchers failed (conv=%s): %s",
+          String(conversationId),
+          errMsg(err),
+        );
+      }
+    }
+    const responderRt = await inboxAgentRuntime(
+      params.tenantId,
+      params.instanceId,
+      inboxId,
+      base,
+    );
+    const observerRt = await observerRuntimeForRoute(
+      params.tenantId,
+      params.instanceId,
+      params.agentBotId,
+      {
+        chatwootInboxId: inboxId,
+        chatwootConversationId: conversationId,
+      },
+      // Same reading of the payload the message path makes: `undefined` on both is a degraded event
+      // that says nothing and is answered by the mirror; `null` is an explicit unassignment.
+      n.assigneeType === undefined && n.assigneeId === undefined
+        ? null
+        : { type: n.assigneeType, id: n.assigneeId },
+      params.routeObserved === true,
+      base,
+    );
+    // ...and the BOUND observer, from the binding: a watcher whose bot still holds the
+    // conversation resolves to no reply route and would miss its final verdict.
+    const boundRt = await boundObserverRuntime(
+      params.tenantId,
+      params.instanceId,
+      params.agentBotId,
+      {
+        chatwootInboxId: inboxId,
+        chatwootConversationId: conversationId,
+      },
+      base,
+    );
+    return { responderRt, observerRt, boundRt };
+  };
   // NOTE: The watcher's final verdict, armed off the resolve EVENT on each route (the mirror's
   // transition is applied only by the first route to mirror it; the per-conversation row folds the
   // arms). Only while the MIRROR says resolved, so a delayed `resolved` the mirror rejected cannot
@@ -5613,67 +5682,8 @@ async function processDelivery(
     // cannot recover it, and a throw here would skip the compaction and redirect closing below. A late
     // label is not a lost message; a closing that never goes out is.
     try {
-      let closingInboxId = n.inboxId;
-      if (closingInboxId === null) {
-        try {
-          const stored = await runScopedOn(
-            base,
-            sysCtx(params.tenantId),
-            (db) =>
-              db.conversation.findUnique({
-                where: {
-                  tenantId_chatwootInstanceId_chatwootConversationId: {
-                    tenantId: params.tenantId,
-                    chatwootInstanceId: params.instanceId,
-                    chatwootConversationId: conversationId,
-                  },
-                },
-                select: { inbox: { select: { chatwootInboxId: true } } },
-              }),
-          );
-          closingInboxId = stored?.inbox?.chatwootInboxId ?? null;
-        } catch (err) {
-          logger.warn(
-            "chatwoot: resolving the inbox for the observer's final verdict failed (conv=%s): %s",
-            String(conversationId),
-            errMsg(err),
-          );
-        }
-      }
-      const responderRt = await inboxAgentRuntime(
-        params.tenantId,
-        params.instanceId,
-        closingInboxId,
-        base,
-      );
-      const observerRt = await observerRuntimeForRoute(
-        params.tenantId,
-        params.instanceId,
-        params.agentBotId,
-        {
-          chatwootInboxId: closingInboxId,
-          chatwootConversationId: conversationId,
-        },
-        // Same reading of the payload the message path makes: `undefined` on both is a degraded event
-        // that says nothing and is answered by the mirror; `null` is an explicit unassignment.
-        n.assigneeType === undefined && n.assigneeId === undefined
-          ? null
-          : { type: n.assigneeType, id: n.assigneeId },
-        params.routeObserved === true,
-        base,
-      );
-      // ...and the BOUND observer, from the binding: a watcher whose bot still holds the
-      // conversation resolves to no reply route and would miss its final verdict.
-      const boundRt = await boundObserverRuntime(
-        params.tenantId,
-        params.instanceId,
-        params.agentBotId,
-        {
-          chatwootInboxId: closingInboxId,
-          chatwootConversationId: conversationId,
-        },
-        base,
-      );
+      const { responderRt, observerRt, boundRt } =
+        await observeWatchers(conversationId);
       const seen = new Set<bigint>();
       for (const watcher of [responderRt, observerRt, boundRt]) {
         if (
@@ -5714,6 +5724,68 @@ async function processDelivery(
     } catch (err) {
       logger.warn(
         "chatwoot: arming the observer's final verdict failed (conv=%s): %s",
+        String(conversationId),
+        errMsg(err),
+      );
+    }
+  }
+  // NOTE: THE NOTE TRIGGER (docs/chatwoot.md, "Notes as a trigger"): a private note a PERSON wrote arms
+  // a note turn for each watcher whose `monitoring.notes` takes it. Asked of the same three routes the
+  // final verdict asks, since a note carries no runtime of its own (`wantsRuntime` is false for it).
+  // Best-effort like the final verdict: a note that arms nothing is a question unanswered, not a lost
+  // customer message, and a throw here would skip the hooks below.
+  if (n.conversationId !== null && n.message?.id != null && isNewHumanNote(n)) {
+    const conversationId = n.conversationId;
+    const note = n.message;
+    try {
+      const { responderRt, observerRt, boundRt } =
+        await observeWatchers(conversationId);
+      const seen = new Set<bigint>();
+      for (const watcher of [responderRt, observerRt, boundRt]) {
+        if (
+          !watcher?.enabled ||
+          !isMonitoring(watcher.mode) ||
+          seen.has(watcher.agentId) ||
+          (watcher !== responderRt && responderRt?.agentId === watcher.agentId)
+        )
+          continue;
+        seen.add(watcher.agentId);
+        const cfg = readMonitoringConfig(watcher.settings);
+        if (!noteStartsTurn(cfg, note.content ?? "")) continue;
+        const permit = await observerArmPermit({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId,
+          agentId: watcher.agentId,
+          settings: watcher.settings,
+          base,
+          fetchImpl: params.deps?.contactAuthFetch,
+        });
+        if (!permit) continue;
+        const armed = await armObserve({
+          tenantId: params.tenantId,
+          instanceId: params.instanceId,
+          conversationId,
+          agentId: watcher.agentId,
+          reason: "note",
+          cfg,
+          atMessageId: note.id,
+          noteMessageId: note.id,
+          attaching: watcher === observerRt && observerRt.attaching === true,
+          gateAskedAt: permit.askedAt,
+          base,
+        });
+        if (armed === "failed")
+          logger.warn(
+            "chatwoot: the observer's note turn was not armed (conv=%s agent=%s note=%s)",
+            String(conversationId),
+            String(watcher.agentId),
+            String(note.id),
+          );
+      }
+    } catch (err) {
+      logger.warn(
+        "chatwoot: arming the observer's note turn failed (conv=%s): %s",
         String(conversationId),
         errMsg(err),
       );

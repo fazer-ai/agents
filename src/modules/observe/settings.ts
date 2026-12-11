@@ -1,3 +1,4 @@
+import { clipText } from "@/lib/text";
 import { MONITORING_RANGES } from "@/modules/agents/number-ranges";
 import { projectDecisionsBlock } from "@/modules/decisions/config";
 
@@ -6,7 +7,24 @@ import { projectDecisionsBlock } from "@/modules/decisions/config";
 // It holds only what is about OBSERVING (when to look, how much to read): what a watcher does with
 // a conversation is its prompt and tools, as for a responder (labelling is `set_labels`).
 
-export type MonitoringAnalysis = "incremental" | "on_resolve";
+export type MonitoringAnalysis = "incremental" | "on_resolve" | "notes_only";
+
+// WHICH PRIVATE NOTES start an observation turn (docs/chatwoot.md, "Notes as a trigger"). `off` keeps
+// the watcher deaf to notes, the default, so an agent that observed before this key existed does
+// exactly what it did. `all` is any note a PERSON writes; `prefix` only a note whose text starts with
+// `prefix`. A note turn answers in a private note and nothing else (job.ts, NOTE_TURN_NATIVES).
+export type MonitoringNoteTrigger = "off" | "all" | "prefix";
+
+export interface MonitoringNotes {
+  trigger: MonitoringNoteTrigger;
+  // Asked of the note's text with its leading whitespace dropped, ignoring case. Empty under `prefix`
+  // matches nothing: a prefix nobody wrote is not "every note".
+  prefix: string;
+}
+
+// A prefix is a short command word (`/ra`), not a sentence: bounded so a pasted paragraph cannot
+// become one.
+export const NOTE_PREFIX_MAX_CHARS = 40;
 
 // HOW the watcher decides: `llm` is the ordinary graph with the agent's prompt and tools;
 // `decisions` asks a classification API typed questions and turns the answers
@@ -21,8 +39,11 @@ export interface MonitoringConfig {
   // (the MCP merge, the console's save), so a block it did not carry would be deleted by them.
   decisions: Record<string, unknown> | null;
   // `incremental`: a turn per debounced burst of customer messages, and a final one on resolve.
-  // `on_resolve`: the final one only.
+  // `on_resolve`: the final one only. `notes_only`: neither, only the note trigger below; with that
+  // trigger `off` it reads as `all`, since a watcher told to run on notes only and deaf to notes would
+  // never run, which nobody configures on purpose.
   analysis: MonitoringAnalysis;
+  notes: MonitoringNotes;
   // How much of the conversation the model reads, in messages, newest first.
   window: { messages: number };
   // The burst window the OBSERVE job coalesces on, separate from the responder's debounce because
@@ -34,6 +55,7 @@ export const MONITORING_DEFAULTS: Readonly<MonitoringConfig> = Object.freeze({
   engine: "llm",
   decisions: null,
   analysis: "incremental",
+  notes: { trigger: "off" as MonitoringNoteTrigger, prefix: "" },
   window: { messages: 20 },
   debounce: { windowSeconds: 20, maxWindowSeconds: 60 },
 });
@@ -61,6 +83,7 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
   if (!m || typeof m !== "object") {
     return {
       ...def,
+      notes: { ...def.notes },
       window: { ...def.window },
       debounce: { ...def.debounce },
     };
@@ -86,10 +109,37 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
     OBSERVE_WINDOW_MAX_SECONDS,
     Math.max(def.debounce.maxWindowSeconds, windowSeconds),
   );
+  const engine: MonitoringEngine =
+    bag.engine === "decisions" ? "decisions" : "llm";
+  // The decisions engine answers no note: a `notes_only` stored under it (an engine switched after
+  // the analysis was saved) reads as the default, so the watcher still runs.
+  const analysis: MonitoringAnalysis =
+    bag.analysis === "on_resolve" ||
+    (bag.analysis === "notes_only" && engine === "llm")
+      ? bag.analysis
+      : "incremental";
+  const notesBag =
+    bag.notes && typeof bag.notes === "object"
+      ? (bag.notes as Record<string, unknown>)
+      : {};
+  const storedTrigger: MonitoringNoteTrigger =
+    notesBag.trigger === "all" || notesBag.trigger === "prefix"
+      ? notesBag.trigger
+      : "off";
   return {
-    engine: bag.engine === "decisions" ? "decisions" : "llm",
+    engine,
     decisions: projectDecisionsBlock(bag.decisions),
-    analysis: bag.analysis === "on_resolve" ? "on_resolve" : "incremental",
+    analysis,
+    notes: {
+      trigger:
+        analysis === "notes_only" && storedTrigger === "off"
+          ? "all"
+          : storedTrigger,
+      prefix:
+        typeof notesBag.prefix === "string"
+          ? clipText(notesBag.prefix.trim(), NOTE_PREFIX_MAX_CHARS)
+          : "",
+    },
     window: {
       messages: clampInt(
         window.messages,
@@ -101,3 +151,21 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
     debounce: { windowSeconds, maxWindowSeconds },
   };
 }
+
+// Whether a note with this text starts a turn for this configuration. The decisions engine never
+// answers a note: it has no prompt to read one with and no note to write back, so a note turn there
+// would only bill a classification of the same evidence the bursts already classify.
+export function noteStartsTurn(cfg: MonitoringConfig, text: string): boolean {
+  if (cfg.engine !== "llm") return false;
+  if (cfg.notes.trigger === "all") return true;
+  if (cfg.notes.trigger !== "prefix") return false;
+  const prefix = cfg.notes.prefix.toLowerCase();
+  return prefix !== "" && text.trimStart().toLowerCase().startsWith(prefix);
+}
+
+// Whether customer bursts arm a turn, and whether the resolve does: one question per trigger, so the
+// arm and the tick's fences cannot disagree about a value added later.
+export const burstsArm = (cfg: MonitoringConfig) =>
+  cfg.analysis === "incremental";
+export const resolveArms = (cfg: MonitoringConfig) =>
+  cfg.analysis !== "notes_only";

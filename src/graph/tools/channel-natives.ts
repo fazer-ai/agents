@@ -67,6 +67,33 @@ export const OBSERVER_NATIVES = {
   open_case_in_inbox: unsupported(OBSERVED),
 } as const satisfies NativeHandlers;
 
+const NOTE_TURN =
+  "a note turn answers the team in a private note and changes nothing else";
+
+// A note turn (an observer started by a person's private note, docs/chatwoot.md "Notes as a
+// trigger"): the answer is a private note and NOTHING ELSE, whatever the agent was granted. The person
+// asked a question; a transfer, a resolve or a label written because of a question nobody asked to
+// act on would be the agent acting on the conversation behind the team's back. Lookups stay (the
+// clock, the calculator, and every custom tool, which this map does not cover).
+export const NOTE_TURN_NATIVES = {
+  handoff_to_human: unsupported(NOTE_TURN),
+  private_note: "real",
+  set_custom_attribute: unsupported(NOTE_TURN),
+  set_labels: unsupported(NOTE_TURN),
+  set_conversation_priority: unsupported(NOTE_TURN),
+  resolve_conversation: unsupported(NOTE_TURN),
+  kanban_move_card: unsupported(NOTE_TURN),
+  update_kanban_task: unsupported(NOTE_TURN),
+  set_voice_preference: unsupported(NOTE_TURN),
+  update_contact: unsupported(NOTE_TURN),
+  react_to_message: unsupported(OBSERVED),
+  send_image: unsupported(OBSERVED),
+  open_case_in_inbox: unsupported(OBSERVED),
+  skip_reply: unsupported(NOTE_TURN),
+  calculator: "real",
+  get_current_time: "real",
+} as const satisfies NativeHandlers;
+
 // The console playground: the operator watches the agent DECIDE, so every conversation tool keeps
 // its name and description and does nothing. Calculator and clock have no effect to simulate.
 // `skip_reply` stays real because its return value IS the tool: it tells the model to produce no

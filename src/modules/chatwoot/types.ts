@@ -105,6 +105,9 @@ export interface NormalizedChatwootMessage {
   // content_attributes.fazer_ai_platform_sent: the platform posted this on the admin token, so the
   // user Chatwoot names as sender is not a person typing.
   platformSent?: boolean;
+  // The engine's own activity note (`content_attributes.fazer_ai_activity`), whoever it is
+  // attributed to: never something a person said.
+  activityNote?: boolean;
   // Filled by the eager STT pass (NOT from the payload): the audio transcription, used by the direct
   // (no-debounce) path. The debounce flush instead reads it back from the attachment meta on re-fetch.
   transcribedText?: string | null;

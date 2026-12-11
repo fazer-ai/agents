@@ -117,6 +117,7 @@ import {
   isUnsupported,
   type NativeHandlers,
   type NativeSupport,
+  NOTE_TURN_NATIVES,
   OBSERVER_NATIVES,
   PLAYGROUND_NATIVES,
 } from "./channel-natives";
@@ -501,6 +502,9 @@ export interface PendingAttachment {
 export interface ToolCtx {
   client: ChatwootClient;
   conversationId: number;
+  // An observer turn a person's private note started (observe/job.ts): its only output is a private
+  // note (`NOTE_TURN_NATIVES`), whatever the agent was granted.
+  noteTurn?: boolean;
   // Absent (nudge turns, playground, hand-built ctx) ⇒ resolve_conversation toggles immediately.
   // Only runLoadedTurn passes it.
   turnState?: TurnState;
@@ -4278,11 +4282,16 @@ export function buildNativeTools(
   ctx: ToolCtx,
   allowed?: Iterable<string>,
 ): StructuredToolInterface[] {
-  // NOTE: a muted client IS the observer: it is how an observation reaches the toolset.
+  // NOTE: a muted client IS the observer: it is how an observation reaches the toolset. A note turn
+  // is an observer whose only output is a private note.
   return buildChannelNativeTools(
     ctx,
     allowed,
-    ctx.client?.muted ? OBSERVER_NATIVES : INBOX_NATIVES,
+    ctx.client?.muted
+      ? ctx.noteTurn === true
+        ? NOTE_TURN_NATIVES
+        : OBSERVER_NATIVES
+      : INBOX_NATIVES,
   );
 }
 
@@ -4327,6 +4336,12 @@ export function buildChannelNativeTools(
     const support = natives[t.name as NativeToolName];
     if (isUnsupported(support)) return [];
     if (muted && isUnsupported(OBSERVER_NATIVES[t.name as NativeToolName]))
+      return [];
+    // ...and a note turn, whatever map the channel passed: what it may not do is decided here too.
+    if (
+      ctx.noteTurn === true &&
+      isUnsupported(NOTE_TURN_NATIVES[t.name as NativeToolName])
+    )
       return [];
     return support === "simulated" ? [simulatedTool(t)] : [t];
   });

@@ -25,10 +25,12 @@ import {
 import {
   conversationDividerMessage,
   conversationStamp,
+  type FileReading,
   heldFilesStamp,
   humanAgentMessage,
   type LateBlocks,
   type LatePart,
+  LEGACY_READING_KEY,
   pendingPartsStamp,
   sentAtStamp,
 } from "./markers";
@@ -79,8 +81,9 @@ export function ingestedMessages(
   sentAt?: Date | null,
   // The late parts a customer message still lacks, stamped on the message that carries its text.
   pending: readonly LatePart[] = [],
-  // The keys of the file readings that text carries (`FileReading.key`), stamped beside them.
-  heldFiles: readonly string[] = [],
+  // The keys of the file readings that text carries (`FileReading.key`), stamped beside them. Null
+  // leaves the message unstamped, to be read by its text (`filesHeld`).
+  heldFiles: readonly string[] | null = null,
 ): BaseMessage[] {
   // Ids derived from the Chatwoot message make a retry safe: the checkpointer append and our
   // row write are not atomic, and the reducer replaces a same-id message in place, so a retried job
@@ -104,7 +107,9 @@ export function ingestedMessages(
       ? {}
       : {
           ...pendingPartsStamp({ [messageId]: pending }),
-          ...heldFilesStamp({ [messageId]: heldFiles }),
+          ...(heldFiles === null
+            ? {}
+            : heldFilesStamp({ [messageId]: heldFiles })),
         };
   if (divides) {
     const divider = conversationDividerMessage(
@@ -127,6 +132,14 @@ export function ingestedMessages(
       },
     }),
   ];
+}
+
+// The keys a message's stamp names for these readings, or null when it cannot name them: one of
+// them was recovered from a payload written before readings had keys, which the thread holds only
+// by its text.
+function keyedHeldFiles(readings: readonly FileReading[]): string[] | null {
+  if (readings.some((r) => r.key.startsWith(LEGACY_READING_KEY))) return null;
+  return readings.map((r) => r.key);
 }
 
 export interface IngestMessageParams {
@@ -480,9 +493,10 @@ export async function ingestMessageIntoThread(
           {
             messages: [
               new HumanMessage({
-                // NOTE: Keyed by its content too: a later file completes the same message again, and
-                // a shared id would replace the earlier completion instead of adding to it.
-                id: `ingest:${messageId}:${completes.join("+")}:${Bun.hash(completionText).toString(36)}`,
+                // NOTE: Keyed by its content and the files it writes: a later file completes the same
+                // message again, and a shared id would replace the earlier completion instead of
+                // adding to it, also when two files read the same.
+                id: `ingest:${messageId}:${completes.join("+")}:${Bun.hash(`${completionText}\u0000${newFiles.map((r) => r.key).join(",")}`).toString(36)}`,
                 content: completionText,
                 additional_kwargs: {
                   ...sentAtStamp(params.sentAt),
@@ -491,9 +505,12 @@ export async function ingestMessageIntoThread(
                       (p) => !completes.includes(p) || stillPending.includes(p),
                     ),
                   }),
-                  ...heldFilesStamp({
-                    [messageId]: newFiles.map((r) => r.key),
-                  }),
+                  ...(() => {
+                    const keys = keyedHeldFiles(newFiles);
+                    return keys === null
+                      ? {}
+                      : heldFilesStamp({ [messageId]: keys });
+                  })(),
                 },
               }),
             ],
@@ -516,7 +533,9 @@ export async function ingestMessageIntoThread(
               params.role === "customer"
                 ? (params.lateParts?.pending ?? [])
                 : [],
-              (blocks.files ?? []).map((r) => r.key),
+              params.lateParts === undefined
+                ? null
+                : keyedHeldFiles(params.lateParts.blocks.files ?? []),
             ),
           },
           THREAD_STATE_NODE,

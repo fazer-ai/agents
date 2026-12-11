@@ -17,6 +17,10 @@ import {
   pendingPartsStamp,
 } from "@/graph/markers";
 import {
+  parseChatwootMessages,
+  toRenderable,
+} from "@/modules/chatwoot/messages";
+import {
   filesBlock,
   lateParts,
   renderInboundMessage,
@@ -237,6 +241,28 @@ describe("threadHoldsWords", () => {
   test("the window still answers for an append the compaction took out of the channel", () => {
     expect(threadHoldsWords([], [7], [7])).toBe(true);
     expect(threadHoldsWords([], [], [7])).toBe(false);
+  });
+});
+
+describe("files a re-fetched page expects", () => {
+  test("a file the page gives no url for yet still keeps the files pending", () => {
+    const [row] = parseChatwootMessages([
+      {
+        id: 9,
+        content: "",
+        message_type: 0,
+        attachments: [
+          {
+            id: 1,
+            file_type: "file",
+            data_url: "https://chat.example/1.pdf",
+            meta: { extracted_text: "lido" },
+          },
+          { id: 2, file_type: "file" },
+        ],
+      },
+    ]);
+    expect(lateParts(toRenderable(row as never)).pending).toEqual(["files"]);
   });
 });
 

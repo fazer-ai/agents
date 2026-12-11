@@ -187,6 +187,16 @@ export function readingsText(
   return texts.length > 0 ? texts.join("\n\n") : null;
 }
 
+// Two sources of one message's readings as one, by attachment: `first`'s reading of a file wins, and
+// the files only `second` read are kept beside it. The aggregates are this list's `readingsText`.
+export function mergeReadings(
+  first: readonly FileReading[],
+  second: readonly FileReading[],
+): FileReading[] {
+  const keys = new Set(first.map((r) => r.key));
+  return [...first, ...second.filter((r) => !keys.has(r.key))];
+}
+
 // Readings written as the renderer writes a message's files: the images' block, then the documents'.
 export function filesBlock(readings: readonly FileReading[]): string {
   const imagem = readingsText(readings, "image");

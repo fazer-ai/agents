@@ -212,15 +212,21 @@ export interface LateBlocks {
   files?: readonly FileReading[];
 }
 
+// The key prefix of a reading recovered from a queued payload written before readings had keys. No
+// attachment has it, so such a reading is never stamped as held and the thread holds it by its text.
+export const LEGACY_READING_KEY = "legacy:";
+
 // Which files' readings a thread message holds, per customer message, by `FileReading.key`: written
 // beside the pending-parts stamp on a turn's input and on every ingestion append. A message named
 // without it was written before readings had keys, and is read by its text (`filesHeld`).
 const HELD_FILES_KWARG = "fazerHeldFiles";
 
+// Every message named gets its entry, an empty one included: an empty list says the message's
+// files had no reading yet, which a missing stamp cannot tell from a message written before keys.
 export function heldFilesStamp(
   held: Readonly<Record<number, readonly string[]>>,
 ): Record<string, unknown> {
-  const entries = Object.entries(held).filter(([, keys]) => keys.length > 0);
+  const entries = Object.entries(held);
   if (entries.length === 0) return {};
   return {
     [HELD_FILES_KWARG]: Object.fromEntries(

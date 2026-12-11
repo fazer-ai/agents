@@ -65,6 +65,8 @@ import {
 import {
   inputLateStamps,
   lateParts,
+  mergeReadings,
+  readingsText,
   renderInboundMessage,
 } from "@/modules/chatwoot/render";
 import { turnHadTheWords } from "@/modules/chatwoot/webhook";
@@ -779,7 +781,12 @@ export async function fillMissingVisuals(args: {
       if (lido) {
         if (lido.imageDescription) m.imageDescription = lido.imageDescription;
         if (lido.extractedText) m.extractedText = lido.extractedText;
-        if (lido.fileReadings.length > 0) m.fileReadings = lido.fileReadings;
+        if (lido.fileReadings.length > 0) {
+          const merged = mergeReadings(lido.fileReadings, m.fileReadings ?? []);
+          m.fileReadings = merged;
+          m.imageDescription = readingsText(merged, "image");
+          m.extractedText = readingsText(merged, "document");
+        }
         m.attachmentsUnread = lido.attachmentsUnread;
         m.unreadFiles = lido.unreadFiles;
       }

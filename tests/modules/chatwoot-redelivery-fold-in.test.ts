@@ -160,7 +160,7 @@ describe.skipIf(!dbUp)(
       const cp = await getCheckpointer();
       for (const conv of [
         9801, 9802, 9803, 9804, 9805, 9806, 9807, 9809, 9810, 9811, 9812, 9813,
-        9814, 9815, 9816,
+        9814, 9815, 9816, 9817, 9818, 9819, 9820, 9821,
       ]) {
         await cp.deleteThread(
           contactInboxThreadId(tenantId, instanceId, contactInboxOf(conv)),
@@ -1022,6 +1022,24 @@ describe.skipIf(!dbUp)(
         [],
         { files: [a, b] },
       );
+      const first = await suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(graphThreadId, 150),
+        },
+        select: { payloadSecret: true, payload: true },
+      });
+      const firstText = decryptJson<string>(first.payloadSecret ?? "");
+      // The whole files block is kept where an older worker reads it, too.
+      const legacy = (
+        (first.payload as Record<string, unknown>).lateRanges as {
+          files?: [number, number];
+        }
+      ).files;
+      expect(legacy && firstText.slice(legacy[0], legacy[1])).toBe(
+        "<documento>[a.pdf] arquivo-a\n\n[b.pdf] arquivo-b</documento>",
+      );
       await arm("<documento>[a.pdf] arquivo-a</documento>", ["files"], {
         files: [a],
       });
@@ -1076,6 +1094,130 @@ describe.skipIf(!dbUp)(
       expect(snapshot()).toEqual(before);
       expect(await occurrences(9816, "arquivo-tardio-p")).toBe(1);
       expect(await occurrences(9816, "arquivo-lido-p")).toBe(1);
+    });
+
+    test("two files that read the same, completed one after the other, are both kept", async () => {
+      const files = [pdf(190), pdf(191), pdf(192)];
+      const igual = (a: Attachment) =>
+        [a, "document", "[anexo] leitura-igual-r"] as [
+          Attachment,
+          "document",
+          string,
+        ];
+      expect(
+        await deliver({
+          conv: 9819,
+          messageId: 190,
+          heldByPerson: false,
+          attachments: files,
+          unread: 3,
+        }),
+      ).toBe("posted");
+      await deliver({
+        conv: 9819,
+        messageId: 190,
+        heldByPerson: false,
+        attachments: files,
+        readings: [igual(files[0] as Attachment)],
+        unread: 2,
+      });
+      await deliver({
+        conv: 9819,
+        messageId: 190,
+        heldByPerson: false,
+        attachments: files,
+        readings: [
+          igual(files[0] as Attachment),
+          igual(files[1] as Attachment),
+        ],
+        unread: 1,
+      });
+      expect(await occurrences(9819, "leitura-igual-r")).toBe(2);
+    });
+
+    test("a document that only repeats the caption is still kept once it is read", async () => {
+      const doc = pdf(200);
+      expect(
+        await deliver({
+          conv: 9820,
+          messageId: 200,
+          heldByPerson: false,
+          content: "pedido-quatro",
+          attachments: [doc],
+        }),
+      ).toBe("posted");
+      await deliver({
+        conv: 9820,
+        messageId: 200,
+        heldByPerson: false,
+        content: "pedido-quatro",
+        attachments: [doc],
+        readings: [[doc, "document", "pedido-quatro"]],
+      });
+      expect(await occurrences(9820, "pedido-quatro")).toBe(2);
+    });
+
+    test("a file completion queued in the payload shape from before readings had keys still lands", async () => {
+      const files = [pdf(210), pdf(211)];
+      expect(
+        await deliver({
+          conv: 9821,
+          messageId: 210,
+          heldByPerson: false,
+          attachments: files,
+        }),
+      ).toBe("posted");
+      const graphThreadId = contactInboxThreadId(
+        tenantId,
+        instanceId,
+        contactInboxOf(9821),
+      );
+      const text = "<documento>[210.pdf] conteudo-legado-s</documento>";
+      await armIngest({
+        tenantId,
+        instanceId,
+        conversationId: 9821,
+        contactInboxId: contactInboxOf(9821),
+        graphThreadId,
+        messageId: 210,
+        text,
+        role: "customer",
+        agentId,
+        compactionEnabled: false,
+        lateParts: { pending: ["files"], blocks: {} },
+        base: appDb,
+      });
+      const key = ingestDedupeKey(graphThreadId, 210);
+      const row = await suDb.schedulerJob.findFirstOrThrow({
+        where: { tenantId, kind: "INGEST_MESSAGE", dedupeKey: key },
+        select: { id: true, payload: true },
+      });
+      await suDb.schedulerJob.update({
+        where: { id: row.id },
+        data: {
+          payload: {
+            ...(row.payload as Record<string, unknown>),
+            latePending: ["files"],
+            lateRanges: { files: [0, text.length] },
+          },
+        },
+      });
+      await drainJobs(new Date(Date.now() + 120_000));
+      expect(await occurrences(9821, "conteudo-legado-s")).toBe(1);
+      // Both files' readings on a later delivery, now under their attachments: only the one the
+      // old payload did not bring is written.
+      await deliver({
+        conv: 9821,
+        messageId: 210,
+        heldByPerson: false,
+        attachments: files,
+        readings: [
+          [files[0] as Attachment, "document", "[210.pdf] conteudo-legado-s"],
+          [files[1] as Attachment, "document", "[211.pdf] conteudo-novo-s"],
+        ],
+      });
+      expect(await occurrences(9821, "conteudo-novo-s")).toBe(1);
+      expect(await occurrences(9821, "conteudo-legado-s")).toBe(1);
     });
 
     test("a redelivery whose append cannot be queued leaves its row for the sweep, owing memory only", async () => {

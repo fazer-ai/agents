@@ -70,6 +70,28 @@ describe("media annotations (issue #49)", () => {
     expect(r.fileReadings).toEqual(fileReadings);
   });
 
+  test("a file the page's meta read and the stash did not is kept beside the stash's readings", () => {
+    const image = {
+      key: "8",
+      kind: "image" as const,
+      text: "[b.png] uma foto",
+    };
+    const doc = { key: "7", kind: "document" as const, text: "[a.pdf] um" };
+    stashMediaAnnotation(
+      { tenantId: T1, instanceId: I1, messageId: 1 },
+      { imageDescription: image.text, fileReadings: [image] },
+    );
+    const r = row({
+      attachmentTypes: ["file", "image"],
+      extractedText: doc.text,
+      fileReadings: [doc],
+    });
+    overlayMediaAnnotations(T1, I1, [r]);
+    expect(r.fileReadings).toEqual([image, doc]);
+    expect(r.imageDescription).toBe(image.text);
+    expect(r.extractedText).toBe(doc.text);
+  });
+
   test("overlay fills only the fields the meta is missing", () => {
     stashMediaAnnotation(
       { tenantId: T1, instanceId: I1, messageId: 1 },

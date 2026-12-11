@@ -17,7 +17,12 @@ import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { getCheckpointer } from "./checkpointer";
 import { type IngestRole, ingestMessageIntoThread } from "./ingest";
 import { heldParts } from "./ingest-dedup";
-import type { FileReading, LateBlocks, LatePart } from "./markers";
+import {
+  type FileReading,
+  type LateBlocks,
+  type LatePart,
+  LEGACY_READING_KEY,
+} from "./markers";
 import { buildThreadStateGraph } from "./thread-state";
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -135,6 +140,22 @@ function lateRanges(
   };
 }
 
+// A files block queued before readings had keys (`<imagem>…</imagem>` and `<documento>…</documento>`,
+// as the renderer writes them): one reading per tag, under a key no attachment has
+// (`LEGACY_READING_KEY`), which the thread holds only by its text.
+function legacyReadings(block: string): FileReading[] {
+  const out: FileReading[] = [];
+  for (const [kind, tag] of [
+    ["image", "imagem"],
+    ["document", "documento"],
+  ] as const) {
+    const inner = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(block)?.[1];
+    if (inner?.trim())
+      out.push({ key: `${LEGACY_READING_KEY}${kind}`, kind, text: inner });
+  }
+  return out;
+}
+
 function isRange(r: unknown): r is Range {
   return (
     Array.isArray(r) &&
@@ -154,9 +175,11 @@ function latePartsFrom(
   const ranges = payload.lateRanges;
   if (!Array.isArray(pending)) return undefined;
   const blocks: LateBlocks = {};
+  let legacyFiles: string | null = null;
   if (ranges !== null && typeof ranges === "object" && !Array.isArray(ranges)) {
-    const audio = (ranges as Record<string, unknown>).audio;
+    const { audio, files } = ranges as Record<string, unknown>;
     if (isRange(audio)) blocks.audio = text.slice(audio[0], audio[1]);
+    if (isRange(files)) legacyFiles = text.slice(files[0], files[1]);
   }
   const files = Array.isArray(payload.lateFiles) ? payload.lateFiles : [];
   const readings: FileReading[] = [];
@@ -170,6 +193,8 @@ function latePartsFrom(
     )
       readings.push({ key, kind, text: text.slice(at[0], at[1]) });
   }
+  if (readings.length === 0 && legacyFiles !== null)
+    readings.push(...legacyReadings(legacyFiles));
   if (readings.length > 0) blocks.files = readings;
   return {
     pending: pending.filter((p): p is LatePart =>
@@ -239,9 +264,16 @@ function latePayload(
   late: NonNullable<ArmIngestParams["lateParts"]>,
 ): Record<string, unknown> {
   const { audio, files } = lateRanges(text, late.blocks);
+  // NOTE: The whole files block as well, where the text holds it in one piece, for a worker that
+  // reads the payload as it was before readings had keys.
+  const block = late.blocks.files ? filesBlock(late.blocks.files) : "";
+  const at = block ? text.indexOf(block) : -1;
   return {
     latePending: [...late.pending],
-    lateRanges: audio ? { audio } : {},
+    lateRanges: {
+      ...(audio ? { audio } : {}),
+      ...(at >= 0 ? { files: [at, at + block.length] } : {}),
+    },
     ...(files.length > 0 ? { lateFiles: files } : {}),
   };
 }

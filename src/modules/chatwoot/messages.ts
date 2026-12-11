@@ -67,6 +67,9 @@ export interface ChatwootMessageRow {
   // The same readings one per file, keyed by attachment (`RenderableMessage.fileReadings`). Optional
   // because a hand-built row carries none.
   fileReadings?: readonly FileReading[] | null;
+  // The ids of the message's image and file attachments (`RenderableMessage.fileKeys`), whether or
+  // not the page gives a url to download them yet.
+  fileKeys?: readonly string[] | null;
   // How many attachments the eager vision pass did not open (over the per-message cap). OPTIONAL
   // because the fetched page can never carry it: `overlayMediaAnnotations` fills it from the
   // in-process stash, which is why the notice is a COUNT here and a marker only at render time.
@@ -192,6 +195,18 @@ function metaStringFrom(attachments: unknown, key: string): string | null {
     if (typeof t === "string" && t.trim()) return t;
   }
   return null;
+}
+
+// The keys of a message's image and file attachments, as `{ fileKeys }`, or nothing when it has none.
+function fileKeysOf(attachments: unknown): { fileKeys?: string[] } {
+  if (!Array.isArray(attachments)) return {};
+  const keys = attachments.flatMap((a) => {
+    if (!isRecord(a)) return [];
+    const id = num(a.id);
+    const type = typeof a.file_type === "string" ? a.file_type : null;
+    return id !== null && isVisualFileType(type) ? [String(id)] : [];
+  });
+  return keys.length > 0 ? { fileKeys: keys } : {};
 }
 
 // What an earlier pass read of each file, from the attachments' meta, keyed by attachment
@@ -388,6 +403,7 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       imageDescription: readingsText(fileReadings, "image"),
       extractedText: readingsText(fileReadings, "document"),
       ...(fileReadings.length > 0 ? { fileReadings } : {}),
+      ...fileKeysOf(item.attachments),
       attachmentName: fileNameFrom(item.attachments),
       ...visualsWithBody(item.attachments, ca),
       audio: audioFrom(item.attachments),
@@ -462,9 +478,7 @@ export function toRenderable(row: ChatwootMessageRow): RenderableMessage {
     imageDescription: row.imageDescription,
     extractedText: row.extractedText,
     fileReadings: row.fileReadings,
-    fileKeys: (row.visuals ?? [])
-      .filter((v) => v.id !== null)
-      .map((v) => String(v.id)),
+    fileKeys: row.fileKeys,
     attachmentsUnread: row.attachmentsUnread,
     unreadFiles: row.unreadFiles,
     attachmentTypes: row.attachmentTypes,

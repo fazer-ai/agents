@@ -950,9 +950,11 @@ export function incomingRenderable(
     imageDescription: n.message?.imageDescription,
     extractedText: n.message?.extractedText,
     fileReadings: n.message?.fileReadings,
-    fileKeys: visualAttachments(n)
-      .filter((v) => v.id !== null)
-      .map((v) => String(v.id)),
+    fileKeys: (n.message?.attachments ?? []).flatMap((a) =>
+      a.id !== null && isVisualFileType(a.fileType ?? null)
+        ? [String(a.id)]
+        : [],
+    ),
     attachmentsUnread: n.message?.attachmentsUnread,
     unreadFiles: n.message?.unreadFiles,
     attachmentTypes: (n.message?.attachments ?? [])

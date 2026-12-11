@@ -1,6 +1,7 @@
 import type { FileReading } from "@/graph/markers";
 import type { UnreadFile } from "@/modules/vision/unread";
 import type { ChatwootMessageRow } from "./messages";
+import { mergeReadings, readingsText } from "./render";
 
 // In-process fallback for the eager media annotations (STT transcription, vision extraction). The
 // canonical store is the Chatwoot attachment meta, but that PATCH route only exists on the fazer.ai
@@ -172,7 +173,17 @@ export function overlayMediaAnnotations(
     row.imageDescription =
       hit.note.imageDescription ?? row.imageDescription ?? null;
     row.extractedText = hit.note.extractedText ?? row.extractedText ?? null;
-    if (hit.note.fileReadings) row.fileReadings = hit.note.fileReadings;
+    // NOTE: Per file, the stash's reading winning: a page whose meta read a file the pass did not
+    // keeps it, and the aggregates are rebuilt from the same list so text and keys agree.
+    if (hit.note.fileReadings) {
+      const merged = mergeReadings(
+        hit.note.fileReadings,
+        row.fileReadings ?? [],
+      );
+      row.fileReadings = merged;
+      row.imageDescription = readingsText(merged, "image");
+      row.extractedText = readingsText(merged, "document");
+    }
     // Not `??=` on a field the fetched page never carries: the re-fetch cannot know what the eager
     // pass declined to open, so the stash is the only source and always wins here.
     if (hit.note.attachmentsUnread)

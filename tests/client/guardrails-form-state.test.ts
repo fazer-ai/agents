@@ -25,6 +25,31 @@ import { readGuardrailsConfig } from "@/modules/guardrails/settings";
 const over = (max: number) => "a".repeat(max + 500);
 
 describe("guardrails form state", () => {
+  // The bug it catches: the editor drew a turn review it was about to create or switch on with the
+  // model reviewer on, the read default, and saved it so.
+  test("the model reviewer is drawn off for a turn review the editor creates or switches on, and as read otherwise", () => {
+    const judge = (settings: unknown) =>
+      readGuardrailsFormState(settings).turnReview.judge;
+    const stored = (turnReview: object) => ({
+      guardrails: { enabled: true, turnReview },
+    });
+    expect({
+      noSettings: judge({}),
+      noBlock: judge({ guardrails: { enabled: true } }),
+      off: judge(stored({ enabled: false })),
+      legacyOn: judge(stored({ enabled: true })),
+      storedOn: judge(stored({ enabled: false, judge: true })),
+      storedOff: judge(stored({ enabled: true, judge: false })),
+    }).toEqual({
+      noSettings: false,
+      noBlock: false,
+      off: false,
+      legacyOn: true,
+      storedOn: true,
+      storedOff: false,
+    });
+  });
+
   test("an over-cap customPolicy hydrates whole, while the runtime reader still clips it", () => {
     const settings = { guardrails: { customPolicy: over(CUSTOM_POLICY_MAX) } };
     expect(readGuardrailsFormState(settings).customPolicy.length).toBe(
@@ -143,7 +168,7 @@ describe("guardrailsChatModelShown", () => {
       guardrailsChatModelShown(decisions),
       guardrailsChatModelShown({
         ...decisions,
-        turnReview: { ...on.turnReview, enabled: true },
+        turnReview: { ...on.turnReview, enabled: true, judge: true },
       }),
       guardrailsChatModelShown({ ...on, enabled: false }),
     ]).toEqual([true, false, true, false]);
@@ -399,7 +424,7 @@ describe("playgroundGuardrailsUsable", () => {
       decisions: { ...on.decisions, credentialRef: null },
       provider: "anthropic" as const,
       credentialRef: "vault:3",
-      turnReview: { ...on.turnReview, enabled: true },
+      turnReview: { ...on.turnReview, enabled: true, judge: true },
     };
     expect([
       playgroundGuardrailsUsable(reviewer),

@@ -14,6 +14,7 @@ import {
   readGuardrailsConfig,
   readStoredTurnRules,
   resolveGuardrailsChatModel,
+  turnReviewJudgeForWrite,
   turnReviewJudges,
   turnRulePatternProblem,
 } from "@/modules/guardrails/settings";
@@ -237,8 +238,14 @@ function direction<D extends GuardrailDirectionConfig>(
   };
 }
 
+const SWITCHED_ON = { guardrails: { turnReview: { enabled: true } } };
+
 export function readGuardrailsFormState(settings: unknown): GuardrailsConfig {
   const read = readGuardrailsConfig(settings);
+  // NOTE: drawn as the server would store it if the person switched the review on and saved: off for a
+  // block not stored on, so switching it on here starts from the rules alone, as any other write does.
+  read.turnReview.judge =
+    turnReviewJudgeForWrite(SWITCHED_ON, settings) ?? read.turnReview.judge;
   const block =
     settings && typeof settings === "object"
       ? (settings as Record<string, unknown>).guardrails

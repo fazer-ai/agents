@@ -627,6 +627,65 @@ describe.skipIf(!dbUp)("a reviewed turn with reference bases", () => {
     ]).toEqual(["", "", GROUNDING_LEGACY_STORE_SCOPE, "Própria."]);
   });
 
+  // The bug it catches: an export left out a `judge` the source read as on, and an import created the
+  // block with no `judge`, which is stored rules only, so the copy lost the model reviewer.
+  test("an export names the turn reviewer, and an import of a block with no judge stores it rules only", async () => {
+    const ctx = { tenantId, userId: null, role: "TENANT_ADMIN" } as never;
+    const source = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Revisão",
+        systemPrompt: "x",
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        settings: { guardrails: { turnReview: { enabled: true } } },
+      },
+    });
+    const exp = await exportAgent(ctx, source.id, appDb);
+    const exported = (
+      exp.agent.settings.guardrails as { turnReview: Record<string, unknown> }
+    ).turnReview;
+    const judgeAfterImport = async (turnReview: Record<string, unknown>) => {
+      const { agent } = await importAgent(
+        ctx,
+        {
+          ...exp,
+          agent: {
+            ...exp.agent,
+            settings: {
+              ...exp.agent.settings,
+              guardrails: { turnReview: structuredClone(turnReview) },
+            },
+          },
+        },
+        appDb,
+      );
+      const stored = await suDb.agent.findUniqueOrThrow({
+        where: { id: BigInt(agent.id) },
+        select: { settings: true },
+      });
+      const tr = (
+        stored.settings as {
+          guardrails?: { turnReview?: Record<string, unknown> };
+        }
+      ).guardrails?.turnReview;
+      return tr && "judge" in tr ? tr.judge : "absent";
+    };
+    const { judge: _named, ...unnamed } = exported;
+    expect({
+      exported: exported.judge,
+      roundTrip: await judgeAfterImport(exported),
+      unnamed: await judgeAfterImport(unnamed),
+      unnamedOff: await judgeAfterImport({ ...unnamed, enabled: false }),
+      namedOff: await judgeAfterImport({ ...unnamed, judge: false }),
+    }).toEqual({
+      exported: true,
+      roundTrip: true,
+      unnamed: false,
+      unnamedOff: false,
+      namedOff: false,
+    });
+  });
+
   test("an import keeps at most the write's limit of reference bases, and says it dropped the rest", async () => {
     const ctxB = {
       tenantId: otherTenantId,

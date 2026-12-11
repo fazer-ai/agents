@@ -1424,7 +1424,7 @@ const guardrails = z
         judge: z
           .boolean()
           .optional()
-          .describe("the model reviewer (default true); false = rules only"),
+          .describe("model reviewer; false = rules only; new block: false"),
         rules: z
           .array(turnReviewRule)
           .max(MAX_TURN_REVIEW_RULES)

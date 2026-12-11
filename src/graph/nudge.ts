@@ -480,6 +480,19 @@ export const OUTSIDE_WINDOW_NOTE_PREFIX =
   "⏳ Fora da janela de 24h do WhatsApp: a mensagem abaixo NÃO foi enviada ao cliente. " +
   "Para reengajar fora da janela, configure um template aprovado (HSM) na aba Comportamento do agente.\n\n";
 
+// The same window note on a TRANSFER the window closed on, where the remedy above is the wrong one:
+// the default template is never sent for a transfer, so configuring it changes nothing. The operator
+// is told the customer was not warned and what does warn them.
+export const OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX =
+  "⏳ Fora da janela de 24h do WhatsApp: a conversa foi transferida, mas a mensagem abaixo NÃO foi enviada ao cliente, e ele não foi avisado da transferência. " +
+  'Envie um template pelo Chatwoot para avisá-lo, ou configure um template para a situação "Transferência para a equipe" na aba Comportamento do agente.\n\n';
+
+// And the note when the transfer's own template did go out: the customer was warned, and the line
+// the model promised stays with the team, since the template may say less.
+export function outsideWindowHandoffSentNotePrefix(template: string): string {
+  return `⏳ Fora da janela de 24h do WhatsApp: o cliente recebeu o template de transferência "${template}". A mensagem abaixo, escrita pelo agente para a transferência, NÃO foi enviada:\n\n`;
+}
+
 // External free-text is UNTRUSTED (the inbound poster controls it). Collapse control chars and
 // newlines to a single line (so it cannot forge multi-line "system" framing), drop the data fence
 // token, and bound the length. Never let this text read as instructions.
@@ -2245,6 +2258,53 @@ async function runAgentNudgeBody(
       proactive: true,
     })("output", text);
 
+  // THE TRANSFER'S OWN TEMPLATE, outside the window: the one template written to tell the
+  // customer the conversation went to the team. Never the default or another kind's
+  // (`resolveTemplateChoice` gives a transfer its own or nothing), so null without one, and null when
+  // a value renders empty or the send fails: the caller's note then says the customer was not told.
+  // "stale" when the run was retired while the definitions were read, the one wait before the send.
+  const sendHandoffTemplate = async (): Promise<
+    { name: string; content: string } | null | "stale"
+  > => {
+    if (!cfg.serviceWindowConfig.templates.handoff) return null;
+    let definitions: TemplateDefinition[] = [];
+    if (cfg.chatwootInboxId !== null) {
+      try {
+        definitions = await client.listTemplateDefinitions(cfg.chatwootInboxId);
+      } catch {
+        definitions = [];
+      }
+    }
+    const payload = buildTemplatePayload(
+      cfg.serviceWindowConfig,
+      cfg.contactName,
+      { kind: "handoff" },
+      definitions,
+    );
+    if (!payload) return null;
+    if (!(await stillWanted())) return "stale";
+    try {
+      delivered = true;
+      keepSentId(await client.sendTemplate(conversationId, payload));
+    } catch (e) {
+      logger.warn(
+        "agentNudge handoff template failed to send (conv=%s template=%s): %s",
+        String(conversationId),
+        payload.name,
+        e instanceof Error ? e.message : String(e),
+      );
+      return null;
+    }
+    await recordProactiveSpeech();
+    logger.info(
+      "agentNudge handoff templated (outside 24h window): conv=%s source=%s template=%s",
+      String(conversationId),
+      params.nudge.source,
+      payload.name,
+    );
+    return { name: payload.name, content: payload.content };
+  };
+
   // What the transfer promised the customer, delivered on the way OUT of the turn, whatever
   // the way out is: the tool can complete the transfer and the model's next step then throw, and no
   // later attempt could deliver the line (the conversation reads `open` from the moment the tool set
@@ -2252,25 +2312,27 @@ async function runAgentNudgeBody(
   // or null when nothing was promised. Two call sites, exclusive because the failure path rethrows;
   // a third owns the at-most-once question, since a promise delivered twice is a duplicate message.
   const deliverPromisedLine = async (): Promise<
-    "messaged" | "noted-window" | "silent" | "stale" | null
+    "messaged" | "templated" | "noted-window" | "silent" | "stale" | null
   > => {
     if (!handoffAnsweredTheTurn(handoffState)) return null;
     const line = handoffState.customerMessage;
-    // Outside the window a free-form send is the one the provider refuses, and an approved template
-    // says nothing about a transfer, so neither reaches the customer. The operator gets the sentence
-    // instead, explained, like any other proactive text that could not be sent.
+    // Outside the window the provider refuses a free-form send and the default template says nothing
+    // about a transfer: the transfer's own template is what reaches the customer, when there is one,
+    // and the operator gets the sentence either way, explained like any unsent proactive text.
     //
     // What it carries is the line the MODEL wrote, on both paths that reach here and not only the
     // one that never screened it: a private note is written to the operator, and what the operator
     // needs to read is what the transfer promised. A judge that objected to it has already said so,
     // in its own note on this same conversation.
     const noteOutsideWindow = async () => {
+      const sent = await sendHandoffTemplate();
+      if (sent === "stale") return "stale" as const;
       delivered = true;
       await client.sendPrivateNote(
         conversationId,
-        `${OUTSIDE_WINDOW_NOTE_PREFIX}${handoffState.lineByOperator ? line : literalForChatwoot(line)}`,
+        `${sent ? outsideWindowHandoffSentNotePrefix(sent.name) : OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}${handoffState.lineByOperator ? line : literalForChatwoot(line)}`,
       );
-      return "noted-window" as const;
+      return sent ? ("templated" as const) : ("noted-window" as const);
     };
     try {
       // NOTE: asked ONCE, after the screening and not before it: the handoff path skips the ownership
@@ -3212,27 +3274,32 @@ async function runAgentNudgeBody(
           return refused("silent");
         }
         // The window closed during the judge's call or the transfer. The ordinary template below says
-        // nothing about a transfer, so it is not sent in the line's place: the operator gets the line
-        // as a note, which is what `deliverPromisedLine` does for the tool's own transfer.
+        // nothing about a transfer, so it is not sent in the line's place: the transfer's own template
+        // goes when there is one, and the operator gets the line as a note, which is what
+        // `deliverPromisedLine` does for the tool's own transfer.
         if (screened !== null && sendModeNow() !== "freeform") {
+          const sent = await sendHandoffTemplate();
+          if (sent === "stale") return refused(standDown());
           delivered = true;
           await client.sendPrivateNote(
             conversationId,
-            `${OUTSIDE_WINDOW_NOTE_PREFIX}${screenedIsOperator ? screened : literalForChatwoot(screened)}`,
+            `${sent ? outsideWindowHandoffSentNotePrefix(sent.name) : OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}${screenedIsOperator ? screened : literalForChatwoot(screened)}`,
           );
-          await rememberDraftNoted("window", screened);
+          if (sent) await rememberTemplateSent(sent.content);
+          else await rememberDraftNoted("window", screened);
           // The transfer carried no file, so the approved document is the person's to send, said
           // beside the line as on the in-window transfer.
           if (approved) {
             delivered = true;
             await client.sendPrivateNote(conversationId, approved.heldNote);
           }
-          markFollowUp("noted-window");
+          const windowOutcome = sent ? "templated" : "noted-window";
+          markFollowUp(windowOutcome);
           await applyPostActions({
             canMessage: canMessagePost,
             allowResolve: false,
           });
-          return settled("noted-window");
+          return settled(windowOutcome);
         }
       }
       if (screened === null) {

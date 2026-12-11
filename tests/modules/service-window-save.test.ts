@@ -969,6 +969,56 @@ describe.skipIf(!dbUp)("service-window templates at save", () => {
     });
   });
 
+  // The transfer outside the window has a kind of its own, and the save judges it like any other.
+  test("the transfer's template is a kind, judged at save like the others", async () => {
+    expect(() =>
+      assertSettingsServiceWindow(
+        { serviceWindow: { templates: { handoff: ok } } },
+        {},
+      ),
+    ).not.toThrow();
+    expect(
+      await refusal(check({ serviceWindow: { templates: { handoff: ok } } })),
+    ).toBeNull();
+    const missing = await refusal(
+      check({
+        serviceWindow: {
+          templates: { handoff: { ...ok, name: "nao_existe" } },
+        },
+      }),
+    );
+    expect(missing?.translationKey).toBe(
+      "errors.serviceWindowTemplateNotFound",
+    );
+    expect(missing?.message).toContain("serviceWindow.templates.handoff");
+    const count = await refusal(
+      check({
+        serviceWindow: { templates: { handoff: { ...ok, params: ["a"] } } },
+      }),
+    );
+    expect(count?.translationKey).toBe("errors.serviceWindowTemplateBodyCount");
+    const appointment = await refusal(
+      Promise.resolve().then(() =>
+        assertSettingsServiceWindow(
+          {
+            serviceWindow: {
+              templates: {
+                handoff: {
+                  ...ok,
+                  params: ["{{data_agendamento}}", "b", "c", "d"],
+                },
+              },
+            },
+          },
+          {},
+        ),
+      ),
+    );
+    expect(appointment?.translationKey).toBe(
+      "errors.serviceWindowAppointmentVar",
+    );
+  });
+
   test("two keys for one offset are refused, since only one would be kept", () => {
     expect(() =>
       assertSettingsServiceWindow(

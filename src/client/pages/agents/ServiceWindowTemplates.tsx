@@ -4,6 +4,7 @@ import {
   BellRing,
   CalendarClock,
   Check,
+  Headset,
   Hourglass,
   type LucideIcon,
   Trash2,
@@ -741,6 +742,7 @@ const KIND_ICON: Record<ProactiveKind, LucideIcon> = {
   appointment_reminder: CalendarClock,
   inbound_event: Webhook,
   channel_redirect: ArrowRightLeft,
+  handoff: Headset,
 };
 
 const situationKey = (s: Situation) =>
@@ -818,6 +820,8 @@ export function ServiceWindowTemplates({
           "editor.svcWindowKindRedirect",
           "Follow-up after a channel switch",
         );
+      case "handoff":
+        return t("editor.svcWindowKindHandoff", "Transfer to the team");
     }
   };
   const kindWhen = (k: ProactiveKind): string => {
@@ -846,6 +850,11 @@ export function ServiceWindowTemplates({
         return t(
           "editor.svcWindowWhenRedirect",
           "When the customer was sent from WhatsApp to the website chat and stopped replying there.",
+        );
+      case "handoff":
+        return t(
+          "editor.svcWindowWhenHandoff",
+          "When a proactive message ends in a transfer to the team. The agent's sentence goes to the team as a private note. Without a template here the customer is not told, since the default is never sent for a transfer.",
         );
     }
   };
@@ -885,6 +894,14 @@ export function ServiceWindowTemplates({
           .map((offset) => ({ kind, offset }) as Situation)
       : []),
   ]);
+  // A transfer never falls back to the default, so removing its template does not bring the default.
+  const removeLabel = (s: Situation) =>
+    s.kind === "handoff"
+      ? t(
+          "editor.svcWindowRemoveHandoff",
+          "Remove (the customer is no longer told)",
+        )
+      : t("editor.svcWindowRemoveSituation", "Remove (back to the default)");
   const choiceOf = (s: Situation) =>
     "offset" in s
       ? value.reminderTemplates.find((r) => Number(r.offset) === s.offset)
@@ -967,14 +984,8 @@ export function ServiceWindowTemplates({
                 <Button
                   variant="ghost"
                   size="sm"
-                  aria-label={t(
-                    "editor.svcWindowRemoveSituation",
-                    "Remove (back to the default)",
-                  )}
-                  title={t(
-                    "editor.svcWindowRemoveSituation",
-                    "Remove (back to the default)",
-                  )}
+                  aria-label={removeLabel(s)}
+                  title={removeLabel(s)}
                   onClick={() => setChoice(s, null)}
                 >
                   <Trash2 className="h-4 w-4" />

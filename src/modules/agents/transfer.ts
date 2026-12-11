@@ -71,7 +71,9 @@ import { disarmFullDetail } from "@/modules/flowlog/settings";
 import {
   GROUNDING_LEGACY_STORE_SCOPE,
   MAX_REFERENCE_KNOWLEDGE_BASES,
+  readGuardrailsConfig,
   readReferenceKnowledgeBaseIds,
+  withTurnReviewJudgeInPlace,
 } from "@/modules/guardrails/settings";
 import {
   getCatalogEntry,
@@ -697,6 +699,23 @@ function groundingScopeNamed(
   };
 }
 
+// A turn review block always names its reviewer on export, as the source reads it, since an import
+// stores a block with no `judge` without the reviewer.
+function turnReviewJudgeNamed(
+  settings: Record<string, unknown>,
+): Record<string, unknown> {
+  const gr = settings.guardrails;
+  if (!gr || typeof gr !== "object" || Array.isArray(gr)) return settings;
+  const tr = (gr as Record<string, unknown>).turnReview;
+  if (!tr || typeof tr !== "object" || Array.isArray(tr) || "judge" in tr)
+    return settings;
+  const judge = readGuardrailsConfig(settings).turnReview.judge;
+  return {
+    ...settings,
+    guardrails: { ...gr, turnReview: { ...tr, judge } },
+  };
+}
+
 // In place: a grounding block from a bundle exported before the scope existed reviewed under the
 // previous core's store rule, so it gets that rule as its scope, as the migration gave the agents
 // stored then.
@@ -1222,8 +1241,10 @@ export async function exportAgent(
       string,
       unknown
     >;
-    const settings = groundingScopeNamed(
-      referenceBasesByName(withoutCallsAgentId(exported), kbNameById),
+    const settings = turnReviewJudgeNamed(
+      groundingScopeNamed(
+        referenceBasesByName(withoutCallsAgentId(exported), kbNameById),
+      ),
     );
 
     // Translate component credential refs id→name (deletes the ref when the id no longer resolves).
@@ -1549,6 +1570,7 @@ export async function importAgent(
     // over a long note, and the readers would clip it on every read anyway. Clamping also keeps the
     // imported agent saveable: an over-cap value stored here would make its first save fail.
     legacyGroundingScopeInPlace(settings);
+    withTurnReviewJudgeInPlace(settings, undefined);
     for (const clipped of clampOversizedTextInPlace(settings)) {
       warnings.push({
         code: "guidanceClipped",

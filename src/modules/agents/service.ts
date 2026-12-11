@@ -88,6 +88,7 @@ import {
   MAX_TURN_REVIEW_RULES,
   readGuardrailsConfig,
   turnRuleUsable,
+  withTurnReviewJudgeInPlace,
 } from "@/modules/guardrails/settings";
 import { getCatalogEntry } from "@/modules/integrations/catalog";
 import {
@@ -2445,6 +2446,7 @@ export async function updateAgentAndGrants(
     await assertReferenceKnowledgeBases(db, rest.settings, before?.settings);
     // See settingsForStorage: what is STORED is normalized on the way in, on every write path, not
     // only when it is read back.
+    withTurnReviewJudgeInPlace(rest.settings, before?.settings);
     const normalizedSettings = settingsForStorage(rest.settings);
     if (normalizedSettings) updateData.settings = normalizedSettings;
     if (before) {
@@ -2747,6 +2749,7 @@ export async function createAgent(
     await assertCredentialRefsResolve(db, data, {});
     await assertDecisionActionArgs(db, data.settings, undefined);
     await assertReferenceKnowledgeBases(db, data.settings, undefined);
+    withTurnReviewJudgeInPlace(data.settings, undefined);
     const createShape = {
       enabled: data.enabled ?? true,
       // NOTE: New agents are born in test mode (operator opt-in before going live).

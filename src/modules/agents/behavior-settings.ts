@@ -27,7 +27,10 @@ import {
 } from "@/modules/flowlog/settings";
 import { readFollowUpConfig } from "@/modules/followups/settings";
 import { readSnoozedFollowUpConfig } from "@/modules/followups/snoozed-settings";
-import { readGuardrailsConfig } from "@/modules/guardrails/settings";
+import {
+  readGuardrailsConfig,
+  turnReviewJudgeForWrite,
+} from "@/modules/guardrails/settings";
 import {
   readHandoffConfig,
   readTakeoverConfig,
@@ -381,6 +384,17 @@ export function mergeBehaviorSettings(
         }
       }
     }
+  }
+
+  // Before the re-read below, which would store a turn review this patch creates or switches on with
+  // the reviewer the reader defaults to.
+  const judge = turnReviewJudgeForWrite(next, current);
+  if (patch.guardrails !== undefined && judge !== undefined) {
+    const g = next.guardrails as Record<string, unknown>;
+    next.guardrails = {
+      ...g,
+      turnReview: { ...(g.turnReview as Record<string, unknown>), judge },
+    };
   }
 
   // Write the normalized blocks back, derived from the key list so a new block cannot miss it, and

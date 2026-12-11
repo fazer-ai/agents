@@ -260,13 +260,15 @@ export function turnRulePatternProblem(
 
 // The review of each step the agent is about to take (a write tool call, the final reply) before the
 // step takes effect, by two checkers: the guardrails chat model (`judge`), which reads the step
-// against the agent's instructions and `customPolicy`, and the operator's `rules` on the final reply.
+// against the agent's instructions, and the operator's `rules` on the final reply.
 export interface GuardrailTurnReviewConfig {
   enabled: boolean;
   action: TurnReviewAction;
   maxAttempts: number;
   fallback: TurnReviewFallback;
-  // The model reviewer. On by default, so a block stored before the rules existed keeps reviewing.
+  // The model reviewer. Read as on when absent, so a block stored before the switch keeps reviewing,
+  // and stored off when a write creates or switches on the block without naming it
+  // (`turnReviewJudgeForWrite`).
   judge: boolean;
   rules: TurnReviewRule[];
 }
@@ -305,6 +307,46 @@ const screens = (g: GuardrailsConfig, direction: "input" | "output") =>
         checks: g[direction].checks,
         customPolicy: g.customPolicy,
       });
+
+function plainBag(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function turnReviewBag(settings: unknown): Record<string, unknown> | null {
+  return plainBag(plainBag(plainBag(settings)?.guardrails)?.turnReview);
+}
+
+/**
+ * The `judge` a written turn review block is stored with when the write leaves it out, or undefined to
+ * store it as written. The stored one is kept. A block the write creates, or switches on from off, is
+ * stored without the model reviewer, rules first. A block already on, or off and left off, stays as
+ * written, so one saved before the switch existed keeps reading as on.
+ */
+export function turnReviewJudgeForWrite(
+  next: unknown,
+  before: unknown,
+): boolean | undefined {
+  const written = turnReviewBag(next);
+  if (!written || "judge" in written) return undefined;
+  const stored = turnReviewBag(before);
+  if (stored && typeof stored.judge === "boolean") return stored.judge;
+  const on = (b: Record<string, unknown>) =>
+    bool(b.enabled, GUARDRAILS_DEFAULTS.turnReview.enabled);
+  if (!stored) return false;
+  return on(written) && !on(stored) ? false : undefined;
+}
+
+// In place, on a settings bag about to be stored: `turnReviewJudgeForWrite` written into its block.
+export function withTurnReviewJudgeInPlace(
+  next: unknown,
+  before: unknown,
+): void {
+  const judge = turnReviewJudgeForWrite(next, before);
+  const written = turnReviewBag(next);
+  if (written && judge !== undefined) written.judge = judge;
+}
 
 // Whether the model reviewer runs: what decides if its key is resolved, checked and asked for.
 export const turnReviewJudges = (g: {

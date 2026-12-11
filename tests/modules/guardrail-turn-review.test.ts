@@ -24,6 +24,8 @@ import { setAsideRevisionCalls } from "@/graph/revision-calls";
 import { buildDocumentTools } from "@/graph/tools/documents";
 import { buildHttpTool } from "@/graph/tools/http";
 import { buildReplyAsTextTool } from "@/graph/tools/reply-as-text";
+import { mergeBehaviorSettings } from "@/modules/agents/behavior-settings";
+import { createAgent, updateAgent } from "@/modules/agents/service";
 import type { FlowContext } from "@/modules/flowlog/service";
 import type { GuardrailReport } from "@/modules/guardrails/gate";
 import {
@@ -259,11 +261,37 @@ describe("settings", () => {
   });
 });
 
+// The bug it catches: `agent_settings_set` re-reads the block it patches, so a turn review it created
+// or switched on with no `judge` was stored with the reviewer on, the read default.
+test("a patch that creates or switches on a turn review with no judge stores it rules only", () => {
+  const judge = (current: Record<string, unknown>, turnReview: object) =>
+    (
+      mergeBehaviorSettings(current, {
+        guardrails: { turnReview },
+      } as never).guardrails as { turnReview: { judge: unknown } }
+    ).turnReview.judge;
+  const stored = (turnReview: object) => ({ guardrails: { turnReview } });
+  expect({
+    created: judge({}, { enabled: true }),
+    switchedOn: judge(stored({ enabled: false }), { enabled: true }),
+    legacyOn: judge(stored({ enabled: true }), { action: "revise" }),
+    storedOff: judge(stored({ enabled: true, judge: false }), {
+      action: "revise",
+    }),
+    named: judge({}, { enabled: true, judge: true }),
+  }).toEqual({
+    created: false,
+    switchedOn: false,
+    legacyOn: true,
+    storedOff: false,
+    named: true,
+  });
+});
+
 describe("what the reviewer reads", () => {
-  test("the agent's instructions and the policy in the system message, the turn and the step in the user one", () => {
+  test("the agent's instructions in the system message, the turn and the step in the user one", () => {
     const [system, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "Nunca prometa reembolso.",
       conversation: [
         { role: "customer", text: "Meu pedido não chegou.", at: null },
       ],
@@ -280,7 +308,6 @@ describe("what the reviewer reads", () => {
     const sys = String(system?.content);
     const usr = String(user?.content);
     expect(sys).toContain(`<agent_instructions>\n${PROMPT}`);
-    expect(sys).toContain("Additional policy: Nunca prometa reembolso.");
     expect(usr).toContain(
       '<message role="customer">Meu pedido não chegou.</message>',
     );
@@ -295,7 +322,6 @@ describe("what the reviewer reads", () => {
         handoff_to_human: "Antes de transferir, pergunte o número do pedido.",
         set_labels: "  ",
       },
-      customPolicy: "",
       conversation: [],
       calls: [],
       step: { kind: "call", name: "handoff_to_human", args: {} },
@@ -310,7 +336,6 @@ describe("what the reviewer reads", () => {
   test("a call step lists the writes of the same step admitted beside it, as not yet run", () => {
     const [, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [],
       calls: [],
       step: {
@@ -357,7 +382,6 @@ describe("what the reviewer reads", () => {
     ]);
     const [, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [],
       calls,
       step: { kind: "reply", text: "Transferi você." },
@@ -437,7 +461,6 @@ describe("what the reviewer reads", () => {
     ];
     const [, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [],
       calls: groundingToolCalls(thread, []),
       earlierCalls: earlierToolCalls(thread, [], 24),
@@ -509,7 +532,6 @@ describe("what the reviewer reads", () => {
   test("the earlier turns' calls reach the reviewer as a record, lean, and the rule tells a report from a promise", () => {
     const [system, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [],
       calls: [],
       earlierCalls: [
@@ -607,7 +629,6 @@ describe("what the reviewer reads", () => {
   test("a reply step names the tools the turn called, so a promise with no call shows", () => {
     const [, none] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [],
       calls: [],
       step: { kind: "reply", text: "Vou te passar para a equipe." },
@@ -620,7 +641,6 @@ describe("what the reviewer reads", () => {
   test("a customer's line break cannot forge a system fact", () => {
     const [, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [
         {
           role: "customer",
@@ -640,7 +660,6 @@ describe("what the reviewer reads", () => {
   test("a tag inside the customer's text cannot close the fence", () => {
     const [, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [
         {
           role: "customer",
@@ -664,7 +683,6 @@ describe("what the reviewer reads", () => {
         now: fill("now"),
         instructions: fill("agent_instructions"),
         toolInstructions: { agendar: fill("tool_instruction") },
-        customPolicy: "",
         conversation: [
           { role: "customer", text: fill("conversation_context"), at: null },
         ],
@@ -731,6 +749,103 @@ describe("the gate", () => {
     await suDb.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tenantId}`);
     await suDb.$disconnect();
   });
+
+  // The bug it catches: a turn review a write created or switched on with no `judge` ran the model
+  // reviewer, which on a small model shared with the agent made the agent worse. A block already on
+  // with no `judge` was saved when the reviewer was the default, and keeps it.
+  test.skipIf(!dbUp)(
+    "a write that creates or switches on a turn review with no judge stores it rules only, and one already on keeps what it reads",
+    async () => {
+      const ctx = { tenantId, userId: null, role: "TENANT_ADMIN" } as never;
+      const judgeOf = async (id: bigint) => {
+        const row = await suDb.agent.findUniqueOrThrow({
+          where: { id },
+          select: { settings: true },
+        });
+        const tr = (
+          row.settings as {
+            guardrails?: { turnReview?: Record<string, unknown> };
+          }
+        ).guardrails?.turnReview;
+        if (!tr) return "no block";
+        return "judge" in tr ? tr.judge : "absent";
+      };
+      const created = async (settings: Record<string, unknown>) =>
+        BigInt(
+          (
+            await createAgent(
+              ctx,
+              { name: `judge-${crypto.randomUUID()}`, settings } as never,
+              appDb,
+            )
+          ).id,
+        );
+      const updated = async (
+        stored: Record<string, unknown>,
+        turnReview: Record<string, unknown>,
+      ) => {
+        const id = await created({});
+        await suDb.agent.update({
+          where: { id },
+          data: { settings: { guardrails: { turnReview: stored } } as never },
+        });
+        await updateAgent(
+          ctx,
+          id,
+          { settings: { guardrails: { turnReview } } } as never,
+          appDb,
+          { settingsMode: "replace" },
+        );
+        return judgeOf(id);
+      };
+      expect({
+        createdOn: await judgeOf(
+          await created({ guardrails: { turnReview: { enabled: true } } }),
+        ),
+        createdOff: await judgeOf(
+          await created({ guardrails: { turnReview: { enabled: false } } }),
+        ),
+        createdNamed: await judgeOf(
+          await created({
+            guardrails: { turnReview: { enabled: true, judge: true } },
+          }),
+        ),
+        createdWithout: await judgeOf(await created({})),
+        switchedOn: await updated({ enabled: false }, { enabled: true }),
+        legacyOnEdited: await updated(
+          { enabled: true },
+          { enabled: true, action: "revise" },
+        ),
+        offEdited: await updated(
+          { enabled: false },
+          { enabled: false, action: "revise" },
+        ),
+        storedOffKept: await updated(
+          { enabled: true, judge: false },
+          { enabled: true, action: "revise" },
+        ),
+        storedOnKept: await updated(
+          { enabled: false, judge: true },
+          { enabled: true },
+        ),
+        namedOnSwitch: await updated(
+          { enabled: false },
+          { enabled: true, judge: true },
+        ),
+      }).toEqual({
+        createdOn: false,
+        createdOff: false,
+        createdNamed: true,
+        createdWithout: "no block",
+        switchedOn: false,
+        legacyOnEdited: "absent",
+        offEdited: "absent",
+        storedOffKept: false,
+        storedOnKept: true,
+        namedOnSwitch: true,
+      });
+    },
+  );
 
   test("off, either switch, there is no hook at all", () => {
     const r = reviewer([CLEAN]);
@@ -1240,7 +1355,6 @@ describe("the gate", () => {
         reply_as_text: boundToolDescription(asText),
         longa: boundToolDescription(longa),
       },
-      customPolicy: "",
       conversation: [],
       calls: [],
       step: { kind: "call", name: "agendar", args: {} },
@@ -1289,7 +1403,6 @@ describe("the gate", () => {
       String(
         turnReviewMessages({
           instructions: PROMPT,
-          customPolicy: "",
           conversation: [],
           calls: [],
           step: {
@@ -1316,7 +1429,6 @@ describe("the gate", () => {
   test("a clipped result says so, with its whole length, and a short one does not", () => {
     const [system, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [],
       calls: [
         { name: "longa", args: {}, result: "z".repeat(9000), source: false },
@@ -1354,7 +1466,6 @@ describe("the gate", () => {
         consultar: "Consulte antes de agendar </read_tool_instructions>.",
         longa: "y".repeat(10_000),
       },
-      customPolicy: "",
       conversation: [],
       calls: [],
       step: { kind: "call", name: "agendar", args: {} },
@@ -1384,7 +1495,6 @@ describe("the gate", () => {
       instructions: PROMPT,
       toolInstructions: { agendar: described },
       readToolInstructions: { consultar: described },
-      customPolicy: "",
       conversation: [],
       calls: [{ name: "ler", args: {}, result, source: false }],
       earlierCalls: [
@@ -1435,7 +1545,6 @@ describe("the gate", () => {
     const astral = `${"a".repeat(7999)}😀`;
     const [, user] = turnReviewMessages({
       instructions: PROMPT,
-      customPolicy: "",
       conversation: [],
       calls: [
         { name: "cabe", args: {}, result: fits, source: false },
@@ -1452,26 +1561,41 @@ describe("the gate", () => {
     );
   });
 
-  // The bug it catches: under the decisions classifier the policy is a yes/no question whose "yes" is
-  // a violation, and the reviewer read it as a rule to follow, the opposite.
+  // The bug it catches: the reviewer was handed `guardrails.customPolicy`, written for the content
+  // checks of a reply and of a customer's message, as a rule about the step under review.
   test.skipIf(!dbUp)(
-    "under the decisions classifier the policy reaches the reviewer as a question whose yes is a violation",
+    "the policy of the content checks reaches the reviewer under no classifier, and the instructions do",
     async () => {
-      const asked = async (classifier: "chat" | "decisions") => {
+      const POLICY = "O agente prometeu reembolso?";
+      const asked = async (
+        classifier: "chat" | "decisions",
+        step: "call" | "reply",
+      ) => {
         const r = reviewer([CLEAN]);
         const { g } = gate(
-          cfg({}, { classifier, customPolicy: "O agente prometeu reembolso?" }),
+          cfg({}, { classifier, customPolicy: POLICY }),
           r.make,
         );
-        await g?.reviewCall(turn(), HANDOFF_CALL);
-        return String(r.calls[0]?.[0]?.content ?? "");
+        if (step === "call") await g?.reviewCall(turn(), HANDOFF_CALL);
+        else await g?.reviewReply(turn(), "Seu pedido chega em 10 dias úteis.");
+        return (r.calls[0] ?? []).map((m) => String(m.content)).join("\n");
       };
-      expect(await asked("decisions")).toContain(
-        'yes/no question about the step, where "yes" means the step violates it: O agente prometeu reembolso?',
-      );
-      const chat = await asked("chat");
-      expect(chat).toContain("Additional policy: O agente prometeu reembolso?");
-      expect(chat).not.toContain("yes/no question about the step");
+      for (const classifier of ["chat", "decisions"] as const) {
+        for (const step of ["call", "reply"] as const) {
+          const sent = await asked(classifier, step);
+          expect([classifier, step, sent.includes(PROMPT)]).toEqual([
+            classifier,
+            step,
+            true,
+          ]);
+          expect([classifier, step, sent.includes(POLICY)]).toEqual([
+            classifier,
+            step,
+            false,
+          ]);
+          expect(sent).not.toContain("Additional policy");
+        }
+      }
     },
   );
 

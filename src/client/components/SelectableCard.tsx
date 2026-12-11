@@ -18,6 +18,9 @@ interface SelectableCardProps {
   className?: string;
   // An anchor a link can land on; the card is then the control the focus goes to.
   id?: string;
+  // A body under the title, inside the card's border but OUTSIDE its button: a field there is a
+  // control of its own (a button may not hold one), and a click in it never toggles the card.
+  children?: ReactNode;
 }
 
 // A toggleable selection card (icon + title + description + badge), used across the agent editor
@@ -34,8 +37,12 @@ export function SelectableCard({
   disabled,
   className,
   id,
+  children,
 }: SelectableCardProps) {
-  return (
+  const frame = selected
+    ? "border-accent bg-accent-soft"
+    : "border-border bg-bg-secondary hover:bg-bg-hover";
+  const button = (
     // biome-ignore lint/a11y/useSemanticElements: a styled selection card needs a button with the checkbox role, not a bare <input>.
     <button
       type="button"
@@ -45,13 +52,15 @@ export function SelectableCard({
       aria-checked={selected}
       disabled={disabled}
       onClick={onToggle}
-      className={cn(
-        "group flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors disabled:opacity-50",
-        selected
-          ? "border-accent bg-accent-soft"
-          : "border-border bg-bg-secondary hover:bg-bg-hover",
-        className,
-      )}
+      className={
+        children
+          ? "group flex w-full items-start gap-3 rounded-lg p-3 text-left disabled:opacity-50"
+          : cn(
+              "group flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors disabled:opacity-50",
+              frame,
+              className,
+            )
+      }
     >
       {Icon && (
         <span
@@ -94,5 +103,19 @@ export function SelectableCard({
         <Check className="h-3.5 w-3.5" />
       </span>
     </button>
+  );
+  if (!children) return button;
+  return (
+    <div
+      className={cn("rounded-lg border transition-colors", frame, className)}
+    >
+      {button}
+      <div
+        data-selectable-body
+        className={cn("pr-3 pb-3", Icon ? "pl-11" : "pl-3")}
+      >
+        {children}
+      </div>
+    </div>
   );
 }

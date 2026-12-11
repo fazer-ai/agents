@@ -97,7 +97,7 @@ describe("ticking destinations", () => {
     const state = mount(BASE);
     fireEvent.click(box("Sales"));
     fireEvent.click(box("Ana"));
-    fireEvent.change(screen.getByLabelText("When to send to Sales"), {
+    fireEvent.change(screen.getByLabelText("When to send here (Sales)"), {
       target: { value: "quotes" },
     });
     pickDefault("Ana");
@@ -193,6 +193,27 @@ describe("ticking destinations", () => {
   });
 });
 
+describe("the description inside a selected card", () => {
+  test("it is labelled, sits in the card, and a click in it keeps the card selected", () => {
+    const state = mount(BASE);
+    expect(screen.queryAllByText("When to send here").length).toBe(0);
+    fireEvent.click(box("Sales"));
+    const field = screen.getByLabelText("When to send here (Sales)");
+    const card = box("Sales");
+    expect([
+      screen.getAllByText("When to send here").length,
+      card.contains(field),
+      card.parentElement?.contains(field),
+    ]).toEqual([1, false, true]);
+    fireEvent.click(field);
+    fireEvent.change(field, { target: { value: "quotes" } });
+    expect([on("Sales"), state().destinations[0]?.description]).toEqual([
+      true,
+      "quotes",
+    ]);
+  });
+});
+
 describe("the default under the list", () => {
   test("it offers Chatwoot routing and the selected destinations only", () => {
     mount(BASE);
@@ -263,7 +284,7 @@ describe("the account a saved list belongs to", () => {
 
   test("editing a list saved in another account keeps that account", () => {
     const state = mount(OTHER, 5);
-    fireEvent.change(screen.getByLabelText("When to send to Old support"), {
+    fireEvent.change(screen.getByLabelText("When to send here (Old support)"), {
       target: { value: "defects" },
     });
     fireEvent.click(box("Old sales"));

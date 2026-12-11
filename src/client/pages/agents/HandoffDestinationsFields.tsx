@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
@@ -36,6 +37,7 @@ export function HandoffDestinationsFields({
   // The account the listing is from, or null when it cannot be offered (no account, or several).
   instanceId: number | null;
 }) {
+  const idBase = useId();
   const { t } = useTranslation();
   const saved = handoff.destinations;
   const listed: Target[] =
@@ -153,7 +155,7 @@ export function HandoffDestinationsFields({
               const k = keyOf(row);
               const d = savedOf.get(k);
               return (
-                <li key={k} className="flex flex-col gap-2">
+                <li key={k}>
                   <SelectableCard
                     selected={!!d}
                     onToggle={() => toggle(row)}
@@ -172,25 +174,38 @@ export function HandoffDestinationsFields({
                         </span>
                       ) : undefined
                     }
-                  />
-                  {d && (
-                    <Input
-                      value={d.description}
-                      onChange={(e) =>
-                        update(k, { description: e.target.value })
-                      }
-                      maxLength={HANDOFF_DESTINATION_DESCRIPTION_MAX}
-                      aria-label={t(
-                        "editor.handoffDestinationDescriptionAria",
-                        "When to send to {{name}}",
-                        { name: row.name },
-                      )}
-                      placeholder={t(
-                        "editor.handoffDestinationDescription",
-                        "When to send here, e.g. quotes, prices and purchases",
-                      )}
-                    />
-                  )}
+                  >
+                    {d && (
+                      <div className="flex flex-col gap-1">
+                        <label
+                          htmlFor={`${idBase}-${k}`}
+                          className="text-text-secondary text-xs font-medium"
+                        >
+                          {t(
+                            "editor.handoffDestinationDescriptionLabel",
+                            "When to send here",
+                          )}
+                        </label>
+                        <Input
+                          id={`${idBase}-${k}`}
+                          value={d.description}
+                          onChange={(e) =>
+                            update(k, { description: e.target.value })
+                          }
+                          maxLength={HANDOFF_DESTINATION_DESCRIPTION_MAX}
+                          aria-label={t(
+                            "editor.handoffDestinationDescriptionAria",
+                            "When to send here ({{name}})",
+                            { name: row.name },
+                          )}
+                          placeholder={t(
+                            "editor.handoffDestinationDescription",
+                            "e.g. invoices, duplicate slips and late payments",
+                          )}
+                        />
+                      </div>
+                    )}
+                  </SelectableCard>
                 </li>
               );
             })}

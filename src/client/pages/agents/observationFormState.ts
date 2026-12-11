@@ -2,6 +2,7 @@ import { decisionsIssues } from "@/modules/decisions/config";
 import {
   MONITORING_DEFAULTS,
   type MonitoringAnalysis,
+  type MonitoringAttendedBy,
   type MonitoringConfig,
   type MonitoringEngine,
   type MonitoringNoteTrigger,
@@ -45,6 +46,8 @@ export interface ObservationState {
   // edit that lands on that same reading is still an edit, and has to be written.
   decisionsEdited: boolean;
   analysis: MonitoringAnalysis;
+  // Who must be handling the conversation for the agent to look.
+  attendedBy: MonitoringAttendedBy;
   // Which private notes start a turn, and the prefix `prefix` asks for. The prefix is kept while
   // another mode is chosen, so switching back does not lose it.
   noteTrigger: MonitoringNoteTrigger;
@@ -85,6 +88,7 @@ export function observationToForm(settings: unknown): ObservationState {
     storedDecisions: c.decisions,
     decisionsEdited: false,
     analysis: c.analysis,
+    attendedBy: c.attendedBy,
     noteTrigger: c.notes.trigger,
     notePrefix: c.notes.prefix,
     windowMessages: String(c.window.messages),
@@ -208,6 +212,10 @@ function draftFromForm(
       form.analysis === "on_resolve" || form.analysis === "notes_only"
         ? form.analysis
         : "incremental",
+    attendedBy:
+      form.attendedBy === "human" || form.attendedBy === "ai"
+        ? form.attendedBy
+        : "any",
     notes: { trigger: form.noteTrigger, prefix: form.notePrefix },
     window: { messages: intOr(form.windowMessages, d.window.messages) },
     debounce: {
@@ -284,6 +292,7 @@ export function withStoredOf(
 export function timingOf(form: ObservationState): string {
   return JSON.stringify({
     analysis: form.analysis,
+    attendedBy: form.attendedBy,
     noteTrigger: form.noteTrigger,
     notePrefix: form.notePrefix,
     windowMessages: form.windowMessages,

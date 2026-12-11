@@ -97,6 +97,42 @@ export function ObservationSection({
             )}
           </Select>
         </FormField>
+        {/* Notes only runs on a person's note alone, which this setting never fences. */}
+        {!notesOnly && (
+          <FormField
+            label={t("editor.observationAttendedBy", "Who is attending")}
+            description={t(
+              "editor.observationAttendedByHint",
+              "While the other side is attending, the conversation is skipped with no model call, asked again right before each pass. Team notes that trigger this agent always run.",
+            )}
+          >
+            <Select
+              value={observation.attendedBy}
+              onChange={(e) => {
+                const v = e.target.value;
+                patch({
+                  attendedBy: v === "human" || v === "ai" ? v : "any",
+                });
+              }}
+            >
+              <option value="any">
+                {t("editor.observationAttendedByAny", "Always")}
+              </option>
+              <option value="human">
+                {t(
+                  "editor.observationAttendedByHuman",
+                  "Only while a person is attending",
+                )}
+              </option>
+              <option value="ai">
+                {t(
+                  "editor.observationAttendedByAi",
+                  "Only while an AI agent is attending",
+                )}
+              </option>
+            </Select>
+          </FormField>
+        )}
         {!decides && (
           <FormField
             label={t("editor.observationNotes", "Private notes")}

@@ -272,6 +272,7 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/modules/model-fallback-turn.test.ts": 1,
   // NOTE: The close line of one conversation, read by that conversation.
   "tests/modules/nothing-to-answer.test.ts": 1,
+  "tests/modules/observe-attended-by.test.ts": 1,
   // NOTE: Two reads, tenant-wide on purpose: one counts HOW MANY lines a death wrote, the other asks under
   // WHICH tenant the line landed, and none of the units that die there has a turn to scope by.
   "tests/modules/scheduler-dead-letter-erased.test.ts": 2,

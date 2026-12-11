@@ -1658,6 +1658,11 @@ const monitoringShape = (decisions: z.ZodType<Record<string, unknown>>) => ({
     .describe(
       "per burst + on resolve, on resolve only, or notes only; default incremental",
     ),
+  attendedBy: oneOf(["any", "human", "ai"] as const)
+    .optional()
+    .describe(
+      "only while a person (human) or an AI agent (ai) attends; default any",
+    ),
   notes: z
     .looseObject({
       trigger: oneOf(["off", "all", "prefix"] as const).optional(),

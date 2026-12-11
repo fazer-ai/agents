@@ -568,6 +568,21 @@ export function isSnoozedForAPerson(s: {
   );
 }
 
+// The status a conversation event says it moved FROM: Chatwoot renders `changed_attributes` as a list
+// of one-key objects (`[{ status: { previous_value, current_value } }]`). Null when the event names no
+// status change (`conversation_resolved` carries no `changed_attributes` at all).
+export function previousStatusOf(changed: unknown): string | null {
+  if (!Array.isArray(changed)) return null;
+  for (const entry of changed) {
+    if (entry === null || typeof entry !== "object") continue;
+    const status = (entry as Record<string, unknown>).status;
+    if (status === null || typeof status !== "object") continue;
+    const prev = (status as Record<string, unknown>).previous_value;
+    if (typeof prev === "string" && prev !== "") return prev;
+  }
+  return null;
+}
+
 export function isIncomingMessage(e: NormalizedChatwootEvent): boolean {
   return e.message?.messageType === "incoming" && e.message.private !== true;
 }

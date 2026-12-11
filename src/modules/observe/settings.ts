@@ -32,6 +32,18 @@ export const NOTE_PREFIX_MAX_CHARS = 40;
 // row written before the key existed, or with a value this build does not know, keeps today's path.
 export type MonitoringEngine = "llm" | "decisions";
 
+// WHO MUST BE HANDLING THE CONVERSATION for the watcher to look. `any` is every
+// conversation, the default, so an agent that observed before this key existed does exactly what it
+// did. `human` skips while an AI agent holds the conversation (a monitor that works the team's
+// conversations while an SDR agent does its own bookkeeping), `ai` skips while a person does (a
+// monitor reviewing the AI). Asked of bursts and of the final pass on resolve, never of a note a
+// person wrote to the watcher, which is a request and not an observation (docs/chatwoot.md,
+// "Who is attending").
+export type MonitoringAttendedBy = "any" | "human" | "ai";
+
+// Who holds a conversation, as the watcher's setting asks it.
+export type Attendance = "human" | "ai";
+
 export interface MonitoringConfig {
   engine: MonitoringEngine;
   // The `decisions` engine's block, CARRIED as stored and validated where it is used
@@ -43,6 +55,7 @@ export interface MonitoringConfig {
   // trigger `off` it reads as `all`, since a watcher told to run on notes only and deaf to notes would
   // never run, which nobody configures on purpose.
   analysis: MonitoringAnalysis;
+  attendedBy: MonitoringAttendedBy;
   notes: MonitoringNotes;
   // How much of the conversation the model reads, in messages, newest first.
   window: { messages: number };
@@ -55,6 +68,7 @@ export const MONITORING_DEFAULTS: Readonly<MonitoringConfig> = Object.freeze({
   engine: "llm",
   decisions: null,
   analysis: "incremental",
+  attendedBy: "any" as MonitoringAttendedBy,
   notes: { trigger: "off" as MonitoringNoteTrigger, prefix: "" },
   window: { messages: 20 },
   debounce: { windowSeconds: 20, maxWindowSeconds: 60 },
@@ -126,10 +140,15 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
     notesBag.trigger === "all" || notesBag.trigger === "prefix"
       ? notesBag.trigger
       : "off";
+  const attendedBy: MonitoringAttendedBy =
+    bag.attendedBy === "human" || bag.attendedBy === "ai"
+      ? bag.attendedBy
+      : "any";
   return {
     engine,
     decisions: projectDecisionsBlock(bag.decisions),
     analysis,
+    attendedBy,
     notes: {
       trigger:
         analysis === "notes_only" && storedTrigger === "off"
@@ -169,3 +188,39 @@ export const burstsArm = (cfg: MonitoringConfig) =>
   cfg.analysis === "incremental";
 export const resolveArms = (cfg: MonitoringConfig) =>
   cfg.analysis !== "notes_only";
+
+// WHO HOLDS THE CONVERSATION, read off the mirror: an AI agent while it is `pending` and held by a
+// bot that is not this watcher, which is the state the answering agent itself reads as its own
+// (`shouldBotHandle`). Anything else is the team's: `open` or `snoozed`, a person assigned, a handoff
+// made, a reply sent from the phone (the takeover moves it to `open`). A watcher bound as the inbox's
+// own agent holds every new conversation `pending` without answering any, so its own bot, or no
+// assignee on an inbox it is the responder of, is not an AI attending.
+export function attendanceOf(
+  conv: {
+    status: string | null;
+    assigneeType: string | null;
+    assigneeId: number | null;
+  },
+  watcher: { ownAgentBotId: number | null; isInboxResponder: boolean },
+): Attendance {
+  if (conv.status !== "pending") return "human";
+  if (conv.assigneeType === "User") return "human";
+  if (conv.assigneeType === "AgentBot") {
+    return conv.assigneeId !== null &&
+      watcher.ownAgentBotId !== null &&
+      conv.assigneeId === watcher.ownAgentBotId
+      ? "human"
+      : "ai";
+  }
+  return watcher.isInboxResponder ? "human" : "ai";
+}
+
+// Whether the setting lets the watcher look at a conversation held this way. Unknown (null) runs:
+// a reading nobody could make is not a reason to drop a verdict.
+export function attendanceAllows(
+  cfg: Pick<MonitoringConfig, "attendedBy">,
+  attendance: Attendance | null,
+): boolean {
+  if (cfg.attendedBy === "any" || attendance === null) return true;
+  return cfg.attendedBy === attendance;
+}

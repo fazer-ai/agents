@@ -263,6 +263,7 @@ import {
   newHumanReplyShape,
   normalizeChatwootEvent,
   parseLiveConversation,
+  previousStatusOf,
   shouldBotHandle,
   visualAttachments,
 } from "./normalize";
@@ -5713,6 +5714,13 @@ async function processDelivery(
             // NOTE: The conversation's own version (`updated_at.to_f`) names this RESOLUTION, so the four
             // deliveries one resolve produces (two event types by two routes) buy one verdict.
             mark: n.conversationUpdatedAt,
+            // Who was attending before this resolve (`monitoring.attendedBy`): the status the event says
+            // it moved from, else the one this delivery's own mirror transition replaced.
+            previousStatus:
+              previousStatusOf(n.changedAttributes) ??
+              (mirror.applied && mirror.prevStatus !== "resolved"
+                ? mirror.prevStatus
+                : null),
             // NOTE: Only the reply-route answer can come from the attach window, and here it matters most: the
             // mark suppresses every later delivery of this resolution, so a lost verdict is lost for good.
             attaching: watcher === observerRt && observerRt.attaching === true,

@@ -4,6 +4,7 @@ import {
 } from "@/modules/chatwoot/contact-fields";
 import { closedByTheAgentSide } from "@/modules/conversations/resolution-origin";
 import {
+  CHATWOOT_ACTIVITY_NOTE_KEY,
   CHATWOOT_PLATFORM_SENT_KEY,
   CHATWOOT_REPLY_BY_OPERATOR_KEY,
   CHATWOOT_REPLY_TEXT_KEY,
@@ -262,6 +263,9 @@ export function normalizeChatwootEvent(
           ? (ca[CHATWOOT_SEND_ID_KEY] as string)
           : null,
       platformSent: ca?.[CHATWOOT_PLATFORM_SENT_KEY] === true,
+      activityNote:
+        ca?.[CHATWOOT_ACTIVITY_NOTE_KEY] !== undefined &&
+        ca?.[CHATWOOT_ACTIVITY_NOTE_KEY] !== null,
     };
   }
   if ("changed_attributes" in payload) {
@@ -607,6 +611,26 @@ export function isHumanAgentMessage(e: NormalizedChatwootEvent): boolean {
     e.message?.messageType === "outgoing" &&
     e.message.private !== true &&
     e.message.isReaction !== true &&
+    e.message.sender?.type === "user"
+  );
+}
+
+// A PRIVATE NOTE A PERSON JUST WROTE, the observer's note trigger (docs/chatwoot.md, "Notes as a
+// trigger"). `message_created` only: an edit is not a new thing asked. The author is a USER: an agent's
+// own note, another bot's and the engine's are written by an agent bot, and an automation rule's note
+// has no sender at all. The engine's own writes are refused by their markers too (activity note,
+// send id, platform send), whoever Chatwoot names as their author.
+export function isNewHumanNote(e: NormalizedChatwootEvent): boolean {
+  return (
+    e.event === "message_created" &&
+    e.message?.messageType === "outgoing" &&
+    e.message.private === true &&
+    e.message.isReaction !== true &&
+    e.message.activityNote !== true &&
+    e.message.platformSent !== true &&
+    // Every write of the engine names itself (`fazer_ai_send_id`), on whichever token it went out:
+    // a note this engine wrote is never a person asking, even attributed to a user.
+    (e.message.sendId ?? null) === null &&
     e.message.sender?.type === "user"
   );
 }

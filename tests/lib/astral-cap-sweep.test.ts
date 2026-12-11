@@ -585,9 +585,9 @@ const BARE_SLICES: Record<
   // The thread's prefix the rewrite consumes, an ARRAY of messages.
   "src/modules/memory/compact.ts": [1, "array"],
   "src/modules/memory/cut.ts": [2, "index + array"],
-  // Two: the notes window and the label-change window. Both slice an ARRAY of rows, so neither can
-  // land inside a surrogate pair.
-  "src/modules/observe/job.ts": [2, "array"],
+  // Three: the notes window, the label-change window and the note ids a note turn keeps. All slice
+  // an ARRAY, so none can land inside a surrogate pair.
+  "src/modules/observe/job.ts": [5, "array"],
   // The conversations kept for the block: an array of conversation refs.
   "src/modules/other-inboxes/context.ts": [1, "array"],
   "src/modules/other-inboxes/read.ts": [1, "array"],

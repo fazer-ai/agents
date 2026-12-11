@@ -91,6 +91,7 @@ import {
   HANDOFF_DESTINATIONS_MAX,
   HANDOFF_MODES,
 } from "@/modules/handoff/settings";
+import { NOTE_PREFIX_MAX_CHARS } from "@/modules/observe/settings";
 import {
   OTHER_INBOXES_LIMITS,
   OTHER_INBOXES_MAX_INBOXES,
@@ -1652,11 +1653,18 @@ const monitoringShape = (decisions: z.ZodType<Record<string, unknown>>) => ({
     .describe(
       "provider openai|typesafe, model, credentialRef, questions, rules",
     ),
-  analysis: oneOf(["incremental", "on_resolve"] as const)
+  analysis: oneOf(["incremental", "on_resolve", "notes_only"] as const)
     .optional()
     .describe(
-      "per burst + on resolve, or on resolve only; default incremental",
+      "per burst + on resolve, on resolve only, or notes only; default incremental",
     ),
+  notes: z
+    .looseObject({
+      trigger: oneOf(["off", "all", "prefix"] as const).optional(),
+      prefix: z.string().trim().max(NOTE_PREFIX_MAX_CHARS).optional(),
+    })
+    .optional()
+    .describe("team notes that start a turn answered by note; default off"),
   window: z
     .looseObject({
       messages: ranged(MONITORING_RANGES.windowMessages).optional(),
@@ -1678,9 +1686,36 @@ const monitoringShape = (decisions: z.ZodType<Record<string, unknown>>) => ({
 // The engine and its block are one choice: `decisions` without a block would skip every tick.
 // `wholeBlock`, so any edit of the monitoring block re-asks it (see decisionsSchema).
 function refineMonitoringEngine(
-  v: { engine?: unknown; decisions?: unknown },
+  v: {
+    engine?: unknown;
+    decisions?: unknown;
+    notes?: unknown;
+    analysis?: unknown;
+  },
   ctx: z.RefinementCtx,
 ) {
+  const notes = v.notes as { trigger?: unknown; prefix?: unknown } | undefined;
+  if (
+    notes?.trigger === "prefix" &&
+    (typeof notes.prefix !== "string" || notes.prefix.trim() === "")
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["notes", "prefix"],
+      message: "the prefix trigger needs a prefix",
+      // Switching the trigger to `prefix` over an empty prefix is the change that makes it invalid.
+      params: { pairedWith: "trigger" },
+    });
+  }
+  // The decisions engine answers no note, so `notes_only` would leave it with nothing that runs it.
+  if (v.engine === "decisions" && v.analysis === "notes_only") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["analysis"],
+      message: "the decisions engine does not run on notes alone",
+      params: { wholeBlock: 1 },
+    });
+  }
   if (v.engine === "decisions" && (v.decisions ?? null) === null) {
     ctx.addIssue({
       code: "custom",

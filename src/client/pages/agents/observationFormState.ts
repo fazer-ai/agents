@@ -4,6 +4,8 @@ import {
   type MonitoringAnalysis,
   type MonitoringConfig,
   type MonitoringEngine,
+  type MonitoringNoteTrigger,
+  NOTE_PREFIX_MAX_CHARS,
   OBSERVE_WINDOW_MAX_SECONDS,
   OBSERVE_WINDOW_MIN_SECONDS,
   readMonitoringConfig,
@@ -43,6 +45,10 @@ export interface ObservationState {
   // edit that lands on that same reading is still an edit, and has to be written.
   decisionsEdited: boolean;
   analysis: MonitoringAnalysis;
+  // Which private notes start a turn, and the prefix `prefix` asks for. The prefix is kept while
+  // another mode is chosen, so switching back does not lose it.
+  noteTrigger: MonitoringNoteTrigger;
+  notePrefix: string;
   // Numbers travel as text: an emptied field is a state the operator passes through, not a value.
   windowMessages: string;
   windowSeconds: string;
@@ -54,6 +60,7 @@ export const OBSERVATION_LIMITS = Object.freeze({
   windowMessagesMax: WINDOW_MESSAGES_MAX,
   secondsMin: OBSERVE_WINDOW_MIN_SECONDS,
   secondsMax: OBSERVE_WINDOW_MAX_SECONDS,
+  notePrefixMax: NOTE_PREFIX_MAX_CHARS,
 });
 
 export function observationToForm(settings: unknown): ObservationState {
@@ -78,6 +85,8 @@ export function observationToForm(settings: unknown): ObservationState {
     storedDecisions: c.decisions,
     decisionsEdited: false,
     analysis: c.analysis,
+    noteTrigger: c.notes.trigger,
+    notePrefix: c.notes.prefix,
     windowMessages: String(c.window.messages),
     windowSeconds: String(c.debounce.windowSeconds),
     maxWindowSeconds: String(c.debounce.maxWindowSeconds),
@@ -195,7 +204,11 @@ function draftFromForm(
         ? "decisions"
         : "llm",
     decisions: decisionsBlockToStore(form, watcher, tools),
-    analysis: form.analysis === "on_resolve" ? "on_resolve" : "incremental",
+    analysis:
+      form.analysis === "on_resolve" || form.analysis === "notes_only"
+        ? form.analysis
+        : "incremental",
+    notes: { trigger: form.noteTrigger, prefix: form.notePrefix },
     window: { messages: intOr(form.windowMessages, d.window.messages) },
     debounce: {
       windowSeconds,
@@ -271,6 +284,8 @@ export function withStoredOf(
 export function timingOf(form: ObservationState): string {
   return JSON.stringify({
     analysis: form.analysis,
+    noteTrigger: form.noteTrigger,
+    notePrefix: form.notePrefix,
     windowMessages: form.windowMessages,
     windowSeconds: form.windowSeconds,
     maxWindowSeconds: form.maxWindowSeconds,

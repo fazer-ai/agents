@@ -1347,6 +1347,8 @@ export interface ToolsetCtx {
   onLabelsWritten?: LabelWriteReporter;
   // A follow-up turn (ToolCtx.proactive).
   proactive?: boolean;
+  // An observer turn a person's private note started (ToolCtx.noteTurn).
+  noteTurn?: boolean;
   // The conversation's status as this turn observed it, before any close of ours. Feeds the
   // IMMEDIATE resolve_conversation path (nudge turns, which carry no turnState): a close that had
   // already happened when the turn started is not the agent's. See record-resolution.ts rule 2.
@@ -1481,6 +1483,7 @@ export interface ToolBuildDeps {
       };
       handoffState?: { customerMessage: string | null; completed: boolean };
       proactive?: boolean;
+      noteTurn?: boolean;
       transferWithSummary?: boolean;
       handoff?: HandoffConfig;
       handoffTargets?: HandoffTargets;
@@ -1941,6 +1944,7 @@ export async function buildToolset(
       turnState: ctx.turnState,
       handoffState: ctx.handoffState,
       ...(ctx.proactive ? { proactive: true } : {}),
+      ...(ctx.noteTurn ? { noteTurn: true } : {}),
       transferWithSummary: cfg.transferWithSummary,
       handoff: effectiveHandoff,
       handoffTargets,
@@ -2240,7 +2244,9 @@ export async function buildToolset(
           maxDistance: cfg.ragConfig?.maxDistance,
         },
         cfg.ragConfig?.tools,
-      ),
+        // A note turn answers in a private note and writes nothing else: the knowledge search stays,
+        // the suggestion writer (an entry queued for review) does not.
+      ).filter((t) => !(ctx.noteTurn && t.name === "suggest_kb_entry")),
     },
     (t) => t.name,
     NATIVE_TOOL_NAMES.filter((n) => !builtNativeNames.has(n)),

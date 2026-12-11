@@ -35,6 +35,9 @@ const {
   CHECKPOINT_RETENTION_FIRST_DELAY_MS,
   CHECKPOINT_RETENTION_GRACE_MS,
   OBSERVE_WORKER_INTERVAL_MS,
+  OBSERVE_NOTE_TURN_TRIGGER_MAX_CHARS,
+  OBSERVE_NOTE_TURN_NOTE_MAX_CHARS,
+  OBSERVE_NOTE_TURN_NOTES_MAX_CHARS,
   DEBOUNCE_WORKER_ENABLED,
   COMPACTION_WORKER_ENABLED,
   COMPACTION_WORKER_INTERVAL_MS,
@@ -800,6 +803,38 @@ const config = {
       MAX_DURATION_MS,
       // A claim is a query. Below this the interval is no longer the safety net it is (the row a
       // message arms is started by its own wake-up, `wakeObserveDrainAt`), only load.
+      100,
+    ),
+  },
+  // NOTE: How much of the team's notes a NOTE TURN reads (a monitoring agent answering a private
+  // note, docs/chatwoot.md "Notes as a trigger"). Operational, not a per-agent setting: they size a
+  // prompt, so they trade context for cost and the model's window, which is the instance's call.
+  // `triggerMaxChars` bounds the notes that started the turn, together. `noteMaxChars` and
+  // `notesMaxChars` bound each of the OTHER notes and their block. Customer bursts and the resolve
+  // keep their fixed 2,000 and 8,000.
+  observeNoteTurn: {
+    triggerMaxChars: parseIntSetting(
+      OBSERVE_NOTE_TURN_TRIGGER_MAX_CHARS,
+      "OBSERVE_NOTE_TURN_TRIGGER_MAX_CHARS",
+      32_000,
+      "It bounds the notes that started a note turn, read whole below it.",
+      MAX_COUNT,
+      100,
+    ),
+    noteMaxChars: parseIntSetting(
+      OBSERVE_NOTE_TURN_NOTE_MAX_CHARS,
+      "OBSERVE_NOTE_TURN_NOTE_MAX_CHARS",
+      6_000,
+      "It bounds each of the other notes a note turn reads.",
+      MAX_COUNT,
+      100,
+    ),
+    notesMaxChars: parseIntSetting(
+      OBSERVE_NOTE_TURN_NOTES_MAX_CHARS,
+      "OBSERVE_NOTE_TURN_NOTES_MAX_CHARS",
+      30_000,
+      "It bounds the block of other notes a note turn reads.",
+      MAX_COUNT,
       100,
     ),
   },

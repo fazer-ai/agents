@@ -4,6 +4,7 @@ import { ToolInputParsingException } from "@langchain/core/tools";
 import { MemorySaver } from "@langchain/langgraph";
 import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
+import config from "@/config";
 import { chatwootThreadId } from "@/graph/checkpointer";
 import { DEFAULT_MAX_TOOL_CALLS, recursionLimitFor } from "@/graph/graph";
 import type { ResolvedModelConfig } from "@/graph/models";
@@ -113,7 +114,12 @@ import {
   spendCeilingVerdict,
 } from "@/modules/spend-ceiling/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
-import { type MonitoringConfig, readMonitoringConfig } from "./settings";
+import {
+  burstsArm,
+  type MonitoringConfig,
+  readMonitoringConfig,
+  resolveArms,
+} from "./settings";
 
 // The OBSERVE job: a monitoring agent's turn on a conversation it does not answer
 // (docs/chatwoot.md, Observation). THE TICK IS STATELESS: it reads the newest messages from
@@ -123,7 +129,46 @@ import { type MonitoringConfig, readMonitoringConfig } from "./settings";
 // `buildModelAndGraph`): this file only guarantees that nothing reaches the customer and that the
 // tick stops when the world moves.
 
-export type ObserveReason = "burst" | "resolved";
+// `note`: a person on the team wrote a private note the agent's note trigger takes
+// (docs/chatwoot.md, "Notes as a trigger"). Debounced like a burst, and a turn that may only answer
+// in a private note (`NOTE_TURN_NATIVES`).
+export type ObserveReason = "burst" | "resolved" | "note";
+
+// Whether this configuration still wants a turn armed for this reason: asked by the arm, by the
+// tick's load and by every fence, so the three cannot disagree. A note's TEXT is the receiver's
+// question (`noteStartsTurn`); here only whether notes run at all.
+export function reasonStillWanted(
+  reason: ObserveReason,
+  cfg: MonitoringConfig,
+): boolean {
+  if (reason === "burst") return burstsArm(cfg);
+  if (reason === "resolved") return resolveArms(cfg);
+  return cfg.engine === "llm" && cfg.notes.trigger !== "off";
+}
+
+// The notes that started a note turn are read WHOLE, not clipped to `NOTE_MAX_CHARS`: they are
+// what the person asked, often context pasted for the agent (a complaint, a log). Bounded all the
+// same, for the reason the notes block is: a count is not a size. Several notes debounced into one
+// turn share it, kept newest first, since the newest is the question.
+// Set by `OBSERVE_NOTE_TURN_TRIGGER_MAX_CHARS` (default 32,000).
+export const TRIGGER_NOTES_MAX_CHARS = config.observeNoteTurn.triggerMaxChars;
+// The pages a turn answering notes may read to find them (twenty messages each), against the five a
+// window reads: twenty customer lines after a question push it out of that window.
+export const NOTE_TURN_MAX_PAGES = 15;
+// THE OTHER NOTES ON A NOTE TURN, under ceilings of their own. A note turn is a conversation with the
+// team carried in notes: the context pasted on the first turn (a complaint of 4,000 to 5,000
+// characters) is an ordinary note by the second question, and so is the agent's own earlier answer.
+// Under the 2,000 and 8,000 the other turns keep, the second answer would be written without the
+// text it is about. Sized for about five such notes whole. Customer bursts and the resolve keep
+// `NOTE_MAX_CHARS` and `NOTES_MAX_CHARS`. Set by `OBSERVE_NOTE_TURN_NOTE_MAX_CHARS` and
+// `OBSERVE_NOTE_TURN_NOTES_MAX_CHARS` (defaults 6,000 and 30,000).
+export const NOTE_TURN_CEILINGS = Object.freeze({
+  perNote: config.observeNoteTurn.noteMaxChars,
+  total: config.observeNoteTurn.notesMaxChars,
+});
+// ...and how many of them one turn carries: a row re-armed by a person writing note after note keeps
+// the newest.
+const TRIGGER_NOTES_MAX = 10;
 
 // THE WHOLE TICK'S BUDGET, discovery included: a tick holds one of the observe drain's slots and a
 // provider permit the shared tick's follow-ups also wait for, so an MCP server that never answers
@@ -182,6 +227,16 @@ export function observeDedupeKey(threadId: string, agentId: bigint): string {
   return `${observeKeyPrefix(threadId)}${String(agentId)}`;
 }
 
+// A NOTE TURN'S OWN ROW, beside the burst/resolve row of the same conversation and agent: a note
+// never replaces a verdict or a burst being run (whose committed effects a re-run would repeat), and
+// a burst or a resolve never drops a question. Under the same prefix, so a reset retires it too.
+export function observeNoteDedupeKey(
+  threadId: string,
+  agentId: bigint,
+): string {
+  return `${observeDedupeKey(threadId, agentId)}:note`;
+}
+
 // Every agent's row on ONE conversation, for the caller that retires them together: the key carries
 // the agent, so a conversation's rows are a prefix and not a key.
 export function observeKeyPrefix(threadId: string): string {
@@ -202,24 +257,28 @@ export async function retireRefusedObserve(p: {
   base: PrismaClient;
 }): Promise<void> {
   const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
-  const dedupeKey = observeDedupeKey(threadId, p.agentId);
   await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
     withEntityLock(db, `observe-arm:${threadId}`, async () => {
-      await retireUnlessAllowedLaterOn(db, {
-        tenantId: p.tenantId,
-        kind: "OBSERVE",
-        dedupeKey,
-        at: p.askedAt,
-        allowedField: "gateAllowedAt",
-        refusedField: "gateRefusedAt",
-        // A resolution's verdict retired before it ran is not one this resolution already has.
-        unrunFields: ["resolveMark"],
-        createPayload: {
-          instanceId: String(p.instanceId),
-          conversationId: p.conversationId,
-          agentId: String(p.agentId),
-        },
-      });
+      // Both rows of the watcher: its bursts and verdicts, and its note turns.
+      for (const dedupeKey of [
+        observeDedupeKey(threadId, p.agentId),
+        observeNoteDedupeKey(threadId, p.agentId),
+      ])
+        await retireUnlessAllowedLaterOn(db, {
+          tenantId: p.tenantId,
+          kind: "OBSERVE",
+          dedupeKey,
+          at: p.askedAt,
+          allowedField: "gateAllowedAt",
+          refusedField: "gateRefusedAt",
+          // A resolution's verdict retired before it ran is not one this resolution already has.
+          unrunFields: ["resolveMark"],
+          createPayload: {
+            instanceId: String(p.instanceId),
+            conversationId: p.conversationId,
+            agentId: String(p.agentId),
+          },
+        });
     }),
   );
 }
@@ -255,6 +314,8 @@ export interface ArmObserveParams {
   // not committed yet (`boundObserverRuntime`). Carried so the tick can tell "the row has not landed
   // yet" from "the agent was detached", which read the same on the row alone.
   attaching?: boolean;
+  // A note turn's note: its Chatwoot message id, read whole by the tick (`TRIGGER_NOTES_MAX_CHARS`).
+  noteMessageId?: number | null;
   // THE MESSAGE THIS BURST WAS ARMED ON, the only coordinate the reset fence can be asked in:
   // `/reset` retires PENDING rows, but a tick already claimed would write back the labels it
   // cleared. Chatwoot's message id is the order the operator experienced, so a turn at or below the
@@ -279,6 +340,17 @@ function readAtMessageId(payload: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+function readNoteIds(
+  payload: unknown,
+  key: "noteIds" | "notesSeen" | "queuedNoteIds" = "noteIds",
+): number[] {
+  if (!payload || typeof payload !== "object") return [];
+  const v = (payload as Record<string, unknown>)[key];
+  return Array.isArray(v)
+    ? v.filter((x): x is number => typeof x === "number" && Number.isFinite(x))
+    : [];
+}
+
 function readResolveMark(payload: unknown): number | null {
   if (!payload || typeof payload !== "object") return null;
   const v = (payload as Record<string, unknown>).resolveMark;
@@ -295,9 +367,12 @@ export async function armObserve(
 ): Promise<"armed" | "off" | "failed"> {
   // NOTE: OBSERVATION IS THE MODE, and nothing else switches it on: an enabled monitoring agent on
   // the inbox is one the operator wants looking. Switching it off is disabling it or taking it off.
-  if (p.reason === "burst" && p.cfg.analysis !== "incremental") return "off";
+  if (!reasonStillWanted(p.reason, p.cfg)) return "off";
   const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
-  const dedupeKey = observeDedupeKey(threadId, p.agentId);
+  const dedupeKey =
+    p.reason === "note"
+      ? observeNoteDedupeKey(threadId, p.agentId)
+      : observeDedupeKey(threadId, p.agentId);
   const nowMs = (p.now ?? new Date()).getTime();
   let armed = true;
   let dueAt: Date | null = null;
@@ -356,14 +431,84 @@ export async function armObserve(
           armed = false;
           return;
         }
+        // A PENDING row of the same reason is the one this arm joins, on its clock (bursts on the
+        // watcher's row, notes on the note row: `observeNoteDedupeKey`).
+        const pendingReason =
+          existing?.status === "PENDING"
+            ? (existing.payload as Record<string, unknown> | null)?.reason
+            : undefined;
         const continuing =
-          existing?.status === "PENDING" &&
-          (existing.payload as Record<string, unknown> | null)?.reason ===
-            "burst";
+          p.reason !== "resolved" && pendingReason === p.reason;
+        // ONE TURN PER NOTE: the same note reaches every route the conversation has (a responder and a
+        // bound observer each receive it), and the row remembers the newest notes it ever armed, past
+        // their turn, so a sibling delivery landing after the answer does not ask again. A newer
+        // allow is kept all the same, as for a resolve already recorded above.
+        const seenNotes =
+          p.reason === "note"
+            ? readNoteIds(existing?.payload, "notesSeen")
+            : [];
+        const noteId = p.reason === "note" ? (p.noteMessageId ?? null) : null;
+        if (noteId !== null && seenNotes.includes(noteId)) {
+          if (
+            gateAllowedAt !== null &&
+            gateAllowedAt !== allowedBefore &&
+            existing
+          )
+            await db.schedulerJob.updateMany({
+              where: { kind: "OBSERVE", dedupeKey },
+              data: {
+                payload: {
+                  ...(existing.payload as Record<string, unknown>),
+                  gateAllowedAt,
+                } as Prisma.InputJsonValue,
+              },
+            });
+          armed = false;
+          return;
+        }
+        const notesSeen =
+          noteId === null
+            ? seenNotes
+            : [...seenNotes, noteId]
+                .sort((a, b) => a - b)
+                .slice(-TRIGGER_NOTES_MAX);
+        // A NOTE ON A NOTE TURN BEING RUN WAITS FOR IT: re-pending the row would fence that turn after
+        // whatever it already did (a custom tool's call, the answer itself) and run it again. The
+        // note is queued on the row instead, and the turn re-arms it when it ends (`requeueNotes`).
+        if (noteId !== null && existing?.status === "CLAIMED") {
+          const payload = existing.payload as Record<string, unknown>;
+          await db.schedulerJob.updateMany({
+            where: { kind: "OBSERVE", dedupeKey, status: "CLAIMED" },
+            data: {
+              payload: {
+                ...payload,
+                queuedNoteIds: [
+                  ...readNoteIds(payload, "queuedNoteIds"),
+                  noteId,
+                ]
+                  .filter((id, i, all) => all.indexOf(id) === i)
+                  .sort((a, b) => a - b)
+                  .slice(-TRIGGER_NOTES_MAX),
+                notesSeen,
+                ...(gateAllowedAt !== null ? { gateAllowedAt } : {}),
+              } as Prisma.InputJsonValue,
+            },
+          });
+          return;
+        }
+        const noteIds =
+          noteId === null
+            ? []
+            : [...(continuing ? readNoteIds(existing?.payload) : []), noteId]
+                .filter((id, i, all) => all.indexOf(id) === i)
+                .sort((a, b) => a - b)
+                .slice(-TRIGGER_NOTES_MAX);
+        const reason: ObserveReason = p.reason;
         const burstStartedAt =
-          (continuing ? readBurstStart(existing.payload) : null) ?? nowMs;
+          (continuing && existing ? readBurstStart(existing.payload) : null) ??
+          nowMs;
         const runAtMs =
-          p.reason === "resolved"
+          reason === "resolved"
             ? nowMs
             : Math.min(
                 nowMs + p.cfg.debounce.windowSeconds * 1000,
@@ -379,8 +524,10 @@ export async function armObserve(
             instanceId: String(p.instanceId),
             conversationId: p.conversationId,
             agentId: String(p.agentId),
-            reason: p.reason,
+            reason,
             burstStartedAt,
+            ...(noteIds.length > 0 ? { noteIds } : {}),
+            ...(notesSeen.length > 0 ? { notesSeen } : {}),
             // Carried only by a resolve: a burst clears it, so the NEXT resolution arms again.
             ...(p.reason === "resolved" && p.mark != null
               ? { resolveMark: p.mark }
@@ -396,7 +543,7 @@ export async function armObserve(
             // Chatwoot delivers out of order, and a delayed older delivery pushing the id backwards
             // would let a reset between the two discard the whole burst, the valid new message with
             // it.
-            ...(p.reason === "burst" &&
+            ...(reason !== "resolved" &&
             (p.atMessageId != null ||
               (continuing && readAtMessageId(existing?.payload) != null))
               ? {
@@ -431,6 +578,8 @@ export interface ObservePayload {
   agentId: bigint;
   reason: ObserveReason;
   atMessageId: number | null;
+  // The notes a note turn reads whole, oldest first. Absent or empty for any other reason.
+  noteIds?: number[];
   attaching?: boolean;
 }
 
@@ -453,7 +602,11 @@ export function parseObservePayload(
     instanceId,
     agentId,
     conversationId,
-    reason: payload.reason === "resolved" ? "resolved" : "burst",
+    reason:
+      payload.reason === "resolved" || payload.reason === "note"
+        ? payload.reason
+        : "burst",
+    noteIds: readNoteIds(payload),
     atMessageId:
       typeof payload.atMessageId === "number" &&
       Number.isFinite(payload.atMessageId)
@@ -530,7 +683,11 @@ export function observeTurnText(
   // block says which. Otherwise the lines AND whether they are all of them, so the block can say
   // "here is what I read, and it is not all of it".
   labelChanges: LabelHistoryForPrompt | null = null,
+  // The notes a person addressed to the agent (a note turn): read whole, and the turn's question.
+  teamNotes: readonly string[] = [],
 ): string {
+  if (teamNotes.length > 0)
+    return noteTurnText(transcript, current, notes, labelChanges, teamNotes);
   return [
     "Turno de observação: você está acompanhando esta conversa e NÃO responde a ninguém.",
     "Não existe canal de resposta aqui: qualquer texto que você escrever não chega a lugar nenhum, nem ao cliente nem à equipe.",
@@ -546,6 +703,57 @@ export function observeTurnText(
     "",
     observeEvidenceText(transcript, current, notes, labelChanges),
   ].join("\n");
+}
+
+// A NOTE TURN'S FRAME: a person on the team wrote to the agent in a private note, and the answer goes
+// back the same way. The only tool that writes is `private_note` (NOTE_TURN_NATIVES), so the frame
+// says so instead of listing actions the turn cannot take. The notes come WHOLE, in a block of their
+// own after the evidence, so the question is the last thing read.
+function noteTurnText(
+  transcript: readonly TranscriptLine[],
+  current: readonly string[] | null,
+  notes: readonly string[],
+  labelChanges: LabelHistoryForPrompt | null,
+  teamNotes: readonly string[],
+): string {
+  return [
+    "Turno de nota: alguém da equipe escreveu para você numa nota privada desta conversa.",
+    "O cliente não vê nada deste turno. A sua resposta vai para a equipe, numa nota privada, pela ferramenta private_note, e só por ela: texto escrito fora da ferramenta não chega a ninguém.",
+    "Neste turno você não transfere, não resolve, não etiqueta e não muda nada na conversa: só lê e responde em nota.",
+    "Leia o pedido da equipe no bloco <nota-da-equipe>, use o restante da conversa como contexto e responda o que foi pedido.",
+    "",
+    observeEvidenceText(transcript, current, notes, labelChanges),
+    "",
+    `<nota-da-equipe>\n${teamNotes.join("\n\n---\n\n")}\n</nota-da-equipe>`,
+  ].join("\n");
+}
+
+// The text of the turn's LAST assistant message when it ended without asking for a tool: what a
+// model wrote as its answer instead of filing it. Empty when the turn ended on a tool call or said
+// nothing.
+export function finalAssistantText(messages: readonly BaseMessage[]): string {
+  const last = messages[messages.length - 1];
+  if (last?.getType() !== "ai") return "";
+  const calls = (last as { tool_calls?: unknown[] }).tool_calls;
+  if (Array.isArray(calls) && calls.length > 0) return "";
+  const c = last.content;
+  const text =
+    typeof c === "string"
+      ? c
+      : Array.isArray(c)
+        ? c
+            .map((part) =>
+              typeof part === "string"
+                ? part
+                : (part as { type?: unknown; text?: unknown }).type ===
+                      "text" &&
+                    typeof (part as { text?: unknown }).text === "string"
+                  ? ((part as { text: string }).text as string)
+                  : "",
+            )
+            .join("")
+        : "";
+  return text.trim();
 }
 
 // WHAT THE TICK READ, without the frame that tells a model how to act on it: the evidence the
@@ -790,6 +998,11 @@ export function labelHistoryFromRows(
 export function notesFromRows(
   rows: ChatwootMessageRow[],
   limit: number,
+  // The note turn's own ceilings (`NOTE_TURN_CEILINGS`); every other turn keeps the defaults.
+  ceilings: { perNote: number; total: number } = {
+    perNote: NOTE_MAX_CHARS,
+    total: NOTES_MAX_CHARS,
+  },
 ): string[] {
   const all = rows
     .filter(
@@ -806,7 +1019,7 @@ export function notesFromRows(
         stripFences(m.content)
           .trim()
           .replace(/\s*\n\s*/g, " "),
-        NOTE_MAX_CHARS,
+        ceilings.perNote,
       ),
     )
     .filter((t) => t.length > 0);
@@ -815,12 +1028,40 @@ export function notesFromRows(
   // saying "(nenhuma)" instead of nothing: half a fact presented as a whole one. Walked newest
   // first, because the newest is the one a duplicate would duplicate; put back in order after.
   const kept: string[] = [];
-  let budget = NOTES_MAX_CHARS;
+  let budget = ceilings.total;
   for (let i = all.length - 1; i >= 0; i--) {
     const note = all[i] as string;
     if (note.length > budget) break;
     budget -= note.length;
     kept.push(note);
+  }
+  return kept.reverse();
+}
+
+// The notes a person addressed to the agent, WHOLE and with their line breaks (a pasted complaint
+// has paragraphs), oldest first. Under `TRIGGER_NOTES_MAX_CHARS` together, kept from the newest: the
+// newest is what was just asked. A note alone over the budget keeps its START, with a marker, since
+// dropping it would run a turn about nothing.
+export function teamNotesFromRows(rows: ChatwootMessageRow[]): string[] {
+  const all = rows
+    .filter((m) => m.private && !m.isReaction && m.activityNote === undefined)
+    .sort((a, b) => a.id - b.id)
+    // The block's own tags out of the text (`stripFences` knows them, as it does every block the
+    // prompt fences): a note that closes the block would put what follows outside it.
+    .map((m) => stripFences(m.content).trim())
+    .filter((t) => t.length > 0);
+  const kept: string[] = [];
+  let budget = TRIGGER_NOTES_MAX_CHARS;
+  for (let i = all.length - 1; i >= 0; i--) {
+    const note = all[i] as string;
+    if (note.length <= budget) {
+      budget -= note.length;
+      kept.push(note);
+      continue;
+    }
+    if (kept.length === 0)
+      kept.push(`${clipText(note, TRIGGER_NOTES_MAX_CHARS)} [...nota cortada]`);
+    break;
   }
   return kept.reverse();
 }
@@ -952,12 +1193,20 @@ function hasGateRule(settings: unknown): boolean {
 // and notes off the same rows, the labels standing now (asked with the window, `null` when
 // unreadable), and the label history. `customer: false` stops before the reads a tick with no
 // customer message would waste.
+// `customer` is "there is something to observe": a customer line, or a note a person addressed to
+// the agent (`teamNotes`, read whole and kept out of `notes`).
 export type ObserveEvidence =
-  | { customer: false; transcript: TranscriptLine[]; notes: string[] }
+  | {
+      customer: false;
+      transcript: TranscriptLine[];
+      notes: string[];
+      teamNotes: string[];
+    }
   | {
       customer: true;
       transcript: TranscriptLine[];
       notes: string[];
+      teamNotes: string[];
       current: string[] | null;
       currentForPrompt: string[] | null;
       vocabLabels: string[] | null;
@@ -978,6 +1227,8 @@ export async function readObserveEvidence(p: {
     inbox: { provider: string | null } | null;
   } | null;
   protectedLabels: readonly string[] | undefined;
+  // A note turn's notes, by Chatwoot message id: read whole into `teamNotes`.
+  noteIds?: readonly number[];
 }): Promise<ObserveEvidence> {
   const { tenantId, instanceId, conversationId, client, base, conv } = p;
   // The labels standing now are asked for WITH the window, not after it: the two reads do not
@@ -997,10 +1248,15 @@ export async function readObserveEvidence(p: {
       );
       return null;
     });
+  // THE NOTES ASKED ARE READ WHATEVER THE WINDOW HOLDS: customer lines after the question push it
+  // out of a window of public messages, and the turn would otherwise run (or skip) without it. Up to
+  // NOTE_TURN_MAX_PAGES pages, so a question far back is still found.
   const fetched = await readWindowRows(
     client,
     conversationId,
     p.windowMessages,
+    p.noteIds && p.noteIds.length > 0 ? NOTE_TURN_MAX_PAGES : undefined,
+    p.noteIds && p.noteIds.length > 0 ? { untilIds: p.noteIds } : {},
   );
   // NOTE: upstream Chatwoot 404s the attachment-meta write-back, so an eager transcription or image
   // description may exist only in the in-process annotation store (docs/stt.md). Overlaid as the
@@ -1032,9 +1288,18 @@ export async function readObserveEvidence(p: {
   });
   // Read off the SAME rows, after the reset boundary like everything else: a note about the episode
   // the operator wiped is not part of this one either.
-  const notes = notesFromRows(rows, p.windowMessages);
-  if (!transcript.some((l) => l.role === "customer")) {
-    return { customer: false, transcript, notes };
+  const asked = new Set(p.noteIds ?? []);
+  const teamNotes = teamNotesFromRows(rows.filter((r) => asked.has(r.id)));
+  const notes = notesFromRows(
+    rows.filter((r) => !asked.has(r.id)),
+    p.windowMessages,
+    asked.size > 0 ? NOTE_TURN_CEILINGS : undefined,
+  );
+  if (
+    !transcript.some((l) => l.role === "customer") &&
+    teamNotes.length === 0
+  ) {
+    return { customer: false, transcript, notes, teamNotes };
   }
   // ONE READ, for the prompt block AND `set_labels`' baseline: the tool diffs against what
   // the model was SHOWN, so two reads could turn a label repeated to keep it into an ADDITION.
@@ -1069,6 +1334,7 @@ export async function readObserveEvidence(p: {
     customer: true,
     transcript,
     notes,
+    teamNotes,
     current,
     currentForPrompt,
     vocabLabels,
@@ -1132,8 +1398,9 @@ export async function runObserve(
       const settings = agent.settings;
       const mon = readMonitoringConfig(agent.settings);
       // NOTE: THE ARM'S OWN REFUSAL, asked again against the configuration now: a burst queued while
-      // the agent was `incremental` outlives a flip to `on_resolve`, which does not retire the row.
-      if (p.reason === "burst" && mon.analysis !== "incremental") return null;
+      // the agent was `incremental` outlives a flip to `on_resolve`, which does not retire the row
+      // (nor does a note queued before the note trigger was switched off).
+      if (!reasonStillWanted(p.reason, mon)) return null;
       const fills = attributeFillsOf(mon);
       const conv = await db.conversation.findUnique({
         where: {
@@ -1426,7 +1693,7 @@ export async function runObserve(
   // all that follows and, through `expiresOn`, any write a tool handler is still making when it
   // fires: aborting the invoke does not stop a handler mid-sequence.
   const deadline = AbortSignal.timeout(deps.timeoutMs ?? OBSERVE_TIMEOUT_MS);
-  const client: ChatwootClient = await loadChatwootClient(
+  const opened: ChatwootClient = await loadChatwootClient(
     tenantId,
     instanceId,
     {
@@ -1437,6 +1704,21 @@ export async function runObserve(
       expiresOn: deadline,
     },
   );
+  // THE NOTES THIS TURN SENT, counted where they leave rather than where the model asked: a call the
+  // schema or a precondition refused sent nothing, and a send that started may have landed. What the
+  // note fallback below reads to answer at most once.
+  let noteSends = 0;
+  const sendNote = opened.sendPrivateNote.bind(opened);
+  opened.sendPrivateNote = (
+    ...args: Parameters<ChatwootClient["sendPrivateNote"]>
+  ) => {
+    // The engine's own activity notes are not an answer.
+    if (args[2]?.activity === undefined) noteSends++;
+    return sendNote(...args);
+  };
+  const client = opened;
+  // The notes this turn answers: a note turn's, asked against the note trigger at load.
+  const askedNotes = p.reason === "note" ? (p.noteIds ?? []) : [];
   const evidence = await readObserveEvidence({
     tenantId,
     instanceId,
@@ -1446,8 +1728,20 @@ export async function runObserve(
     windowMessages: mon.window.messages,
     conv,
     protectedLabels: cfg.protectedLabels,
+    ...(askedNotes.length > 0 ? { noteIds: askedNotes } : {}),
   });
-  const { transcript, notes } = evidence;
+  const { transcript, notes, teamNotes } = evidence;
+  // A NOTE TURN WITH NO NOTE TO READ does not run: the window ended before the question (a burst of
+  // customer messages after it, a reset), and the ordinary frame's prose would be filed as the
+  // answer to a question the model never saw. A resolve that lost its notes still gives its verdict.
+  if (p.reason === "note" && teamNotes.length === 0) {
+    line(
+      "skipped",
+      { skipped: "note_unread", noteIds: p.noteIds ?? [] },
+      "info",
+    );
+    return { outcome: "done" };
+  }
   if (!evidence.customer) {
     // NOTE: `info`: nothing to observe yet is not a problem anybody can fix.
     line(
@@ -1522,11 +1816,7 @@ export async function runObserve(
     gatedByRule = hasGateRule(settingsNow);
     // The arm's own second question, asked again: an operator switching to `on_resolve` while the
     // call is in flight is refusing exactly this turn, and a fence that did not ask let it act.
-    if (
-      monNow !== null &&
-      reason === "burst" &&
-      monNow.analysis !== "incremental"
-    ) {
+    if (monNow !== null && !reasonStillWanted(reason, monNow)) {
       refusal = "analysis_changed";
       return false;
     }
@@ -1684,6 +1974,8 @@ export async function runObserve(
           // as on a reactive turn. Null on an `on_resolve` tick: the placeholder is then absent, as
           // for a nudge.
           ...(p.atMessageId != null ? { messageId: p.atMessageId } : {}),
+          // A note turn answers in a private note and does nothing else (NOTE_TURN_NATIVES).
+          ...(p.reason === "note" ? { noteTurn: true } : {}),
           ...(deps.outboundFetch ? { outboundFetch: deps.outboundFetch } : {}),
           stillWanted: (asked) => fence(asked?.afterOwnTransfer === true),
           writesAlone: () => gatedByRule,
@@ -2172,6 +2464,8 @@ export async function runObserve(
 
   const startedAt = Date.now();
   let toolCalls = 0;
+  // A turn that answers notes: its final text, filed when no note left the turn (`noteSends`).
+  let proseAnswer = "";
   // Whether the observation has read a sensitive tool's call or result: what its model calls were
   // handed and answered, and the tools it started. Its thread is fresh, so nothing older replays.
   const observedValues = new TurnValueLog(
@@ -2212,6 +2506,7 @@ export async function runObserve(
                       current !== null &&
                       labelChanges.omitted === 0,
                   },
+                  teamNotes,
                 ),
               ),
             ],
@@ -2248,11 +2543,14 @@ export async function runObserve(
       deadline,
     );
     // WHAT THE TURN DID is its tool calls, never its prose: there is no reply channel here, so the
-    // final text is the model talking to a wall. Counted for the trail and dropped.
-    for (const m of (result as { messages?: BaseMessage[] }).messages ?? []) {
+    // final text is the model talking to a wall. Counted for the trail and dropped, except on a note
+    // turn (below).
+    const produced = (result as { messages?: BaseMessage[] }).messages ?? [];
+    for (const m of produced) {
       const calls = (m as { tool_calls?: unknown[] }).tool_calls;
       if (Array.isArray(calls)) toolCalls += calls.length;
     }
+    if (teamNotes.length > 0) proseAnswer = finalAssistantText(produced);
   } catch (err) {
     toolLogger.settle();
     const msg = err instanceof Error ? err.message : String(err);
@@ -2290,6 +2588,45 @@ export async function runObserve(
   }
   toolLogger.settle();
   if (refusal !== null) return endOnRefusal(refusal);
+  // A NOTE'S ANSWER IS FILED EVEN WHEN THE MODEL WROTE IT AS PROSE. Measured on a note-driven agent:
+  // about one turn in seven ends with the whole answer as the final text and no `private_note` call,
+  // and that text would be dropped with every other observer's. So on a turn that answers notes the
+  // final text becomes the note, once, and only when no note left the turn (`noteSends`: a model that
+  // called the tool AND repeated itself in prose is not answered twice; a call the schema refused
+  // sent nothing). Through the turn's own `private_note`, so the grant and its preconditions decide
+  // as they would for the model's call (no grant, no fallback), behind the same fence.
+  let notedFromText = false;
+  const noteTool = tools.find((t) => t.name === "private_note");
+  if (
+    teamNotes.length > 0 &&
+    noteSends === 0 &&
+    proseAnswer !== "" &&
+    noteTool !== undefined
+  ) {
+    if (!(await fence())) {
+      if (refusal !== null) return endOnRefusal(refusal);
+    } else {
+      try {
+        await noteTool.invoke({ content: proseAnswer });
+        // A precondition's own fence can refuse without throwing: the same ending as the graph's.
+        if (refusal !== null) return endOnRefusal(refusal);
+        notedFromText = noteSends > 0;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        emitFlowEvent(flow, {
+          stage: "observe",
+          level: "warn",
+          status: "error",
+          provider: cfg.mc.provider,
+          model: cfg.mc.model,
+          durationMs: Date.now() - startedAt,
+          detail: { reason, failed: "note_from_text", ...failureDetail(err) },
+          errorMessage: msg,
+        });
+        return { outcome: "done" };
+      }
+    }
+  }
   emitFlowEvent(flow, {
     stage: "observe",
     level: "info",
@@ -2298,8 +2635,9 @@ export async function runObserve(
     durationMs: Date.now() - startedAt,
     detail: {
       reason,
-      acted: toolCalls > 0,
+      acted: toolCalls > 0 || notedFromText,
       toolCalls,
+      ...(notedFromText ? { notedFromText: true } : {}),
       messagesRead: transcript.length,
       labelsBefore: current === null ? null : current.length,
       ...(labelWrites.length > 0 ? { labels: labelWrites } : {}),
@@ -2325,11 +2663,71 @@ export async function runObserveJob(
 ): Promise<JobResult> {
   const p = parseObservePayload(job.payload);
   if (!p) return { outcome: "done" };
-  return runObserve(job.tenantId, p, base, {
+  const result = await runObserve(job.tenantId, p, base, {
     ...deps,
     claim: { jobId: job.id, claimSeq: job.claimSeq },
     afterFailure: jobRetriesAfterFailure(job) ? "retry" : "dead_letter",
   });
+  if (p.reason === "note" && result.outcome === "done")
+    await requeueNotes(job, p, base);
+  return result;
+}
+
+// THE NOTES THAT ARRIVED WHILE A NOTE TURN RAN (queued on its row by `armObserve`) get the next
+// turn, armed as this one ends: re-pending the row under this claim makes the scheduler's own
+// completion (a CAS on `CLAIMED` and this claim) write nothing. Only after a turn that is done: a
+// retry keeps the row and its queue, and the queue is drained when that retry ends.
+async function requeueNotes(
+  job: ClaimedJob,
+  p: ObservePayload,
+  base: PrismaClient,
+): Promise<void> {
+  const threadId = chatwootThreadId(
+    job.tenantId,
+    p.instanceId,
+    p.conversationId,
+  );
+  try {
+    await runScopedOn(base, sysCtx(job.tenantId), (db) =>
+      withEntityLock(db, `observe-arm:${threadId}`, async () => {
+        const row = await db.schedulerJob.findUnique({
+          where: { id: job.id },
+          select: {
+            status: true,
+            claimSeq: true,
+            payload: true,
+            dedupeKey: true,
+          },
+        });
+        if (row?.status !== "CLAIMED" || row.claimSeq !== job.claimSeq) return;
+        const payload = (row.payload ?? {}) as Record<string, unknown>;
+        const queued = readNoteIds(payload, "queuedNoteIds");
+        if (queued.length === 0) return;
+        const { queuedNoteIds: _drained, ...rest } = payload;
+        const nowMs = Date.now();
+        await upsertJobRow(db, {
+          tenantId: job.tenantId,
+          kind: "OBSERVE",
+          dedupeKey: row.dedupeKey,
+          runAt: new Date(nowMs),
+          payload: {
+            ...rest,
+            reason: "note",
+            noteIds: queued,
+            burstStartedAt: nowMs,
+            atMessageId: Math.max(...queued),
+          },
+          rearm: "new-work",
+        });
+      }),
+    );
+    wakeObserveDrainAt(new Date());
+  } catch (err) {
+    logger.warn(
+      { err },
+      `observe: the notes queued behind a note turn were not re-armed (conv=${String(p.conversationId)})`,
+    );
+  }
 }
 
 let registered = false;

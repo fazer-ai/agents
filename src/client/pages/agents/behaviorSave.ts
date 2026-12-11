@@ -10,6 +10,7 @@ import {
   TTS_SPEAKABLE_RANGES,
   TTS_VOICE_RANGES,
 } from "@/modules/agents/number-ranges";
+import { monitoringReaderKeys } from "./observationFormState";
 
 // What a Behavior save writes (agents#1304): the blocks the operator edited, and nothing else. A block
 // is edited when its FORM state differs from the same state read off the server's copy
@@ -20,7 +21,13 @@ import {
 // in the code would no longer reach it, and the stored settings would stop saying what the operator
 // chose.
 
-const MONITORING_TIMING = ["analysis", "window", "debounce"] as const;
+// Every key of the block but the decision setup, taken from the reader rather than listed: a key
+// added to the block (the note trigger, agents#2002) is then saved by the Behavior tab without anyone
+// remembering this line, which is how its first version was lost on every save after the first.
+const MONITORING_DECISION_SETUP = new Set(["engine", "decisions"]);
+const MONITORING_TIMING = monitoringReaderKeys().filter(
+  (k) => !MONITORING_DECISION_SETUP.has(k),
+);
 
 /** The blocks of `settings` a Behavior save writes. The save writes only these, each after comparing
  * its form state with the server's, and the dirty snapshot reads the same states, so a block left off

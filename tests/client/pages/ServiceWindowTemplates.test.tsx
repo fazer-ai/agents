@@ -226,6 +226,43 @@ describe("ServiceWindowTemplates", () => {
     ).toBe(0);
   });
 
+  // The transfer outside the window is a situation of its own, picked from the same menu, and
+  // removing it does not bring the default back.
+  test("the transfer is offered as a situation, stored under its kind, and says it borrows nothing", async () => {
+    stubTemplates();
+    render(<Harness />);
+    openMenu(
+      await screen.findByRole("button", {
+        name: "Use another template in a situation",
+      }),
+    );
+    const item = (await screen.findAllByRole("menuitem")).find((i) =>
+      (i.textContent ?? "").startsWith("Transfer to the team"),
+    );
+    expect(item === undefined).toBe(false);
+    fireEvent.click(item as HTMLElement);
+    const card = await screen.findByTestId("situation-handoff");
+    expect(card.textContent ?? "").toContain(
+      "the default is never sent for a transfer",
+    );
+    const picker = within(card).getByRole("combobox", {
+      name: "Template name (HSM)",
+    }) as HTMLSelectElement;
+    fireEvent.change(picker, {
+      target: { value: "lembrete_agendamento\u0000pt_BR" },
+    });
+    await waitFor(() =>
+      expect(serviceWindowToStored(last).templates.handoff?.name).toBe(
+        "lembrete_agendamento",
+      ),
+    );
+    expect(
+      within(card).queryAllByRole("button", {
+        name: "Remove (the customer is no longer told)",
+      }).length,
+    ).toBe(1);
+  });
+
   test("a saved offset no booking tool arms anymore says so instead of vanishing", async () => {
     stubTemplates([24]);
     render(

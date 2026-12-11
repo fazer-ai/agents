@@ -38,6 +38,7 @@ import {
   isNudgeSilent,
   nudgeOccasionKey,
   OPERATOR_EVENT_NOTE_PREFIX,
+  OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX,
   OUTSIDE_WINDOW_NOTE_PREFIX,
   parseThreadId,
   renderNudge,
@@ -7186,6 +7187,83 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     );
   });
 
+  // The judge's transfer goes through the same rule as the tool's.
+  test("a follow-up the judge handed over after the window closed sends the transfer's template", async () => {
+    await withGuardrails(
+      {
+        enabled: true,
+        provider: "openai",
+        model: GUARD_MODEL,
+        input: { enabled: false },
+        output: {
+          enabled: true,
+          action: "handoff",
+          handoffMessage: "ENCAMINHADO-NUDGE",
+          checks: {
+            toxicity: true,
+            unsafeContent: false,
+            competitorMentions: false,
+            promptAdherence: false,
+          },
+        },
+      },
+      async () => {
+        const t0 = new Date();
+        await seedConv(9708, null, new Date(t0.getTime() - 23 * 3_600_000));
+        const s = stub();
+        let judged = false;
+        const outcome = await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:9708`,
+          nudge: { source: "followup", kind: "inactivity", step: 1 },
+          postActions: { assignLabels: ["follow-up"], resolve: true },
+          base: appDb,
+          deps: {
+            now: () => (judged ? new Date(t0.getTime() + 2 * 3_600_000) : t0),
+            makeModel: ((cfg: { model: string }) =>
+              cfg.model === GUARD_MODEL
+                ? guardrailModel(async () => {
+                    judged = true;
+                    return {
+                      content: JSON.stringify({
+                        violated: true,
+                        categories: ["toxicity"],
+                        rationale: "fora da política",
+                      }),
+                    };
+                  })
+                : new FakeListChatModel({
+                    responses: ["Some sumido, hein?"],
+                  })) as never,
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(judged).toBe(true);
+        expect(outcome).toBe("templated");
+        expect(s.templates).toEqual([[9708, "aviso_transferencia"]]);
+        expect(s.messages).toEqual([]);
+        expect(
+          s.notes.some(
+            ([, n]) =>
+              n.endsWith("ENCAMINHADO-NUDGE") &&
+              n.includes("aviso_transferencia"),
+          ),
+        ).toBe(true);
+        // The transfer, and no resolve after it.
+        expect(s.statuses).toEqual([[9708, "open"]]);
+      },
+      {
+        handoff: { mode: "route" },
+        serviceWindow: {
+          templateName: "reengage",
+          templates: { handoff: { name: "aviso_transferencia" } },
+        },
+      },
+    );
+  });
+
   test("a follow-up retired during its hand-over sends no line after it", async () => {
     await withGuardrails(
       {
@@ -7490,7 +7568,10 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         // The line the transfer promised, as an explained note — not a rejected send swallowed by
         // the catch, and not the model's final text.
         expect(s.notes).toEqual([
-          [9974, `${OUTSIDE_WINDOW_NOTE_PREFIX}Um humano vai te atender.`],
+          [
+            9974,
+            `${OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}Um humano vai te atender.`,
+          ],
         ]);
         expect(s.labelSets).toEqual([["follow-up"]]);
         // The `open` the transfer itself set; the note path adds no resolve on top of it.
@@ -8377,7 +8458,10 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
         expect(outcome).toBe("noted-window");
         expect(s.messages).toEqual([]);
         expect(s.notes).toEqual([
-          [9976, `${OUTSIDE_WINDOW_NOTE_PREFIX}Um humano vai te atender.`],
+          [
+            9976,
+            `${OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}Um humano vai te atender.`,
+          ],
         ]);
       },
     );
@@ -8460,11 +8544,197 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     // and the operator sees the sentence meant for the customer.
     expect(s.messages).toEqual([]);
     expect(s.notes).toEqual([
-      [9903, `${OUTSIDE_WINDOW_NOTE_PREFIX}Um humano vai te atender.`],
+      [9903, `${OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}Um humano vai te atender.`],
     ]);
     expect(s.labelSets).toEqual([["follow-up"]]);
     // noted-window never resolves, handoff or not: nothing reached the customer.
     expect(s.resolved).toEqual([9903]);
+  });
+
+  // A transfer the window closed on tells the customer through the template written for it,
+  // and the operator still reads the line the model promised.
+  test("outside the 24h window, a handoff sends the transfer's template and notes the line", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(18651, null, new Date(Date.now() - 48 * 3_600_000));
+        const s = stub();
+        const outcome = await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:18651`,
+          nudge: { source: "followup", kind: "inactivity", step: 1 },
+          postActions: { assignLabels: ["follow-up"] },
+          base: appDb,
+          deps: {
+            makeModel: () =>
+              new HandoffThenReplyModel(
+                "Vou te encaminhar para o time!",
+                "Um humano vai te atender.",
+              ) as never,
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(outcome).toBe("templated");
+        // The transfer's template, not the default nor the follow-up's.
+        expect(s.templates).toEqual([[18651, "aviso_transferencia"]]);
+        expect(s.messages).toEqual([]);
+        expect(s.notes).toHaveLength(1);
+        const [, note] = s.notes[0] as [number, string];
+        expect(note).toContain("aviso_transferencia");
+        expect(note).toContain("Um humano vai te atender.");
+        expect(note).not.toContain("Para reengajar fora da janela");
+        expect((await speechOf(18651)).lastProactiveAt).not.toBeNull();
+        expect(s.labelSets).toEqual([["follow-up"]]);
+      },
+      {
+        serviceWindow: {
+          templateName: "reengage",
+          templates: {
+            followup: { name: "retorno_geral" },
+            handoff: { name: "aviso_transferencia" },
+          },
+        },
+      },
+    );
+  });
+
+  // A run that may only leave notes (a person holds the conversation) never reaches the customer
+  // through the transfer either: the template is a message like any other.
+  test("outside the 24h window, a handoff on a conversation a person holds sends no template", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(18654, "User", new Date(Date.now() - 48 * 3_600_000));
+        const s = stub();
+        await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:18654`,
+          nudge: { source: "ASAAS", status: "paid" },
+          base: appDb,
+          deps: {
+            makeModel: () =>
+              new HandoffThenReplyModel(
+                "Vou te encaminhar para o time!",
+                "Um humano vai te atender.",
+              ) as never,
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(s.templates).toEqual([]);
+        expect(s.messages).toEqual([]);
+      },
+      {
+        serviceWindow: {
+          templates: { handoff: { name: "aviso_transferencia" } },
+        },
+      },
+    );
+  });
+
+  test("outside the 24h window, a transfer template the channel refuses leaves the not-told note", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(18653, null, new Date(Date.now() - 48 * 3_600_000));
+        const s = stub();
+        const makeClient = async () => ({
+          ...((await s.makeClient()) as unknown as Record<string, unknown>),
+          sendTemplate: async () => {
+            throw new Error("132000 parameter mismatch");
+          },
+        });
+        const outcome = await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:18653`,
+          nudge: { source: "followup", kind: "inactivity", step: 1 },
+          base: appDb,
+          deps: {
+            makeModel: () =>
+              new HandoffThenReplyModel(
+                "Vou te encaminhar para o time!",
+                "Um humano vai te atender.",
+              ) as never,
+            makeClient: makeClient as never,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(outcome).toBe("noted-window");
+        expect(s.notes).toEqual([
+          [
+            18653,
+            `${OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}Um humano vai te atender.`,
+          ],
+        ]);
+      },
+      {
+        serviceWindow: {
+          templates: { handoff: { name: "aviso_transferencia" } },
+        },
+      },
+    );
+  });
+
+  test("outside the 24h window, a handoff with no transfer template borrows no other template", async () => {
+    await withGuardrails(
+      { enabled: false },
+      async () => {
+        await seedConv(18652, null, new Date(Date.now() - 48 * 3_600_000));
+        const s = stub();
+        const outcome = await runAgentNudge({
+          tenantId,
+          threadId: `${tenantId}:${instanceId}:18652`,
+          nudge: {
+            source: "followup",
+            kind: "inactivity",
+            step: 1,
+            template: {
+              kind: "followup",
+              stepChoice: {
+                name: "passo_proprio",
+                language: "pt_BR",
+                category: "UTILITY",
+                params: [],
+                headerParams: [],
+                buttonParams: [],
+                content: null,
+              },
+            },
+          },
+          base: appDb,
+          deps: {
+            makeModel: () =>
+              new HandoffThenReplyModel(
+                "Vou te encaminhar para o time!",
+                "Um humano vai te atender.",
+              ) as never,
+            makeClient: s.makeClient,
+            checkpointer: new MemorySaver(),
+            persistUsage: async () => {},
+          },
+        });
+        expect(outcome).toBe("noted-window");
+        expect(s.templates).toEqual([]);
+        expect(s.messages).toEqual([]);
+        expect(s.notes).toHaveLength(1);
+        const [, note] = s.notes[0] as [number, string];
+        expect(note).toContain("Um humano vai te atender.");
+        // The remedy for THIS path: the default template is configured and changes nothing here.
+        expect(note).not.toContain("Para reengajar fora da janela");
+        expect(note).toContain("transferência");
+        expect(note).toContain("Chatwoot");
+      },
+      {
+        serviceWindow: {
+          templateName: "reengage",
+          templates: { followup: { name: "retorno_geral" } },
+        },
+      },
+    );
   });
 
   test("outside the 24h window (no template) → private note, not a free-form message", async () => {
@@ -8540,7 +8810,7 @@ describe.skipIf(!dbUp)("runAgentNudge", () => {
     expect(h.notes).toEqual([
       [
         9434,
-        `${OUTSIDE_WINDOW_NOTE_PREFIX}Um humano vai te atender {{ '{{' }}contact.name}}.`,
+        `${OUTSIDE_WINDOW_HANDOFF_NOTE_PREFIX}Um humano vai te atender {{ '{{' }}contact.name}}.`,
       ],
     ]);
   });

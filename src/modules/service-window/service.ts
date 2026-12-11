@@ -200,7 +200,7 @@ export interface AppointmentFacts {
 }
 
 // The template this occasion sends: the follow-up step's own or the reminder's own offset first, then
-// its kind, then the default.
+// its kind, then the default. A transfer never reaches the default: its own template or nothing.
 export function resolveTemplateChoice(
   cfg: ServiceWindowConfig,
   occasion?: TemplateOccasion,
@@ -213,6 +213,7 @@ export function resolveTemplateChoice(
   }
   const byKind = occasion ? cfg.templates[occasion.kind] : undefined;
   if (byKind) return byKind;
+  if (occasion?.kind === "handoff") return null;
   if (!cfg.templateName) return null;
   return {
     name: cfg.templateName,

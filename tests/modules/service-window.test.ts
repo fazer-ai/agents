@@ -233,6 +233,46 @@ describe("template per proactive kind", () => {
   });
 });
 
+// A transfer outside the window sends its own template or none: the default and the other
+// kinds were written to pick a conversation back up, not to say it went to the team.
+describe("the transfer's template", () => {
+  const withHandoff = readServiceWindowConfig({
+    serviceWindow: {
+      templateName: "reengajamento",
+      templates: {
+        followup: { name: "retorno" },
+        handoff: { name: "aviso_transferencia" },
+      },
+    },
+  });
+  const withoutHandoff = readServiceWindowConfig({
+    serviceWindow: {
+      templateName: "reengajamento",
+      templates: { followup: { name: "retorno" } },
+    },
+  });
+
+  test("the reader keeps it, and the transfer sends it", () => {
+    expect(withHandoff.templates.handoff?.name).toBe("aviso_transferencia");
+    expect(resolveTemplateChoice(withHandoff, { kind: "handoff" })?.name).toBe(
+      "aviso_transferencia",
+    );
+  });
+
+  test("without one, the transfer borrows neither the default nor another kind's", () => {
+    expect(
+      resolveTemplateChoice(withoutHandoff, { kind: "handoff" }),
+    ).toBeNull();
+    expect(
+      buildTemplatePayload(withoutHandoff, "Ana", { kind: "handoff" }),
+    ).toBeNull();
+    // The other kinds still fall back as before.
+    expect(
+      resolveTemplateChoice(withoutHandoff, { kind: "inbound_event" })?.name,
+    ).toBe("reengajamento");
+  });
+});
+
 describe("a follow-up step's own template", () => {
   const cfg = readServiceWindowConfig({
     serviceWindow: {

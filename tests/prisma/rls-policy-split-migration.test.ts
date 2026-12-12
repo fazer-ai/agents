@@ -89,11 +89,15 @@ describe.skipIf(!dbUp)("the RLS policy split migration", () => {
       await su.query(`DROP DATABASE IF EXISTS ${PROBE_DB} WITH (FORCE)`);
       // NOTE: The role the migration created here, whose NAME carries the probe database. Dropping a
       // database does not drop a role, so without this every run leaves one behind (the same accumulation
-      // `migrate dev` causes with its shadow database).
+      // `migrate dev` causes with its shadow database). The name is built the way fazerai_fleet_role()
+      // builds it, never matched by pattern: a pid of three digits also sits inside the md5 suffix of
+      // other databases' roles, and dropping one of those fails on what it owns.
       for (const { rolname } of (
         await su.query<{ rolname: string }>(
-          "SELECT rolname FROM pg_roles WHERE rolname LIKE $1",
-          [`fazerai_fleet_%${process.pid}%`],
+          `SELECT rolname FROM pg_roles
+            WHERE rolname = 'fazerai_fleet_' || left(regexp_replace($1, '[^a-zA-Z0-9_]', '_', 'g'), 30)
+                            || '_' || substr(md5($1), 1, 8)`,
+          [PROBE_DB],
         )
       ).rows) {
         await su.query(`DROP ROLE IF EXISTS "${rolname}"`);

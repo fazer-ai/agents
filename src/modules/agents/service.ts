@@ -2178,17 +2178,17 @@ function turnRuleOperatorNames(
 
 // A rule that names one of the operator's own tools is excused only by a call whose response met that
 // tool's declaration of when it acted, so the write asks that the name be one of the account's HTTP
-// tools with the declaration on. Only what this write introduces or changes, path by path: a stored
-// rule whose tool was since switched off, renamed away or deleted saves untouched and fires as before.
+// tools with the declaration on. Only a name the stored rules do not already carry is asked, wherever
+// it now sits: a stored rule whose tool was since switched off, renamed away or deleted saves untouched
+// and fires as before, also after an earlier rule or chip is removed.
 async function assertTurnRuleTools(
   db: ScopedDb,
   settings: unknown,
   stored: unknown,
 ): Promise<void> {
-  const storedBag = plainObject(stored);
+  const kept = new Set(turnRuleOperatorNames(stored).map((r) => r.name));
   const asked = turnRuleOperatorNames(settings).filter(
-    ({ path, name }) =>
-      valueAt(storedBag?.guardrails, path.split(".").slice(1)) !== name,
+    ({ name }) => !kept.has(name),
   );
   if (asked.length === 0) return;
   const declared = await turnRuleDeclaredToolNames(db);

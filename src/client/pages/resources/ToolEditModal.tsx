@@ -625,8 +625,9 @@ export function payloadOf(form: ToolForm) {
   };
 }
 
-// The declaration as the API takes it: null with the switch off, `{}` for a tool that declares an
-// appointment, otherwise the path and the expected value, the value left out when empty.
+// The declaration as the API takes it: null with the switch off, otherwise the path and the expected
+// value, each left out when empty (no path is how a tool that declares an appointment says its id is
+// enough, and a condition it carries besides is kept).
 export function actedWhenPayload(form: {
   actedOn: boolean;
   actedPath: string;
@@ -634,8 +635,6 @@ export function actedWhenPayload(form: {
   apptAction: "" | "book" | "cancel";
 }): { path?: string; equals?: string } | null {
   if (!form.actedOn) return null;
-  // A tool that declares an appointment counts by the appointment's id alone.
-  if (form.apptAction !== "") return {};
   const path = form.actedPath.trim();
   const equals = form.actedEquals.trim();
   return {
@@ -2024,10 +2023,7 @@ export function ToolEditModal({
   const actedPathTyped = form.actedPath.trim();
   const actedPathMissing = form.actedOn && !apptOn && actedPathTyped === "";
   const actedPathInvalid =
-    form.actedOn &&
-    !apptOn &&
-    actedPathTyped !== "" &&
-    !isUsablePath(actedPathTyped);
+    form.actedOn && actedPathTyped !== "" && !isUsablePath(actedPathTyped);
   // The ack tone example is required when the holding message is enabled: the runtime gate keys off a
   // non-empty ackMessage, so saving it blank would silently turn the feature off.
   const ackInvalid = form.ackEnabled && !form.ackMessage.trim();
@@ -3269,73 +3265,73 @@ export function ToolEditModal({
                   onCheckedChange={(v) => void switchActed(v)}
                 />
               </div>
-              {form.actedOn &&
-                (apptOn ? (
-                  <p className="text-text-secondary text-xs">
-                    {t(
-                      "tools.actedWhenAppointment",
-                      "This tool already counts as done when the response carries the appointment's id.",
-                    )}
-                  </p>
-                ) : (
-                  <>
-                    <FormField
-                      label={t("tools.actedWhenPath", "Path in the response")}
-                    >
-                      <Input
-                        value={form.actedPath}
-                        onChange={(e) =>
-                          setForm({ ...form, actedPath: e.target.value })
-                        }
-                        placeholder="data.status"
-                        error={actedPathMissing || actedPathInvalid}
-                        errorMessage={
-                          actedPathInvalid
+              {form.actedOn && apptOn && (
+                <p className="text-text-secondary text-xs">
+                  {t(
+                    "tools.actedWhenAppointment",
+                    "This tool already counts as done when the response carries the appointment's id.",
+                  )}
+                </p>
+              )}
+              {form.actedOn && (!apptOn || actedPathTyped !== "") && (
+                <>
+                  <FormField
+                    label={t("tools.actedWhenPath", "Path in the response")}
+                  >
+                    <Input
+                      value={form.actedPath}
+                      onChange={(e) =>
+                        setForm({ ...form, actedPath: e.target.value })
+                      }
+                      placeholder="data.status"
+                      error={actedPathMissing || actedPathInvalid}
+                      errorMessage={
+                        actedPathInvalid
+                          ? t(
+                              "tools.appointmentPathInvalid",
+                              "Dot-separated keys, with a number for a list position: data.items.0.id",
+                            )
+                          : actedPathMissing
                             ? t(
-                                "tools.appointmentPathInvalid",
-                                "Dot-separated keys, with a number for a list position: data.items.0.id",
+                                "tools.actedWhenPathRequired",
+                                "Choose the path in the response that shows the call was done.",
                               )
-                            : actedPathMissing
-                              ? t(
-                                  "tools.actedWhenPathRequired",
-                                  "Choose the path in the response that shows the call was done.",
-                                )
-                              : undefined
-                        }
-                      />
-                    </FormField>
-                    <PathPicker
-                      leaves={sampleParse.templates}
-                      open={actedPicker}
-                      onToggle={() => setActedPicker(!actedPicker)}
-                      onPick={(path) => {
-                        setForm({ ...form, actedPath: path });
-                        setActedPicker(false);
-                      }}
-                      openLabel={t(
-                        "tools.appointmentPick",
-                        "Pick from the sample",
-                      )}
-                      closeLabel={t("tools.appointmentPickClose", "Close")}
+                            : undefined
+                      }
                     />
-                    <FormField
-                      label={t("tools.actedWhenEquals", "Expected value")}
-                      description={t(
-                        "tools.actedWhenEqualsHint",
-                        "Empty: the path only has to be in the response.",
-                      )}
-                    >
-                      <Input
-                        value={form.actedEquals}
-                        onChange={(e) =>
-                          setForm({ ...form, actedEquals: e.target.value })
-                        }
-                        placeholder="confirmed"
-                        disabled={actedPathTyped === ""}
-                      />
-                    </FormField>
-                  </>
-                ))}
+                  </FormField>
+                  <PathPicker
+                    leaves={sampleParse.templates}
+                    open={actedPicker}
+                    onToggle={() => setActedPicker(!actedPicker)}
+                    onPick={(path) => {
+                      setForm({ ...form, actedPath: path });
+                      setActedPicker(false);
+                    }}
+                    openLabel={t(
+                      "tools.appointmentPick",
+                      "Pick from the sample",
+                    )}
+                    closeLabel={t("tools.appointmentPickClose", "Close")}
+                  />
+                  <FormField
+                    label={t("tools.actedWhenEquals", "Expected value")}
+                    description={t(
+                      "tools.actedWhenEqualsHint",
+                      "Empty: the path only has to be in the response.",
+                    )}
+                  >
+                    <Input
+                      value={form.actedEquals}
+                      onChange={(e) =>
+                        setForm({ ...form, actedEquals: e.target.value })
+                      }
+                      placeholder="confirmed"
+                      disabled={actedPathTyped === ""}
+                    />
+                  </FormField>
+                </>
+              )}
             </div>
 
             <div className="border-border flex flex-col gap-3 rounded-md border p-3">

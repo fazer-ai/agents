@@ -382,5 +382,17 @@ describe.skipIf(!dbUp)("an operator's tool in a turn review rule", () => {
       "registra_pedido_v2",
       "handoff_to_human",
     ]);
+    // A kept name is the same name wherever it now sits: removing the chip before it saves.
+    await saveRule(agentA, ["handoff_to_human", "registra_pedido_v2"]);
+    await saveRule(agentA, ["registra_pedido_v2"]);
+    expect((await mcpSaveRule(agentA, ["registra_pedido_v2"])).ok).toBe(true);
+    expect((await rulesOf(agentA))[0]?.unlessTools).toEqual([
+      "registra_pedido_v2",
+    ]);
+    // A name the stored rules do not carry is still asked.
+    const added = await refusal(
+      saveRule(agentA, ["registra_pedido_v2", "outra_ferramenta"]),
+    );
+    expect(added.field).toBe("guardrails.turnReview.rules.0.unlessTools.1");
   });
 });

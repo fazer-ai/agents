@@ -849,6 +849,37 @@ export function turnRuleToolsOf(b: Record<string, unknown>): string[] {
   return out;
 }
 
+// A rule's tools as stored: the list, and beside it the single `unlessTool` whenever the rule names
+// exactly one tool, the form a release that predates the list reads. Rolled back to such a release,
+// a one-tool rule keeps its exception, and the list is read again once the release is back. A rule
+// with several tools has no single-tool form, so a rollback runs it with no exception
+// (docs/deploy.md).
+export function storeTurnRuleTools(
+  rule: Record<string, unknown>,
+  tools: readonly string[],
+): void {
+  rule.unlessTools = [...tools];
+  if (tools.length === 1) rule.unlessTool = tools[0];
+  else delete rule.unlessTool;
+}
+
+// Every rule of a settings bag about to be written, stored by `storeTurnRuleTools` with the names it
+// asks for. Asked after the write's checks, which judge what the writer sent.
+export function storeTurnRuleToolsInPlace(settings: unknown): void {
+  const g = settings as { guardrails?: unknown } | null;
+  const tr = (g?.guardrails as { turnReview?: unknown } | null)?.turnReview as
+    | { rules?: unknown }
+    | null
+    | undefined;
+  if (!tr || typeof tr !== "object" || !Array.isArray(tr.rules)) return;
+  for (const rule of tr.rules) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue;
+    const r = rule as Record<string, unknown>;
+    if (!Array.isArray(r.unlessTools) && r.unlessTool === undefined) continue;
+    storeTurnRuleTools(r, turnRuleToolsOf(r));
+  }
+}
+
 // Whether the reader takes this stored rule. The import asks, to drop whole the ones it does not.
 export function turnRuleUsable(v: unknown): boolean {
   return readTurnRule(v) !== null;

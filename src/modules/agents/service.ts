@@ -87,6 +87,8 @@ import {
   isTurnRuleExcusingTool,
   MAX_TURN_REVIEW_RULES,
   readGuardrailsConfig,
+  storeTurnRuleTools,
+  storeTurnRuleToolsInPlace,
   turnRuleUsable,
   withTurnReviewJudgeInPlace,
 } from "@/modules/guardrails/settings";
@@ -1515,8 +1517,8 @@ export function dropUnusableImportedSettingsInPlace(
         continue;
       }
       // A tool a rule may not name: the rule stays and that name goes, as the reader answers. Taken
-      // out here, before the list is compacted, so it is named by its own place. A rule from before
-      // the list (`unlessTool`) is stored as a list of one.
+      // out here, before the list is compacted, so it is named by its own place. Stored as a list,
+      // with the single-tool form beside it for a one-tool rule (`storeTurnRuleTools`).
       const r = rule as Record<string, unknown>;
       const listed = Array.isArray(r.unlessTools);
       const asked: unknown[] = listed
@@ -1537,8 +1539,7 @@ export function dropUnusableImportedSettingsInPlace(
               : `guardrails.turnReview.rules.${i}.unlessTool`,
           );
       }
-      delete r.unlessTool;
-      r.unlessTools = tools;
+      storeTurnRuleTools(r, tools);
       kept.push(rule);
     }
     turnRules.splice(0, turnRules.length, ...kept);
@@ -2435,6 +2436,7 @@ export async function updateAgentAndGrants(
     // LAST of the settings rules, after both strips: the dedicated rules above answer their fields
     // with their own sentences, and a retired or derived key is gone before the schema is asked.
     assertSettingsClosedValues(rest.settings, before?.settings);
+    storeTurnRuleToolsInPlace(rest.settings);
     // NOTE: An inbox OBSERVER answers nothing whatever its mode, so a non-monitoring mode is refused
     // while an observer row stands: the binding has to go first. Asked of the TARGET mode, not the
     // move, so a race that left a production observer cannot pass every later write.
@@ -2703,6 +2705,7 @@ export function assertAgentCreatable(input: AgentCreate): {
   assertSettingsProtectedLabels(input.settings, undefined);
   assertResolveLabelsNotProtected(input.settings);
   assertSettingsClosedValues(input.settings, undefined);
+  storeTurnRuleToolsInPlace(input.settings);
   const data = parseInput(agentCreateSchema, input);
   assertVoiceAgentMode(data.kind ?? "text", data.mode);
   validateModelConfigForWrite(data.modelConfig);

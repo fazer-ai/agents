@@ -546,16 +546,19 @@ describe("an imported bundle", () => {
       guardrails: {
         turnReview: {
           rules: [
-            PROMISE,
+            { ...PROMISE },
             { name: "sem-nota", pattern: "x", unlessTools: [] },
             { ...BANNED, pattern: "(" },
-            BANNED,
+            { ...BANNED },
           ],
         },
       },
     };
     const taken = dropUnusableImportedSettingsInPlace(settings);
-    expect(settings.guardrails.turnReview.rules).toEqual([PROMISE, BANNED]);
+    expect(settings.guardrails.turnReview.rules as unknown[]).toEqual([
+      { ...PROMISE, unlessTool: "handoff_to_human" },
+      BANNED,
+    ]);
     expect([...taken.paths].sort()).toEqual([
       "guardrails.turnReview.rules.1",
       "guardrails.turnReview.rules.2",
@@ -584,10 +587,14 @@ describe("an imported bundle", () => {
       },
     };
     const taken = dropUnusableImportedSettingsInPlace(settings);
-    expect(settings.guardrails.turnReview.rules).toEqual([
-      { ...PROMISE, unlessTools: ["set_labels"] },
+    expect(settings.guardrails.turnReview.rules as unknown[]).toEqual([
+      { ...PROMISE, unlessTools: ["set_labels"], unlessTool: "set_labels" },
       { ...BANNED, unlessTools: [] },
-      { ...BANNED, unlessTools: ["handoff_to_human"] },
+      {
+        ...BANNED,
+        unlessTools: ["handoff_to_human"],
+        unlessTool: "handoff_to_human",
+      },
     ]);
     expect([...taken.paths].sort()).toEqual([
       "guardrails.turnReview.rules.0.unlessTools.0",
@@ -605,15 +612,15 @@ describe("an imported bundle", () => {
           rules: [
             { name: "sem-nota", pattern: "x" },
             { ...PROMISE, unlessTools: ["lookup_order"] },
-            PROMISE,
+            { ...PROMISE },
           ],
         },
       },
     };
     const taken = dropUnusableImportedSettingsInPlace(settings);
-    expect(settings.guardrails.turnReview.rules).toEqual([
+    expect(settings.guardrails.turnReview.rules as unknown[]).toEqual([
       { ...PROMISE, unlessTools: [] },
-      PROMISE,
+      { ...PROMISE, unlessTool: "handoff_to_human" },
     ]);
     expect([...taken.paths].sort()).toEqual([
       "guardrails.turnReview.rules.0",

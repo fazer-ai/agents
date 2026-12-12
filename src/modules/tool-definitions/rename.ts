@@ -23,6 +23,7 @@ import {
   ruleStateKey,
 } from "@/modules/decisions/config";
 import { documentToolName } from "@/modules/documents/slug";
+import { isTurnRuleExcusingTool } from "@/modules/guardrails/settings";
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import {
   isRagToolName,
@@ -173,6 +174,46 @@ export function carryToolRenames(
           ...guardrails,
           factualGrounding: { ...grounding, sourceTools: next },
         },
+      };
+    }
+  }
+
+  // A turn review rule's tools. A product tool's name never follows: a rule naming it means the
+  // product's tool, not an operator's that carried the name (docs/turn-review.md).
+  const review = record(record(out.guardrails)?.turnReview);
+  const turnRules = review?.rules;
+  if (review && Array.isArray(turnRules)) {
+    const follow = (name: unknown) =>
+      typeof name === "string" && !isTurnRuleExcusingTool(name)
+        ? moves.get(name)
+        : undefined;
+    let touched = false;
+    const next = turnRules.map((rule) => {
+      const r = record(rule);
+      if (!r) return rule;
+      let moved: Record<string, unknown> | null = null;
+      if (Array.isArray(r.unlessTools)) {
+        const list: unknown[] = [];
+        let any = false;
+        for (const name of r.unlessTools) {
+          const to = follow(name);
+          if (to !== undefined) any = true;
+          const value = to ?? name;
+          if (!list.includes(value)) list.push(value);
+        }
+        if (any) moved = { ...r, unlessTools: list };
+      }
+      const single = follow(r.unlessTool);
+      if (single !== undefined) moved = { ...(moved ?? r), unlessTool: single };
+      if (!moved) return rule;
+      touched = true;
+      return moved;
+    });
+    if (touched) {
+      const g = record(out.guardrails) ?? {};
+      out = {
+        ...out,
+        guardrails: { ...g, turnReview: { ...review, rules: next } },
       };
     }
   }
@@ -540,6 +581,15 @@ function namesReferenced(settings: unknown): string[] {
     for (const r of rules) {
       const tool = record(record(r)?.action)?.tool;
       if (typeof tool === "string") out.push(tool);
+    }
+  const turnRules = record(record(bag.guardrails)?.turnReview)?.rules;
+  if (Array.isArray(turnRules))
+    for (const r of turnRules) {
+      const rule = record(r);
+      if (!rule) continue;
+      const names = Array.isArray(rule.unlessTools) ? rule.unlessTools : [];
+      for (const n of [...names, rule.unlessTool])
+        if (typeof n === "string") out.push(n);
     }
   return out;
 }

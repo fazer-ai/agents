@@ -62,6 +62,7 @@ import {
   droppedCallsStamp,
   isJsonHeld,
   isTurnRuleVeto,
+  markedDeclaredActed,
   markedJsonHeld,
   markedNoEffect,
   markedRuleRedo,
@@ -1931,15 +1932,23 @@ export function buildAgentGraph({
         // on the call's config (fence-report.ts), passed on to a listener already there, or a
         // handler's `onNoEffect`.
         const outer = fenceReporterOf(config);
+        // The operator's own declaration that this call acted (an HTTP tool's `actedWhen`), kept
+        // on its result for the turn review the same way.
+        let declared = false;
         const { value, didNothing, failed } = await inCallScope((mark) =>
           t.invoke(
             input as never,
             withFenceReporter(config ?? {}, (r: CallReport, callId) => {
               if (reportsNothingDone(r)) mark();
+              if ("declaredActed" in r) declared = true;
               outer?.(r, callId);
             }),
           ),
         );
+        const withFacts = <M extends BaseMessage>(m: M): M => {
+          const kept = didNothing ? markedNoEffect(m) : m;
+          return declared && !didNothing ? markedDeclaredActed(kept) : kept;
+        };
         // A failure with no call id to answer comes back as bare text (failure.ts), which
         // `ToolNode` would wrap as an ordinary result: wrapped here as the error it is, with the
         // fact that it did nothing when it said so.
@@ -1952,12 +1961,12 @@ export function buildAgentGraph({
           });
           return didNothing ? markedNoEffect(failure) : failure;
         }
-        if (!didNothing) return value;
-        if (ToolMessage.isInstance(value)) return markedNoEffect(value);
+        if (!didNothing && !declared) return value;
+        if (ToolMessage.isInstance(value)) return withFacts(value);
         // A call with no id comes back as bare text, which `ToolNode` would wrap after this point:
         // wrapped here, the way it does, so the fact has a result to stay on.
         return typeof value === "string"
-          ? markedNoEffect(
+          ? withFacts(
               new ToolMessage({
                 content: value,
                 name: t.name,
@@ -2225,7 +2234,8 @@ export function buildAgentGraph({
             const outer = fenceReporterOf(config);
             const heard = noReplyChannel
               ? withFenceReporter(config, (r: CallReport) => {
-                  if (!("committed" in r)) fenced = true;
+                  if (!("committed" in r) && !("declaredActed" in r))
+                    fenced = true;
                   outer?.(r);
                 })
               : config;

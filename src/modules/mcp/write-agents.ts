@@ -19,6 +19,7 @@ import {
   assertDecisionActionArgsUsable,
   assertReferenceKnowledgeBasesUsable,
   assertSchedulesExist,
+  assertTurnRuleToolsUsable,
   assertVoiceAgentMode,
   cloneAgent,
   createAgent,
@@ -60,6 +61,7 @@ import {
   storableResponseTemplate,
 } from "@/modules/tool-definitions/response-template";
 import {
+  assertActedWhenStorable,
   assertToolConversationRefResolvable,
   assertToolDefinitionCreatable,
   assertToolDefinitionPatchValid,
@@ -182,6 +184,7 @@ export async function agentCreate(
         undefined,
         base,
       );
+      await assertTurnRuleToolsUsable(ctx, input.settings, undefined, base);
       return ok({
         dryRun: true,
         action: "create",
@@ -536,6 +539,7 @@ export interface ToolWriteArgs {
   silence_truncation_alert?: boolean;
   sensitive?: boolean;
   conversation_ref_integration_id?: string | number | null;
+  acted_when?: { path?: string; equals?: string } | null;
 }
 
 // Map snake_case tool args → the service's camelCase shape, resolving credential_ref NAME → vault:<id>.
@@ -600,6 +604,7 @@ export async function buildToolPatch(
   if (args.silence_truncation_alert !== undefined)
     patch.silenceTruncationAlert = args.silence_truncation_alert;
   if (args.sensitive !== undefined) patch.sensitive = args.sensitive;
+  if (args.acted_when !== undefined) patch.actedWhen = args.acted_when;
   if (args.conversation_ref_integration_id !== undefined) {
     patch.conversationRefIntegrationId =
       args.conversation_ref_integration_id === ""
@@ -747,6 +752,7 @@ export async function toolCreate(
       // The core's own question, asked INSIDE the branch because the apply reaches the core,
       // which asks it again; above the branch it would be a second lookup that can disagree.
       const parsed = assertToolDefinitionCreatable(input);
+      assertActedWhenStorable(parsed.actedWhen, parsed.appointment);
       // NOTE: ADVISORY: it reads outside the apply's transaction, so the name can be taken
       // meanwhile. The unique index inside the write is what guarantees one name per row.
       await assertToolNameAvailable(ctx, parsed.name, base);
@@ -882,6 +888,8 @@ export async function toolUpdate(
       // rename, name availability. `id` and `current.name` are excluded: keeping your own name is
       // not a collision.
       const parsed = assertToolDefinitionPatchValid(built.patch);
+      if (parsed.actedWhen !== undefined)
+        assertActedWhenStorable(parsed.actedWhen, current.appointment);
       // The EFFECTIVE pair, patch over stored, judged only when the patch names one of the two —
       // the same condition the apply uses, so the two halves agree on when the question applies as
       // well as on the answer.

@@ -24,6 +24,7 @@ import { NATIVE_TOOL_NAMES, TOOLPACK_TOOL_NAMES } from "@/graph/tools/catalog";
 import { SandboxQueue } from "@/graph/tools/code-sandbox";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { fenceReporterOf } from "@/graph/tools/fence-report";
+import { buildHttpTool, type HttpToolDef } from "@/graph/tools/http";
 import { buildNativeTools } from "@/graph/tools/native";
 import { applyToolPreconditions } from "@/graph/tools/precondition";
 import type { AppError } from "@/lib/errors";
@@ -309,6 +310,8 @@ describe("settings", () => {
 
   // The bug it catches: a name the rule may not use was read as an exception, so a reply was let
   // through by a tool that proves nothing. The rule stays and only that name goes, the closed way.
+  // A name an operator's tool reaches the model under stays: the gate takes it only from a call
+  // that carries the tool's declaration that it acted.
   test("the reader drops a name a rule may not use, and keeps the rule and its other names", () => {
     const { rules } = readGuardrailsConfig({
       guardrails: {
@@ -323,6 +326,8 @@ describe("settings", () => {
                 "Calendar_create_event",
                 "calendar_create_event",
                 "set_labels",
+                "search_knowledge",
+                "busca pedido",
               ],
             },
           ],
@@ -330,7 +335,7 @@ describe("settings", () => {
       },
     }).turnReview;
     expect(rules.map((r) => r.unlessTools)).toEqual([
-      ["set_labels", "calendar_create_event"],
+      ["set_labels", "lookup_order", "calendar_create_event"],
     ]);
   });
 
@@ -343,7 +348,7 @@ describe("settings", () => {
           rules: [
             { ...BANNED, unlessTools: undefined, unlessTool: "set_labels" },
             { ...BANNED, unlessTools: undefined, unlessTool: null },
-            { ...BANNED, unlessTools: undefined, unlessTool: "lookup_order" },
+            { ...BANNED, unlessTools: undefined, unlessTool: "skip_reply" },
             {
               ...BANNED,
               unlessTools: ["resolve_conversation"],
@@ -454,12 +459,12 @@ describe("settings", () => {
         },
       }).field;
     expect([
-      at(["handoff_to_human", "lookup_order"]),
+      at(["handoff_to_human", "Lookup Order"]),
       at(["skip_reply"]),
       at(["get_current_time"]),
       at(["Calendar_create_event"]),
       refusalOf(
-        withRule({ ...PROMISE, unlessTools: undefined, unlessTool: "x" }),
+        withRule({ ...PROMISE, unlessTools: undefined, unlessTool: "X" }),
       ).field,
       refusalOf(
         withRule({
@@ -476,6 +481,15 @@ describe("settings", () => {
       "guardrails.turnReview.rules.0.unlessTool",
       "guardrails.turnReview.rules.0.unlessTool",
     ]);
+    // A name an operator's tool reaches the model under passes here: whether it is one of the
+    // account's tools that declares when it acted is the write's own question
+    // (tests/modules/turn-rule-operator-tools.test.ts).
+    expect(() =>
+      assertSettingsClosedValues(
+        withRule({ ...PROMISE, unlessTools: ["lookup_order"] }),
+        {},
+      ),
+    ).not.toThrow();
     // Every name of the list is taken, all at once and one by one in the single-tool form.
     expect(() =>
       assertSettingsClosedValues(
@@ -574,9 +588,9 @@ describe("an imported bundle", () => {
           rules: [
             {
               ...PROMISE,
-              unlessTools: ["lookup_order", " set_labels ", "skip_reply"],
+              unlessTools: ["Lookup Order", " set_labels ", "skip_reply"],
             },
-            { ...BANNED, unlessTools: undefined, unlessTool: "lookup_order" },
+            { ...BANNED, unlessTools: undefined, unlessTool: "Lookup Order" },
             {
               ...BANNED,
               unlessTools: undefined,
@@ -611,7 +625,7 @@ describe("an imported bundle", () => {
         turnReview: {
           rules: [
             { name: "sem-nota", pattern: "x" },
-            { ...PROMISE, unlessTools: ["lookup_order"] },
+            { ...PROMISE, unlessTools: ["Lookup Order"] },
             { ...PROMISE },
           ],
         },
@@ -3118,6 +3132,128 @@ describe("the rules in the graph", () => {
         [...turnRuleExcusers(pack)],
         [...turnRuleExcusers([{ name: "handoff_to_human" }])],
       ]).toEqual([[], ["calendar_create_event"], ["handoff_to_human"]]);
+    },
+  );
+
+  // An operator's HTTP tool excuses a rule only through its own declaration of when it acted, read
+  // off the response: the request leaving is not enough, a refusal inside a 200 included.
+  test.skipIf(!dbUp)(
+    "an operator's HTTP tool excuses the promise only when its declared condition held",
+    async () => {
+      const draft = "PEDIDO REGISTRADO";
+      const httpTool = (
+        over: Partial<HttpToolDef>,
+        status: number,
+        body: string,
+      ) =>
+        buildHttpTool(
+          {
+            name: "registra_pedido",
+            method: "POST",
+            urlTemplate: "https://8.8.8.8/pedido",
+            allowedHosts: ["8.8.8.8"],
+            headers: {},
+            inputSchema: {},
+            credentialRef: null,
+            ...over,
+          },
+          {
+            resolveCredential: async () => null,
+            fetchImpl: (async () =>
+              new Response(body, {
+                status,
+                headers: { "content-type": "application/json" },
+              })) as unknown as typeof fetch,
+          },
+        );
+      const conf = (tool: string) =>
+        cfg({
+          rules: [
+            {
+              name: "promessa-pedido",
+              pattern: "PEDIDO REGISTRADO",
+              unlessTools: [tool],
+              note: "Registre o pedido antes de dizer isso.",
+            },
+          ],
+        });
+      const confirmed = JSON.stringify({ status: "confirmed" });
+      const when = { actedWhen: { path: "status", equals: "confirmed" } };
+      const cases: [string, Partial<HttpToolDef>, number, string, string[]][] =
+        [
+          ["condition held", when, 200, confirmed, []],
+          [
+            "refusal inside a 200",
+            when,
+            200,
+            JSON.stringify({ status: "rejected" }),
+            ["revised"],
+          ],
+          ["no declaration", {}, 200, confirmed, ["revised"]],
+          [
+            "a status declared a result",
+            { ...when, expectedStatuses: [404] },
+            404,
+            confirmed,
+            ["revised"],
+          ],
+          [
+            "appointment id in the response",
+            {
+              appointment: { action: "cancel", idPath: "booking.id" },
+              actedWhen: {},
+            },
+            200,
+            JSON.stringify({ booking: { id: "AG-1" } }),
+            [],
+          ],
+          [
+            "appointment without its id",
+            {
+              appointment: { action: "cancel", idPath: "booking.id" },
+              actedWhen: {},
+            },
+            200,
+            JSON.stringify({ booking: {} }),
+            ["revised"],
+          ],
+        ];
+      for (const [label, over, status, body, outcomes] of cases) {
+        const t = await runTurn(
+          [
+            { text: "", calls: ["registra_pedido"] },
+            { text: draft },
+            { text: "Ainda não consegui registrar o pedido." },
+          ],
+          conf("registra_pedido"),
+          {},
+          [httpTool(over, status, body)],
+        );
+        expect([label, t.outcomes]).toEqual([label, outcomes]);
+      }
+      // A pack's name on an operator's tool: its own declaration excuses, its success alone does not.
+      for (const [over, outcomes] of [
+        [when, []],
+        [{}, ["revised"]],
+      ] as const) {
+        const t = await runTurn(
+          [
+            { text: "", calls: ["calendar_create_event"] },
+            { text: draft },
+            { text: "Ainda não consegui registrar o pedido." },
+          ],
+          conf("calendar_create_event"),
+          {},
+          [
+            httpTool(
+              { ...over, name: "calendar_create_event" },
+              200,
+              confirmed,
+            ),
+          ],
+        );
+        expect(t.outcomes).toEqual([...outcomes]);
+      }
     },
   );
 

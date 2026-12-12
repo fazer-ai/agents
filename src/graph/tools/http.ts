@@ -19,6 +19,10 @@ import { fetchBounded, withDeadline } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { zonedWallClock } from "@/modules/integrations/toolpacks/calendar-slots";
 import {
+  bodyShowsActed,
+  readActedWhen,
+} from "@/modules/tool-definitions/acted-when";
+import {
   type ExtractedAppointment,
   extractAppointment,
   readAppointmentDeclaration,
@@ -88,6 +92,9 @@ export interface HttpToolDef {
   // What this tool's RESPONSE says about an appointment, when it says anything. Read by
   // readAppointmentDeclaration; anything it cannot make sense of declares nothing.
   appointment?: unknown;
+  // How this tool's RESPONSE says the call acted, for a turn review rule. Read by readActedWhen;
+  // null, or anything it cannot make sense of, says nothing (docs/turn-review.md).
+  actedWhen?: unknown;
   // What this tool's RESPONSE should look like by the time it reaches the model. Read by
   // readResponseTemplate; anything it cannot make sense of declares nothing (raw body plus the clip).
   outputSchema?: unknown;
@@ -721,6 +728,21 @@ function placeholderNames(template: string): Set<string> {
 // LangChain/provider tool names must be [a-zA-Z0-9_-]; the operator-friendly stored name (which may
 // carry spaces/accents) is normalized here via the shared helper (NFD + lowercase + "_").
 export const sanitizeToolName = normalizeToolName;
+
+// Whether a 2xx response proves the call acted by the tool's own declaration. A body that is not
+// JSON, or was cut before it ended, proves nothing.
+function declaredActed(def: HttpToolDef, rawBody: string): boolean {
+  const appointment = readAppointmentDeclaration(def.appointment);
+  const when = readActedWhen(def.actedWhen, appointment);
+  if (!when) return false;
+  let body: unknown;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return false;
+  }
+  return bodyShowsActed(when, appointment, body);
+}
 
 // The declared appointment, taken off a successful response and handed to the same two closures the
 // Calendar toolpack uses. Best-effort by construction: the tool has ALREADY succeeded and the
@@ -1468,6 +1490,8 @@ export function buildHttpTool(
     // response that says there is none.
     if (res.status >= 200 && res.status < 300) {
       await registerDeclaredAppointment(def, deps, text);
+      if (declaredActed(def, text))
+        fenceReporterOf(callConfig)?.({ declaredActed: true });
     } else {
       // A declared non-2xx is a result to the alerts, not an accepted call: an observation goes on
       // so the model reads it (graph.ts `endsOnWrites`).

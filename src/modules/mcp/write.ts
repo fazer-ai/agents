@@ -50,6 +50,7 @@ import {
   assertSettingsReviseToolCalls,
   assertSettingsTextSizes,
   assertSettingsToolPreconditions,
+  assertTurnRuleToolsUsable,
   getAgent,
   listAgents,
   updateAgent,
@@ -815,6 +816,7 @@ export async function agentSettingsSet(
             current.settings,
             base,
           );
+          await assertTurnRuleToolsUsable(ctx, nextBag, current.settings, base);
           await assertServiceWindowTemplatesUsable(
             ctx,
             agentId,

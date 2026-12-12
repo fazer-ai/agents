@@ -15,7 +15,17 @@ import {
   undisclosedMoved,
 } from "@/modules/audit/projection";
 import { auditMutation, projectionMoved } from "@/modules/audit/service";
-import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
+import { readGuardrailsConfig } from "@/modules/guardrails/settings";
+import {
+  ACTED_WHEN_EQUALS_MAX,
+  type ActedWhen,
+  actedWhenProblem,
+  readActedWhen,
+} from "@/modules/tool-definitions/acted-when";
+import {
+  type AppointmentDeclaration,
+  readAppointmentDeclaration,
+} from "@/modules/tool-definitions/appointment";
 import {
   MODEL_RESPONSE_CHAR_MAX,
   MODEL_RESPONSE_CHAR_MIN,
@@ -99,6 +109,8 @@ export interface ToolDefinitionDto {
   ackMessage: string | null;
   // What this tool's response declares about an appointment, or null.
   appointment: Record<string, unknown> | null;
+  // How its response says the call acted, for a turn review rule, or null (acted-when.ts).
+  actedWhen: ActedWhen | null;
   // The GENERIC integration instance this tool hands `{{conversation_ref}}` for, or null.
   conversationRefIntegrationId: string | null;
   // This tool's ceiling on what the model receives, or null for the default.
@@ -130,6 +142,7 @@ const SELECT = {
   ackEnabled: true,
   ackMessage: true,
   appointment: true,
+  actedWhen: true,
   conversationRefIntegrationId: true,
   maxResponseChars: true,
   silenceTruncationAlert: true,
@@ -157,6 +170,7 @@ function toDto(r: {
   ackEnabled: boolean;
   ackMessage: string | null;
   appointment: unknown;
+  actedWhen: unknown;
   conversationRefIntegrationId: bigint | null;
   maxResponseChars: number | null;
   silenceTruncationAlert: boolean;
@@ -193,6 +207,10 @@ function toDto(r: {
       string,
       unknown
     > | null,
+    actedWhen: readActedWhen(
+      r.actedWhen,
+      readAppointmentDeclaration(r.appointment),
+    ),
     conversationRefIntegrationId:
       r.conversationRefIntegrationId === null
         ? null
@@ -228,6 +246,7 @@ function auditProjection(r: {
   ackEnabled: boolean;
   ackMessage: string | null;
   appointment: unknown;
+  actedWhen: unknown;
   conversationRefIntegrationId: bigint | null;
   maxResponseChars: number | null;
   silenceTruncationAlert: boolean;
@@ -275,6 +294,7 @@ const UNDISCLOSED = [
   "body",
   "ackMessage",
   "appointment",
+  "actedWhen",
 ] as const;
 
 export const toolDefinitionCreateSchema = z
@@ -331,6 +351,16 @@ export const toolDefinitionCreateSchema = z
         message:
           'appointment must be { action: "book"|"cancel", idPath, startPath (book only), summaryPath?, reminderOffsetsHours?, askConfirmationOnLast? }; a path is dot-separated keys with numeric array indexes, e.g. data.items.0.id',
       }),
+    // How this tool's RESPONSE says the call acted, which is what lets it excuse a turn review rule
+    // (docs/turn-review.md). `path` is required unless the tool declares an appointment, and
+    // `equals` needs a path; judged with the effective appointment by `assertActedWhen`. Null clears it.
+    actedWhen: z
+      .object({
+        path: z.string().max(200).optional(),
+        equals: z.string().max(ACTED_WHEN_EQUALS_MAX).optional(),
+      })
+      .strict()
+      .nullish(),
     // The GENERIC integration instance this tool hands `{{conversation_ref}}` for. An id, as a
     // string or a number (REST and MCP both carry either). Checked against the tenant's own
     // instances in the service; null clears it.
@@ -727,6 +757,52 @@ export async function assertToolSecretPlaceholdersFit(
 }
 
 // Exported for the editor's test run, which refuses what the save refuses.
+// The write's question about `actedWhen`, for a preview that never reaches the apply: the stored row's
+// appointment, or the one the write carries.
+export function assertActedWhenStorable(
+  raw: unknown,
+  appointment: unknown,
+): void {
+  storableActedWhen(raw, readAppointmentDeclaration(appointment));
+}
+
+// The declaration as stored, or a refusal naming what is missing. `appointment` is the one the row
+// will carry beside it.
+function storableActedWhen(
+  raw: unknown,
+  appointment: AppointmentDeclaration | null,
+): Prisma.InputJsonValue | typeof Prisma.DbNull {
+  const problem = actedWhenProblem(raw, appointment);
+  if (problem === "path_required")
+    throw new AppError(
+      "actedWhen needs a path in the response, unless the tool declares an appointment",
+      400,
+      "errors.toolActedWhenPathRequired",
+      undefined,
+      "actedWhen.path",
+    );
+  if (problem === "equals_needs_path")
+    throw new AppError(
+      "actedWhen.equals needs a path to compare",
+      400,
+      "errors.toolActedWhenEqualsNeedsPath",
+      undefined,
+      "actedWhen.path",
+    );
+  if (problem === "shape")
+    throw new AppError(
+      "actedWhen must be { path?, equals? }; a path is dot-separated keys with numeric array indexes, e.g. data.items.0.id",
+      400,
+      "errors.toolActedWhenInvalid",
+      undefined,
+      "actedWhen",
+    );
+  const when = readActedWhen(raw, appointment);
+  return when === null
+    ? Prisma.DbNull
+    : (when as unknown as Prisma.InputJsonValue);
+}
+
 export function assertMaxResponseChars(value: number | null | undefined): void {
   if (maxResponseCharsAcceptable(value)) return;
   throw new AppError(
@@ -876,6 +952,10 @@ export async function createToolDefinition(
         // runtime would ignore.
         appointment: (readAppointmentDeclaration(data.appointment) ??
           Prisma.DbNull) as unknown as Prisma.InputJsonValue,
+        actedWhen: storableActedWhen(
+          data.actedWhen,
+          readAppointmentDeclaration(data.appointment),
+        ),
         conversationRefIntegrationId,
         maxResponseChars: data.maxResponseChars ?? null,
         silenceTruncationAlert: data.silenceTruncationAlert ?? false,
@@ -1017,6 +1097,17 @@ export async function updateToolDefinition(
     if (data.appointment !== undefined)
       patchData.appointment = (readAppointmentDeclaration(data.appointment) ??
         Prisma.DbNull) as unknown as Prisma.InputJsonValue;
+    // The EFFECTIVE pair: a patch that removes the appointment is judged against the declaration
+    // the row keeps, which may have leaned on it for its path.
+    if (data.actedWhen !== undefined || data.appointment !== undefined)
+      patchData.actedWhen = storableActedWhen(
+        data.actedWhen !== undefined ? data.actedWhen : current.actedWhen,
+        readAppointmentDeclaration(
+          data.appointment !== undefined
+            ? data.appointment
+            : current.appointment,
+        ),
+      );
     // The EFFECTIVE pair again, and for the same reason as the relative template above: judged only
     // when the patch names a template or the instance, so a legacy row stays editable elsewhere.
     const nextRefIntegration =
@@ -1125,6 +1216,9 @@ export async function deleteToolDefinition(
 export interface ResourceReferences {
   // Agents that have granted this resource (id for deep-linking to /agents/:id). Deduped.
   agents: { id: string; name: string }[];
+  // Agents with a turn review rule that names this tool, granted or not: switching off its
+  // `actedWhen` or deleting it leaves the rule with no tool that excuses it. HTTP tools only.
+  turnRuleAgents?: { id: string; name: string }[];
 }
 
 // Reverse index: which agents granted this HTTP tool (AgentToolSelection.toolDefinitionId), so the
@@ -1144,8 +1238,26 @@ export async function toolReferences(
     for (const r of rows) {
       if (r.agent) seen.set(String(r.agent.id), r.agent.name);
     }
+    const tool = await db.toolDefinition.findUnique({
+      where: { id },
+      select: { name: true },
+    });
+    const modelName = tool ? normalizeToolName(tool.name) : null;
+    const agents = modelName
+      ? await db.agent.findMany({
+          select: { id: true, name: true, settings: true },
+          orderBy: { id: "asc" },
+        })
+      : [];
     return {
       agents: [...seen].map(([agentId, name]) => ({ id: agentId, name })),
+      turnRuleAgents: agents
+        .filter((a) =>
+          readGuardrailsConfig(a.settings).turnReview.rules.some((r) =>
+            r.unlessTools.includes(modelName as string),
+          ),
+        )
+        .map((a) => ({ id: String(a.id), name: a.name })),
     };
   });
 }

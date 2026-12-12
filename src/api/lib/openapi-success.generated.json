@@ -1,5 +1,16 @@
 {
   "components": {
+    "ActedWhen": {
+      "properties": {
+        "equals": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ActiveTokenDto": {
       "properties": {
         "clientId": {
@@ -9120,6 +9131,24 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "turnRuleAgents": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -10928,6 +10957,16 @@
             }
           ]
         },
+        "actedWhen": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ActedWhen"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "allowedHosts": {
           "items": {
             "type": "string"
@@ -11047,6 +11086,7 @@
       "required": [
         "ackEnabled",
         "ackMessage",
+        "actedWhen",
         "allowedHosts",
         "appointment",
         "body",
@@ -14808,6 +14848,17 @@
                           "anyOf": [
                             {
                               "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "actedWhen": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {},
+                              "type": "object"
                             },
                             {
                               "type": "null"

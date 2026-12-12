@@ -23,11 +23,15 @@ export interface FenceReport {
 // call then threw (a handoff's note filed before its status change failed), or the other side
 // answered that it did not take the call, in a status the operator declared a result rather than a
 // failure (a 409 for a taken slot), which says nothing about whether anything was written.
+// And one the operator's own tool says by its declaration: its response met the condition the
+// operator gave for "this call acted" (an HTTP tool's `actedWhen`), the proof a turn review rule
+// takes from a tool that is not the product's.
 export type CallReport =
   | FenceReport
   | { noEffect: true }
   | { committed: true }
-  | { declined: true };
+  | { declined: true }
+  | { declaredActed: true };
 
 // `callId` is the id of the call that reported, when its config carries one (`ToolNode` hands each
 // tool its own call): what lets a listener of a whole batch tell which call it was.

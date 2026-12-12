@@ -51,6 +51,8 @@ export function ToolsPanel() {
   }>();
   const [refs, setRefs] = useState<AgentRef[] | null>(null);
   const [deleteRefs, setDeleteRefs] = useState<AgentRef[] | null>(null);
+  // The agents whose turn review rules name the HTTP tool about to be deleted, granted or not.
+  const [deleteRuleRefs, setDeleteRuleRefs] = useState<AgentRef[]>([]);
   const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
@@ -104,8 +106,15 @@ export function ToolsPanel() {
 
   async function askDelete(tool: MergedTool) {
     setDeleteRefs(null);
+    setDeleteRuleRefs([]);
     deleteModal.open({ kind: tool.kind, id: tool.id, name: tool.label });
-    setDeleteRefs(await loadRefs(tool.kind, tool.id));
+    if (tool.kind !== "http") {
+      setDeleteRefs(await loadRefs(tool.kind, tool.id));
+      return;
+    }
+    const { data } = await api.api.v1.tools({ id: tool.id }).references.get();
+    setDeleteRefs(data ? [...data.references.agents] : null);
+    setDeleteRuleRefs([...(data?.references.turnRuleAgents ?? [])]);
   }
 
   async function confirmDelete() {
@@ -379,6 +388,15 @@ export function ToolsPanel() {
             </p>
           )}
           <AgentReferences agents={deleteRefs} />
+          {deleteRuleRefs.length > 0 && (
+            <p className="text-warning text-sm">
+              {t(
+                "tools.deleteRuleRefsWarning",
+                "Turn review rules of these agents name this tool: {{agents}}. The rules stay, and this tool will no longer excuse them.",
+                { agents: deleteRuleRefs.map((a) => a.name).join(", ") },
+              )}
+            </p>
+          )}
         </div>
       </Modal>
     </div>

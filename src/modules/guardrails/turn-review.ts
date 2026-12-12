@@ -77,7 +77,7 @@ import type {
   TurnReviewFallback,
   TurnReviewRule,
 } from "./settings";
-import { isTurnRuleExcusingTool } from "./settings";
+import { isTurnRuleExcusingTool, isTurnRuleNameableTool } from "./settings";
 import { firstTurnRuleMatch } from "./turn-rules";
 import {
   analysisFailed,
@@ -736,10 +736,10 @@ export function buildTurnReviewGate(
   // Two checkers, each optional: the model reviewer and the operator's rules.
   if (!tr.judge && tr.rules.length === 0) return null;
   // Only a tool a rule may name excuses it, here as in the reader: a config that reached this gate
-  // another way keeps its rule and loses the names outside the list.
+  // another way keeps its rule and loses the names no rule may carry.
   const rules = tr.rules.map((r) => ({
     ...r,
-    unlessTools: r.unlessTools.filter(isTurnRuleExcusingTool),
+    unlessTools: r.unlessTools.filter(isTurnRuleNameableTool),
   }));
   const reviewer: GroundingReviewerModel = p.reviewer ?? {
     runnable: false,
@@ -1084,17 +1084,22 @@ export function buildTurnReviewGate(
 
   // The tools that acted in the turn: called, not refused by the review or the graph, not failed,
   // and not answered with a refusal of their own (a precondition, a fence, a write that changed
-  // nothing), which reads as an ordinary result. Read once per review, however many rules ask:
-  // pairing the calls with their results is work on the server's own thread.
+  // nothing), which reads as an ordinary result. A product tool counts by its name (a pack's only
+  // when the pack built it), an operator's only when its result carries its own declaration that it
+  // acted. Read once per review, however many rules ask: pairing the calls with their results is
+  // work on the server's own thread.
   const actedIn = (turn: BaseMessage[]): Set<string> =>
     new Set(
       groundingToolCalls(turn, [])
         .filter((c) => !c.notRun && !c.isError && !c.noEffect)
-        .map((c) => c.name)
         .filter(
-          (name) =>
-            toolpackOfToolName(name) === null || !!p.excusers?.has(name),
-        ),
+          (c) =>
+            c.declaredActed ||
+            (isTurnRuleExcusingTool(c.name) &&
+              (toolpackOfToolName(c.name) === null ||
+                !!p.excusers?.has(c.name))),
+        )
+        .map((c) => c.name),
     );
   const ranInTurn = (turn: BaseMessage[], tool: string) =>
     actedIn(turn).has(tool);

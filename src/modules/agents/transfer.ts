@@ -90,6 +90,7 @@ import {
 } from "@/modules/n8n-export/n8n";
 import { knowledgeBaseNameUsable } from "@/modules/rag/service";
 import { armSourceSync, parseSourceInput } from "@/modules/rag/source";
+import { readActedWhen } from "@/modules/tool-definitions/acted-when";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import {
   canonicalBodyShape,
@@ -246,6 +247,8 @@ const exportedHttpToolSchema = z.object({
   expectedStatuses: z.array(z.number()).optional(),
   // Optional: a bundle from before the column carries nothing, which is what every tool declared then.
   appointment: z.record(z.string(), z.unknown()).nullable().optional(),
+  // How its response says the call acted, for a turn review rule. Optional for older bundles.
+  actedWhen: z.record(z.string(), z.unknown()).nullable().optional(),
   // The NAME of the GENERIC integration this tool hands `{{conversation_ref}}` for, bundled beside it
   // in `integrations`. By name because an id is tenant-local; optional for older bundles.
   conversationRefIntegration: z.string().nullable().optional(),
@@ -1108,6 +1111,7 @@ export async function exportAgent(
             string,
             unknown
           > | null,
+          actedWhen: (r.actedWhen ?? null) as Record<string, unknown> | null,
           conversationRefIntegration:
             r.conversationRefIntegrationId != null
               ? (integrationNameById.get(
@@ -2559,6 +2563,11 @@ async function createMissingComponents(
           // otherwise stores a declaration the runtime would silently ignore.
           appointment: (readAppointmentDeclaration(tdef.appointment) ??
             Prisma.DbNull) as unknown as Prisma.InputJsonValue,
+          // The same reader, so a declaration the runtime would not honor is not stored.
+          actedWhen: (readActedWhen(
+            tdef.actedWhen,
+            readAppointmentDeclaration(tdef.appointment),
+          ) ?? Prisma.DbNull) as unknown as Prisma.InputJsonValue,
           ackEnabled: tdef.ackEnabled,
           ackMessage: tdef.ackMessage ?? null,
           // NOTE: clamped into the band rather than refused: the service refuses, but a bundle cannot

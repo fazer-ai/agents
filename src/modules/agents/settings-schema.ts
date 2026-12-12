@@ -76,16 +76,16 @@ import {
   GUARDRAIL_FAILURE_MODES,
   GUARDRAIL_THRESHOLD_KEYS,
   isExternalCheckUrl,
-  isTurnRuleExcusingTool,
+  isTurnRuleNameableTool,
   MAX_REFERENCE_KNOWLEDGE_BASES,
   MAX_SOURCE_TOOLS,
   MAX_TURN_REVIEW_RULES,
   TURN_REVIEW_ACTIONS,
   TURN_REVIEW_FALLBACKS,
-  TURN_RULE_EXCUSING_TOOLS,
   TURN_RULE_NAME_MAX,
   TURN_RULE_NOTE_MAX,
   TURN_RULE_PATTERN_MAX,
+  TURN_RULE_TOOLS_MAX,
   turnRulePatternProblem,
 } from "@/modules/guardrails/settings";
 import {
@@ -131,6 +131,19 @@ import {
 // one shape `z.enum` cannot take; the registries are module-level literals and never empty.
 function oneOf(names: readonly string[]) {
   return z.enum(names as [string, ...string[]]);
+}
+
+// A name a turn review rule may carry (`isTurnRuleNameableTool`). Whether an operator's name is one
+// of the account's tools that declares when it acted is asked by the write (`assertTurnRuleTools`).
+function turnRuleToolName() {
+  return z.string().superRefine((v, ctx) => {
+    if (isTurnRuleNameableTool(v)) return;
+    ctx.addIssue({
+      code: "custom",
+      message: "a product tool, or one of yours that declares when it acted",
+      params: { expected: "turnRuleTool" },
+    });
+  });
 }
 
 // Every credential field on every block: a vault entry NAME, or a `vault:<id>` ref when two entries
@@ -1282,10 +1295,12 @@ const turnReviewRule = z
         "required; regex on the reply about to be sent, case-insensitive, refused when it does not compile",
       ),
     unlessTools: z
-      .array(oneOf(TURN_RULE_EXCUSING_TOOLS))
-      .max(TURN_RULE_EXCUSING_TOOLS.length)
+      .array(turnRuleToolName())
+      .max(TURN_RULE_TOOLS_MAX)
       .optional()
-      .describe("fires only when none of these tools acted in the turn"),
+      .describe(
+        "fires only when none of these tools acted in the turn: a product tool, or one of the account's HTTP tools that declares when it acted (actedWhen)",
+      ),
     // A rule written before the list names one tool here. Still taken, and read as a list of one
     // when `unlessTools` is absent; the same names are allowed, without repeating the enum.
     unlessTool: z
@@ -1293,11 +1308,11 @@ const turnReviewRule = z
       .nullable()
       .optional()
       .superRefine((v, ctx) => {
-        if (v == null || isTurnRuleExcusingTool(v)) return;
+        if (v == null || isTurnRuleNameableTool(v)) return;
         ctx.addIssue({
           code: "custom",
           message: "one of the names unlessTools accepts",
-          params: { expected: "enum" },
+          params: { expected: "turnRuleTool" },
         });
       })
       .describe("single-tool form, ignored when unlessTools is given"),

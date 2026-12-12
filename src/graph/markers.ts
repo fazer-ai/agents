@@ -535,6 +535,20 @@ export function markedNoEffect<M extends BaseMessage>(message: M): M {
 export const reportedNoEffect = (message: BaseMessage): boolean =>
   message.additional_kwargs?.[NO_EFFECT_KWARG] === true;
 
+// A call whose response met the condition its operator declared for "this call acted" (an HTTP
+// tool's `actedWhen`): the only proof an operator's tool gives a turn review rule
+// (docs/turn-review.md, "What excuses a rule").
+const DECLARED_ACTED_KWARG = "fazerDeclaredActed";
+export function markedDeclaredActed<M extends BaseMessage>(message: M): M {
+  message.additional_kwargs = {
+    ...message.additional_kwargs,
+    [DECLARED_ACTED_KWARG]: true,
+  };
+  return message;
+}
+export const reportedDeclaredActed = (message: BaseMessage): boolean =>
+  message.additional_kwargs?.[DECLARED_ACTED_KWARG] === true;
+
 export function turnReviewVetoToolResult(
   call: { id?: string; name: string },
   note: string,

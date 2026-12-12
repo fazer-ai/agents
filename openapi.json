@@ -36,6 +36,17 @@
       }
     },
     "schemas": {
+      "ActedWhen": {
+        "properties": {
+          "equals": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ActiveTokenDto": {
         "properties": {
           "clientId": {
@@ -9156,6 +9167,24 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "turnRuleAgents": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -10964,6 +10993,16 @@
               }
             ]
           },
+          "actedWhen": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActedWhen"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "allowedHosts": {
             "items": {
               "type": "string"
@@ -11083,6 +11122,7 @@
         "required": [
           "ackEnabled",
           "ackMessage",
+          "actedWhen",
           "allowedHosts",
           "appointment",
           "body",
@@ -23924,6 +23964,17 @@
                                       }
                                     ]
                                   },
+                                  "actedWhen": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {},
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
                                   "allowedHosts": {
                                     "items": {
                                       "type": "string"
@@ -28101,6 +28152,22 @@
                       "^(.*)$": {}
                     }
                   },
+                  "actedWhen": {
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "additionalProperties": false,
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "equals": {
+                        "type": "string"
+                      }
+                    }
+                  },
                   "conversationRefIntegrationId": {
                     "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
                     "anyOf": [
@@ -28292,6 +28359,22 @@
                       "^(.*)$": {}
                     }
                   },
+                  "actedWhen": {
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "additionalProperties": false,
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "equals": {
+                        "type": "string"
+                      }
+                    }
+                  },
                   "conversationRefIntegrationId": {
                     "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
                     "anyOf": [
@@ -28481,6 +28564,22 @@
                     ],
                     "patternProperties": {
                       "^(.*)$": {}
+                    }
+                  },
+                  "actedWhen": {
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "additionalProperties": false,
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "equals": {
+                        "type": "string"
+                      }
                     }
                   },
                   "conversationRefIntegrationId": {
@@ -28853,6 +28952,22 @@
                       "^(.*)$": {}
                     }
                   },
+                  "actedWhen": {
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "additionalProperties": false,
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "equals": {
+                        "type": "string"
+                      }
+                    }
+                  },
                   "conversationRefIntegrationId": {
                     "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
                     "anyOf": [
@@ -29038,6 +29153,22 @@
                       "^(.*)$": {}
                     }
                   },
+                  "actedWhen": {
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "additionalProperties": false,
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "equals": {
+                        "type": "string"
+                      }
+                    }
+                  },
                   "conversationRefIntegrationId": {
                     "description": "The GENERIC (generic webhook) integration instance this tool hands `{{conversation_ref}}` for: an opaque handle to the current conversation, stable per (instance, conversation), that the operator's own system later sends back to that instance's webhook as `conversation_ref` to make the agent speak into this conversation. Required when any template of the tool uses `{{conversation_ref}}`, refused otherwise; null clears it. A tool using the variable refuses to run where there is no conversation (the playground, the test endpoint).",
                     "anyOf": [
@@ -29221,6 +29352,22 @@
                     ],
                     "patternProperties": {
                       "^(.*)$": {}
+                    }
+                  },
+                  "actedWhen": {
+                    "description": "How this tool's RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {\"path\":\"data.status\",\"equals\":\"confirmed\"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads \"true\"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.",
+                    "additionalProperties": false,
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "equals": {
+                        "type": "string"
+                      }
                     }
                   },
                   "conversationRefIntegrationId": {

@@ -14,6 +14,8 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   Button,
+  ConfirmDialog,
+  type ConfirmPayload,
   CredentialPicker,
   FormField,
   HelpPopover,
@@ -383,6 +385,11 @@ function emptyForm() {
     apptSummaryPath: "",
     apptOffsets: "",
     apptAskConfirm: false,
+    // NOTE: whether the response says the call acted, for a turn review rule (`actedWhen`): the
+    // switch, the path and the expected value. An empty value asks only that the path be there.
+    actedOn: false,
+    actedPath: "",
+    actedEquals: "",
     // NOTE: the sample is never submitted or stored server-side. This tab remembers it
     // (`client/lib/toolSample`) BY THE SAVE, so pasting one is an unsaved change and the discard
     // dialog on close is correct; otherwise a sample said to survive a reopen is lost on close.
@@ -427,6 +434,7 @@ const NOT_RESPONSE_AFFECTING = new Set([
   "ackEnabled",
   "ackMessage",
   "appointment",
+  "actedWhen",
 ]);
 
 export function requestShapeOf(payload: unknown): string {
@@ -613,6 +621,26 @@ export function payloadOf(form: ToolForm) {
     // because this function is the one place the body is built, and the refusal reader below keys
     // off exactly these fields.
     appointment: appointmentPayload(form),
+    actedWhen: actedWhenPayload(form),
+  };
+}
+
+// The declaration as the API takes it: null with the switch off, `{}` for a tool that declares an
+// appointment, otherwise the path and the expected value, the value left out when empty.
+export function actedWhenPayload(form: {
+  actedOn: boolean;
+  actedPath: string;
+  actedEquals: string;
+  apptAction: "" | "book" | "cancel";
+}): { path?: string; equals?: string } | null {
+  if (!form.actedOn) return null;
+  // A tool that declares an appointment counts by the appointment's id alone.
+  if (form.apptAction !== "") return {};
+  const path = form.actedPath.trim();
+  const equals = form.actedEquals.trim();
+  return {
+    ...(path ? { path } : {}),
+    ...(path && equals ? { equals } : {}),
   };
 }
 
@@ -746,6 +774,7 @@ export function formFromTool(tool: Tool) {
     ackMessage: tool.ackMessage ?? "",
     ...outputSchemaForm(tool.outputSchema),
     ...appointmentForm(tool.appointment),
+    ...actedWhenForm(tool.actedWhen),
     ...sampleForm(tool),
   };
 }
@@ -806,6 +835,17 @@ function appointmentForm(raw: unknown) {
       ? a.reminderOffsetsHours.join(", ")
       : "",
     apptAskConfirm: a.askConfirmationOnLast === true,
+  };
+}
+
+// The stored declaration, back into the switch and its two fields.
+function actedWhenForm(raw: unknown) {
+  const a =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  return {
+    actedOn: a !== null,
+    actedPath: typeof a?.path === "string" ? a.path : "",
+    actedEquals: typeof a?.equals === "string" ? a.equals : "",
   };
 }
 
@@ -1449,6 +1489,7 @@ export function ToolEditModal({
   const silenceClipId = useId();
   const sensitiveId = useId();
   const apptAskConfirmId = useId();
+  const actedId = useId();
   const { showToast } = useToast();
   const [form, setForm] = useState(emptyForm());
   // The generic webhook integrations a tool can hand `{{conversation_ref}}` for, read on
@@ -1504,6 +1545,10 @@ export function ToolEditModal({
   const [apptPicker, setApptPicker] = useState<
     "id" | "start" | "summary" | null
   >(null);
+  const [actedPicker, setActedPicker] = useState(false);
+  // Asked before the switch goes off on a saved tool whose name a turn review rule carries: the rule
+  // stays, and this tool stops excusing it.
+  const actedOffConfirm = useModalController<ConfirmPayload>();
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   // Where the caret was when the picker was opened. Read THEN and not on every keystroke: the
   // offer only has to be right for the click that follows it, and clicking the picker's button
@@ -1709,6 +1754,29 @@ export function ToolEditModal({
     } catch {
       setFormError(t("tools.invalidBodyJson", "The body must be valid JSON."));
     }
+  }
+
+  async function switchActed(on: boolean) {
+    if (on || !editId) {
+      setForm((f) => ({ ...f, actedOn: on }));
+      return;
+    }
+    const { data } = await api.api.v1.tools({ id: editId }).references.get();
+    const agents = data?.references.turnRuleAgents ?? [];
+    if (agents.length === 0) {
+      setForm((f) => ({ ...f, actedOn: false }));
+      return;
+    }
+    actedOffConfirm.open({
+      title: t("tools.actedOffTitle", "Turn off for turn review?"),
+      message: t(
+        "tools.actedOffWarning",
+        "Turn review rules of these agents name this tool: {{agents}}. The rules stay, and this tool will no longer excuse them.",
+        { agents: agents.map((a) => a.name).join(", ") },
+      ),
+      confirmLabel: t("tools.actedOffConfirm", "Turn off"),
+      onConfirm: () => setForm((f) => ({ ...f, actedOn: false })),
+    });
   }
 
   async function save() {
@@ -1951,6 +2019,15 @@ export function ToolEditModal({
     readProviderSlug(form.apptProvider) === null;
   const apptOffsetsInvalid =
     form.apptAction === "book" && readOffsetsField(form.apptOffsets) === null;
+  // The same answer the server gives (`actedWhenProblem`): on, the switch needs a path unless the
+  // tool declares an appointment, and a path has the appointment paths' grammar.
+  const actedPathTyped = form.actedPath.trim();
+  const actedPathMissing = form.actedOn && !apptOn && actedPathTyped === "";
+  const actedPathInvalid =
+    form.actedOn &&
+    !apptOn &&
+    actedPathTyped !== "" &&
+    !isUsablePath(actedPathTyped);
   // The ack tone example is required when the holding message is enabled: the runtime gate keys off a
   // non-empty ackMessage, so saving it blank would silently turn the feature off.
   const ackInvalid = form.ackEnabled && !form.ackMessage.trim();
@@ -1969,6 +2046,8 @@ export function ToolEditModal({
     !apptSummaryPathInvalid &&
     !apptProviderInvalid &&
     !apptOffsetsInvalid &&
+    !actedPathMissing &&
+    !actedPathInvalid &&
     templateDeclProblem === null &&
     !ackInvalid &&
     !maxResponseCharsInvalid;
@@ -3158,6 +3237,108 @@ export function ToolEditModal({
             </div>
 
             <div className="border-border flex flex-col gap-3 rounded-md border p-3">
+              <p className="text-text-primary text-sm font-medium">
+                {t("tools.turnReview", "Turn review")}
+              </p>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor={actedId}
+                    data-clickable="true"
+                    className="text-text-primary text-sm"
+                  >
+                    {t(
+                      "tools.actedWhen",
+                      "This tool can excuse turn review rules",
+                    )}
+                  </label>
+                  <HelpPopover
+                    content={t(
+                      "tools.actedWhenHelp",
+                      "The call counts as done when it comes back with a 2xx status outside the 'no result' statuses and the response meets the condition.",
+                    )}
+                    label={t(
+                      "tools.actedWhen",
+                      "This tool can excuse turn review rules",
+                    )}
+                  />
+                </div>
+                <Switch
+                  id={actedId}
+                  checked={form.actedOn}
+                  onCheckedChange={(v) => void switchActed(v)}
+                />
+              </div>
+              {form.actedOn &&
+                (apptOn ? (
+                  <p className="text-text-secondary text-xs">
+                    {t(
+                      "tools.actedWhenAppointment",
+                      "This tool already counts as done when the response carries the appointment's id.",
+                    )}
+                  </p>
+                ) : (
+                  <>
+                    <FormField
+                      label={t("tools.actedWhenPath", "Path in the response")}
+                    >
+                      <Input
+                        value={form.actedPath}
+                        onChange={(e) =>
+                          setForm({ ...form, actedPath: e.target.value })
+                        }
+                        placeholder="data.status"
+                        error={actedPathMissing || actedPathInvalid}
+                        errorMessage={
+                          actedPathInvalid
+                            ? t(
+                                "tools.appointmentPathInvalid",
+                                "Dot-separated keys, with a number for a list position: data.items.0.id",
+                              )
+                            : actedPathMissing
+                              ? t(
+                                  "tools.actedWhenPathRequired",
+                                  "Choose the path in the response that shows the call was done.",
+                                )
+                              : undefined
+                        }
+                      />
+                    </FormField>
+                    <PathPicker
+                      leaves={sampleParse.templates}
+                      open={actedPicker}
+                      onToggle={() => setActedPicker(!actedPicker)}
+                      onPick={(path) => {
+                        setForm({ ...form, actedPath: path });
+                        setActedPicker(false);
+                      }}
+                      openLabel={t(
+                        "tools.appointmentPick",
+                        "Pick from the sample",
+                      )}
+                      closeLabel={t("tools.appointmentPickClose", "Close")}
+                    />
+                    <FormField
+                      label={t("tools.actedWhenEquals", "Expected value")}
+                      description={t(
+                        "tools.actedWhenEqualsHint",
+                        "Empty: the path only has to be in the response.",
+                      )}
+                    >
+                      <Input
+                        value={form.actedEquals}
+                        onChange={(e) =>
+                          setForm({ ...form, actedEquals: e.target.value })
+                        }
+                        placeholder="confirmed"
+                        disabled={actedPathTyped === ""}
+                      />
+                    </FormField>
+                  </>
+                ))}
+            </div>
+
+            <div className="border-border flex flex-col gap-3 rounded-md border p-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5">
                   <label
@@ -3218,6 +3399,7 @@ export function ToolEditModal({
           </div>
         )}
       </Modal>
+      <ConfirmDialog modal={actedOffConfirm} />
       <ToolTestModal
         modal={testModal}
         onResponse={(raw, status) => {

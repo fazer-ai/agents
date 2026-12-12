@@ -329,6 +329,7 @@ const FENCED: {
             "appointment",
             () => ({ appointment: { action: "cancel", idPath: "data.id" } }),
           ],
+          ["actedWhen", () => ({ actedWhen: { path: "data.id" } })],
           [
             "conversationRefIntegrationId",
             async () => ({

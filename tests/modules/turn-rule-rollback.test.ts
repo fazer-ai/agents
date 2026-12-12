@@ -239,6 +239,8 @@ describe.skipIf(!dbUp)("an operator's tool in a rule across a rollback", () => {
   let tenantId = 0n;
   let agentId = 0n;
   const backup = `turn_rules_backup_${process.pid}`;
+  const restore = `UPDATE agents a SET settings = jsonb_set(jsonb_set(jsonb_set(coalesce(a.settings, '{}'), '{guardrails}', coalesce(a.settings->'guardrails', '{}')), '{guardrails,turnReview}', coalesce(a.settings#>'{guardrails,turnReview}', '{}')), '{guardrails,turnReview,rules}', b.rules), updated_at = now() FROM ${backup} b WHERE a.id = b.id`;
+  const unrestored = `SELECT b.id FROM ${backup} b JOIN agents a ON a.id = b.id WHERE a.settings#>'{guardrails,turnReview,rules}' IS DISTINCT FROM b.rules`;
   const ctx = (): TenantContext => ({
     tenantId,
     userId: null,
@@ -399,9 +401,7 @@ describe.skipIf(!dbUp)("an operator's tool in a rule across a rollback", () => {
     ).updatedAt;
 
     // After the roll forward: the restore, as docs/deploy.md writes it.
-    await su?.$executeRawUnsafe(
-      `UPDATE agents a SET settings = jsonb_set(a.settings, '{guardrails,turnReview,rules}', b.rules), updated_at = now() FROM ${backup} b WHERE a.id = b.id`,
-    );
+    await su?.$executeRawUnsafe(restore);
     expect(await stored()).toEqual(before);
     // An editor opened before the restore holds the rules without the refs: its next save is refused,
     // not written over the restored rules.
@@ -421,5 +421,18 @@ describe.skipIf(!dbUp)("an operator's tool in a rule across a rollback", () => {
       { base },
     )) as { ok: boolean; error?: string };
     expect([mcp.ok, mcp.error, await read()]).toEqual([true, undefined, refs]);
+    // A save under the earlier release that left no guardrails block at all: the restore puts the
+    // block back, and the check the note runs before dropping the copy finds nothing missing.
+    await (su as PrismaClient).agent.update({
+      where: { id: agentId },
+      data: { settings: { observability: { logToolValues: true } } },
+    });
+    const missing = await su?.$queryRawUnsafe<unknown[]>(unrestored);
+    await su?.$executeRawUnsafe(restore);
+    expect([
+      missing?.length,
+      (await stored()).map((r) => r.unlessTools),
+      (await su?.$queryRawUnsafe<unknown[]>(unrestored))?.length,
+    ]).toEqual([1, before.map((r) => r.unlessTools), 0]);
   });
 });

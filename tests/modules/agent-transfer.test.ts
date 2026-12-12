@@ -2504,6 +2504,31 @@ describe.skipIf(!dbUp)("agent export/import with components", () => {
     grant.tool = "buscar_pedido";
     bundle.agent.tools.push({ ...grant, tool: "buscar pedido" });
     bundle.agent.tools.push({ ...grant, tool: "buscar  pedido" });
+    // A turn review rule naming each of the three, which declare when they acted: each rule entry
+    // goes to the row its own tool was stored as, by the bundle's exact spelling.
+    for (const h of bundle.components.httpTools)
+      if (h.name.startsWith("buscar")) h.actedWhen = { path: "id" };
+    const settings = bundle.agent.settings as Record<string, unknown>;
+    settings.guardrails = {
+      ...((settings.guardrails as Record<string, unknown> | undefined) ?? {}),
+      enabled: true,
+      turnReview: {
+        enabled: true,
+        judge: false,
+        rules: [
+          {
+            name: "pedido",
+            pattern: "pedido",
+            note: "n",
+            unlessTools: [
+              "http-tool:buscar_pedido",
+              "http-tool:buscar pedido",
+              "http-tool:buscar  pedido",
+            ],
+          },
+        ],
+      },
+    };
     const { agent, warnings } = await importAgent(dstCtx(), bundle, appDb);
     const rows = await suDb.toolDefinition.findMany({
       where: { tenantId: dstTenant, name: { startsWith: "buscar_pedido" } },
@@ -2539,6 +2564,17 @@ describe.skipIf(!dbUp)("agent export/import with components", () => {
     expect(new Set(grants.map((g) => g.toolDefinitionId))).toEqual(
       new Set(rows.map((r) => r.id)),
     );
+    const stored = await suDb.agent.findUniqueOrThrow({
+      where: { id: BigInt(agent.id) },
+      select: { settings: true },
+    });
+    expect(
+      (
+        stored.settings as {
+          guardrails: { turnReview: { rules: { unlessTools: string[] }[] } };
+        }
+      ).guardrails.turnReview.rules[0]?.unlessTools,
+    ).toEqual(rows.map((r) => `http:${r.id}`));
   });
 
   // Only the templates that will actually be imported reserve their `send_<slug>` name. A template

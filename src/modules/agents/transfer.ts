@@ -797,9 +797,6 @@ async function turnRuleToolsByRef(
   const tr = (settings as { guardrails?: { turnReview?: unknown } } | null)
     ?.guardrails?.turnReview as { rules?: unknown } | undefined;
   if (!tr || !Array.isArray(tr.rules)) return;
-  const moved = new Map(
-    [...renamedHttp].map(([from, to]) => [normalizeToolName(from), to]),
-  );
   const declared = await declaredOperatorTools(db);
   const asRef = (v: unknown): unknown => {
     const entry = typeof v === "string" ? v.trim() : v;
@@ -807,7 +804,9 @@ async function turnRuleToolsByRef(
     if (typeof entry !== "string" || !entry.startsWith(BUNDLED_HTTP_TOOL))
       return v;
     const name = entry.slice(BUNDLED_HTTP_TOOL.length);
-    const ref = declared.refOfName(moved.get(normalizeToolName(name)) ?? name);
+    // By the bundle's exact spelling, as the grants are: two bundled tools whose names normalize alike
+    // were stored under two names, and a normalized key would send both rules to one of them.
+    const ref = declared.refOfName(renamedHttp.get(name) ?? name);
     return ref !== undefined && declared.refs.has(ref) ? ref : "";
   };
   for (const rule of tr.rules) {

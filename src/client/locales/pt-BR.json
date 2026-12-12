@@ -2669,7 +2669,8 @@
       "turnRuleToolGranted": "deste agente",
       "turnRuleTools": "A menos que uma destas ferramentas tenha agido no turno",
       "turnRuleToolsAdd": "Adicionar ferramenta…",
-      "turnRuleToolsHint": "Sem nenhuma escolhida, a regra dispara sempre que o padrão aparecer. Uma ferramenta só conta quando a chamada fez o que foi pedido: chamada recusada, com erro ou que não mudou nada não libera a resposta.",
+      "turnRuleToolsHelp": "Uma ferramenta conta quando a chamada agiu, inclusive quando encontrou tudo já como pedido.\n\nChamada recusada, com erro ou que não fez nada não libera a resposta.",
+      "turnRuleToolsHint": "Sem nenhuma escolhida, a regra dispara sempre que o padrão aparecer.",
       "turnRuleToolsSearch": "Buscar ferramentas"
     },
     "handoffAgentChoice": "A IA escolhe",

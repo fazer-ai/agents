@@ -1998,7 +1998,11 @@ export function GuardrailsTab({
                                 )}
                                 description={t(
                                   "editor.guardrails.turnRuleToolsHint",
-                                  "With none chosen, the rule fires whenever the pattern matches. A tool counts only when its call did what it was asked: a refused, failed or empty call does not excuse the reply.",
+                                  "With none chosen, the rule fires whenever the pattern matches.",
+                                )}
+                                help={t(
+                                  "editor.guardrails.turnRuleToolsHelp",
+                                  "A tool counts when its call acted, including a call that found everything already as asked.\n\nA refused or failed call, or one that did nothing, does not excuse the reply.",
                                 )}
                               >
                                 <div data-testid={`gr-turn-rule-${i}-tools`}>

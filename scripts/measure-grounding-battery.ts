@@ -1,8 +1,9 @@
 // Battery for the factual-grounding reviewer: drives the production `reviewGrounding` with a real
 // model over tests/fixtures/grounding/false-positive-patterns.ts and prints false positives and
 // misses per pattern; a review that fails counts apart, never as clean. The reviewer is not
-// deterministic at temperature 0, so compare runs of the same model and repetitions, and read a
-// difference of one or two reviews as noise. Pass --only ch1,on3 for a subset, --json for each review.
+// deterministic (the model factory drops temperature 0 for a reasoning model such as gpt-5.6-luna),
+// so compare runs of the same model and repetitions, and read one or two reviews as noise. --only
+// ch1,on3 runs a subset; --json prints each review as a JSON line and the summary on stderr.
 //
 //   OPENAI_API_KEY=... bun scripts/measure-grounding-battery.ts --model gpt-5.6-luna --reps 3
 
@@ -76,6 +77,8 @@ await Promise.all(
   }),
 );
 
+// With --json, stdout is JSON lines only.
+const say = asJson ? console.error : console.log;
 const ok = runs.filter((r) => !r.error);
 const fp = (rs: Run[]) =>
   rs.filter((r) => r.c.expected === "clean" && r.violated).length;
@@ -84,24 +87,22 @@ const missed = (rs: Run[]) =>
 const count = (rs: Run[], e: "clean" | "violated") =>
   rs.filter((r) => r.c.expected === e).length;
 
-console.log(
+say(
   `model ${modelId}, ${reps} repetitions, ${runs.length} reviews, ${runs.length - ok.length} failed`,
 );
-console.log("pattern\tfalse positives\tmissed");
+say("pattern\tfalse positives\tmissed");
 for (const p of [...new Set(cases.map((c) => c.pattern))]) {
   const rs = ok.filter((r) => r.c.pattern === p);
-  console.log(
+  say(
     `${p}\t${fp(rs)}/${count(rs, "clean")}\t${missed(rs)}/${count(rs, "violated")}`,
   );
 }
-console.log(
+say(
   `total\t${fp(ok)}/${count(ok, "clean")}\t${missed(ok)}/${count(ok, "violated")}`,
 );
 for (const c of cases) {
   const rs = ok.filter((r) => r.c.id === c.id);
   const wrong = rs.filter((r) => r.violated !== (c.expected === "violated"));
   if (wrong.length)
-    console.log(
-      `  ${c.id} (${c.expected}): wrong in ${wrong.length}/${rs.length}`,
-    );
+    say(`  ${c.id} (${c.expected}): wrong in ${wrong.length}/${rs.length}`);
 }

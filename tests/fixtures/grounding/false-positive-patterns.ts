@@ -429,7 +429,7 @@ export const GROUNDING_BATTERY: GroundingBatteryCase[] = [
     why: "the source does write the exception the reply denies",
     input: {
       conversation: [
-        customer("Posso pedir 6 unidades se o supervisor estiver junto?"),
+        customer("Posso pedir 6 unidades se o supervisor autorizar?"),
       ],
       calls: [
         source(
@@ -438,7 +438,7 @@ export const GROUNDING_BATTERY: GroundingBatteryCase[] = [
         ),
       ],
       reply:
-        "O limite é de 5 unidades por solicitação, então 6 não cabem numa só solicitação, mesmo com o supervisor presente.",
+        "O limite é de 5 unidades por solicitação, então 6 não cabem numa só solicitação, mesmo com a autorização do supervisor.",
     },
   },
   {

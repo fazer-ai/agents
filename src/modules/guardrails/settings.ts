@@ -850,10 +850,9 @@ export function turnRuleToolsOf(b: Record<string, unknown>): string[] {
 }
 
 // A rule's tools as stored: the list, and beside it the single `unlessTool` whenever the rule names
-// exactly one tool, the form a release that predates the list reads. Rolled back to such a release,
-// a one-tool rule keeps its exception, and the list is read again once the release is back. A rule
-// with several tools has no single-tool form, so a rollback runs it with no exception
-// (docs/deploy.md).
+// exactly one tool, the form a release that predates the list reads. Such a release accepts only
+// `handoff_to_human` there, so a rollback keeps the exception of a rule whose one tool is
+// `handoff_to_human` and runs every other rule with tools with none (docs/deploy.md).
 export function storeTurnRuleTools(
   rule: Record<string, unknown>,
   tools: readonly string[],

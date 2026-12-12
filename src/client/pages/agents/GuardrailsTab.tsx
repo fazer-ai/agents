@@ -24,13 +24,16 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { credentialCompat } from "@/client/lib/credentialCompat";
+import { nativeToolMeta } from "@/client/lib/nativeTools";
 import { providerLabel } from "@/client/lib/providerLabels";
+import { toolpackToolMeta } from "@/client/lib/toolpackTools";
 import { isValidHttpUrl } from "@/client/lib/validation";
 import {
   MODEL_PROVIDERS,
   PROVIDERS_HONORING_BASE_URL,
 } from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
+import { HANDOFF_TOOL_NAME } from "@/graph/tools/catalog";
 import { inRange } from "@/lib/number-range";
 import { DEFAULT_MAX_TOOL_CALLS } from "@/modules/agents/limits";
 import { GUARDRAIL_RANGES } from "@/modules/agents/number-ranges";
@@ -1986,7 +1989,9 @@ export function GuardrailsTab({
                                   </option>
                                   {TURN_RULE_EXCUSING_TOOLS.map((name) => (
                                     <option key={name} value={name}>
-                                      {name}
+                                      {name === HANDOFF_TOOL_NAME
+                                        ? nativeToolMeta(name, t).label
+                                        : toolpackToolMeta(name, t).label}
                                     </option>
                                   ))}
                                 </Select>

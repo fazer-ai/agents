@@ -1321,10 +1321,21 @@ describe("GuardrailsTab turn review rules", () => {
     expect([
       field.tagName,
       [...field.options].map((o) => o.value),
-      field.options[0]?.textContent,
-    ]).toEqual(["SELECT", ["", ...TURN_RULE_EXCUSING_TOOLS], "None"]);
-    fireEvent.change(field, { target: { value: "handoff_to_human" } });
-    expect(form?.turnReview.rules[0]?.unlessTool).toBe("handoff_to_human");
+      [...field.options].map((o) => o.textContent),
+    ]).toEqual([
+      "SELECT",
+      ["", ...TURN_RULE_EXCUSING_TOOLS],
+      // Each tool by the name the tools screen gives it, never the identifier.
+      [
+        "None",
+        "Hand off to human",
+        "Create event",
+        "Update event",
+        "Cancel event",
+      ],
+    ]);
+    fireEvent.change(field, { target: { value: "calendar_update_event" } });
+    expect(form?.turnReview.rules[0]?.unlessTool).toBe("calendar_update_event");
   });
 });
 

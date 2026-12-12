@@ -814,7 +814,12 @@ function readGrounding(v: unknown): GuardrailGroundingConfig {
 // rule"). A rule is excused only by a call that acted, and whether a call acted is a contract
 // checked tool by tool: every refusal, failure and no-op of the tool has to be said as such, with
 // a test that walks them. A tool enters this list with that test, never before.
-export const TURN_RULE_EXCUSING_TOOLS = ["handoff_to_human"] as const;
+export const TURN_RULE_EXCUSING_TOOLS = [
+  "handoff_to_human",
+  "calendar_create_event",
+  "calendar_update_event",
+  "calendar_cancel_event",
+] as const;
 export type TurnRuleExcusingTool = (typeof TURN_RULE_EXCUSING_TOOLS)[number];
 export const isTurnRuleExcusingTool = (
   name: unknown,

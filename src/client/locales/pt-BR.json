@@ -2666,9 +2666,11 @@
       "turnRuleRequired": "Obrigatório.",
       "turnRules": "Regras",
       "turnRulesHint": "Conferidas na resposta que está para sair, antes do modelo e sem custo de modelo. A regra que dispara segue a ação, as tentativas e o encerramento acima, e o turno não pode então terminar em silêncio.",
-      "turnRuleTool": "A menos que esta ferramenta tenha rodado no turno",
-      "turnRuleToolHint": "Com Nenhuma, a regra dispara sempre que o padrão aparecer. Só as ferramentas da lista desculpam uma resposta.",
-      "turnRuleToolNone": "Nenhuma"
+      "turnRuleToolGranted": "deste agente",
+      "turnRuleTools": "A menos que uma destas ferramentas tenha agido no turno",
+      "turnRuleToolsAdd": "Adicionar ferramenta…",
+      "turnRuleToolsHint": "Sem nenhuma escolhida, a regra dispara sempre que o padrão aparecer. Uma ferramenta só conta quando a chamada fez o que foi pedido: chamada recusada, com erro ou que não mudou nada não libera a resposta.",
+      "turnRuleToolsSearch": "Buscar ferramentas"
     },
     "handoffAgentChoice": "A IA escolhe",
     "handoffAgentChoiceDecisions": "Esta transferência está em “A IA escolhe”, e perguntas e regras não têm modelo para escolher: troque para o roteamento do Chatwoot ou para um agente ou time específico.",

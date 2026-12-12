@@ -13,6 +13,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
+  ComboBox,
+  type ComboItem,
   CredentialPicker,
   FormField,
   Input,
@@ -24,13 +26,16 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { credentialCompat } from "@/client/lib/credentialCompat";
+import { nativeToolMeta } from "@/client/lib/nativeTools";
 import { providerLabel } from "@/client/lib/providerLabels";
+import { toolpackToolMeta } from "@/client/lib/toolpackTools";
 import { isValidHttpUrl } from "@/client/lib/validation";
 import {
   MODEL_PROVIDERS,
   PROVIDERS_HONORING_BASE_URL,
 } from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
+import { isNativeToolName } from "@/graph/tools/catalog";
 import { inRange } from "@/lib/number-range";
 import { DEFAULT_MAX_TOOL_CALLS } from "@/modules/agents/limits";
 import { GUARDRAIL_RANGES } from "@/modules/agents/number-ranges";
@@ -189,8 +194,16 @@ function ThresholdInput({
 
 // The agent's tool names, as a playground turn would have them, for the source picker. Best-effort:
 // a failed load leaves the list empty and the names already saved still show.
-function useAgentToolNames(agentId: string, wanted: boolean): string[] {
-  const [names, setNames] = useState<string[]>([]);
+// The saved agent's tools by name: `sources`, the ones the factual-grounding reviewer can read, and
+// `all`, every tool it is granted, which a turn review rule's picker offers first.
+function useAgentToolNames(
+  agentId: string,
+  wanted: boolean,
+): { sources: string[]; all: string[] } {
+  const [names, setNames] = useState<{ sources: string[]; all: string[] }>({
+    sources: [],
+    all: [],
+  });
   useEffect(() => {
     if (!wanted || !/^\d+$/.test(agentId)) return;
     let live = true;
@@ -201,11 +214,12 @@ function useAgentToolNames(agentId: string, wanted: boolean): string[] {
         // NOTE: the conversation natives (labels, notes, hand-over) act on the conversation and
         // return no facts, so they are not offered as sources.
         if (live && data)
-          setNames(
-            data.tools
+          setNames({
+            sources: data.tools
               .filter((tl) => tl.category !== "native")
               .map((tl) => tl.name),
-          );
+            all: data.tools.map((tl) => tl.name),
+          });
       })
       .catch(() => {});
     return () => {
@@ -305,8 +319,25 @@ export function GuardrailsTab({
   const tr = g.turnReview;
   const setTurnReview = (patch: Partial<GuardrailsConfig["turnReview"]>) =>
     setG((s) => ({ ...s, turnReview: { ...s.turnReview, ...patch } }));
-  // Only the source picker reads the catalog: a rule's tool is chosen from a fixed list.
-  const toolNames = useAgentToolNames(agentId, g.enabled && fg.enabled);
+  const agentTools = useAgentToolNames(
+    agentId,
+    g.enabled && (fg.enabled || tr.enabled),
+  );
+  const toolNames = agentTools.sources;
+  // What a rule's tool picker offers: every tool a rule may name, the agent's own first, each by the
+  // name the tools screen gives it.
+  const ruleToolItems: ComboItem[] = [
+    ...TURN_RULE_EXCUSING_TOOLS.filter((n) => agentTools.all.includes(n)),
+    ...TURN_RULE_EXCUSING_TOOLS.filter((n) => !agentTools.all.includes(n)),
+  ].map((name) => ({
+    id: name,
+    label: isNativeToolName(name)
+      ? nativeToolMeta(name, t).label
+      : toolpackToolMeta(name, t).label,
+    hint: agentTools.all.includes(name)
+      ? t("editor.guardrails.turnRuleToolGranted", "this agent has it")
+      : "",
+  }));
   const setRule = (index: number, patch: Partial<TurnReviewRule>) =>
     setTurnReview({
       rules: tr.rules.map((r, i) => (i === index ? { ...r, ...patch } : r)),
@@ -1960,36 +1991,40 @@ export function GuardrailsTab({
                                 />
                               </FormField>
                               <FormField
+                                group
                                 label={t(
-                                  "editor.guardrails.turnRuleTool",
-                                  "Unless this tool ran in the turn",
+                                  "editor.guardrails.turnRuleTools",
+                                  "Unless one of these tools acted in the turn",
                                 )}
                                 description={t(
-                                  "editor.guardrails.turnRuleToolHint",
-                                  "With None, the rule fires whenever the pattern matches. Only the tools listed can excuse a reply.",
+                                  "editor.guardrails.turnRuleToolsHint",
+                                  "With none chosen, the rule fires whenever the pattern matches. A tool counts only when its call did what it was asked: a refused, failed or empty call does not excuse the reply.",
                                 )}
                               >
-                                <Select
-                                  value={rule.unlessTool ?? ""}
-                                  onChange={(e) =>
-                                    setRule(i, {
-                                      unlessTool: e.target.value || null,
-                                    })
-                                  }
-                                  data-testid={`gr-turn-rule-${i}-tool`}
-                                >
-                                  <option value="">
-                                    {t(
-                                      "editor.guardrails.turnRuleToolNone",
-                                      "None",
+                                <div data-testid={`gr-turn-rule-${i}-tools`}>
+                                  <ComboBox
+                                    multiple
+                                    allowCustom={false}
+                                    items={ruleToolItems}
+                                    values={rule.unlessTools}
+                                    onChange={(values) =>
+                                      setRule(i, { unlessTools: values })
+                                    }
+                                    placeholder={t(
+                                      "editor.guardrails.turnRuleToolsAdd",
+                                      "Add a tool…",
                                     )}
-                                  </option>
-                                  {TURN_RULE_EXCUSING_TOOLS.map((name) => (
-                                    <option key={name} value={name}>
-                                      {name}
-                                    </option>
-                                  ))}
-                                </Select>
+                                    searchPlaceholder={t(
+                                      "editor.guardrails.turnRuleToolsSearch",
+                                      "Search tools",
+                                    )}
+                                    menuMinWidth="18rem"
+                                    aria-label={t(
+                                      "editor.guardrails.turnRuleTools",
+                                      "Unless one of these tools acted in the turn",
+                                    )}
+                                  />
+                                </div>
                               </FormField>
                               <FormField
                                 label={t(
@@ -2032,7 +2067,7 @@ export function GuardrailsTab({
                                   {
                                     name: "",
                                     pattern: "",
-                                    unlessTool: null,
+                                    unlessTools: [],
                                     note: "",
                                   },
                                 ],

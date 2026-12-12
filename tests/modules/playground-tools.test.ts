@@ -11,6 +11,7 @@ import { isReadOnlyTool, markReadOnly } from "@/graph/tools/reads";
 import { isSensitiveTool, markSensitiveTool } from "@/graph/tools/sensitive";
 import type { TenantContext } from "@/lib/tenancy";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { turnRuleExcusers } from "@/modules/guardrails/turn-review";
 import {
   applyToolMocks,
   listPlaygroundTools,
@@ -119,6 +120,28 @@ describe("applyToolMocks (P4)", () => {
     });
     const mocked = applyToolMocks([get, post], { consultar: "x", gravar: "y" });
     expect(mocked.map(isReadOnlyTool)).toEqual([true, false]);
+  });
+
+  // The bug it catches: a mocked pack tool lost which source built it, so in the playground a turn
+  // review rule that names it was never excused, unlike production.
+  test("a mocked pack tool keeps its source, and an operator's tool of the same name gets none", () => {
+    const schema = z.object({});
+    const pack = tool(async () => "real", {
+      name: "calendar_create_event",
+      description: "",
+      schema,
+      metadata: { toolpack: "GOOGLE_CALENDAR" },
+    });
+    const operators = tool(async () => "real", {
+      name: "calendar_create_event",
+      description: "",
+      schema,
+    });
+    const mocks = { calendar_create_event: "Evento criado." };
+    expect([
+      [...turnRuleExcusers(applyToolMocks([pack], mocks))],
+      [...turnRuleExcusers(applyToolMocks([operators], mocks))],
+    ]).toEqual([["calendar_create_event"], []]);
   });
 
   // The bug it catches: the arguments the model hands a mocked sensitive tool reaching the flow log

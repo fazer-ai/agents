@@ -65,7 +65,7 @@ export function noteCallFailed(): void {
 // end in the fallback. `didNothing` is every other answer: a refusal, a missing scope, a run
 // called off, a call that named nothing to do. The type is the contract: a handler
 // cannot return a bare string (native.ts, `nativeTool`), so a new answer has to pick one. Only
-// `acted` lets the call excuse a turn review rule (`unlessTool`, docs/turn-review.md).
+// `acted` lets the call excuse a turn review rule (`unlessTools`, docs/turn-review.md).
 declare const OUTCOME: unique symbol;
 export type Outcome = string & { readonly [OUTCOME]: true };
 

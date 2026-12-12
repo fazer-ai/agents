@@ -96,7 +96,10 @@ import {
   applyGuardrailHandoff,
   GuardrailHandoffFailedError,
 } from "@/modules/guardrails/handoff";
-import { buildTurnReviewGate } from "@/modules/guardrails/turn-review";
+import {
+  buildTurnReviewGate,
+  turnRuleExcusers,
+} from "@/modules/guardrails/turn-review";
 import type { ImageFetchDeps } from "@/modules/images/fetch";
 import { armCompaction } from "@/modules/memory/compact";
 import {
@@ -1406,6 +1409,9 @@ async function runScopedTurnBody(
   // The turn's sensitive tool names, filled by `setUpInvoke` once it built the tools. Every reader
   // (the gates below, `turnValues`) asks from the input screening on, which runs after it.
   const sensitiveTools = new Set<string>();
+  // The tools of the turn review's closed list that this toolset built from the source the list
+  // means, filled once the tools are built (`turnRuleExcusers`).
+  const turnRuleExcuserNames = new Set<string>();
   // The factual-grounding check, asked by the graph on the answer that would end the turn. A
   // `template` or `handoff` trip waits in `pending()` for the output gate below.
   const grounding = buildGroundingGate({
@@ -1450,6 +1456,7 @@ async function runScopedTurnBody(
     persistUsage: params.deps?.persistUsage,
     langfuseCfg: loaded.langfuseCfg,
     transferred: () => handoffState.completed,
+    excusers: turnRuleExcuserNames,
   });
   // What the agent node decided to take out of the thread before a failure threw its update away.
   let unwrittenReplacements: UnwrittenReplacement[] = [];
@@ -1583,6 +1590,7 @@ async function runScopedTurnBody(
   const buildInvoke = async () => {
     const tools = await loadTools();
     for (const name of sensitiveToolNames(tools)) sensitiveTools.add(name);
+    for (const name of turnRuleExcusers(tools)) turnRuleExcuserNames.add(name);
     // Read after the discovery, which can be slow, so a document a person sent meanwhile is not
     // announced as still waiting.
     const standingNotices = await approvalNoticesForTurn(

@@ -76,6 +76,7 @@ import {
   GUARDRAIL_FAILURE_MODES,
   GUARDRAIL_THRESHOLD_KEYS,
   isExternalCheckUrl,
+  isTurnRuleExcusingTool,
   MAX_REFERENCE_KNOWLEDGE_BASES,
   MAX_SOURCE_TOOLS,
   MAX_TURN_REVIEW_RULES,
@@ -1280,10 +1281,26 @@ const turnReviewRule = z
       .describe(
         "required; regex on the reply about to be sent, case-insensitive, refused when it does not compile",
       ),
-    unlessTool: oneOf(TURN_RULE_EXCUSING_TOOLS)
+    unlessTools: z
+      .array(oneOf(TURN_RULE_EXCUSING_TOOLS))
+      .max(TURN_RULE_EXCUSING_TOOLS.length)
+      .optional()
+      .describe("fires only when none of these tools acted in the turn"),
+    // A rule written before the list names one tool here. Still taken, and read as a list of one
+    // when `unlessTools` is absent; the same names are allowed, without repeating the enum.
+    unlessTool: z
+      .string()
       .nullable()
       .optional()
-      .describe("fires only when this tool did not act in the turn"),
+      .superRefine((v, ctx) => {
+        if (v == null || isTurnRuleExcusingTool(v)) return;
+        ctx.addIssue({
+          code: "custom",
+          message: "one of the names unlessTools accepts",
+          params: { expected: "enum" },
+        });
+      })
+      .describe("single-tool form, ignored when unlessTools is given"),
     note: z
       .string()
       .max(TURN_RULE_NOTE_MAX)

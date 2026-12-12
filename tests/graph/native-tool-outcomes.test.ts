@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { inCallScope } from "@/graph/tools/call-scope";
-import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
+import { NATIVE_TOOL_NAMES, TOOLPACK_TOOL_NAMES } from "@/graph/tools/catalog";
 import { buildDocumentTools } from "@/graph/tools/documents";
 import { declaresOutcome } from "@/graph/tools/failure";
 import {
@@ -11,13 +11,15 @@ import {
 } from "@/graph/tools/native";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
+import { TURN_RULE_EXCUSING_TOOLS } from "@/modules/guardrails/settings";
 import {
   buildToolpackTools,
   getToolpackToolNames,
+  registeredToolpackTypes,
   type ToolpackCtx,
 } from "@/modules/integrations/toolpacks";
 
-// What a turn review rule's `unlessTool` reads: whether a native tool's call acted or did nothing
+// What a turn review rule's `unlessTools` reads: whether a native tool's call acted or did nothing
 // (call-scope.ts, `Outcome`). The handlers say it in their return type, and these tests hold the
 // two ends of that: every native is built the way that enforces it, and the answers a model reads
 // as an ordinary result while nothing was done are said as such.
@@ -328,6 +330,37 @@ describe("the other tools the product writes say it too", () => {
         tools.filter((t) => !declaresOutcome(t)).map((t) => t.name),
       ).toEqual([]);
     }
+  });
+
+  // The bug it catches: the rules' list of pack tools is static, so a pack tool added or renamed
+  // without it could not be named by a rule, or a gone one still could.
+  test("the static list of pack tools is every registered pack, tool for tool", () => {
+    expect(registeredToolpackTypes().sort()).toEqual(
+      Object.keys(TOOLPACK_TOOL_NAMES).sort(),
+    );
+    for (const [type, names] of Object.entries(TOOLPACK_TOOL_NAMES))
+      expect([type, [...names].sort() as string[]]).toEqual([
+        type,
+        getToolpackToolNames(type).sort(),
+      ]);
+  });
+
+  // The bug it catches: a tool a turn review rule may name, built without the contract that says
+  // whether its call acted, whose refusals would then excuse the rule. A tool the product adds is
+  // in the list by construction, so it is held here without anyone listing it.
+  test("every tool a turn review rule may name is built by the wrappers that type its answers", () => {
+    const built = new Map<string, StructuredToolInterface>();
+    for (const t of [
+      ...buildNativeTools(everything()),
+      ...PACKS.flatMap((type) => pack(type)),
+    ])
+      built.set(t.name, t);
+    expect(
+      TURN_RULE_EXCUSING_TOOLS.filter((name) => {
+        const t = built.get(name);
+        return !t || !declaresOutcome(t);
+      }),
+    ).toEqual([]);
   });
 
   // The bug it catches: these refused in ordinary text with no mark, so a rule against "you are

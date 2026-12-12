@@ -14,6 +14,7 @@ export {
   getToolpackToolNames,
   getToolpackToolViews,
   type IntegrationSelection,
+  registeredToolpackTypes,
   registerToolpack,
   type SideEffectErrorReporter,
   type ToolArgSpec,

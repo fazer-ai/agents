@@ -2,6 +2,7 @@ import { MODEL_PROVIDERS, type ModelConfig } from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
 import { modelEndpointVerdict } from "@/graph/model-endpoint";
 import { resolveModelOverride } from "@/graph/model-override";
+import { NATIVE_TOOL_NAMES, TOOLPACK_TOOL_NAMES } from "@/graph/tools/catalog";
 import { parseDbId } from "@/lib/db-id";
 import { clampToRange } from "@/lib/number-range";
 import { clipText } from "@/lib/text";
@@ -222,14 +223,16 @@ export const TURN_REVIEW_FALLBACKS: readonly TurnReviewFallback[] = [
 ];
 
 // An operator's rule on the final reply (./turn-rules.ts): it fires when `pattern` matches the reply
-// about to be sent and, with `unlessTool`, only when that tool did not run in the turn ("said X
+// about to be sent and, with `unlessTools`, only when none of those tools acted in the turn ("said X
 // without doing Y"). `note` is what the agent reads with the refused draft. No model is called.
 export interface TurnReviewRule {
   // What the flow line names. The operator's own label, never customer text.
   name: string;
   // A regular expression source, matched case-insensitively (`TURN_RULE_FLAGS`).
   pattern: string;
-  unlessTool: string | null;
+  // Empty: the rule fires on every match. A stored rule may carry the single `unlessTool` instead,
+  // which the reader takes as a list of one (`turnRuleToolsOf`).
+  unlessTools: string[];
   note: string;
 }
 
@@ -810,16 +813,41 @@ function readGrounding(v: unknown): GuardrailGroundingConfig {
   };
 }
 
-// The tools a rule may name in `unlessTool`, a closed list (docs/turn-review.md, "What excuses a
-// rule"). A rule is excused only by a call that acted, and whether a call acted is a contract
-// checked tool by tool: every refusal, failure and no-op of the tool has to be said as such, with
-// a test that walks them. A tool enters this list with that test, never before.
-export const TURN_RULE_EXCUSING_TOOLS = ["handoff_to_human"] as const;
-export type TurnRuleExcusingTool = (typeof TURN_RULE_EXCUSING_TOOLS)[number];
-export const isTurnRuleExcusingTool = (
-  name: unknown,
-): name is TurnRuleExcusingTool =>
-  (TURN_RULE_EXCUSING_TOOLS as readonly unknown[]).includes(name);
+// The product's tools that are no action a reply can claim: `skip_reply` ends the turn with no reply,
+// so a rule never has one to excuse, and the calculator and the clock change nothing and answer on
+// every call. docs/turn-review.md, "What excuses a rule".
+export const TURN_RULE_NON_ACTION_TOOLS: readonly string[] = [
+  "skip_reply",
+  "calculator",
+  "get_current_time",
+];
+// The tools a rule may name in `unlessTools`: every native and every pack tool, the ones above aside.
+// Each answers whether its call acted (`Outcome`, src/graph/tools/call-scope.ts), which is what the
+// rule reads, and a test refuses one in this list that is built without that contract. An operator's
+// tool (HTTP, MCP, code) is not in it, and a pack name excuses only the pack's own tool
+// (`turnRuleExcusers`, ./turn-review.ts).
+export const TURN_RULE_EXCUSING_TOOLS: readonly string[] = [
+  ...NATIVE_TOOL_NAMES,
+  ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+].filter((n) => !TURN_RULE_NON_ACTION_TOOLS.includes(n));
+export const isTurnRuleExcusingTool = (name: unknown): name is string =>
+  typeof name === "string" && TURN_RULE_EXCUSING_TOOLS.includes(name);
+
+// The names a stored rule asks for, as written: `unlessTools` when it is a list, else the single
+// `unlessTool` of a rule written before the list. Trimmed and deduplicated, nothing filtered.
+export function turnRuleToolsOf(b: Record<string, unknown>): string[] {
+  const raw = Array.isArray(b.unlessTools)
+    ? b.unlessTools
+    : b.unlessTool == null
+      ? []
+      : [b.unlessTool];
+  const out: string[] = [];
+  for (const v of raw) {
+    const name = typeof v === "string" ? v.trim() : null;
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
 
 // Whether the reader takes this stored rule. The import asks, to drop whole the ones it does not.
 export function turnRuleUsable(v: unknown): boolean {
@@ -838,13 +866,12 @@ function readTurnRule(v: unknown, compiled = true): TurnReviewRule | null {
   if (!note || note.length > TURN_RULE_NOTE_MAX) return null;
   const problem = turnRulePatternProblem(pattern);
   if (problem && (compiled || problem !== "invalid")) return null;
-  // A stored name outside the list is no exception: the rule stays and fires on every match,
-  // which is the closed way to fail.
-  const tool = str(b.unlessTool);
+  // A stored name outside the list is no exception: the rule stays and that name is dropped, which
+  // is the closed way to fail.
   return {
     name,
     pattern,
-    unlessTool: isTurnRuleExcusingTool(tool) ? tool : null,
+    unlessTools: turnRuleToolsOf(b).filter(isTurnRuleExcusingTool),
     note,
   };
 }

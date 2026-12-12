@@ -13,9 +13,10 @@ import type { ChatwootClient } from "@/modules/chatwoot/client";
 import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
 import { TURN_RULE_EXCUSING_TOOLS } from "@/modules/guardrails/settings";
 import {
+  BUILTIN_TOOLPACKS,
   buildToolpackTools,
+  getToolpack,
   getToolpackToolNames,
-  registeredToolpackTypes,
   type ToolpackCtx,
 } from "@/modules/integrations/toolpacks";
 
@@ -333,15 +334,28 @@ describe("the other tools the product writes say it too", () => {
   });
 
   // The bug it catches: the rules' list of pack tools is static, so a pack tool added or renamed
-  // without it could not be named by a rule, or a gone one still could.
-  test("the static list of pack tools is every registered pack, tool for tool", () => {
-    expect(registeredToolpackTypes().sort()).toEqual(
-      Object.keys(TOOLPACK_TOOL_NAMES).sort(),
+  // without it could not be named by a rule, or a gone one still could. Read off the packs the
+  // product ships, never the process's registry, which other test files add fixtures to.
+  test("the static list of pack tools is every pack the product ships, tool for tool", () => {
+    expect(
+      Object.fromEntries(
+        BUILTIN_TOOLPACKS.map((p) => [
+          p.catalogType,
+          p.toolSpecs.map((s) => s.name).sort(),
+        ]),
+      ),
+    ).toEqual(
+      Object.fromEntries(
+        Object.entries(TOOLPACK_TOOL_NAMES).map(([type, names]) => [
+          type,
+          [...names].sort(),
+        ]),
+      ),
     );
-    for (const [type, names] of Object.entries(TOOLPACK_TOOL_NAMES))
-      expect([type, [...names].sort() as string[]]).toEqual([
-        type,
-        getToolpackToolNames(type).sort(),
+    for (const p of BUILTIN_TOOLPACKS)
+      expect([p.catalogType, getToolpack(p.catalogType) === p]).toEqual([
+        p.catalogType,
+        true,
       ]);
   });
 

@@ -203,11 +203,6 @@ export function getToolpack(catalogType: string): Toolpack | undefined {
   return REGISTRY.get(catalogType);
 }
 
-// The catalog types of every registered pack.
-export function registeredToolpackTypes(): string[] {
-  return [...REGISTRY.keys()];
-}
-
 // Builds the outbound tools for a set of integration selections. Fail-closed: a selection with
 // an empty allowlist or a catalogType without a toolpack (NATIVE/MCP) contributes nothing.
 export function deadlineFetch(

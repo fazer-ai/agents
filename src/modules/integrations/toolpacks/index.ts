@@ -1,11 +1,21 @@
 // Importing this module registers every built-in toolpack (side-effect) and re-exports the
 // registry API. Consumers MUST import from here (not ./types directly) so the registry is
 // populated before buildToolpackTools runs.
-import "./asaas";
-import "./google-calendar";
-import "./google-drive";
-import "./google-sheets";
-import "./resend";
+import { asaasToolpack } from "./asaas";
+import { googleCalendarToolpack } from "./google-calendar";
+import { googleDriveToolpack } from "./google-drive";
+import { googleSheetsToolpack } from "./google-sheets";
+import { resendToolpack } from "./resend";
+import type { Toolpack } from "./types";
+
+// The packs the product ships, apart from anything else a process registers (a test's fixture).
+export const BUILTIN_TOOLPACKS: readonly Toolpack[] = [
+  asaasToolpack,
+  googleCalendarToolpack,
+  googleDriveToolpack,
+  googleSheetsToolpack,
+  resendToolpack,
+];
 
 export {
   argsFromZod,

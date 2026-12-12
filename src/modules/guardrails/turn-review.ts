@@ -29,7 +29,11 @@ import {
   type LangfuseConfig,
 } from "@/graph/observability";
 import { SKIP_REPLY_TOOL } from "@/graph/silence";
-import { HANDOFF_TOOL_NAME, OPEN_CASE_TOOL_NAME } from "@/graph/tools/catalog";
+import {
+  HANDOFF_TOOL_NAME,
+  OPEN_CASE_TOOL_NAME,
+  toolpackOfToolName,
+} from "@/graph/tools/catalog";
 import { customerLine } from "@/graph/tools/customer-line";
 import {
   customerTextOf,
@@ -557,6 +561,27 @@ export interface TurnReviewGateParams {
   // (`handoffState.completed`): by `handoff_to_human`, or by a case that failed to open and
   // transferred. Absent where no such state exists (the playground), and the thread is read.
   transferred?: () => boolean;
+  // The pack tools of this turn's toolset that the pack itself built (`turnRuleExcusers`), filled
+  // once the toolset is built. A native excuses by its name, which is reserved. Absent, no pack
+  // tool excuses.
+  excusers?: ReadonlySet<string>;
+}
+
+// The tools of this toolset a rule may be excused by: each one a rule may name whose name says what
+// built it. A native name is reserved, so the name is enough. A pack's name is not: an HTTP, code or
+// MCP tool of the operator's can carry it and win it at assembly, and its success proves nothing the
+// pack does, so it counts only when the pack built the tool (`metadata.toolpack`, stamped by
+// `buildToolpackTools`).
+export function turnRuleExcusers(
+  tools: readonly { name: string; metadata?: Record<string, unknown> }[],
+): Set<string> {
+  const out = new Set<string>();
+  for (const t of tools) {
+    if (!isTurnRuleExcusingTool(t.name)) continue;
+    const pack = toolpackOfToolName(t.name);
+    if (pack === null || t.metadata?.toolpack === pack) out.add(t.name);
+  }
+  return out;
 }
 
 export interface TurnReviewGate {
@@ -710,11 +735,12 @@ export function buildTurnReviewGate(
   if (!gr.enabled || !tr.enabled) return null;
   // Two checkers, each optional: the model reviewer and the operator's rules.
   if (!tr.judge && tr.rules.length === 0) return null;
-  // Only a tool of the closed list excuses a rule, here as in the reader: a config that reached
-  // this gate another way keeps its rule and loses the exception.
-  const rules = tr.rules.map((r) =>
-    isTurnRuleExcusingTool(r.unlessTool) ? r : { ...r, unlessTool: null },
-  );
+  // Only a tool a rule may name excuses it, here as in the reader: a config that reached this gate
+  // another way keeps its rule and loses the names outside the list.
+  const rules = tr.rules.map((r) => ({
+    ...r,
+    unlessTools: r.unlessTools.filter(isTurnRuleExcusingTool),
+  }));
   const reviewer: GroundingReviewerModel = p.reviewer ?? {
     runnable: false,
     reason: "not_resolved",
@@ -1064,7 +1090,11 @@ export function buildTurnReviewGate(
     new Set(
       groundingToolCalls(turn, [])
         .filter((c) => !c.notRun && !c.isError && !c.noEffect)
-        .map((c) => c.name),
+        .map((c) => c.name)
+        .filter(
+          (name) =>
+            toolpackOfToolName(name) === null || !!p.excusers?.has(name),
+        ),
     );
   const ranInTurn = (turn: BaseMessage[], tool: string) =>
     actedIn(turn).has(tool);
@@ -1132,7 +1162,7 @@ export function buildTurnReviewGate(
   // what is settled, and a reply that follows is read by the rules like any other.
   const stillOwed = (turn: BaseMessage[]): TurnReviewRule | null =>
     owed &&
-    !(owed.unlessTool && ranInTurn(turn, owed.unlessTool)) &&
+    !owed.unlessTools.some((t) => ranInTurn(turn, t)) &&
     !spokeByTransfer(turn)
       ? owed
       : null;
@@ -1166,11 +1196,7 @@ export function buildTurnReviewGate(
   ): Promise<TurnReviewRule | "failed" | null> => {
     const acted = actedIn(turn);
     const candidates = rules.filter(
-      (r) =>
-        !(
-          r.unlessTool &&
-          (acted.has(r.unlessTool) || r.unlessTool === excused)
-        ),
+      (r) => !r.unlessTools.some((t) => acted.has(t) || t === excused),
     );
     if (candidates.length === 0) return null;
     const started = Date.now();
@@ -1211,7 +1237,7 @@ export function buildTurnReviewGate(
   // Whether a call carries text a rule would read: text for the customer that some rule is not
   // excused for.
   // A transfer's line is what a rule on the transfer asks for, so such a rule does not read it.
-  const reading = rules.some((r) => r.unlessTool !== HANDOFF_TOOL_NAME);
+  const reading = rules.some((r) => !r.unlessTools.includes(HANDOFF_TOOL_NAME));
   const carriesReadText = (c: { name: string; args: unknown }) =>
     reading && customerTextOf(c).length > 0;
   interface StepPlan {
@@ -1305,18 +1331,16 @@ export function buildTurnReviewGate(
       if (rule && !stopped) {
         // A `skip_reply` written beside the rule's transfer, one whose line passes, is what a
         // model does after transferring: it waits for that call's result and spends no attempt.
-        if (
-          call.name === SKIP_REPLY_TOOL &&
-          had &&
-          !plan.owes &&
-          plan.calls.some(
-            (c) =>
-              c.name === had.unlessTool &&
-              transferLine(c) &&
-              !plan.lines.has(c.args),
-          )
-        )
-          return turnRuleSilenceWaitNote(had.unlessTool as string);
+        const awaited =
+          call.name === SKIP_REPLY_TOOL && had && !plan.owes
+            ? plan.calls.find(
+                (c) =>
+                  had.unlessTools.includes(c.name) &&
+                  transferLine(c) &&
+                  !plan.lines.has(c.args),
+              )
+            : undefined;
+        if (awaited) return turnRuleSilenceWaitNote(awaited.name);
         if ((await ruleFlag(rule, step, true)) !== "revised") return null;
         owe(owed ?? rule, turn, true);
         return turnRuleSilenceNote(rule, call.name);

@@ -258,14 +258,14 @@ describe("turn review rules in the form", () => {
   const RULE = {
     name: "promessa",
     pattern: "vou encaminhar",
-    unlessTool: "handoff_to_human",
+    unlessTools: ["handoff_to_human"],
     note: "Chame a ferramenta.",
   };
 
   test("a rule is incomplete without its name or note, or with a pattern that cannot be stored", () => {
     expect([
       turnRulesIncomplete([]),
-      turnRulesIncomplete([RULE, { ...RULE, unlessTool: null }]),
+      turnRulesIncomplete([RULE, { ...RULE, unlessTools: [] }]),
       turnRulesIncomplete([RULE, { ...RULE, name: " " }]),
       turnRulesIncomplete([{ ...RULE, note: "" }]),
       turnRulesIncomplete([{ ...RULE, pattern: "" }]),
@@ -369,7 +369,7 @@ describe("turn review rules in the form", () => {
     ).toEqual([RULE]);
     // The stored pattern left as it is, and the rule's other fields edited: the pattern was
     // accepted already, so the edit is kept, here and when the section is hidden.
-    const renoted = { ...stored, note: "Outra orientação.", unlessTool: null };
+    const renoted = { ...stored, note: "Outra orientação.", unlessTools: [] };
     const kept = rememberTurnRules(storedWholeTurnRules([stored]), [renoted]);
     expect(kept).toEqual([renoted]);
     expect(

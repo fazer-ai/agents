@@ -522,7 +522,7 @@ export function markedSetAside<T extends BaseMessage>(message: T): T {
 // A call that ran and reported, on its own config (fence-report.ts), that it did not do what it was
 // asked: a fence or a precondition refused it, or the write changed nothing. To the model that is an
 // ordinary result, so the fact is kept beside it, for a reader that asks whether a tool really acted
-// (a turn-review rule's `unlessTool`). A key of its own: the call did run, so none of the readers
+// (a turn-review rule's `unlessTools`). A key of its own: the call did run, so none of the readers
 // of the markers above may take it for a call set aside.
 const NO_EFFECT_KWARG = "fazerNoEffect";
 export function markedNoEffect<M extends BaseMessage>(message: M): M {

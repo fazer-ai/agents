@@ -19,7 +19,7 @@ import {
 } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import { reviewableCalls } from "@/graph/reviewed-calls";
-import { scopedNoEffect } from "@/graph/tools/call-scope";
+import { acted, scopedNoEffect } from "@/graph/tools/call-scope";
 import { SandboxQueue } from "@/graph/tools/code-sandbox";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { fenceReporterOf } from "@/graph/tools/fence-report";
@@ -52,6 +52,7 @@ import {
 import {
   buildTurnReviewGate,
   TURN_REVIEW_NOTE_MARK,
+  turnRuleExcusers,
   turnRuleLineNote,
   turnRuleSilenceWaitNote,
 } from "@/modules/guardrails/turn-review";
@@ -212,6 +213,7 @@ function gate(
     reports?: GuardrailReport[];
     signal?: AbortSignal;
     transferred?: () => boolean;
+    excusers?: ReadonlySet<string>;
   } = {},
 ) {
   const f = flow();
@@ -238,6 +240,7 @@ function gate(
       matchRules: o.matchRules,
       signal: o.signal,
       transferred: o.transferred,
+      excusers: o.excusers,
       langfuseCfg: null,
     }),
   };
@@ -1956,10 +1959,23 @@ async function runTurn(
         name,
         description: name,
         schema: z.object({ n: z.number().optional() }),
+        // A calendar name stands in for the pack's own tool, as the build seam tags it.
+        ...(name.startsWith("calendar_")
+          ? { metadata: { toolpack: "GOOGLE_CALENDAR" } }
+          : {}),
       },
     );
+  const toolset = [
+    ...[...new Set(["handoff_to_human", "skip_reply", ...Object.keys(idle)])]
+      .map(named)
+      .filter((t) => !extra.some((e) => e.name === t.name)),
+    ...extra,
+  ];
   const model = new ScriptedModel(steps);
-  const { f, g } = gate(c, make ? { make } : {});
+  const { f, g } = gate(c, {
+    ...(make ? { make } : {}),
+    excusers: turnRuleExcusers(toolset),
+  });
   const graph = buildAgentGraph({
     primary: { provider: "openai", model: "test-model" },
     model: model as unknown as BaseChatModel,
@@ -1967,12 +1983,7 @@ async function runTurn(
     checkpointer: new MemorySaver(),
     // A tool given by the test stands in for the stub of the same name. A name `idle` speaks of
     // gets a stub too.
-    tools: [
-      ...[...new Set(["handoff_to_human", "skip_reply", ...Object.keys(idle)])]
-        .map(named)
-        .filter((t) => !extra.some((e) => e.name === t.name)),
-      ...extra,
-    ],
+    tools: toolset,
     retrySilence: () => true,
     reviewCall: g
       ? (turn, call, o) => {
@@ -2791,11 +2802,15 @@ describe("the rules in the graph", () => {
         const failing = (
           run: () => Promise<never> | ReturnType<typeof toolFailure>,
         ) =>
-          failableTool(async () => run(), {
-            name: c.name,
-            description: c.name,
-            schema: z.object({ n: z.number().optional() }),
-          });
+          Object.assign(
+            failableTool(async () => run(), {
+              name: c.name,
+              description: c.name,
+              schema: z.object({ n: z.number().optional() }),
+            }),
+            // As the build seam tags the pack's own tool.
+            { metadata: { toolpack: "GOOGLE_CALENDAR" } },
+          );
         const ways: [
           string,
           string,
@@ -2863,7 +2878,10 @@ describe("the rules in the graph", () => {
         }
         // The review's veto: the call never ran.
         expect(
-          await gate(conf).g?.reviewReply(after(c.name, "vetoed"), c.draft),
+          await gate(conf, { excusers: new Set([c.name]) }).g?.reviewReply(
+            after(c.name, "vetoed"),
+            c.draft,
+          ),
         ).toBeTruthy();
         // The real handler over a Google that takes the write: it acted, and the promise stands.
         const done = await runTurn(
@@ -2898,6 +2916,53 @@ describe("the rules in the graph", () => {
       },
     );
   }
+
+  // A pack's names are not reserved: an operator's HTTP, code or MCP tool can carry
+  // `calendar_create_event` and win it at assembly, and its success says nothing about a booking.
+  // Only the calendar pack's own tool excuses a rule on that name.
+  test.skipIf(!dbUp)(
+    "a tool of another source under a calendar name does not excuse the promise, even when it acted",
+    async () => {
+      const draft = "Pronto, marquei a sua consulta.";
+      const conf = cfg({
+        rules: [
+          {
+            name: "promessa-agenda",
+            pattern: "marquei",
+            unlessTool: "calendar_create_event",
+            note: "Você disse que marcou e a agenda não marcou.",
+          },
+        ],
+      });
+      const operators = failableTool(async () => acted("ok"), {
+        name: "calendar_create_event",
+        description: "the operator's own booking request",
+        schema: z.object({ n: z.number().optional() }),
+      });
+      const t = await runTurn(
+        [
+          { text: "", calls: ["calendar_create_event"] },
+          { text: draft },
+          { text: "Ainda não consegui marcar. Pode ser outro horário?" },
+        ],
+        conf,
+        {},
+        [operators],
+      );
+      expect([t.statuses, t.idleResults, t.outcomes]).toEqual([
+        ["success"],
+        [false],
+        ["revised"],
+      ]);
+      // Which tools the toolset lets excuse: the native transfer by name, a calendar write by source.
+      const pack = calendarTool("calendar_create_event");
+      expect([
+        [...turnRuleExcusers([operators])],
+        [...turnRuleExcusers(pack)],
+        [...turnRuleExcusers([{ name: "handoff_to_human" }])],
+      ]).toEqual([[], ["calendar_create_event"], ["handoff_to_human"]]);
+    },
+  );
 
   // Calls that find the appointment already as asked acted, as `acted` says of every tool: the
   // reply that says so is true. An update that resends the current times, and a cancel Google

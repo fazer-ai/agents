@@ -73,7 +73,7 @@ import type {
   TurnReviewFallback,
   TurnReviewRule,
 } from "./settings";
-import { isTurnRuleExcusingTool } from "./settings";
+import { isTurnRuleExcusingTool, type TurnRuleExcusingTool } from "./settings";
 import { firstTurnRuleMatch } from "./turn-rules";
 import {
   analysisFailed,
@@ -557,6 +557,36 @@ export interface TurnReviewGateParams {
   // (`handoffState.completed`): by `handoff_to_human`, or by a case that failed to open and
   // transferred. Absent where no such state exists (the playground), and the thread is read.
   transferred?: () => boolean;
+  // The names of the closed list whose tool in this turn's toolset is the one the list means
+  // (`turnRuleExcusers`), filled once the toolset is built. Absent, only the native transfer excuses.
+  excusers?: ReadonlySet<string>;
+}
+
+// Where each tool of the closed list has to come from to excuse a rule. A pack's names are not
+// reserved: an HTTP, code or MCP tool of the operator's can carry one and win it at assembly, and its
+// success proves nothing about a booking. `native` names are reserved, so the name alone is enough.
+const TURN_RULE_EXCUSER_SOURCE: Record<
+  TurnRuleExcusingTool,
+  "native" | string
+> = {
+  handoff_to_human: "native",
+  calendar_create_event: "GOOGLE_CALENDAR",
+  calendar_update_event: "GOOGLE_CALENDAR",
+  calendar_cancel_event: "GOOGLE_CALENDAR",
+};
+
+// The names of the closed list that a call in this toolset may excuse a rule with: the native
+// transfer, and a calendar write only when the Google Calendar pack built it.
+export function turnRuleExcusers(
+  tools: readonly { name: string; metadata?: Record<string, unknown> }[],
+): Set<string> {
+  const out = new Set<string>();
+  for (const t of tools) {
+    if (!isTurnRuleExcusingTool(t.name)) continue;
+    const source = TURN_RULE_EXCUSER_SOURCE[t.name];
+    if (source === "native" || t.metadata?.toolpack === source) out.add(t.name);
+  }
+  return out;
 }
 
 export interface TurnReviewGate {
@@ -1064,7 +1094,10 @@ export function buildTurnReviewGate(
     new Set(
       groundingToolCalls(turn, [])
         .filter((c) => !c.notRun && !c.isError && !c.noEffect)
-        .map((c) => c.name),
+        .map((c) => c.name)
+        .filter(
+          (name) => name === HANDOFF_TOOL_NAME || !!p.excusers?.has(name),
+        ),
     );
   const ranInTurn = (turn: BaseMessage[], tool: string) =>
     actedIn(turn).has(tool);

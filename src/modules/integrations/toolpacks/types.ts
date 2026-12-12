@@ -309,6 +309,7 @@ export function buildToolpackTools(
       tagged.metadata = {
         ...(tagged.metadata ?? {}),
         integrationInstanceId: String(sel.instanceId),
+        toolpack: sel.catalogType,
       };
       // A pack says neither which of its tools only read nor when one refused in plain words (an
       // unknown column, an ambiguous row), so an observation reads the result of every one

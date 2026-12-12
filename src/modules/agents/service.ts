@@ -107,7 +107,10 @@ import {
 import { isOneOf, SIGNATURE_CHOICES } from "@/modules/signature/domains";
 import { readActedWhen } from "@/modules/tool-definitions/acted-when";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
-import { lockToolNames } from "@/modules/tool-definitions/namespace";
+import {
+  lockToolNames,
+  resolveByModelName,
+} from "@/modules/tool-definitions/namespace";
 import { requireVaultRefFor } from "@/modules/vault/service";
 import { syncVoiceAgentInboxes } from "@/modules/voice-call/inboxes";
 import {
@@ -2190,27 +2193,31 @@ function turnRuleEntries(
   return out;
 }
 
-// The account's HTTP tools that declare when they acted: their refs, and the same refs by the name
-// the model calls each one by.
-export async function declaredOperatorTools(
-  db: ScopedDb,
-): Promise<{ refs: Set<string>; byName: Map<string, string> }> {
+// The account's HTTP tools that declare when they acted, by ref, and the ref of the one tool a name
+// reaches, as the grants resolve it (`resolveByModelName`): over every HTTP tool, declared or not, so
+// a name that two legacy rows answer to resolves to neither, and the declaration is asked of the row
+// it did reach.
+export async function declaredOperatorTools(db: ScopedDb): Promise<{
+  refs: Set<string>;
+  refOfName: (name: string) => string | undefined;
+}> {
   const rows = await db.toolDefinition.findMany({
     select: { id: true, name: true, actedWhen: true, appointment: true },
   });
   const refs = new Set<string>();
-  const byName = new Map<string, string>();
-  for (const t of rows) {
-    const when = readActedWhen(
-      t.actedWhen,
-      readAppointmentDeclaration(t.appointment),
-    );
-    if (when === null) continue;
-    const ref = operatorToolRef(t.id);
-    refs.add(ref);
-    byName.set(normalizeToolName(t.name), ref);
-  }
-  return { refs, byName };
+  for (const t of rows)
+    if (
+      readActedWhen(t.actedWhen, readAppointmentDeclaration(t.appointment)) !==
+      null
+    )
+      refs.add(operatorToolRef(t.id));
+  return {
+    refs,
+    refOfName: (name) => {
+      const m = resolveByModelName(rows, name);
+      return m.kind === "one" ? operatorToolRef(m.id) : undefined;
+    },
+  };
 }
 
 // A rule that names one of the operator's own tools is excused only by a call whose response met that
@@ -2239,7 +2246,7 @@ async function resolveTurnRuleTools(
     const value = e.value as string;
     const ref = isTurnRuleOperatorToolRef(value)
       ? value
-      : declared.byName.get(value);
+      : declared.refOfName(value);
     if (ref !== undefined && (kept.has(ref) || declared.refs.has(ref))) {
       e.set(ref);
       continue;

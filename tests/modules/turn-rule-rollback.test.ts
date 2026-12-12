@@ -285,7 +285,7 @@ describe.skipIf(!dbUp)("an operator's tool in a rule across a rollback", () => {
       ? { ...rest, unlessTools: tools, unlessTool: tools[0] }
       : { ...rest, unlessTools: tools };
   };
-  const saveRules = (rules: Rule[]) =>
+  const saveRules = (rules: Rule[], expectedUpdatedAt?: Date) =>
     updateAgent(
       ctx(),
       agentId,
@@ -298,7 +298,16 @@ describe.skipIf(!dbUp)("an operator's tool in a rule across a rollback", () => {
         },
       },
       app as PrismaClient,
+      expectedUpdatedAt ? { expectedUpdatedAt } : {},
     );
+  const refusal = async (p: Promise<unknown>) => {
+    try {
+      await p;
+    } catch (e) {
+      return e as { statusCode?: number };
+    }
+    throw new Error("the save was accepted");
+  };
 
   beforeAll(async () => {
     tenantId = (
@@ -365,7 +374,7 @@ describe.skipIf(!dbUp)("an operator's tool in a rule across a rollback", () => {
     await su?.$executeRawUnsafe(
       `CREATE TABLE ${backup} AS SELECT id, settings->'guardrails'->'turnReview'->'rules' AS rules FROM agents WHERE settings->'guardrails'->'turnReview' ? 'rules' AND tenant_id = ${tenantId}`,
     );
-    // The earlier release saves the guardrails: the refs are gone.
+    // The earlier release saves the guardrails: the refs are gone, and an editor opens on that.
     await (su as PrismaClient).agent.update({
       where: { id: agentId },
       data: {
@@ -382,12 +391,22 @@ describe.skipIf(!dbUp)("an operator's tool in a rule across a rollback", () => {
       },
     });
     expect(await read()).toEqual([[], [], ["handoff_to_human"]]);
+    const openedAt = (
+      await (su as PrismaClient).agent.findUniqueOrThrow({
+        where: { id: agentId },
+        select: { updatedAt: true },
+      })
+    ).updatedAt;
 
     // After the roll forward: the restore, as docs/deploy.md writes it.
     await su?.$executeRawUnsafe(
-      `UPDATE agents a SET settings = jsonb_set(a.settings, '{guardrails,turnReview,rules}', b.rules) FROM ${backup} b WHERE a.id = b.id`,
+      `UPDATE agents a SET settings = jsonb_set(a.settings, '{guardrails,turnReview,rules}', b.rules), updated_at = now() FROM ${backup} b WHERE a.id = b.id`,
     );
     expect(await stored()).toEqual(before);
+    // An editor opened before the restore holds the rules without the refs: its next save is refused,
+    // not written over the restored rules.
+    const stale = await refusal(saveRules(before.map(previousSave), openedAt));
+    expect([stale.statusCode, await read()]).toEqual([409, refs]);
     expect(await read()).toEqual(refs);
     // The restored rules save again untouched through both doors, the switched off and deleted tools
     // included.

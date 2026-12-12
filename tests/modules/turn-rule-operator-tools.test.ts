@@ -372,7 +372,7 @@ describe.skipIf(!dbUp)("an operator's tool in a turn review rule", () => {
       (await rulesOf(agentA))[0]?.unlessTools,
       (await rulesOf(agentB))[0]?.unlessTools,
       (await toolReferences(ctx(), BigInt(other.id), base)).turnRuleAgents,
-    ]).toEqual([["http:" + tool.id, "handoff_to_human"], [ref], []]);
+    ]).toEqual([[ref, "handoff_to_human"], [ref], []]);
 
     await updateToolDefinition(
       ctx(),
@@ -381,9 +381,17 @@ describe.skipIf(!dbUp)("an operator's tool in a turn review rule", () => {
       base,
     );
     expect((await rulesOf(agentB))[0]?.unlessTools).toEqual([ref]);
-    // The stored rule saves again as it is, through both doors, while a name now means the new tool.
+    // The stored rule saves again as it is, through both doors, and by the tool's name, which reaches
+    // the ref the rule already carries. Agent A carries it too, so its name is no new ask there either,
+    // while a rule naming it anew is refused.
     await saveRule(agentB, [ref]);
     expect((await mcpSaveRule(agentB, [ref])).ok).toBe(true);
+    await saveRule(agentB, ["registra_pedido_v2"]);
+    expect((await rulesOf(agentB))[0]?.unlessTools).toEqual([ref]);
+    await (su as PrismaClient).agent.update({
+      where: { id: agentB },
+      data: { settings: {} },
+    });
     const offByName = await refusal(saveRule(agentB, ["registra_pedido_v2"]));
     expect(offByName.field).toBe("guardrails.turnReview.rules.0.unlessTools.0");
 
@@ -431,7 +439,7 @@ describe.skipIf(!dbUp)("an operator's tool in a turn review rule", () => {
         guardrails: { turnReview: { rules: { unlessTools: string[] }[] } };
       }
     ).guardrails.turnReview.rules[0]?.unlessTools;
-    expect(exported).toEqual(["handoff_to_human", "registra_pedido"]);
+    expect(exported).toEqual(["handoff_to_human", "http-tool:registra_pedido"]);
     // Imported into the same account, the name finds the tool again by its ref.
     const imported = await importAgent(ctx(), bundle, base);
     expect((await rulesOf(BigInt(imported.agent.id)))[0]?.unlessTools).toEqual([
@@ -447,7 +455,12 @@ describe.skipIf(!dbUp)("an operator's tool in a turn review rule", () => {
       }
     ).guardrails.turnReview.rules[0] = {
       ...RULE,
-      unlessTools: ["handoff_to_human", "http:1", "nao_existe"],
+      unlessTools: [
+        "handoff_to_human",
+        " http:1 ",
+        "http-tool:nao_existe",
+        "registra_pedido",
+      ],
     } as never;
     const second = await importAgent(ctx(), foreign, base);
     expect([
@@ -461,7 +474,55 @@ describe.skipIf(!dbUp)("an operator's tool in a turn review rule", () => {
       [
         "guardrails.turnReview.rules.0.unlessTools.1",
         "guardrails.turnReview.rules.0.unlessTools.2",
+        "guardrails.turnReview.rules.0.unlessTools.3",
       ],
+    ]);
+  });
+
+  test("an operator's tool that carries a pack tool's name travels as the operator's, beside the pack's", async () => {
+    const base = app as PrismaClient;
+    const tool = await createToolDefinition(
+      ctx(),
+      {
+        ...TOOL,
+        name: "calendar_create_event",
+        actedWhen: { path: "id" },
+      },
+      base,
+    );
+    await saveRule(agentA, ["calendar_create_event", `http:${tool.id}`]);
+    const bundle = await exportAgent(ctx(), agentA, base);
+    const imported = await importAgent(ctx(), bundle, base);
+    expect((await rulesOf(BigInt(imported.agent.id)))[0]?.unlessTools).toEqual([
+      "calendar_create_event",
+      `http:${tool.id}`,
+    ]);
+  });
+
+  // Legacy rows can differ only in case (tool-definitions/namespace.ts). A name resolves as the grants
+  // resolve it, to the row that carries it exactly, and that row's declaration is the one asked.
+  test("a name two legacy rows answer to resolves to the exact one, and is refused when that one does not declare", async () => {
+    const row = (name: string, actedWhen: unknown) =>
+      (su as PrismaClient).toolDefinition.create({
+        data: {
+          tenantId,
+          name,
+          label: name,
+          method: "POST",
+          urlTemplate: TOOL.urlTemplate,
+          allowedHosts: TOOL.allowedHosts,
+          actedWhen: actedWhen as never,
+        },
+      });
+    await row("Registra", { path: "id" });
+    await row("registra", null);
+    const e = await refusal(saveRule(agentA, ["registra"]));
+    expect(e.field).toBe("guardrails.turnReview.rules.0.unlessTools.0");
+    const exact = await row("consulta", { path: "id" });
+    await row("Consulta", null);
+    await saveRule(agentA, ["consulta"]);
+    expect((await rulesOf(agentA))[0]?.unlessTools).toEqual([
+      `http:${exact.id}`,
     ]);
   });
 });

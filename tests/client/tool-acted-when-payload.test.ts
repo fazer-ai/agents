@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { actedWhenPayload } from "@/client/pages/resources/ToolEditModal";
+import {
+  actedWhenPayload,
+  withoutUnchangedActedWhen,
+} from "@/client/pages/resources/ToolEditModal";
 
 // What the HTTP tool editor sends as `actedWhen`. A tool that declares an appointment counts by the
 // appointment's id with no path, and a condition it already carries is sent back as it is, never
@@ -43,5 +46,27 @@ describe("the acted-when declaration the editor sends", () => {
         apptAction: "book",
       }),
     ).toEqual({ path: "booking.status", equals: "confirmed" });
+  });
+
+  // The bug it catches: an editor opened before another tab switched the declaration on saved a
+  // description edit and switched it back off, with no warning about the rules it excuses.
+  test("an edit leaves out a declaration this editor did not change, and sends one it did", () => {
+    const opened = JSON.stringify({
+      ...off,
+      actedOn: false,
+    });
+    const body: { description: string; actedWhen?: unknown } = {
+      description: "x",
+      actedWhen: null,
+    };
+    const changed: { description: string; actedWhen?: unknown } = {
+      description: "x",
+      actedWhen: { path: "status" },
+    };
+    expect([
+      withoutUnchangedActedWhen(body, opened),
+      withoutUnchangedActedWhen(changed, opened),
+      withoutUnchangedActedWhen(body, null),
+    ]).toEqual([{ description: "x" }, changed, body]);
   });
 });

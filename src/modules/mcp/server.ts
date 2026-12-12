@@ -2044,10 +2044,11 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
               path: z.string().optional(),
               equals: z.string().optional(),
             })
+            .strict()
             .nullable()
             .optional()
             .describe(
-              'When a 2xx counts as acted, for turn review rules: {"path":"data.status","equals":"ok"}; no equals = path present. {} only with an appointment. null = off.',
+              'When a 2xx counts as acted for turn review: {"path":"data.status","equals":"ok"}; no equals = path present. {} only with an appointment. null = off.',
             ),
           dry_run: z.boolean().optional(),
         },
@@ -2146,6 +2147,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
               path: z.string().optional(),
               equals: z.string().optional(),
             })
+            .strict()
             .nullable()
             .optional(),
           dry_run: z.boolean().optional(),

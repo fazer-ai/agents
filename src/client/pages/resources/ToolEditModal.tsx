@@ -644,6 +644,22 @@ export function actedWhenPayload(form: {
   };
 }
 
+// An edit sends the declaration only when this editor changed it: the rest of the body is the whole
+// tool as edited, but a declaration switched on, or a condition rewritten, in another tab since this
+// one opened would otherwise be switched off or rolled back here without the warning that names the
+// rules it excuses (`switchActed`).
+export function withoutUnchangedActedWhen<P extends { actedWhen?: unknown }>(
+  payload: P,
+  opened: string | null,
+): P {
+  if (opened === null) return payload;
+  const before = actedWhenPayload(JSON.parse(opened) as ToolForm);
+  if (JSON.stringify(before) !== JSON.stringify(payload.actedWhen))
+    return payload;
+  const { actedWhen: _unchanged, ...rest } = payload;
+  return rest as P;
+}
+
 // The server's own names for what this modal renders, which are the keys of the body above. `name`
 // is derived from the label rather than typed, so a refusal about it is marked on the label — the
 // input the operator can actually change.
@@ -1832,7 +1848,9 @@ export function ToolEditModal({
       const saved = untouched
         ? null
         : await (editId
-            ? api.api.v1.tools({ id: editId }).patch(payload)
+            ? api.api.v1
+                .tools({ id: editId })
+                .patch(withoutUnchangedActedWhen(payload, baselineRef.current))
             : api.api.v1.tools.post(payload));
       if (saved && (saved.error || !saved.data)) {
         if (sessionRef.current === session) setFormError(held(saved.error));

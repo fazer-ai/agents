@@ -17,6 +17,8 @@ export interface ComboItem {
   // picked (an inbox that lost its agent). `note` is said on that chip, beside the label.
   unlisted?: boolean;
   note?: string;
+  // The heading the option is listed under (`groups`), after the options with none.
+  group?: string;
 }
 
 // A toggle drawn at the end of an option's row (the voice picker's "play sample"). It is a menu item of
@@ -58,6 +60,9 @@ type CommonProps = {
   // A floor for the open menu's width, for a narrow field whose options carry a line of description.
   menuMinWidth?: string;
   itemAction?: (item: ComboItem) => ComboItemAction | null;
+  // Headings for the options that name one (`ComboItem.group`), in this order after the rest. `empty`
+  // is said under a heading with no option at all.
+  groups?: { id: string; label: string; empty?: string }[];
   "aria-label"?: string;
 };
 
@@ -103,6 +108,7 @@ export function ComboBox(props: ComboBoxProps) {
     needsCredential,
     menuMinWidth,
     itemAction,
+    groups,
     "aria-label": ariaLabel,
   } = props;
   const multiple = props.multiple === true;
@@ -209,6 +215,55 @@ export function ComboBox(props: ComboBoxProps) {
     (singleSelected?.label && singleSelected.label !== single?.value
       ? (single?.value ?? "")
       : "");
+
+  const renderItem = (m: ComboItem) => {
+    const checked = selectedSet.has(m.id);
+    const action = itemAction?.(m);
+    const item = (
+      <DropdownMenuPrimitive.Item
+        key={m.id}
+        className="text-text-secondary data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors outline-none"
+        onSelect={(e) => {
+          if (multiple) e.preventDefault();
+          pick(m.id);
+        }}
+      >
+        {multiple && (
+          <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+            {checked && (
+              <Check className="text-accent h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </span>
+        )}
+        <ColorDot color={m.color} />
+        <span className="flex-1 truncate">{m.label ?? m.id}</span>
+        {(m.hint ?? (m.label ? m.id : "")) && (
+          <span className="text-text-muted max-w-[45%] truncate text-xs">
+            {m.hint ?? m.id}
+          </span>
+        )}
+      </DropdownMenuPrimitive.Item>
+    );
+    if (!action) return item;
+    return (
+      <div key={m.id} className="flex items-center gap-1">
+        {item}
+        <Tooltip content={action.hint ?? action.label}>
+          <DropdownMenuPrimitive.CheckboxItem
+            checked={action.pressed}
+            aria-label={action.label}
+            onSelect={(e) => {
+              e.preventDefault();
+              action.onPress();
+            }}
+            className="text-text-muted data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary data-[state=checked]:text-accent inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors outline-none"
+          >
+            {action.icon}
+          </DropdownMenuPrimitive.CheckboxItem>
+        </Tooltip>
+      </div>
+    );
+  };
 
   return (
     <div className="flex w-full flex-col gap-1.5">
@@ -382,55 +437,24 @@ export function ComboBox(props: ComboBoxProps) {
                   </div>
                 )}
 
-              {filtered.map((m) => {
-                const checked = selectedSet.has(m.id);
-                const action = itemAction?.(m);
-                const item = (
-                  <DropdownMenuPrimitive.Item
-                    key={m.id}
-                    className="text-text-secondary data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors outline-none"
-                    onSelect={(e) => {
-                      if (multiple) e.preventDefault();
-                      pick(m.id);
-                    }}
-                  >
-                    {multiple && (
-                      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                        {checked && (
-                          <Check
-                            className="text-accent h-3.5 w-3.5"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </span>
-                    )}
-                    <ColorDot color={m.color} />
-                    <span className="flex-1 truncate">{m.label ?? m.id}</span>
-                    {(m.hint ?? (m.label ? m.id : "")) && (
-                      <span className="text-text-muted max-w-[45%] truncate text-xs">
-                        {m.hint ?? m.id}
-                      </span>
-                    )}
-                  </DropdownMenuPrimitive.Item>
-                );
-                if (!action) return item;
+              {filtered.filter((m) => !m.group).map(renderItem)}
+              {groups?.map((group) => {
+                const inGroup = filtered.filter((m) => m.group === group.id);
+                const any = offered.some((m) => m.group === group.id);
+                if (inGroup.length === 0 && (any || !group.empty)) return null;
                 return (
-                  <div key={m.id} className="flex items-center gap-1">
-                    {item}
-                    <Tooltip content={action.hint ?? action.label}>
-                      <DropdownMenuPrimitive.CheckboxItem
-                        checked={action.pressed}
-                        aria-label={action.label}
-                        onSelect={(e) => {
-                          e.preventDefault();
-                          action.onPress();
-                        }}
-                        className="text-text-muted data-[highlighted]:bg-bg-hover data-[highlighted]:text-text-primary data-[state=checked]:text-accent inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors outline-none"
-                      >
-                        {action.icon}
-                      </DropdownMenuPrimitive.CheckboxItem>
-                    </Tooltip>
-                  </div>
+                  <DropdownMenuPrimitive.Group key={group.id}>
+                    <DropdownMenuPrimitive.Label className="text-text-muted px-2 pt-2 pb-1 text-xs font-medium">
+                      {group.label}
+                    </DropdownMenuPrimitive.Label>
+                    {inGroup.length > 0 ? (
+                      inGroup.map(renderItem)
+                    ) : (
+                      <div className="text-text-muted px-2 py-1.5 text-xs">
+                        {group.empty}
+                      </div>
+                    )}
+                  </DropdownMenuPrimitive.Group>
                 );
               })}
             </div>

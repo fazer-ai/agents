@@ -2,7 +2,13 @@ import { MODEL_PROVIDERS, type ModelConfig } from "@/graph/model-config";
 import { PROVIDER_DEFAULT_MODEL } from "@/graph/model-defaults";
 import { modelEndpointVerdict } from "@/graph/model-endpoint";
 import { resolveModelOverride } from "@/graph/model-override";
-import { NATIVE_TOOL_NAMES, TOOLPACK_TOOL_NAMES } from "@/graph/tools/catalog";
+import {
+  isNativeToolName,
+  NATIVE_TOOL_NAMES,
+  RAG_TOOL_NAMES,
+  TOOLPACK_TOOL_NAMES,
+} from "@/graph/tools/catalog";
+import { normalizeToolName } from "@/graph/tools/toolName";
 import { parseDbId } from "@/lib/db-id";
 import { clampToRange } from "@/lib/number-range";
 import { clipText } from "@/lib/text";
@@ -821,17 +827,49 @@ export const TURN_RULE_NON_ACTION_TOOLS: readonly string[] = [
   "calculator",
   "get_current_time",
 ];
-// The tools a rule may name in `unlessTools`: every native and every pack tool, the ones above aside.
-// Each answers whether its call acted (`Outcome`, src/graph/tools/call-scope.ts), which is what the
-// rule reads, and a test refuses one in this list that is built without that contract. An operator's
-// tool (HTTP, MCP, code) is not in it, and a pack name excuses only the pack's own tool
-// (`turnRuleExcusers`, ./turn-review.ts).
+// The product's tools a rule may name in `unlessTools`: every native and every pack tool, the ones
+// above aside. Each answers whether its call acted (`Outcome`, src/graph/tools/call-scope.ts), which
+// is what the rule reads, and a test refuses one in this list that is built without that contract. A
+// pack name excuses only the pack's own tool (`turnRuleExcusers`, ./turn-review.ts).
 export const TURN_RULE_EXCUSING_TOOLS: readonly string[] = [
   ...NATIVE_TOOL_NAMES,
   ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
 ].filter((n) => !TURN_RULE_NON_ACTION_TOOLS.includes(n));
 export const isTurnRuleExcusingTool = (name: unknown): name is string =>
   typeof name === "string" && TURN_RULE_EXCUSING_TOOLS.includes(name);
+
+// How many of the operator's own tools one rule may name.
+export const TURN_RULE_OPERATOR_TOOLS_MAX = 20;
+export const TURN_RULE_TOOLS_MAX =
+  TURN_RULE_EXCUSING_TOOLS.length + TURN_RULE_OPERATOR_TOOLS_MAX;
+
+// How a rule stores one of the operator's own HTTP tools: by the tool's id, never by its name, so a
+// rename, a code tool taking a freed name or a name written in another case cannot move the rule.
+// Such a tool excuses a rule only by its operator's declaration of how its response says it acted,
+// which the write asks of the tool (`resolveTurnRuleTools`, src/modules/agents/service.ts) and the
+// gate reads off the call's result (docs/turn-review.md).
+const OPERATOR_TOOL_REF = /^http:[1-9][0-9]{0,18}$/;
+export const operatorToolRef = (id: bigint | string): string => `http:${id}`;
+export const isTurnRuleOperatorToolRef = (name: unknown): name is string =>
+  typeof name === "string" && OPERATOR_TOOL_REF.test(name);
+
+// A name a writer may give for one of its HTTP tools, which the write turns into the tool's ref:
+// written as the model sees it, and not reserved by a native or the knowledge base.
+export const isTurnRuleOperatorToolName = (name: unknown): name is string =>
+  typeof name === "string" &&
+  name !== "" &&
+  normalizeToolName(name) === name &&
+  !isNativeToolName(name) &&
+  !(RAG_TOOL_NAMES as readonly string[]).includes(name) &&
+  !isTurnRuleExcusingTool(name);
+
+// Every entry a stored rule may carry: a product tool's name, or an operator tool's ref.
+export const isTurnRuleNameableTool = (name: unknown): name is string =>
+  isTurnRuleExcusingTool(name) || isTurnRuleOperatorToolRef(name);
+
+// What a write may send, which is the stored form plus an operator tool's name.
+export const isTurnRuleWritableTool = (name: unknown): name is string =>
+  isTurnRuleNameableTool(name) || isTurnRuleOperatorToolName(name);
 
 // The names a stored rule asks for, as written: `unlessTools` when it is a list, else the single
 // `unlessTool` of a rule written before the list. Trimmed and deduplicated, nothing filtered.
@@ -896,12 +934,15 @@ function readTurnRule(v: unknown, compiled = true): TurnReviewRule | null {
   if (!note || note.length > TURN_RULE_NOTE_MAX) return null;
   const problem = turnRulePatternProblem(pattern);
   if (problem && (compiled || problem !== "invalid")) return null;
-  // A stored name outside the list is no exception: the rule stays and that name is dropped, which
-  // is the closed way to fail.
+  // A stored entry no rule may carry is no exception: the rule stays and that entry is dropped, which
+  // is the closed way to fail. An operator tool's ref stays: the gate takes it only from a call whose
+  // result carries that tool's declaration that it acted.
   return {
     name,
     pattern,
-    unlessTools: turnRuleToolsOf(b).filter(isTurnRuleExcusingTool),
+    unlessTools: turnRuleToolsOf(b)
+      .filter(isTurnRuleNameableTool)
+      .filter((_, i) => i < TURN_RULE_TOOLS_MAX),
     note,
   };
 }

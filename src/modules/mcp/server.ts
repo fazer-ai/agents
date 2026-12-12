@@ -2039,6 +2039,16 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .describe(
               "GENERIC integration id this tool mints {{conversation_ref}} for (your system posts it back to that webhook). Required when a template uses it; null clears.",
             ),
+          acted_when: z
+            .object({
+              path: z.string().optional(),
+              equals: z.string().optional(),
+            })
+            .nullable()
+            .optional()
+            .describe(
+              'When a 2xx counts as acted, for turn review rules: {"path":"data.status","equals":"ok"}; no equals = path present. {} only with an appointment. null = off.',
+            ),
           dry_run: z.boolean().optional(),
         },
       },
@@ -2064,6 +2074,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           silence_truncation_alert?: boolean;
           sensitive?: boolean;
           conversation_ref_integration_id?: string | number | null;
+          acted_when?: { path?: string; equals?: string } | null;
           dry_run?: boolean;
         },
         eff,
@@ -2130,6 +2141,13 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             .describe(
               "GENERIC integration id this tool mints {{conversation_ref}} for (your system posts it back to that webhook). Required when a template uses it; null clears.",
             ),
+          acted_when: z
+            .object({
+              path: z.string().optional(),
+              equals: z.string().optional(),
+            })
+            .nullable()
+            .optional(),
           dry_run: z.boolean().optional(),
         },
       },
@@ -2156,6 +2174,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           silence_truncation_alert?: boolean;
           sensitive?: boolean;
           conversation_ref_integration_id?: string | number | null;
+          acted_when?: { path?: string; equals?: string } | null;
           dry_run?: boolean;
         },
         eff,

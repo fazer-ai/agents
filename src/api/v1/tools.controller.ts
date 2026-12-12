@@ -34,6 +34,9 @@ import {
 // translate('errors.toolSecretFieldNeedsMultiField', 'A secret.<field> placeholder reads one field of a multi-field credential, and the credential attached to this tool is of the "{{kind}}" type, which has no fields. Use the secret placeholder alone, or attach a multi-field credential.')
 // translate('errors.toolSecretWholeOnMultiField', 'The credential attached to this tool has several fields, so the secret placeholder alone has no single value to send. Name the field instead (secret.<field>).')
 // translate('errors.toolDefinitionNotFound', 'Tool definition not found.')
+// translate('errors.toolActedWhenPathRequired', 'Choose the path in the response that shows the call acted.')
+// translate('errors.toolActedWhenEqualsNeedsPath', 'An expected value needs a path in the response to compare with.')
+// translate('errors.toolActedWhenInvalid', 'The turn review condition is invalid: a path is dot-separated keys with numeric array indexes, e.g. data.items.0.id.')
 // translate('errors.toolMaxResponseCharsOutOfRange', 'The response limit must be a whole number from {{min}} to {{max}} characters, or empty for the default.')
 // translate('errors.toolNameTaken', 'That tool name is already in use.')
 // translate('errors.toolNameReserved', 'That name belongs to a built-in tool; choose another.')
@@ -158,6 +161,24 @@ export const writeBody = t.Object({
       description:
         'What this tool\'s RESPONSE says about an appointment, so the platform can hold follow-ups while the booking stands and can remind ahead of it. Omit or null when the tool has nothing to do with appointments. Shape: {action:"book"|"cancel", idPath, startPath (book only), provider?, summaryPath?, reminderOffsetsHours?(hours before the start, e.g. [24,1]; at most 5, clamped to 1-8760h; absent arms no reminder), askConfirmationOnLast?}. A path is dot-separated keys, a numeric segment indexing an array: "data.items.0.id". The id has to be the same one the CANCEL tool answers with. `provider` names the booking system these ids belong to (lowercase slug, e.g. "feegow"): only needed when a tenant has MORE THAN ONE booking system, since an id is unique only within the system that issued it. The book and cancel tools of the same system must carry the SAME provider, or the cancel reaches no record. Reserved: "google_calendar".',
     }),
+  ),
+  actedWhen: t.Optional(
+    t.Union(
+      [
+        t.Object(
+          {
+            path: t.Optional(t.String()),
+            equals: t.Optional(t.String()),
+          },
+          { additionalProperties: false },
+        ),
+        t.Null(),
+      ],
+      {
+        description:
+          'How this tool\'s RESPONSE says the call acted, so a turn review rule may name it (guardrails.turnReview.rules[].unlessTools). {"path":"data.status","equals":"confirmed"}: a 2xx whose JSON body has that value at that path (compared as JSON text, so true reads "true"). Without `equals`, the path only has to be present and not null or empty. `path` is required unless the tool declares an `appointment`, whose id in a 2xx response is then enough (`{}`). A status declared in `expectedStatuses` never counts. null turns it off.',
+      },
+    ),
   ),
   conversationRefIntegrationId: t.Optional(
     t.Union([t.String(), tRanged(ROW_ID_RANGE), t.Null()], {

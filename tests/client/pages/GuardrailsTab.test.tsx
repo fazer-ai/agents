@@ -1363,6 +1363,90 @@ describe("GuardrailsTab turn review rules", () => {
       "handoff_to_human",
     ]);
   });
+
+  // A rule names an operator's tool by its ref, and its chip says what became of that tool: one that
+  // stopped saying when it acted, one deleted, or nothing to say yet while the list is unreadable.
+  test("the account's declared tools are offered by ref under their own heading, and a stored ref says what became of its tool", async () => {
+    const previous = globalThis.fetch;
+    let failing = false;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/api/v1/tools" && failing)
+        return new Response("{}", { status: 500 });
+      return new Response(
+        JSON.stringify({
+          entries: [],
+          tools:
+            path === "/api/v1/tools"
+              ? [
+                  {
+                    id: "5",
+                    label: "Registra pedido",
+                    actedWhen: { path: "id" },
+                  },
+                  { id: "6", label: "Consulta pedido", actedWhen: null },
+                ]
+              : [],
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof globalThis.fetch;
+    try {
+      const c = reviewing();
+      c.turnReview.rules = [
+        {
+          name: "a",
+          pattern: "a",
+          unlessTools: ["http:6", "http:9"],
+          note: "n",
+        },
+      ];
+      render(<Dirty initial={c} />);
+      const chips = () => at("gr-turn-rule-0-tools").textContent ?? "";
+      await waitFor(() => expect(chips()).toContain("tool deleted"));
+      const drawn = chips();
+      fireEvent.pointerDown(
+        within(at("gr-turn-rule-0-tools")).getByRole("button", {
+          name: "Unless one of these tools acted in the turn",
+        }),
+        { button: 0, ctrlKey: false },
+      );
+      const menu = await screen.findByRole("menu");
+      const heading = within(menu).queryByText("Your tools") !== null;
+      const offeredOff = within(menu).queryByRole("menuitem", {
+        name: /Consulta pedido/,
+      });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: "Registra pedido" }),
+      );
+      expect([
+        drawn.includes("Consulta pedido"),
+        drawn.includes("does not say when it acted"),
+        drawn.includes("Unknown tool"),
+        heading,
+        offeredOff,
+        form?.turnReview.rules[0]?.unlessTools,
+      ]).toEqual([
+        true,
+        true,
+        true,
+        true,
+        null,
+        ["http:6", "http:9", "http:5"],
+      ]);
+
+      // The list unreadable: the chips keep the refs and say only that.
+      cleanup();
+      failing = true;
+      render(<Dirty initial={c} />);
+      await waitFor(() =>
+        expect(chips()).toContain("could not load your tools"),
+      );
+      expect(chips().includes("tool deleted")).toBe(false);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
 });
 
 describe("GuardrailsTab chat model base URL", () => {

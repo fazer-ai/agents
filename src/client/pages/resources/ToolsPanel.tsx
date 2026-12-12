@@ -1,5 +1,11 @@
 import { Code2, Link2, Trash2, Webhook, Wrench } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   type AgentRef,
@@ -51,6 +57,15 @@ export function ToolsPanel() {
   }>();
   const [refs, setRefs] = useState<AgentRef[] | null>(null);
   const [deleteRefs, setDeleteRefs] = useState<AgentRef[] | null>(null);
+  // The agents whose turn review rules name the HTTP tool about to be deleted, granted or not: null
+  // while they load, when Delete waits, and "error" when the lookup failed, when Delete asks to be
+  // pressed knowing that.
+  const [deleteRuleRefs, setDeleteRuleRefs] = useState<
+    AgentRef[] | null | "error"
+  >([]);
+  // The delete dialog the references below answer for: an answer for a tool whose dialog was since
+  // closed or replaced is dropped.
+  const deleteAskRef = useRef(0);
   const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
@@ -103,9 +118,25 @@ export function ToolsPanel() {
   }
 
   async function askDelete(tool: MergedTool) {
+    const ask = ++deleteAskRef.current;
     setDeleteRefs(null);
+    setDeleteRuleRefs(tool.kind === "http" ? null : []);
     deleteModal.open({ kind: tool.kind, id: tool.id, name: tool.label });
-    setDeleteRefs(await loadRefs(tool.kind, tool.id));
+    if (tool.kind !== "http") {
+      const refs = await loadRefs(tool.kind, tool.id);
+      if (deleteAskRef.current === ask) setDeleteRefs(refs);
+      return;
+    }
+    const data = await api.api.v1
+      .tools({ id: tool.id })
+      .references.get()
+      .then((r) => r.data)
+      .catch(() => null);
+    if (deleteAskRef.current !== ask) return;
+    setDeleteRefs(data ? [...data.references.agents] : null);
+    setDeleteRuleRefs(
+      data ? [...(data.references.turnRuleAgents ?? [])] : "error",
+    );
   }
 
   async function confirmDelete() {
@@ -357,8 +388,15 @@ export function ToolsPanel() {
             >
               {t("common.cancel", "Cancel")}
             </Button>
-            <Button variant="danger" onClick={confirmDelete} loading={deleting}>
-              {t("common.delete", "Delete")}
+            <Button
+              variant="danger"
+              onClick={confirmDelete}
+              loading={deleting}
+              disabled={deleteRuleRefs === null}
+            >
+              {deleteRuleRefs === "error"
+                ? t("tools.deleteAnyway", "Delete anyway")
+                : t("common.delete", "Delete")}
             </Button>
           </div>
         }
@@ -379,6 +417,25 @@ export function ToolsPanel() {
             </p>
           )}
           <AgentReferences agents={deleteRefs} />
+          {deleteRuleRefs === "error" ? (
+            <p className="text-warning text-sm">
+              {t(
+                "tools.ruleRefsUnknown",
+                "Could not check which turn review rules name this tool. A rule that names it stays, and this tool will no longer excuse it.",
+              )}
+            </p>
+          ) : (
+            deleteRuleRefs &&
+            deleteRuleRefs.length > 0 && (
+              <p className="text-warning text-sm">
+                {t(
+                  "tools.deleteRuleRefsWarning",
+                  "Turn review rules of these agents name this tool: {{agents}}. The rules stay, and this tool will no longer excuse them.",
+                  { agents: deleteRuleRefs.map((a) => a.name).join(", ") },
+                )}
+              </p>
+            )
+          )}
         </div>
       </Modal>
     </div>

@@ -84,8 +84,11 @@ import { ensureTenantSweep } from "@/modules/followups/handlers";
 import { readFollowUpConfig } from "@/modules/followups/settings";
 import { readSnoozedFollowUpConfig } from "@/modules/followups/snoozed-settings";
 import {
-  isTurnRuleExcusingTool,
+  isTurnRuleNameableTool,
+  isTurnRuleOperatorToolName,
+  isTurnRuleOperatorToolRef,
   MAX_TURN_REVIEW_RULES,
+  operatorToolRef,
   readGuardrailsConfig,
   storeTurnRuleTools,
   storeTurnRuleToolsInPlace,
@@ -102,6 +105,8 @@ import {
   assertSettingsServiceWindow,
 } from "@/modules/service-window/save";
 import { isOneOf, SIGNATURE_CHOICES } from "@/modules/signature/domains";
+import { readActedWhen } from "@/modules/tool-definitions/acted-when";
+import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import { lockToolNames } from "@/modules/tool-definitions/namespace";
 import { requireVaultRefFor } from "@/modules/vault/service";
 import { syncVoiceAgentInboxes } from "@/modules/voice-call/inboxes";
@@ -955,6 +960,14 @@ function expectedType(type: string): Expected {
   };
 }
 
+// What a turn review rule may name, for the static refusal and for the write's own question about
+// the account's tools (`assertTurnRuleTools`).
+const TURN_RULE_TOOL_EXPECTED: Expected = {
+  message:
+    "a product tool, or one of your HTTP tools that declares when it acted",
+  key: "errors.settingsExpectedTurnRuleTool",
+};
+
 function describeExpected(issue: z.core.$ZodIssue): Expected {
   if (issue.code === "invalid_value") {
     const values = issue.values.map((v) => JSON.stringify(v)).join(", ");
@@ -1023,6 +1036,9 @@ function describeExpected(issue: z.core.$ZodIssue): Expected {
       message: "an http(s) URL",
       key: "errors.settingsExpectedHttpUrl",
     };
+  }
+  if (issue.code === "custom" && issue.params?.expected === "turnRuleTool") {
+    return TURN_RULE_TOOL_EXPECTED;
   }
   if (issue.code === "custom" && issue.params?.expected === "regex") {
     return {
@@ -1529,7 +1545,7 @@ export function dropUnusableImportedSettingsInPlace(
       const tools: string[] = [];
       for (const [j, raw] of asked.entries()) {
         const name = typeof raw === "string" ? raw.trim() : raw;
-        if (isTurnRuleExcusingTool(name)) {
+        if (isTurnRuleNameableTool(name)) {
           if (!tools.includes(name)) tools.push(name);
         } else
           takePath(
@@ -2136,6 +2152,131 @@ export async function assertReferenceKnowledgeBasesUsable(
   );
 }
 
+// The entries of each turn review rule, each where the writer put it: `rules.<i>.unlessTools.<j>`, or
+// `rules.<i>.unlessTool` for a rule written in the single-tool form, with a setter that rewrites it.
+function turnRuleEntries(
+  settings: unknown,
+): { path: string; value: unknown; set: (v: string) => void }[] {
+  const rules = (
+    (settings as { guardrails?: { turnReview?: { rules?: unknown } } } | null)
+      ?.guardrails?.turnReview as { rules?: unknown } | undefined
+  )?.rules;
+  if (!Array.isArray(rules)) return [];
+  const out: { path: string; value: unknown; set: (v: string) => void }[] = [];
+  for (const [i, rule] of rules.entries()) {
+    const r = plainObject(rule);
+    if (!r) continue;
+    const at = `guardrails.turnReview.rules.${i}`;
+    if (Array.isArray(r.unlessTools)) {
+      const list = r.unlessTools as unknown[];
+      for (const [j, v] of list.entries())
+        out.push({
+          path: `${at}.unlessTools.${j}`,
+          value: typeof v === "string" ? v.trim() : v,
+          set: (to) => {
+            list[j] = to;
+          },
+        });
+    } else if (r.unlessTool != null)
+      out.push({
+        path: `${at}.unlessTool`,
+        value:
+          typeof r.unlessTool === "string" ? r.unlessTool.trim() : r.unlessTool,
+        set: (to) => {
+          r.unlessTool = to;
+        },
+      });
+  }
+  return out;
+}
+
+// The account's HTTP tools that declare when they acted: their refs, and the same refs by the name
+// the model calls each one by.
+export async function declaredOperatorTools(
+  db: ScopedDb,
+): Promise<{ refs: Set<string>; byName: Map<string, string> }> {
+  const rows = await db.toolDefinition.findMany({
+    select: { id: true, name: true, actedWhen: true, appointment: true },
+  });
+  const refs = new Set<string>();
+  const byName = new Map<string, string>();
+  for (const t of rows) {
+    const when = readActedWhen(
+      t.actedWhen,
+      readAppointmentDeclaration(t.appointment),
+    );
+    if (when === null) continue;
+    const ref = operatorToolRef(t.id);
+    refs.add(ref);
+    byName.set(normalizeToolName(t.name), ref);
+  }
+  return { refs, byName };
+}
+
+// A rule that names one of the operator's own tools is excused only by a call whose response met that
+// tool's declaration of when it acted, so the write takes the tool by its ref (`http:<id>`) or by its
+// name, which it turns into the ref, and asks that it be one of the account's HTTP tools with the
+// declaration on. A ref the stored rules already carry is not asked again, wherever it now sits: a
+// rule whose tool was since switched off or deleted saves untouched and fires as before. Asked on the
+// bag as the writer sent it, so a refusal names the writer's own field. Rewrites the bag in place.
+async function resolveTurnRuleTools(
+  db: ScopedDb,
+  settings: unknown,
+  stored: unknown,
+): Promise<void> {
+  const entries = turnRuleEntries(settings).filter(
+    (e) =>
+      isTurnRuleOperatorToolRef(e.value) || isTurnRuleOperatorToolName(e.value),
+  );
+  if (entries.length === 0) return;
+  const kept = new Set(
+    turnRuleEntries(stored)
+      .map((e) => e.value)
+      .filter(isTurnRuleOperatorToolRef),
+  );
+  const declared = await declaredOperatorTools(db);
+  for (const e of entries) {
+    const value = e.value as string;
+    const ref = isTurnRuleOperatorToolRef(value)
+      ? value
+      : declared.byName.get(value);
+    if (ref !== undefined && (kept.has(ref) || declared.refs.has(ref))) {
+      e.set(ref);
+      continue;
+    }
+    throw new InvalidSettingsValueError(
+      e.path,
+      TURN_RULE_TOOL_EXPECTED,
+      JSON.stringify(value),
+    );
+  }
+}
+
+// The same question for a preview, as the apply asks it, on a copy of the bag.
+export async function assertTurnRuleToolsUsable(
+  ctx: TenantContext,
+  settings: unknown,
+  stored: unknown,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, ctx, (db) =>
+    resolveTurnRuleTools(db, structuredClone(settings), stored),
+  );
+}
+
+// For a patch merged into the stored bag through the readers, which keep only refs: its names are
+// turned into refs first, in place, or the merge would drop them without a word.
+export async function resolveTurnRuleToolsInPlace(
+  ctx: TenantContext,
+  settings: unknown,
+  stored: unknown,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, ctx, (db) =>
+    resolveTurnRuleTools(db, settings, stored),
+  );
+}
+
 // The same question for a preview, which holds no transaction: what `assertDecisionActionArgs` would
 // refuse on the apply, asked so a dry run does not approve what the write then refuses.
 export async function assertDecisionActionArgsUsable(
@@ -2436,7 +2577,6 @@ export async function updateAgentAndGrants(
     // LAST of the settings rules, after both strips: the dedicated rules above answer their fields
     // with their own sentences, and a retired or derived key is gone before the schema is asked.
     assertSettingsClosedValues(rest.settings, before?.settings);
-    storeTurnRuleToolsInPlace(rest.settings);
     // NOTE: An inbox OBSERVER answers nothing whatever its mode, so a non-monitoring mode is refused
     // while an observer row stands: the binding has to go first. Asked of the TARGET mode, not the
     // move, so a race that left a production observer cannot pass every later write.
@@ -2461,6 +2601,8 @@ export async function updateAgentAndGrants(
     });
     await assertDecisionActionArgs(db, rest.settings, before?.settings);
     await assertReferenceKnowledgeBases(db, rest.settings, before?.settings);
+    await resolveTurnRuleTools(db, rest.settings, before?.settings);
+    storeTurnRuleToolsInPlace(rest.settings);
     // See settingsForStorage: what is STORED is normalized on the way in, on every write path, not
     // only when it is read back.
     withTurnReviewJudgeInPlace(rest.settings, before?.settings);
@@ -2705,7 +2847,6 @@ export function assertAgentCreatable(input: AgentCreate): {
   assertSettingsProtectedLabels(input.settings, undefined);
   assertResolveLabelsNotProtected(input.settings);
   assertSettingsClosedValues(input.settings, undefined);
-  storeTurnRuleToolsInPlace(input.settings);
   const data = parseInput(agentCreateSchema, input);
   assertVoiceAgentMode(data.kind ?? "text", data.mode);
   validateModelConfigForWrite(data.modelConfig);
@@ -2767,6 +2908,8 @@ export async function createAgent(
     await assertCredentialRefsResolve(db, data, {});
     await assertDecisionActionArgs(db, data.settings, undefined);
     await assertReferenceKnowledgeBases(db, data.settings, undefined);
+    await resolveTurnRuleTools(db, data.settings, undefined);
+    storeTurnRuleToolsInPlace(data.settings);
     withTurnReviewJudgeInPlace(data.settings, undefined);
     const createShape = {
       enabled: data.enabled ?? true,

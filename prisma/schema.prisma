@@ -2215,6 +2215,9 @@ model ToolDefinition {
   // because the operator writes the tool. This column is where it says the same thing instead
   // (issue #352). See src/modules/tool-definitions/appointment.ts for the reader.
   appointment                  Json?
+  // How the response says the call acted, for a turn review rule: { path?, equals? }, null when the
+  // tool says nothing (src/modules/tool-definitions/acted-when.ts).
+  actedWhen                    Json?    @map("acted_when")
   // The GENERIC integration instance this tool hands `{{conversation_ref}}` for (issue #818): the
   // handle the operator's own system later sends back to that instance's webhook to reach this
   // conversation. Required when a template uses the variable, refused at write otherwise; SET NULL

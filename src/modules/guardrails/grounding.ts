@@ -11,6 +11,7 @@ import {
   isMemoryHead,
   isUnranToolResult,
   pairedResults,
+  reportedDeclaredActed,
   reportedNoEffect,
 } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
@@ -80,6 +81,9 @@ export interface GroundingToolCall {
   // A call that ran and reported that it did not do what it was asked (`reportedNoEffect`): a fence
   // or a precondition refused it, or the write changed nothing. Its result reads as an ordinary one.
   noEffect?: true;
+  // The ref (`http:<id>`) of an operator's tool whose response met its declared condition for "this
+  // call acted" (`reportedDeclaredActed`): what lets that tool excuse a turn review rule.
+  declaredActed?: string;
 }
 
 export interface GroundingReviewInput {
@@ -250,6 +254,9 @@ function toolCallsIn(
         ...(notRun ? { notRun: true as const } : {}),
         ...(res.isError && !notRun ? { isError: true as const } : {}),
         ...(!notRun && reportedNoEffect(r) ? { noEffect: true as const } : {}),
+        ...(!notRun && !res.isError && reportedDeclaredActed(r) !== null
+          ? { declaredActed: reportedDeclaredActed(r) as string }
+          : {}),
       });
     }
   }

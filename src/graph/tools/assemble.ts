@@ -3,6 +3,7 @@ import type { AgentToolSource, Prisma } from "@/../generated/prisma/client";
 import type { ScopedDb } from "@/lib/tenancy";
 import type { DocumentField } from "@/modules/documents/blocks";
 import { parseTemplateContent } from "@/modules/documents/validate";
+import { operatorToolRef } from "@/modules/guardrails/settings";
 import type { IntegrationSelection } from "@/modules/integrations/toolpacks";
 import { readMcpHeaders } from "@/modules/mcp-connections/headers";
 import { isManagedOAuthKind } from "@/modules/vault/secret-types";
@@ -69,6 +70,8 @@ export interface LoadedHttpToolDef {
   // What this tool's response declares about an appointment, or null when it declares nothing.
   // Required for the same reason as `expectedStatuses`.
   appointment: unknown;
+  // How its response says the call acted, for a turn review rule, or null.
+  actedWhen?: unknown;
   // What this tool's response should look like by the time it reaches the model. Required for the
   // same reason as the two above.
   outputSchema: unknown;
@@ -178,6 +181,7 @@ const GRANT_SELECT = {
       ackMessage: true,
       expectedStatuses: true,
       appointment: true,
+      actedWhen: true,
       outputSchema: true,
       conversationRefIntegrationId: true,
       maxResponseChars: true,
@@ -376,6 +380,7 @@ export async function selectionsFromRows(
           body: td.body,
           expectedStatuses: td.expectedStatuses,
           appointment: td.appointment,
+          actedWhen: td.actedWhen,
           outputSchema: td.outputSchema,
           conversationRefIntegrationId: td.conversationRefIntegrationId,
           maxResponseChars: td.maxResponseChars,
@@ -585,6 +590,8 @@ export function buildHttpTools(
       body: d.body,
       expectedStatuses: d.expectedStatuses,
       appointment: d.appointment,
+      actedWhen: d.actedWhen,
+      actedRef: operatorToolRef(d.id),
       outputSchema: d.outputSchema,
       conversationRefIntegrationId: d.conversationRefIntegrationId,
       maxResponseChars: d.maxResponseChars,

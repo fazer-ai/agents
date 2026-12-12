@@ -18,7 +18,20 @@ describe("the acted-when declaration the editor sends", () => {
         actedEquals: " confirmed ",
       }),
       actedWhenPayload({ ...off, actedOn: true, actedEquals: "confirmed" }),
-    ]).toEqual([null, {}, { path: "status", equals: "confirmed" }, {}]);
+    ]).toEqual([null, {}, { path: "status", equals: " confirmed " }, {}]);
+  });
+
+  test("the expected value goes as typed, spaces included, and only an empty one is left out", () => {
+    const on = { ...off, actedOn: true, actedPath: "status" };
+    expect([
+      actedWhenPayload({ ...on, actedEquals: "OK " }),
+      actedWhenPayload({ ...on, actedEquals: " " }),
+      actedWhenPayload({ ...on, actedEquals: "" }),
+    ]).toEqual([
+      { path: "status", equals: "OK " },
+      { path: "status", equals: " " },
+      { path: "status" },
+    ]);
   });
 
   test("an appointment tool keeps the condition it carries", () => {

@@ -1,5 +1,11 @@
 import { Code2, Link2, Trash2, Webhook, Wrench } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   type AgentRef,
@@ -53,6 +59,9 @@ export function ToolsPanel() {
   const [deleteRefs, setDeleteRefs] = useState<AgentRef[] | null>(null);
   // The agents whose turn review rules name the HTTP tool about to be deleted, granted or not.
   const [deleteRuleRefs, setDeleteRuleRefs] = useState<AgentRef[]>([]);
+  // The delete dialog the references below answer for: an answer for a tool whose dialog was since
+  // closed or replaced is dropped.
+  const deleteAskRef = useRef(0);
   const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
@@ -105,14 +114,17 @@ export function ToolsPanel() {
   }
 
   async function askDelete(tool: MergedTool) {
+    const ask = ++deleteAskRef.current;
     setDeleteRefs(null);
     setDeleteRuleRefs([]);
     deleteModal.open({ kind: tool.kind, id: tool.id, name: tool.label });
     if (tool.kind !== "http") {
-      setDeleteRefs(await loadRefs(tool.kind, tool.id));
+      const refs = await loadRefs(tool.kind, tool.id);
+      if (deleteAskRef.current === ask) setDeleteRefs(refs);
       return;
     }
     const { data } = await api.api.v1.tools({ id: tool.id }).references.get();
+    if (deleteAskRef.current !== ask) return;
     setDeleteRefs(data ? [...data.references.agents] : null);
     setDeleteRuleRefs([...(data?.references.turnRuleAgents ?? [])]);
   }

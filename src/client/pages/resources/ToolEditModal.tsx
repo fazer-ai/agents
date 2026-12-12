@@ -636,10 +636,11 @@ export function actedWhenPayload(form: {
 }): { path?: string; equals?: string } | null {
   if (!form.actedOn) return null;
   const path = form.actedPath.trim();
-  const equals = form.actedEquals.trim();
+  // The expected value is compared as written, spaces included, so it is sent as typed.
+  const equals = form.actedEquals;
   return {
     ...(path ? { path } : {}),
-    ...(path && equals ? { equals } : {}),
+    ...(path && equals !== "" ? { equals } : {}),
   };
 }
 
@@ -1706,6 +1707,7 @@ export function ToolEditModal({
     return () => {
       sessionRef.current = null;
       testModal.close();
+      actedOffConfirm.close();
     };
   });
 
@@ -1760,7 +1762,11 @@ export function ToolEditModal({
       setForm((f) => ({ ...f, actedOn: on }));
       return;
     }
+    // The opening this lookup belongs to: an answer arriving after the editor closed, or moved on to
+    // another tool, must not switch that one off.
+    const session = sessionRef.current;
     const { data } = await api.api.v1.tools({ id: editId }).references.get();
+    if (sessionRef.current !== session) return;
     const agents = data?.references.turnRuleAgents ?? [];
     if (agents.length === 0) {
       setForm((f) => ({ ...f, actedOn: false }));

@@ -996,7 +996,7 @@ describe("GuardrailsTab turn review rules", () => {
 
   // The bug it catches: a rule saved half-written, which the server refuses with a path the operator
   // has to decode. A pattern this browser cannot compile only warns: the server's engine decides.
-  test("a new rule holds Save until its fields are filled, and a pattern the browser refuses only warns", () => {
+  test("a new rule holds Save until its fields are filled, and a pattern the browser refuses only warns", async () => {
     render(<Dirty initial={reviewing()} />);
     const before = saveHeld();
     fireEvent.click(at("gr-turn-rule-add"));
@@ -1015,9 +1015,17 @@ describe("GuardrailsTab turn review rules", () => {
     fireEvent.change(at("gr-turn-rule-0-pattern"), {
       target: { value: "vou (encaminhar|passar)" },
     });
-    fireEvent.change(at("gr-turn-rule-0-tool"), {
-      target: { value: "handoff_to_human" },
-    });
+    fireEvent.pointerDown(
+      within(at("gr-turn-rule-0-tools")).getByRole("button", {
+        name: "Unless one of these tools acted in the turn",
+      }),
+      { button: 0, ctrlKey: false },
+    );
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(
+      within(menu).getByRole("menuitem", { name: "Hand off to human" }),
+    );
+    fireEvent.keyDown(menu, { key: "Escape" });
     expect([before, blank, invalid, said, saveHeld()]).toEqual([
       false,
       true,
@@ -1029,24 +1037,28 @@ describe("GuardrailsTab turn review rules", () => {
       {
         name: "promessa",
         pattern: "vou (encaminhar|passar)",
-        unlessTool: "handoff_to_human",
+        unlessTools: ["handoff_to_human"],
         note: "Chame a ferramenta.",
       },
     ]);
   });
 
-  test("a rule is taken out by its own button, and an emptied tool is stored as none", () => {
+  test("a rule is taken out by its own button, and an emptied tool list is stored as none", () => {
     const c = reviewing();
     c.turnReview.rules = [
-      { name: "a", pattern: "a", unlessTool: "handoff_to_human", note: "n" },
-      { name: "b", pattern: "b", unlessTool: null, note: "n" },
+      { name: "a", pattern: "a", unlessTools: ["handoff_to_human"], note: "n" },
+      { name: "b", pattern: "b", unlessTools: [], note: "n" },
     ];
     render(<Dirty initial={c} />);
-    fireEvent.change(at("gr-turn-rule-0-tool"), { target: { value: "" } });
-    const cleared = form?.turnReview.rules[0]?.unlessTool;
+    fireEvent.click(
+      within(at("gr-turn-rule-0-tools")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+    const cleared = form?.turnReview.rules[0]?.unlessTools;
     fireEvent.click(at("gr-turn-rule-0-remove"));
     expect([cleared, form?.turnReview.rules.map((r) => r.name)]).toEqual([
-      null,
+      [],
       ["b"],
     ]);
   });
@@ -1067,7 +1079,7 @@ describe("GuardrailsTab turn review rules", () => {
   // save, which the server refused whole, edits of the other tabs included, with nothing on screen
   // to fix.
   test("switching turn review or the guardrails off takes a half-written rule out, and keeps a whole one", () => {
-    const whole = { name: "a", pattern: "a", unlessTool: null, note: "n" };
+    const whole = { name: "a", pattern: "a", unlessTools: [], note: "n" };
     const c = reviewing();
     c.turnReview.rules = [whole];
     render(<Dirty initial={c} />);
@@ -1091,8 +1103,8 @@ describe("GuardrailsTab turn review rules", () => {
   // The bug it catches: a saved rule mid-edit when the section was switched off left the form, and
   // the save removed a protection nobody deleted. Kept by place, so a removal above must not shift it.
   test("a saved rule mid-edit goes back to what it was when the section is switched off, also after a removal above it", () => {
-    const first = { name: "a", pattern: "a", unlessTool: null, note: "n" };
-    const second = { name: "b", pattern: "b", unlessTool: null, note: "n" };
+    const first = { name: "a", pattern: "a", unlessTools: [], note: "n" };
+    const second = { name: "b", pattern: "b", unlessTools: [], note: "n" };
     const c = reviewing();
     c.turnReview.rules = [first, second];
     render(<Dirty initial={c} />);
@@ -1111,7 +1123,7 @@ describe("GuardrailsTab turn review rules", () => {
   // The bug it catches: the whole versions kept in the tab, which unmounts on a tab switch, so an
   // edit left invalid, a visit to another tab and the switch turned off deleted the saved rule.
   test("a saved rule mid-edit survives a visit to another tab before the section is switched off", () => {
-    const saved = { name: "a", pattern: "a", unlessTool: null, note: "n" };
+    const saved = { name: "a", pattern: "a", unlessTools: [], note: "n" };
     const c = reviewing();
     c.turnReview.rules = [saved];
     render(<Dirty initial={c} />);
@@ -1127,8 +1139,8 @@ describe("GuardrailsTab turn review rules", () => {
   // shown nowhere near the rule, and with the section then switched off the refused draft stayed
   // in the hidden block, so not even the switch could be saved.
   test("a pattern the server refused is said under its field, and hiding the rules puts back what the server holds", () => {
-    const saved = { name: "a", pattern: "a", unlessTool: null, note: "n" };
-    const fresh = { name: "b", pattern: "b{2}", unlessTool: null, note: "n" };
+    const saved = { name: "a", pattern: "a", unlessTools: [], note: "n" };
+    const fresh = { name: "b", pattern: "b{2}", unlessTools: [], note: "n" };
     const c = reviewing();
     c.turnReview.rules = [saved];
     render(
@@ -1162,8 +1174,8 @@ describe("GuardrailsTab turn review rules", () => {
   // The bug it catches: the refusal was kept by the rule's place, so removing a rule above it
   // left the refused one unmarked, and hiding the section then kept its refused pattern.
   test("the server's refusal of a pattern follows its rule when one above it is removed", () => {
-    const first = { name: "a", pattern: "a", unlessTool: null, note: "n" };
-    const second = { name: "b", pattern: "b", unlessTool: null, note: "n" };
+    const first = { name: "a", pattern: "a", unlessTools: [], note: "n" };
+    const second = { name: "b", pattern: "b", unlessTools: [], note: "n" };
     const c = reviewing();
     c.turnReview.rules = [first, { ...second, pattern: "b{3}" }];
     function Refused() {
@@ -1226,7 +1238,9 @@ describe("GuardrailsTab turn review rules", () => {
 
   // The bug it catches: the tab asked for the agent's toolset (which builds it, MCP servers
   // included) whenever turn review was on, for a picker that reads a fixed list.
-  test("turn review alone asks for no tool catalog", async () => {
+  // The rules' picker puts the agent's own tools first, so turn review alone asks for the agent's
+  // tools, once.
+  test("turn review alone asks for the agent's tools once", async () => {
     const asked: string[] = [];
     const previous = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -1238,7 +1252,7 @@ describe("GuardrailsTab turn review rules", () => {
     try {
       const c = reviewing();
       c.turnReview.rules = [
-        { name: "a", pattern: "a", unlessTool: null, note: "n" },
+        { name: "a", pattern: "a", unlessTools: [], note: "n" },
       ];
       const noop = () => {};
       // A saved agent's id: with none the tab asks for no catalog whatever is on.
@@ -1256,7 +1270,9 @@ describe("GuardrailsTab turn review rules", () => {
       );
       render(tab(c));
       await new Promise((r) => setTimeout(r, 20));
-      expect(asked.filter((u) => u.includes("/playground/tools"))).toEqual([]);
+      expect(asked.filter((u) => u.includes("/playground/tools")).length).toBe(
+        1,
+      );
     } finally {
       globalThis.fetch = previous;
     }
@@ -1277,7 +1293,7 @@ describe("GuardrailsTab turn review rules", () => {
       c.output.enabled = false;
       c.turnReview.judge = false;
       c.turnReview.rules = [
-        { name: "a", pattern: "a", unlessTool: null, note: "n" },
+        { name: "a", pattern: "a", unlessTools: [], note: "n" },
       ];
       render(<Dirty initial={c} />);
       // The picker says it only once the vault answered.
@@ -1310,21 +1326,42 @@ describe("GuardrailsTab turn review rules", () => {
     }
   });
 
-  // Only a tool whose outcomes are tested can excuse a rule, so the field is a choice, not a text.
-  test("the tool field offers the closed list and none, and nothing else", () => {
+  // Any product tool that says whether its call acted can excuse a rule, so the field is a choice of
+  // those, several at once, never a free text.
+  test("the tool field offers the product's tools by their names, several at once, and nothing else", async () => {
     const c = reviewing();
     c.turnReview.rules = [
-      { name: "a", pattern: "a", unlessTool: null, note: "n" },
+      { name: "a", pattern: "a", unlessTools: [], note: "n" },
     ];
     render(<Dirty initial={c} />);
-    const field = at("gr-turn-rule-0-tool") as unknown as HTMLSelectElement;
+    fireEvent.pointerDown(
+      within(at("gr-turn-rule-0-tools")).getByRole("button", {
+        name: "Unless one of these tools acted in the turn",
+      }),
+      { button: 0, ctrlKey: false },
+    );
+    const menu = await screen.findByRole("menu");
+    const offered = within(menu)
+      .getAllByRole("menuitem")
+      .map((o) => o.textContent);
+    // Each tool by the name the tools screen gives it, never the identifier, and no free text.
     expect([
-      field.tagName,
-      [...field.options].map((o) => o.value),
-      field.options[0]?.textContent,
-    ]).toEqual(["SELECT", ["", ...TURN_RULE_EXCUSING_TOOLS], "None"]);
-    fireEvent.change(field, { target: { value: "handoff_to_human" } });
-    expect(form?.turnReview.rules[0]?.unlessTool).toBe("handoff_to_human");
+      offered.length,
+      offered.includes("Hand off to human"),
+      offered.includes("Create event"),
+      offered.some((o) => o?.includes("skip_reply")),
+      within(menu).queryByText(/Use "/),
+    ]).toEqual([TURN_RULE_EXCUSING_TOOLS.length, true, true, false, null]);
+    fireEvent.click(
+      within(menu).getByRole("menuitem", { name: "Update event" }),
+    );
+    fireEvent.click(
+      within(menu).getByRole("menuitem", { name: "Hand off to human" }),
+    );
+    expect(form?.turnReview.rules[0]?.unlessTools).toEqual([
+      "calendar_update_event",
+      "handoff_to_human",
+    ]);
   });
 });
 

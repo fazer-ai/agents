@@ -19,11 +19,13 @@ import {
 } from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import { reviewableCalls } from "@/graph/reviewed-calls";
-import { scopedNoEffect } from "@/graph/tools/call-scope";
+import { acted, scopedNoEffect } from "@/graph/tools/call-scope";
+import { NATIVE_TOOL_NAMES, TOOLPACK_TOOL_NAMES } from "@/graph/tools/catalog";
 import { SandboxQueue } from "@/graph/tools/code-sandbox";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { fenceReporterOf } from "@/graph/tools/fence-report";
 import { buildNativeTools } from "@/graph/tools/native";
+import { applyToolPreconditions } from "@/graph/tools/precondition";
 import type { AppError } from "@/lib/errors";
 import {
   assertSettingsClosedValues,
@@ -43,6 +45,7 @@ import {
   readGuardrailsConfig,
   TURN_RULE_EXCUSING_TOOLS,
   TURN_RULE_NAME_MAX,
+  TURN_RULE_NON_ACTION_TOOLS,
   TURN_RULE_NOTE_MAX,
   TURN_RULE_PATTERN_MAX,
   type TurnReviewRule,
@@ -51,6 +54,7 @@ import {
 import {
   buildTurnReviewGate,
   TURN_REVIEW_NOTE_MARK,
+  turnRuleExcusers,
   turnRuleLineNote,
   turnRuleSilenceWaitNote,
 } from "@/modules/guardrails/turn-review";
@@ -58,6 +62,11 @@ import {
   firstTurnRuleMatch,
   type TurnRulesVerdict,
 } from "@/modules/guardrails/turn-rules";
+import "@/modules/integrations/toolpacks/google-calendar";
+import {
+  buildToolpackTools,
+  type ToolpackCtx,
+} from "@/modules/integrations/toolpacks/types";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { clearFlowLog, flowLogRows } from "../utils/flowlog";
 import { guardrailModel } from "../utils/scripted-models";
@@ -102,13 +111,13 @@ const NOTE =
 const PROMISE: TurnReviewRule = {
   name: "promessa-sem-transferir",
   pattern: "vou (encaminhar|passar|transferir)",
-  unlessTool: "handoff_to_human",
+  unlessTools: ["handoff_to_human"],
   note: NOTE,
 };
 const BANNED: TurnReviewRule = {
   name: "sem-reembolso",
   pattern: "reembolso",
-  unlessTool: null,
+  unlessTools: [],
   note: "Não fale de reembolso.",
 };
 const DRAFT = "Certo, Vou encaminhar o seu caso.";
@@ -206,6 +215,7 @@ function gate(
     reports?: GuardrailReport[];
     signal?: AbortSignal;
     transferred?: () => boolean;
+    excusers?: ReadonlySet<string>;
   } = {},
 ) {
   const f = flow();
@@ -232,6 +242,7 @@ function gate(
       matchRules: o.matchRules,
       signal: o.signal,
       transferred: o.transferred,
+      excusers: o.excusers,
       langfuseCfg: null,
     }),
   };
@@ -277,13 +288,12 @@ describe("settings", () => {
         turnReview: {
           judge: false,
           rules: [
-            { ...PROMISE, unlessTool: "  handoff_to_human  " },
+            { ...PROMISE, unlessTools: ["  handoff_to_human  "] },
             { ...PROMISE, pattern: "[" },
             { ...PROMISE, pattern: "a".repeat(TURN_RULE_PATTERN_MAX + 1) },
             { ...PROMISE, note: "  " },
             { ...PROMISE, name: "" },
-            { name: "n", pattern: " x ", note: "o", unlessTool: 7 },
-            { ...BANNED, unlessTool: "set_labels" },
+            { name: "n", pattern: " x ", note: "o", unlessTools: [7] },
             "regra",
           ],
         },
@@ -291,11 +301,63 @@ describe("settings", () => {
     }).turnReview;
     expect(judge).toBe(false);
     // The pattern is kept as typed (a space can be part of it), the tool name trimmed.
-    // A tool outside the closed list is no exception: the rule stays and always fires.
     expect(rules).toEqual([
       PROMISE,
-      { name: "n", pattern: " x ", note: "o", unlessTool: null },
-      BANNED,
+      { name: "n", pattern: " x ", note: "o", unlessTools: [] },
+    ]);
+  });
+
+  // The bug it catches: a name the rule may not use was read as an exception, so a reply was let
+  // through by a tool that proves nothing. The rule stays and only that name goes, the closed way.
+  test("the reader drops a name a rule may not use, and keeps the rule and its other names", () => {
+    const { rules } = readGuardrailsConfig({
+      guardrails: {
+        turnReview: {
+          rules: [
+            {
+              ...PROMISE,
+              unlessTools: [
+                "set_labels",
+                "lookup_order",
+                "skip_reply",
+                "Calendar_create_event",
+                "calendar_create_event",
+                "set_labels",
+              ],
+            },
+          ],
+        },
+      },
+    }).turnReview;
+    expect(rules.map((r) => r.unlessTools)).toEqual([
+      ["set_labels", "calendar_create_event"],
+    ]);
+  });
+
+  // The bug it catches: a stored rule in the single-tool form read with no exception, so every
+  // promise its tool excuses was refused.
+  test("a rule stored with a single tool reads as a list of one, and a stored list wins over it", () => {
+    const { rules } = readGuardrailsConfig({
+      guardrails: {
+        turnReview: {
+          rules: [
+            { ...BANNED, unlessTools: undefined, unlessTool: "set_labels" },
+            { ...BANNED, unlessTools: undefined, unlessTool: null },
+            { ...BANNED, unlessTools: undefined, unlessTool: "lookup_order" },
+            {
+              ...BANNED,
+              unlessTools: ["resolve_conversation"],
+              unlessTool: "set_labels",
+            },
+          ],
+        },
+      },
+    }).turnReview;
+    expect(rules.map((r) => r.unlessTools)).toEqual([
+      ["set_labels"],
+      [],
+      [],
+      ["resolve_conversation"],
     ]);
   });
 
@@ -383,32 +445,80 @@ describe("settings", () => {
     ).toBe("guardrails.turnReview.rules");
   });
 
-  // Only a tool whose "acted" contract is tested may excuse a rule (docs/turn-review.md).
-  test("a write is refused for a tool outside the closed list, at the tool's own path", () => {
-    const e = refusalOf({
-      guardrails: {
-        turnReview: {
-          rules: [BANNED, { ...PROMISE, unlessTool: "set_labels" }],
+  // Only a product tool that says whether it acted may excuse a rule (docs/turn-review.md).
+  test("a write is refused for a name a rule may not use, at that name's own path", () => {
+    const at = (unlessTools: unknown[]) =>
+      refusalOf({
+        guardrails: {
+          turnReview: { rules: [BANNED, { ...PROMISE, unlessTools }] },
         },
-      },
-    });
-    expect(e.field).toBe("guardrails.turnReview.rules.1.unlessTool");
+      }).field;
+    expect([
+      at(["handoff_to_human", "lookup_order"]),
+      at(["skip_reply"]),
+      at(["get_current_time"]),
+      at(["Calendar_create_event"]),
+      refusalOf(
+        withRule({ ...PROMISE, unlessTools: undefined, unlessTool: "x" }),
+      ).field,
+      refusalOf(
+        withRule({
+          ...PROMISE,
+          unlessTools: undefined,
+          unlessTool: "skip_reply",
+        }),
+      ).field,
+    ]).toEqual([
+      "guardrails.turnReview.rules.1.unlessTools.1",
+      "guardrails.turnReview.rules.1.unlessTools.0",
+      "guardrails.turnReview.rules.1.unlessTools.0",
+      "guardrails.turnReview.rules.1.unlessTools.0",
+      "guardrails.turnReview.rules.0.unlessTool",
+      "guardrails.turnReview.rules.0.unlessTool",
+    ]);
+    // Every name of the list is taken, all at once and one by one in the single-tool form.
+    expect(() =>
+      assertSettingsClosedValues(
+        withRule({ ...PROMISE, unlessTools: [...TURN_RULE_EXCUSING_TOOLS] }),
+        {},
+      ),
+    ).not.toThrow();
     for (const tool of TURN_RULE_EXCUSING_TOOLS)
       expect(() =>
         assertSettingsClosedValues(
-          withRule({ ...PROMISE, unlessTool: tool }),
+          withRule({ ...PROMISE, unlessTools: undefined, unlessTool: tool }),
           {},
         ),
       ).not.toThrow();
+  });
+
+  // The list is derived, never written by hand: a native or pack tool added to the product is in
+  // it, and its contract is held by the outcome registry (tests/graph/native-tool-outcomes.test.ts).
+  test("a rule may name every native and pack tool but the ones that are no action", () => {
+    const product = [
+      ...NATIVE_TOOL_NAMES,
+      ...Object.values(TOOLPACK_TOOL_NAMES).flat(),
+    ];
+    expect([...TURN_RULE_EXCUSING_TOOLS].sort()).toEqual(
+      product.filter((n) => !TURN_RULE_NON_ACTION_TOOLS.includes(n)).sort(),
+    );
+    expect([...TURN_RULE_NON_ACTION_TOOLS].sort()).toEqual([
+      "calculator",
+      "get_current_time",
+      "skip_reply",
+    ]);
   });
 
   // The bug it catches: a stored tool outside the list, tolerated when unchanged, failed the
   // rule's parse before its required fields were asked, so an update could remove the note and
   // the reader then dropped the whole guard.
   test("an update that removes a required field is refused also on a rule stored with a tool outside the list", () => {
-    const stored = withRule({ ...PROMISE, unlessTool: "set_labels" });
+    const stored = withRule({ ...PROMISE, unlessTools: ["lookup_order"] });
     expect(() => assertSettingsClosedValues(stored, stored)).not.toThrow();
-    const { note: _, ...noteless } = { ...PROMISE, unlessTool: "set_labels" };
+    const { note: _, ...noteless } = {
+      ...PROMISE,
+      unlessTools: ["lookup_order"],
+    };
     expect(refusalOf(withRule(noteless), stored).field).toBe(
       "guardrails.turnReview.rules.0.note",
     );
@@ -437,7 +547,7 @@ describe("an imported bundle", () => {
         turnReview: {
           rules: [
             PROMISE,
-            { name: "sem-nota", pattern: "x", unlessTool: null },
+            { name: "sem-nota", pattern: "x", unlessTools: [] },
             { ...BANNED, pattern: "(" },
             BANNED,
           ],
@@ -452,22 +562,37 @@ describe("an imported bundle", () => {
     ]);
   });
 
-  // The same answer the reader gives: the rule is kept and its exception is not.
-  test("a tool outside the closed list is taken out of the rule, which stays, and is named", () => {
+  // The same answer the reader gives: the rule is kept and only the names it may not use go. A rule
+  // from before the list is stored as a list of one.
+  test("a name a rule may not use is taken out of the rule, which stays, and is named", () => {
     const settings = {
       guardrails: {
         turnReview: {
-          rules: [{ ...PROMISE, unlessTool: "set_labels" }, PROMISE],
+          rules: [
+            {
+              ...PROMISE,
+              unlessTools: ["lookup_order", " set_labels ", "skip_reply"],
+            },
+            { ...BANNED, unlessTools: undefined, unlessTool: "lookup_order" },
+            {
+              ...BANNED,
+              unlessTools: undefined,
+              unlessTool: " handoff_to_human ",
+            },
+          ],
         },
       },
     };
     const taken = dropUnusableImportedSettingsInPlace(settings);
-    expect(readGuardrailsConfig(settings).turnReview.rules).toEqual([
-      { ...PROMISE, unlessTool: null },
-      PROMISE,
+    expect(settings.guardrails.turnReview.rules).toEqual([
+      { ...PROMISE, unlessTools: ["set_labels"] },
+      { ...BANNED, unlessTools: [] },
+      { ...BANNED, unlessTools: ["handoff_to_human"] },
     ]);
-    expect([...taken.paths]).toEqual([
-      "guardrails.turnReview.rules.0.unlessTool",
+    expect([...taken.paths].sort()).toEqual([
+      "guardrails.turnReview.rules.0.unlessTools.0",
+      "guardrails.turnReview.rules.0.unlessTools.2",
+      "guardrails.turnReview.rules.1.unlessTool",
     ]);
   });
 
@@ -479,20 +604,20 @@ describe("an imported bundle", () => {
         turnReview: {
           rules: [
             { name: "sem-nota", pattern: "x" },
-            { ...PROMISE, unlessTool: "set_labels" },
-            { ...PROMISE, unlessTool: " handoff_to_human " },
+            { ...PROMISE, unlessTools: ["lookup_order"] },
+            PROMISE,
           ],
         },
       },
     };
     const taken = dropUnusableImportedSettingsInPlace(settings);
     expect(settings.guardrails.turnReview.rules).toEqual([
-      { ...PROMISE, unlessTool: null },
+      { ...PROMISE, unlessTools: [] },
       PROMISE,
     ]);
     expect([...taken.paths].sort()).toEqual([
       "guardrails.turnReview.rules.0",
-      "guardrails.turnReview.rules.1.unlessTool",
+      "guardrails.turnReview.rules.1.unlessTools.0",
     ]);
   });
 
@@ -652,6 +777,76 @@ describe("the rules in the gate", () => {
     expect(gate(cfg({})).g).not.toBeNull();
     expect(gate(cfg({ enabled: false })).g).toBeNull();
   });
+
+  // The bug it catches: a rule could name one tool, so "marquei|remarquei|cancelei" excused by the
+  // booking alone refused a true "remarquei". Any one of its tools that acted excuses the rule, none
+  // that did not does, and a pack's name counts only for the pack's own tool.
+  test.skipIf(!dbUp)(
+    "a rule that names several tools is excused by any one that acted, and fires when none did",
+    async () => {
+      const conf = cfg({
+        rules: [
+          {
+            ...PROMISE,
+            pattern: "(marquei|transferi|etiquetei)",
+            unlessTools: [
+              "handoff_to_human",
+              "set_labels",
+              "calendar_create_event",
+            ],
+          },
+        ],
+        maxAttempts: 3,
+      });
+      const turnOf = (
+        ...calls: [string, "ran" | "vetoed" | "failed" | "idle"][]
+      ): BaseMessage[] => {
+        const written = calls.map(([name], i) => ({
+          name,
+          args: {},
+          id: `c${i}`,
+        }));
+        return [
+          ...asked(),
+          new AIMessage({ content: "", tool_calls: written }),
+          ...calls.map(([name, how], i) => {
+            const call = written[i] as (typeof written)[number];
+            const answer = new ToolMessage({
+              content: how === "failed" ? "erro" : "ok",
+              tool_call_id: call.id,
+              name,
+              ...(how === "failed" ? { status: "error" as const } : {}),
+            });
+            return how === "vetoed"
+              ? turnReviewVetoToolResult(call, "não executada")
+              : how === "idle"
+                ? markedNoEffect(answer)
+                : answer;
+          }),
+        ];
+      };
+      const fires = async (turn: BaseMessage[], excusers?: Set<string>) =>
+        !!(await gate(conf, excusers ? { excusers } : {}).g?.reviewReply(
+          turn,
+          "Pronto, marquei.",
+        ));
+      const pack = new Set(["calendar_create_event"]);
+      expect([
+        await fires(
+          turnOf(["handoff_to_human", "failed"], ["set_labels", "ran"]),
+        ),
+        await fires(
+          turnOf(["set_labels", "idle"], ["handoff_to_human", "vetoed"]),
+        ),
+        await fires(turnOf(["calendar_create_event", "ran"]), pack),
+        await fires(turnOf(["calendar_create_event", "idle"]), pack),
+        // No toolset that says the pack built it: a pack name proves nothing.
+        await fires(turnOf(["calendar_create_event", "ran"])),
+        // A tool the rule does not name.
+        await fires(turnOf(["resolve_conversation", "ran"])),
+      ]).toEqual([false, true, false, true, true, true]);
+    },
+  );
 
   // The bug it catches: the note sent as a message of the conversation, which the agent answered as
   // if the customer had written it. It travels in the fixed instruction, the draft apart as data.
@@ -1019,7 +1214,7 @@ describe("the rules in the gate", () => {
         await promise?.reviewCall(turn, transfer),
       ]).toEqual([false, null]);
       // The same pattern with no tool: the line is a reply, and it is refused before the transfer.
-      const always = { ...PROMISE, unlessTool: null };
+      const always = { ...PROMISE, unlessTools: [] };
       const { f, g } = gate(
         cfg({ rules: [always], maxAttempts: 1, fallback: "template" }),
       );
@@ -1916,22 +2111,31 @@ async function runTurn(
         name,
         description: name,
         schema: z.object({ n: z.number().optional() }),
+        // A calendar name stands in for the pack's own tool, as the build seam tags it.
+        ...(name.startsWith("calendar_")
+          ? { metadata: { toolpack: "GOOGLE_CALENDAR" } }
+          : {}),
       },
     );
+  const toolset = [
+    ...[...new Set(["handoff_to_human", "skip_reply", ...Object.keys(idle)])]
+      .map(named)
+      .filter((t) => !extra.some((e) => e.name === t.name)),
+    ...extra,
+  ];
   const model = new ScriptedModel(steps);
-  const { f, g } = gate(c, make ? { make } : {});
+  const { f, g } = gate(c, {
+    ...(make ? { make } : {}),
+    excusers: turnRuleExcusers(toolset),
+  });
   const graph = buildAgentGraph({
     primary: { provider: "openai", model: "test-model" },
     model: model as unknown as BaseChatModel,
     systemPrompt: "PROMPT",
     checkpointer: new MemorySaver(),
-    // A tool given by the test stands in for the stub of the same name.
-    tools: [
-      ...[named("handoff_to_human"), named("skip_reply")].filter(
-        (t) => !extra.some((e) => e.name === t.name),
-      ),
-      ...extra,
-    ],
+    // A tool given by the test stands in for the stub of the same name. A name `idle` speaks of
+    // gets a stub too.
+    tools: toolset,
     retrySilence: () => true,
     reviewCall: g
       ? (turn, call, o) => {
@@ -2178,8 +2382,7 @@ describe("the rules in the graph", () => {
     },
   );
 
-  // Every way `handoff_to_human` can be called and not act, each leaving the promise owed. A
-  // tool is in the closed list of `unlessTool` because this table walks its refusals.
+  // Every way `handoff_to_human` can be called and not act, each leaving the promise owed.
   test.skipIf(!dbUp)(
     "handoff_to_human excuses a promise only when it acted, whatever way it did not",
     async () => {
@@ -2283,6 +2486,677 @@ describe("the rules in the graph", () => {
         [],
         DRAFT,
       ]);
+    },
+  );
+
+  // Every way a calendar write can be called and not act, each leaving the promise owed, through the
+  // pack's real handler over a stubbed Google, the real build seam (its withdrawal fence) and the
+  // real precondition wrapper. The generic ways (a fence, a thrown handler, a failure with no id, the
+  // review's veto) are the ones `handoff_to_human` walks.
+  type Google = (
+    method: string,
+    url: string,
+  ) => { status?: number; json?: unknown } | "throw";
+  const CAL_AT = (hm: string) => `2099-06-22T${hm}:00-03:00`;
+  const STAMPED = {
+    extendedProperties: { private: { secv4Contact: "1:7" } },
+    start: { dateTime: CAL_AT("14:00") },
+    end: { dateTime: CAL_AT("15:00") },
+  };
+  // Free all day; the event the update and the cancel read is this customer's, 14:00 to 15:00.
+  const freeGoogle: Google = (method, url) => {
+    if (url.includes("/freeBusy"))
+      return { json: { calendars: { primary: { busy: [] } } } };
+    if (method === "DELETE") return { status: 204 };
+    if (method === "GET") return { json: STAMPED };
+    return { json: { id: "ev_1", start: { dateTime: CAL_AT("16:00") } } };
+  };
+  const calendarTool = (
+    name: string,
+    o: {
+      google?: Google;
+      config?: Record<string, unknown>;
+      ctx?: Partial<ToolpackCtx>;
+      wanted?: boolean;
+      unmet?: boolean;
+    } = {},
+  ) => {
+    const google = o.google ?? freeGoogle;
+    const fetchImpl = (async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const method = init?.method ?? "GET";
+      const a = google(method, String(url));
+      if (a === "throw") throw new Error("network down");
+      const status = a.status ?? 200;
+      return new Response(
+        status === 204 ? null : JSON.stringify(a.json ?? {}),
+        {
+          status,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }) as unknown as typeof fetch;
+    const onNoEffect = scopedNoEffect();
+    const built = buildToolpackTools(
+      [
+        {
+          instanceId: 1n,
+          catalogType: "GOOGLE_CALENDAR",
+          config: {
+            calendarIds: ["primary"],
+            slotDurationMinutes: 60,
+            slotGranularityMinutes: 60,
+            ...o.config,
+          },
+          credentialRef: "gcal-cred",
+          enabledTools: [name],
+        },
+      ],
+      {
+        tenantId: 1n,
+        base: undefined as unknown as PrismaClient,
+        threadId: "1:1:1",
+        contactDbId: 7n,
+        resolveCredential: async () => "tok_live",
+        assertSafe: async () => undefined,
+        fetchImpl,
+        stillWanted: async () => o.wanted ?? true,
+        onNoEffect,
+        ...o.ctx,
+      },
+    );
+    if (o.unmet === undefined) return built;
+    return applyToolPreconditions(
+      built,
+      { [name]: [{ kind: "attribute", scope: "contact", key: "cpf" }] },
+      async () => ({
+        conversationAttributes: {},
+        contactAttributes: o.unmet ? {} : { cpf: "123" },
+      }),
+      undefined,
+      undefined,
+      async () => o.wanted ?? true,
+      onNoEffect,
+    );
+  };
+  // Per tool: the call that acts, the promise a reply makes about it, and the tool's own ways of
+  // not acting: [way, the text its result carries, the tools, the call].
+  type CalendarWay = [
+    string,
+    string,
+    StructuredToolInterface[],
+    { name: string; args: object },
+  ];
+  const CALENDAR_CASES: {
+    name: string;
+    draft: string;
+    call: { name: string; args: object };
+    ways: (call: { name: string; args: object }) => CalendarWay[];
+  }[] = [
+    {
+      name: "calendar_create_event",
+      draft: "Pronto, marquei a sua consulta.",
+      call: {
+        name: "calendar_create_event",
+        args: {
+          summary: "Consulta",
+          start: CAL_AT("16:00"),
+          end: CAL_AT("17:00"),
+        },
+      },
+      ways: (call) => {
+        const t = (o?: Parameters<typeof calendarTool>[1]) =>
+          calendarTool(call.name, o);
+        return [
+          [
+            "no contact in scope",
+            "no contact in scope",
+            t({ ctx: { contactDbId: undefined } }),
+            call,
+          ],
+          [
+            "no credential",
+            "not connected",
+            t({ ctx: { resolveCredential: async () => null } }),
+            call,
+          ],
+          [
+            "no calendar allowed",
+            "No calendar is configured",
+            t({ config: { calendarIds: [] } }),
+            call,
+          ],
+          [
+            "an invitee address that is not one",
+            "attendeeEmail must be one email",
+            t({ config: { inviteCustomer: "agent" } }),
+            { ...call, args: { ...call.args, attendeeEmail: "não é e-mail" } },
+          ],
+          [
+            "the time is taken",
+            "not a bookable",
+            t({
+              google: (m, u) =>
+                u.includes("/freeBusy")
+                  ? {
+                      json: {
+                        calendars: {
+                          primary: {
+                            busy: [
+                              { start: CAL_AT("16:00"), end: CAL_AT("17:00") },
+                            ],
+                          },
+                        },
+                      },
+                    }
+                  : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "availability could not be read",
+            "availability cannot be verified",
+            t({
+              google: (m, u) =>
+                u.includes("/freeBusy") ? { status: 500 } : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "Google refused the event",
+            "rejected the event",
+            t({
+              google: (m, u) =>
+                m === "POST" && u.includes("/events")
+                  ? { status: 403 }
+                  : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "Google could not be reached",
+            "Failed to reach",
+            t({
+              google: (m, u) =>
+                m === "POST" && u.includes("/events")
+                  ? "throw"
+                  : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "Google answered with no event",
+            "unexpected response",
+            t({
+              google: (m, u) =>
+                m === "POST" && u.includes("/events")
+                  ? { json: {} }
+                  : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "a precondition did not hold",
+            "was not run",
+            t({ unmet: true }),
+            call,
+          ],
+          [
+            "the run was called off",
+            "Failed to reach",
+            t({ wanted: false }),
+            call,
+          ],
+        ];
+      },
+    },
+    {
+      name: "calendar_update_event",
+      draft: "Pronto, remarquei a sua consulta.",
+      call: {
+        name: "calendar_update_event",
+        args: { eventId: "ev_1", start: CAL_AT("16:00"), end: CAL_AT("17:00") },
+      },
+      ways: (call) => {
+        const t = (o?: Parameters<typeof calendarTool>[1]) =>
+          calendarTool(call.name, o);
+        const onGet =
+          (answer: ReturnType<Google>): Google =>
+          (m, u) =>
+            m === "GET" && u.includes("/events/") ? answer : freeGoogle(m, u);
+        return [
+          [
+            "no contact in scope",
+            "no contact in scope",
+            t({ ctx: { contactDbId: undefined } }),
+            call,
+          ],
+          [
+            "no credential",
+            "not connected",
+            t({ ctx: { resolveCredential: async () => null } }),
+            call,
+          ],
+          [
+            "no calendar allowed",
+            "No calendar is configured",
+            t({ config: { calendarIds: [] } }),
+            call,
+          ],
+          [
+            "nothing to change",
+            "No fields provided",
+            t(),
+            { ...call, args: { eventId: "ev_1" } },
+          ],
+          [
+            "the event is not there",
+            "not associated",
+            t({ google: onGet({ status: 404 }) }),
+            call,
+          ],
+          [
+            "the event is another customer's",
+            "not associated",
+            t({
+              google: onGet({
+                json: {
+                  ...STAMPED,
+                  extendedProperties: { private: { secv4Contact: "1:8" } },
+                },
+              }),
+            }),
+            call,
+          ],
+          [
+            "the event could not be read",
+            "HTTP 500",
+            t({ google: onGet({ status: 500 }) }),
+            call,
+          ],
+          [
+            "Google could not be reached",
+            "Failed to reach",
+            t({ google: onGet("throw") }),
+            call,
+          ],
+          [
+            "the event's times did not come back",
+            "current times",
+            t({
+              google: onGet({
+                json: { extendedProperties: STAMPED.extendedProperties },
+              }),
+            }),
+            { ...call, args: { eventId: "ev_1", start: CAL_AT("16:00") } },
+          ],
+          [
+            "the new time is taken",
+            "not a bookable",
+            t({
+              google: (m, u) =>
+                u.includes("/freeBusy")
+                  ? {
+                      json: {
+                        calendars: {
+                          primary: {
+                            busy: [
+                              { start: CAL_AT("16:00"), end: CAL_AT("17:00") },
+                            ],
+                          },
+                        },
+                      },
+                    }
+                  : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "Google refused the change",
+            "rejected the update",
+            t({
+              google: (m, u) =>
+                m === "PATCH" ? { status: 409 } : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "the change could not be sent",
+            "Failed to reach",
+            t({
+              google: (m, u) => (m === "PATCH" ? "throw" : freeGoogle(m, u)),
+            }),
+            call,
+          ],
+          [
+            "a precondition did not hold",
+            "was not run",
+            t({ unmet: true }),
+            call,
+          ],
+          [
+            "the run was called off",
+            "Failed to reach",
+            t({ wanted: false }),
+            call,
+          ],
+        ];
+      },
+    },
+    {
+      name: "calendar_cancel_event",
+      draft: "Pronto, cancelei a sua consulta.",
+      call: { name: "calendar_cancel_event", args: { eventId: "ev_1" } },
+      ways: (call) => {
+        const t = (o?: Parameters<typeof calendarTool>[1]) =>
+          calendarTool(call.name, o);
+        const onGet =
+          (answer: ReturnType<Google>): Google =>
+          (m, u) =>
+            m === "GET" ? answer : freeGoogle(m, u);
+        return [
+          [
+            "no contact in scope",
+            "no contact in scope",
+            t({ ctx: { contactDbId: undefined } }),
+            call,
+          ],
+          [
+            "no credential",
+            "not connected",
+            t({ ctx: { resolveCredential: async () => null } }),
+            call,
+          ],
+          [
+            "no calendar allowed",
+            "No calendar is configured",
+            t({ config: { calendarIds: [] } }),
+            call,
+          ],
+          [
+            "the event is not there",
+            "not associated",
+            t({ google: onGet({ status: 404 }) }),
+            call,
+          ],
+          [
+            "the event is another customer's",
+            "not associated",
+            t({
+              google: onGet({
+                json: {
+                  extendedProperties: { private: { secv4Contact: "1:8" } },
+                },
+              }),
+            }),
+            call,
+          ],
+          [
+            "the event could not be read",
+            "HTTP 500",
+            t({ google: onGet({ status: 500 }) }),
+            call,
+          ],
+          [
+            "Google could not be reached",
+            "Failed to reach",
+            t({ google: onGet("throw") }),
+            call,
+          ],
+          [
+            "Google refused the cancellation",
+            "rejected the cancellation",
+            t({
+              google: (m, u) =>
+                m === "DELETE" ? { status: 403 } : freeGoogle(m, u),
+            }),
+            call,
+          ],
+          [
+            "the cancellation could not be sent",
+            "Failed to reach",
+            t({
+              google: (m, u) => (m === "DELETE" ? "throw" : freeGoogle(m, u)),
+            }),
+            call,
+          ],
+          [
+            "a precondition did not hold",
+            "was not run",
+            t({ unmet: true }),
+            call,
+          ],
+          [
+            "the run was called off",
+            "Failed to reach",
+            t({ wanted: false }),
+            call,
+          ],
+        ];
+      },
+    },
+  ];
+  for (const c of CALENDAR_CASES) {
+    test.skipIf(!dbUp)(
+      `${c.name} excuses a promise only when it acted, whatever way it did not`,
+      async () => {
+        const rule: TurnReviewRule = {
+          name: "promessa-agenda",
+          pattern: "(marquei|remarquei|cancelei)",
+          unlessTools: [c.name],
+          note: "Você disse que mexeu na agenda e a ferramenta não agiu.",
+        };
+        const conf = cfg({ rules: [rule] });
+        const failing = (
+          run: () => Promise<never> | ReturnType<typeof toolFailure>,
+        ) =>
+          Object.assign(
+            failableTool(async () => run(), {
+              name: c.name,
+              description: c.name,
+              schema: z.object({ n: z.number().optional() }),
+            }),
+            // As the build seam tags the pack's own tool.
+            { metadata: { toolpack: "GOOGLE_CALENDAR" } },
+          );
+        const ways: [
+          string,
+          string,
+          Parameters<typeof runTurn>[2],
+          StructuredToolInterface[],
+          Step["calls"],
+        ][] = [
+          ...c
+            .ways(c.call)
+            .map(
+              ([way, said, tools, call]) =>
+                [way, said, {}, tools, [call]] as (typeof ways)[number],
+            ),
+          [
+            "a fence refused it whole",
+            "ok",
+            { [c.name]: "report" },
+            [],
+            [c.name],
+          ],
+          [
+            "it answered a failure",
+            "Could not write",
+            {},
+            [failing(() => toolFailure("Could not write."))],
+            [c.name],
+          ],
+          [
+            "it threw",
+            "",
+            {},
+            [
+              failing(async () => {
+                throw new Error("gcal 502");
+              }),
+            ],
+            [c.name],
+          ],
+          [
+            "it failed with no call id",
+            "Could not write",
+            {},
+            [failing(() => toolFailure("Could not write."))],
+            [{ name: c.name, n: 1, id: null }],
+          ],
+        ];
+        for (const [way, said, idle, extra, calls] of ways) {
+          const t = await runTurn(
+            [
+              { text: "", calls },
+              { text: c.draft },
+              {
+                text: "Não consegui mexer na agenda agora. Pode ser outro horário?",
+              },
+            ],
+            conf,
+            idle,
+            extra,
+          );
+          expect([
+            way,
+            t.thread.toLowerCase().includes(said.toLowerCase()),
+          ]).toEqual([way, true]);
+          expect([way, t.outcomes]).toEqual([way, ["revised"]]);
+        }
+        // The review's veto: the call never ran.
+        expect(
+          await gate(conf, { excusers: new Set([c.name]) }).g?.reviewReply(
+            after(c.name, "vetoed"),
+            c.draft,
+          ),
+        ).toBeTruthy();
+        // The real handler over a Google that takes the write: it acted, and the promise stands.
+        const done = await runTurn(
+          [{ text: "", calls: [c.call] }, { text: c.draft }],
+          conf,
+          {},
+          calendarTool(c.name),
+        );
+        expect([
+          done.statuses,
+          done.idleResults,
+          done.outcomes,
+          done.last,
+        ]).toEqual([["success"], [false], [], c.draft]);
+        // A call of another calendar tool that acted excuses nothing.
+        const other = CALENDAR_CASES.find(
+          (x) => x.name !== c.name,
+        ) as (typeof CALENDAR_CASES)[number];
+        const elsewhere = await runTurn(
+          [
+            { text: "", calls: [other.call] },
+            { text: c.draft },
+            {
+              text: "Não consegui mexer na agenda agora. Pode ser outro horário?",
+            },
+          ],
+          conf,
+          {},
+          calendarTool(other.name),
+        );
+        expect(elsewhere.outcomes).toEqual(["revised"]);
+      },
+    );
+  }
+
+  // A pack's names are not reserved: an operator's HTTP, code or MCP tool can carry
+  // `calendar_create_event` and win it at assembly, and its success says nothing about a booking.
+  // Only the calendar pack's own tool excuses a rule on that name.
+  test.skipIf(!dbUp)(
+    "a tool of another source under a calendar name does not excuse the promise, even when it acted",
+    async () => {
+      const draft = "Pronto, marquei a sua consulta.";
+      const conf = cfg({
+        rules: [
+          {
+            name: "promessa-agenda",
+            pattern: "marquei",
+            unlessTools: ["calendar_create_event"],
+            note: "Você disse que marcou e a agenda não marcou.",
+          },
+        ],
+      });
+      const operators = failableTool(async () => acted("ok"), {
+        name: "calendar_create_event",
+        description: "the operator's own booking request",
+        schema: z.object({ n: z.number().optional() }),
+      });
+      const t = await runTurn(
+        [
+          { text: "", calls: ["calendar_create_event"] },
+          { text: draft },
+          { text: "Ainda não consegui marcar. Pode ser outro horário?" },
+        ],
+        conf,
+        {},
+        [operators],
+      );
+      expect([t.statuses, t.idleResults, t.outcomes]).toEqual([
+        ["success"],
+        [false],
+        ["revised"],
+      ]);
+      // Which tools the toolset lets excuse: the native transfer by name, a calendar write by source.
+      const pack = calendarTool("calendar_create_event");
+      expect([
+        [...turnRuleExcusers([operators])],
+        [...turnRuleExcusers(pack)],
+        [...turnRuleExcusers([{ name: "handoff_to_human" }])],
+      ]).toEqual([[], ["calendar_create_event"], ["handoff_to_human"]]);
+    },
+  );
+
+  // Calls that find the appointment already as asked acted, as `acted` says of every tool: the
+  // reply that says so is true. An update that resends the current times, and a cancel Google
+  // answers with 410 (already gone).
+  test.skipIf(!dbUp)(
+    "a calendar write that finds the appointment already as asked excuses the promise",
+    async () => {
+      const cases: [string, string, Google, object][] = [
+        [
+          "calendar_update_event",
+          "Pronto, remarquei a sua consulta.",
+          freeGoogle,
+          { eventId: "ev_1", start: CAL_AT("14:00"), end: CAL_AT("15:00") },
+        ],
+        [
+          "calendar_cancel_event",
+          "Pronto, cancelei a sua consulta.",
+          (m, u) => (m === "DELETE" ? { status: 410 } : freeGoogle(m, u)),
+          { eventId: "ev_1" },
+        ],
+      ];
+      for (const [name, draft, google, args] of cases) {
+        const t = await runTurn(
+          [{ text: "", calls: [{ name, args }] }, { text: draft }],
+          cfg({
+            rules: [
+              {
+                name: "promessa-agenda",
+                pattern: "(remarquei|cancelei)",
+                unlessTools: [name],
+                note: "Você disse que mexeu na agenda e a ferramenta não agiu.",
+              },
+            ],
+          }),
+          {},
+          calendarTool(name, { google }),
+        );
+        expect([name, t.idleResults, t.outcomes, t.last]).toEqual([
+          name,
+          [false],
+          [],
+          draft,
+        ]);
+      }
     },
   );
 

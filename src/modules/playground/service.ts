@@ -121,7 +121,10 @@ import {
 } from "@/modules/guardrails/gate";
 import { buildGroundingGate } from "@/modules/guardrails/grounding-gate";
 import type { TurnReviewFeedback } from "@/modules/guardrails/turn-review";
-import { buildTurnReviewGate } from "@/modules/guardrails/turn-review";
+import {
+  buildTurnReviewGate,
+  turnRuleExcusers,
+} from "@/modules/guardrails/turn-review";
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import { attachSignature, signatureFor } from "@/modules/signature/service";
 import { assertPlaygroundSpendCeiling } from "@/modules/spend-ceiling/service";
@@ -395,6 +398,9 @@ export function applyToolMocks(
       name: tl.name,
       description: tl.description,
       schema: tl.schema,
+      // Which source built the tool stays the real one's: a turn review rule that names a pack
+      // tool reads it (`turnRuleExcusers`), as it would in production.
+      metadata: (tl as { metadata?: Record<string, unknown> }).metadata,
     });
     // A mocked source keeps whether the factual-grounding rewrite may call it, as it would in
     // production; the mock never makes a tool that writes read-only.
@@ -1086,6 +1092,9 @@ async function runPlaygroundTurnOnce(
         langfuseCfg: loadedConfig.langfuseCfg,
       })
     : null;
+  // The tools of the turn review's closed list this toolset built from the source the list means,
+  // filled once the graph's tools are built below.
+  const turnRuleExcuserNames = new Set<string>();
   // The same turn review the inbox runs, with its rows in the trace like grounding's.
   const turnReview = screensThisTurn(params)
     ? buildTurnReviewGate({
@@ -1105,6 +1114,7 @@ async function runPlaygroundTurnOnce(
         },
         makeModel: params.deps?.makeModel,
         langfuseCfg: loadedConfig.langfuseCfg,
+        excusers: turnRuleExcuserNames,
       })
     : null;
   const { graph, callbacks, loaded, tools, traceLabels } =
@@ -1184,6 +1194,7 @@ async function runPlaygroundTurnOnce(
           },
         }),
     });
+  for (const name of turnRuleExcusers(tools)) turnRuleExcuserNames.add(name);
   // NOTE: assigned rather than passed at construction: the debug mode is an agent setting, read by
   // `buildPlaygroundGraph` just now, and every callback above only fires during `graph.invoke`.
   flow.fullDetail = loaded.fullDetail;

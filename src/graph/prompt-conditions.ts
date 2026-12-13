@@ -140,16 +140,7 @@ function scanTags(text: string): ScannedTag[] | ConditionIssue {
 }
 
 const CONDITION_TAGS = new Set(["if", "elsif", "unless"]);
-const COMPARATORS = new Set([
-  "==",
-  "!=",
-  "<>",
-  "<",
-  ">",
-  "<=",
-  ">=",
-  "contains",
-]);
+const COMPARATORS = new Set(["==", "!=", "<", ">", "<=", ">=", "contains"]);
 const CONDITION_TOKEN =
   /\s*("[^"]*"|'[^']*'|==|!=|<>|<=|>=|<|>|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*)/y;
 
@@ -303,12 +294,16 @@ function conditionValue(v: unknown): unknown {
   if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
   if (typeof v === "boolean") return v;
   if (Array.isArray(v)) {
-    const items = v.filter(
-      (i) =>
-        (typeof i === "string" && i.trim() !== "") ||
-        (typeof i === "number" && Number.isFinite(i)) ||
-        typeof i === "boolean",
-    );
+    const items = v
+      .filter(
+        (i) =>
+          (typeof i === "string" && i.trim() !== "") ||
+          (typeof i === "number" && Number.isFinite(i)) ||
+          typeof i === "boolean",
+      )
+      .map((i) =>
+        typeof i === "string" ? clipText(i, CONDITION_VALUE_MAX) : i,
+      );
     return items.length > 0 ? items : undefined;
   }
   return undefined;

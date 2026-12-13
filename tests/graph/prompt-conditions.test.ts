@@ -112,6 +112,14 @@ describe("renderConditionalBlocks", () => {
       },
     });
     expect(String(long.contato.plataforma).length).toBe(1000);
+    const list = conditionValuesFor({
+      now: new Date(),
+      attributes: {
+        contact: { tags: ["x".repeat(5000), "", 3] },
+        conversation: {},
+      },
+    });
+    expect(list.contato.tags).toEqual(["x".repeat(1000), 3]);
   });
 
   it("treats an attribute with no value, or not selected, as empty", () => {
@@ -149,6 +157,7 @@ describe("checkConditionalBlocks", () => {
       '{% if contato.plano "pro" %}x{% endif %}',
       '{% if contato.plano == "a" %}x{% elsif == "b" %}y{% endif %}',
       "{% unless contato.plano contains %}x{% endunless %}",
+      '{% if canal <> "WhatsApp" %}x{% endif %}',
     ]) {
       expect(checkConditionalBlocks(tpl, scope)).toEqual({
         code: "syntax",
@@ -157,7 +166,7 @@ describe("checkConditionalBlocks", () => {
     }
     expect(
       checkConditionalBlocks(
-        "{% if contato.plano == -1.5 or contato.plano != empty and hoje <> nil %}x{% endif %}",
+        "{% if contato.plano == -1.5 or contato.plano != empty and hoje != nil %}x{% endif %}",
         scope,
       ),
     ).toBeNull();

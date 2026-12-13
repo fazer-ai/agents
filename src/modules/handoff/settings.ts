@@ -139,6 +139,7 @@ export function readHandoffConfig(settings: unknown): HandoffConfig {
   if (!s || typeof s !== "object") return { ...HANDOFF_DEFAULTS };
   const bag = s as Record<string, unknown>;
   const mode = typeof bag.mode === "string" ? bag.mode : "";
+  const destinations = readHandoffDestinations(bag.destinations);
   return {
     mode: (HANDOFF_MODES as readonly string[]).includes(mode)
       ? (mode as HandoffMode)
@@ -147,8 +148,11 @@ export function readHandoffConfig(settings: unknown): HandoffConfig {
     targetTeamId: posInt(bag.targetTeamId),
     targetInstanceId: posInt(bag.targetInstanceId),
     instructions: readToolInstructions(bag.instructions),
-    destinations: readHandoffDestinations(bag.destinations),
-    destinationsInstanceId: posInt(bag.destinationsInstanceId),
+    destinations,
+    // NOTE: no list, no account: a write that empties the list stores none, so a later list saved
+    // without naming one is refused instead of applying in the old account.
+    destinationsInstanceId:
+      destinations.length > 0 ? posInt(bag.destinationsInstanceId) : null,
   };
 }
 

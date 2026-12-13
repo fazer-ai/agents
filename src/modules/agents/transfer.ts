@@ -3757,17 +3757,22 @@ async function buildGrantRows(
   return rows;
 }
 
-// True when there was a selection to clear.
+// True when there were destinations to clear. The account goes whatever the list holds: an emptied
+// list keeps no account, or a later list saved without one would inherit the source's.
 function clearHandoffDestinationsInPlace(
   settings: Record<string, unknown>,
 ): boolean {
   const block = settings.handoff;
   if (!block || typeof block !== "object" || Array.isArray(block)) return false;
   const b = block as Record<string, unknown>;
-  if (!Array.isArray(b.destinations) || b.destinations.length === 0)
-    return false;
-  settings.handoff = { ...b, destinations: [], destinationsInstanceId: null };
-  return true;
+  const had = Array.isArray(b.destinations) && b.destinations.length > 0;
+  if (!had && b.destinationsInstanceId == null) return false;
+  settings.handoff = {
+    ...b,
+    ...(had ? { destinations: [] } : {}),
+    destinationsInstanceId: null,
+  };
+  return had;
 }
 
 function clearOtherInboxesInPlace(settings: Record<string, unknown>): boolean {

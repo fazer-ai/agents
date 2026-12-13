@@ -70,7 +70,9 @@ import { parseAuthoredTemplate } from "@/modules/documents/validate";
 import { disarmFullDetail } from "@/modules/flowlog/settings";
 import {
   GROUNDING_LEGACY_STORE_SCOPE,
+  isTurnRuleOperatorToolRef,
   MAX_REFERENCE_KNOWLEDGE_BASES,
+  operatorToolRef,
   readGuardrailsConfig,
   readReferenceKnowledgeBaseIds,
   withTurnReviewJudgeInPlace,
@@ -90,6 +92,7 @@ import {
 } from "@/modules/n8n-export/n8n";
 import { knowledgeBaseNameUsable } from "@/modules/rag/service";
 import { armSourceSync, parseSourceInput } from "@/modules/rag/source";
+import { readActedWhen } from "@/modules/tool-definitions/acted-when";
 import { readAppointmentDeclaration } from "@/modules/tool-definitions/appointment";
 import {
   canonicalBodyShape,
@@ -148,6 +151,7 @@ import {
   AGENT_SELECT,
   type AgentDto,
   assertPromptSize,
+  declaredOperatorTools,
   dropUnusableImportedSettingsInPlace,
   normalizeAgentKind,
   requireTenant,
@@ -246,6 +250,8 @@ const exportedHttpToolSchema = z.object({
   expectedStatuses: z.array(z.number()).optional(),
   // Optional: a bundle from before the column carries nothing, which is what every tool declared then.
   appointment: z.record(z.string(), z.unknown()).nullable().optional(),
+  // How its response says the call acted, for a turn review rule. Optional for older bundles.
+  actedWhen: z.record(z.string(), z.unknown()).nullable().optional(),
   // The NAME of the GENERIC integration this tool hands `{{conversation_ref}}` for, bundled beside it
   // in `integrations`. By name because an id is tenant-local; optional for older bundles.
   conversationRefIntegration: z.string().nullable().optional(),
@@ -716,6 +722,101 @@ function turnReviewJudgeNamed(
   };
 }
 
+// A turn review rule names an operator's tool by its ref (`http:<id>`), which is tenant-local, so the
+// bundle carries the tool's name instead, marked as an HTTP tool's (`http-tool:<name>`): an operator's
+// tool may carry a pack tool's name, and a bare name would come back as the pack's. A ref whose tool
+// is gone is left out: it excused nothing here and would excuse nothing there.
+const BUNDLED_HTTP_TOOL = "http-tool:";
+async function turnRuleToolsByName(
+  db: ScopedDb,
+  settings: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const gr = settings.guardrails as Record<string, unknown> | undefined;
+  const tr = gr?.turnReview as Record<string, unknown> | undefined;
+  if (!tr || !Array.isArray(tr.rules)) return settings;
+  const listOf = (r: Record<string, unknown>): unknown[] =>
+    Array.isArray(r.unlessTools)
+      ? r.unlessTools
+      : r.unlessTool == null
+        ? []
+        : [r.unlessTool];
+  const rules = tr.rules.map((r) =>
+    r && typeof r === "object" && !Array.isArray(r)
+      ? (r as Record<string, unknown>)
+      : null,
+  );
+  const ids = rules.flatMap((r) =>
+    r
+      ? listOf(r).flatMap((v) => {
+          const id = isTurnRuleOperatorToolRef(v)
+            ? parseDbId(v.slice("http:".length))
+            : null;
+          return id === null ? [] : [id];
+        })
+      : [],
+  );
+  if (ids.length === 0) return settings;
+  const rows = await db.toolDefinition.findMany({
+    where: { id: { in: [...new Set(ids)] } },
+    select: { id: true, name: true },
+  });
+  const nameByRef = new Map(
+    rows.map((t) => [operatorToolRef(t.id), `${BUNDLED_HTTP_TOOL}${t.name}`]),
+  );
+  const next = tr.rules.map((rule, i) => {
+    const r = rules[i];
+    if (!r) return rule;
+    const tools = listOf(r).flatMap((v) =>
+      isTurnRuleOperatorToolRef(v)
+        ? nameByRef.has(v)
+          ? [nameByRef.get(v) as string]
+          : []
+        : [v],
+    );
+    const { unlessTool: _single, ...rest } = r;
+    return Array.isArray(r.unlessTools) || r.unlessTool != null
+      ? { ...rest, unlessTools: tools }
+      : rule;
+  });
+  return {
+    ...settings,
+    guardrails: { ...gr, turnReview: { ...tr, rules: next } },
+  };
+}
+
+// The way back: each operator tool's name, as the bundle carries it, to the ref of the tool that answers
+// to it here (under the name the import stored it by, when it had to store it under another) and
+// declares when it acted. A name with none, and any ref the bundle carries (another tenant's), is
+// blanked, so the drop that follows takes it out and names its place. A bare name is left to that
+// drop too, so a product name stays the product's. In place.
+async function turnRuleToolsByRef(
+  db: ScopedDb,
+  settings: unknown,
+  renamedHttp: ReadonlyMap<string, string>,
+): Promise<void> {
+  const tr = (settings as { guardrails?: { turnReview?: unknown } } | null)
+    ?.guardrails?.turnReview as { rules?: unknown } | undefined;
+  if (!tr || !Array.isArray(tr.rules)) return;
+  const declared = await declaredOperatorTools(db);
+  const asRef = (v: unknown): unknown => {
+    const entry = typeof v === "string" ? v.trim() : v;
+    if (isTurnRuleOperatorToolRef(entry)) return "";
+    if (typeof entry !== "string" || !entry.startsWith(BUNDLED_HTTP_TOOL))
+      return v;
+    const name = entry.slice(BUNDLED_HTTP_TOOL.length);
+    // By the bundle's exact spelling, as the grants are: two bundled tools whose names normalize alike
+    // were stored under two names, and a normalized key would send both rules to one of them.
+    const ref = declared.refOfName(renamedHttp.get(name) ?? name);
+    return ref !== undefined && declared.refs.has(ref) ? ref : "";
+  };
+  for (const rule of tr.rules) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue;
+    const r = rule as Record<string, unknown>;
+    if (Array.isArray(r.unlessTools)) r.unlessTools = r.unlessTools.map(asRef);
+    else if (r.unlessTool != null) r.unlessTool = asRef(r.unlessTool);
+  }
+}
+
 // In place: a grounding block from a bundle exported before the scope existed reviewed under the
 // previous core's store rule, so it gets that rule as its scope, as the migration gave the agents
 // stored then.
@@ -1108,6 +1209,7 @@ export async function exportAgent(
             string,
             unknown
           > | null,
+          actedWhen: (r.actedWhen ?? null) as Record<string, unknown> | null,
           conversationRefIntegration:
             r.conversationRefIntegrationId != null
               ? (integrationNameById.get(
@@ -1241,9 +1343,12 @@ export async function exportAgent(
       string,
       unknown
     >;
-    const settings = turnReviewJudgeNamed(
-      groundingScopeNamed(
-        referenceBasesByName(withoutCallsAgentId(exported), kbNameById),
+    const settings = await turnRuleToolsByName(
+      db,
+      turnReviewJudgeNamed(
+        groundingScopeNamed(
+          referenceBasesByName(withoutCallsAgentId(exported), kbNameById),
+        ),
       ),
     );
 
@@ -1719,6 +1824,7 @@ export async function importAgent(
       db,
       storable,
     )) as typeof storable;
+    await turnRuleToolsByRef(db, storable, renamed.httpTools);
     const unusable = dropUnusableImportedSettingsInPlace(storable);
     let named = 0;
     for (const field of unusable.paths) {
@@ -2559,6 +2665,11 @@ async function createMissingComponents(
           // otherwise stores a declaration the runtime would silently ignore.
           appointment: (readAppointmentDeclaration(tdef.appointment) ??
             Prisma.DbNull) as unknown as Prisma.InputJsonValue,
+          // The same reader, so a declaration the runtime would not honor is not stored.
+          actedWhen: (readActedWhen(
+            tdef.actedWhen,
+            readAppointmentDeclaration(tdef.appointment),
+          ) ?? Prisma.DbNull) as unknown as Prisma.InputJsonValue,
           ackEnabled: tdef.ackEnabled,
           ackMessage: tdef.ackMessage ?? null,
           // NOTE: clamped into the band rather than refused: the service refuses, but a bundle cannot

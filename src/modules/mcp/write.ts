@@ -52,6 +52,7 @@ import {
   assertSettingsToolPreconditions,
   getAgent,
   listAgents,
+  resolveTurnRuleToolsInPlace,
   updateAgent,
 } from "@/modules/agents/service";
 import { BEHAVIOR_PATCH_SHAPE } from "@/modules/agents/settings-schema";
@@ -754,6 +755,7 @@ export async function agentSettingsSet(
             current.settings,
           );
         }
+        await resolveTurnRuleToolsInPlace(ctx, patch, current.settings, base);
         const nextBag = mergeBehaviorSettings(
           (current.settings ?? {}) as Record<string, unknown>,
           patch,

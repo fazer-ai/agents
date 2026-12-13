@@ -229,6 +229,46 @@ function useAgentToolNames(
   return names;
 }
 
+// The account's HTTP tools, the operator's own tools a turn review rule may name, each by the ref a
+// rule stores (`http:<id>`), the label the tools screen gives it and whether it declares when it
+// acted (`actedWhen`). null while the list loads, so a rule's chip is not called deleted before it
+// arrives, and "error" when it could not be read.
+type OperatorTool = {
+  ref: string;
+  name: string;
+  label: string;
+  declared: boolean;
+};
+function useOperatorTools(wanted: boolean): OperatorTool[] | null | "error" {
+  const [tools, setTools] = useState<OperatorTool[] | null | "error">(null);
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    api.api.v1.tools
+      .get()
+      .then(({ data }) => {
+        if (!live) return;
+        setTools(
+          data
+            ? data.tools.map((tl) => ({
+                ref: `http:${tl.id}`,
+                name: tl.name,
+                label: tl.label,
+                declared: tl.actedWhen !== null,
+              }))
+            : "error",
+        );
+      })
+      .catch(() => {
+        if (live) setTools("error");
+      });
+    return () => {
+      live = false;
+    };
+  }, [wanted]);
+  return tools;
+}
+
 // The shared fields' blank strings back to the stored block's nulls.
 function groundingFromForm(
   o: ModelOverrideForm,
@@ -324,8 +364,74 @@ export function GuardrailsTab({
     g.enabled && (fg.enabled || tr.enabled),
   );
   const toolNames = agentTools.sources;
-  // What a rule's tool picker offers: every tool a rule may name, the agent's own first, each by the
-  // name the tools screen gives it.
+  const operatorTools = useOperatorTools(g.enabled && tr.enabled);
+  const accountTools = Array.isArray(operatorTools) ? operatorTools : [];
+  // What a rule's tool picker offers: every product tool a rule may name, the agent's own first, each
+  // by the name the tools screen gives it, then the account's tools that declare when they acted, by
+  // ref. A ref a rule already carries that is not offered (its tool switched off or deleted) is named
+  // on its chip and not offered, once the list says which.
+  const ownToolItems: ComboItem[] = accountTools
+    .filter((tl) => tl.declared)
+    .map((tl) => ({
+      id: tl.ref,
+      label: tl.label,
+      group: "own",
+      hint: agentTools.all.includes(tl.name)
+        ? t("editor.guardrails.turnRuleToolGranted", "this agent has it")
+        : "",
+    }));
+  const staleToolItems: ComboItem[] = tr.rules
+    .flatMap((r) => r.unlessTools)
+    .filter(
+      (n, i, all) =>
+        all.indexOf(n) === i &&
+        !TURN_RULE_EXCUSING_TOOLS.includes(n) &&
+        !ownToolItems.some((it) => it.id === n),
+    )
+    .map((n) => {
+      const tool = accountTools.find((tl) => tl.ref === n);
+      return {
+        id: n,
+        unlisted: true,
+        label:
+          tool?.label ??
+          (operatorTools === null
+            ? "…"
+            : t("editor.guardrails.turnRuleToolUnknown", "Unknown tool")),
+        note:
+          operatorTools === null
+            ? undefined
+            : operatorTools === "error"
+              ? t(
+                  "editor.guardrails.turnRuleToolsUnavailable",
+                  "could not load your tools",
+                )
+              : tool
+                ? t(
+                    "editor.guardrails.turnRuleToolStale",
+                    "does not say when it acted",
+                  )
+                : t("editor.guardrails.turnRuleToolDeleted", "tool deleted"),
+      };
+    });
+  const ruleToolGroups = [
+    {
+      id: "own",
+      label: t("editor.guardrails.turnRuleOwnTools", "Your tools"),
+      empty:
+        operatorTools === "error"
+          ? t(
+              "editor.guardrails.turnRuleOwnToolsError",
+              "Your tools could not be loaded. Reopen this tab to try again.",
+            )
+          : operatorTools === null
+            ? t("editor.guardrails.turnRuleOwnToolsLoading", "Loading…")
+            : t(
+                "editor.guardrails.turnRuleOwnToolsEmpty",
+                "None of your tools says when it acted. Set that up in the tool's editor.",
+              ),
+    },
+  ];
   const ruleToolItems: ComboItem[] = [
     ...TURN_RULE_EXCUSING_TOOLS.filter((n) => agentTools.all.includes(n)),
     ...TURN_RULE_EXCUSING_TOOLS.filter((n) => !agentTools.all.includes(n)),
@@ -338,6 +444,7 @@ export function GuardrailsTab({
       ? t("editor.guardrails.turnRuleToolGranted", "this agent has it")
       : "",
   }));
+  ruleToolItems.push(...ownToolItems, ...staleToolItems);
   const setRule = (index: number, patch: Partial<TurnReviewRule>) =>
     setTurnReview({
       rules: tr.rules.map((r, i) => (i === index ? { ...r, ...patch } : r)),
@@ -2010,6 +2117,7 @@ export function GuardrailsTab({
                                     multiple
                                     allowCustom={false}
                                     items={ruleToolItems}
+                                    groups={ruleToolGroups}
                                     values={rule.unlessTools}
                                     onChange={(values) =>
                                       setRule(i, { unlessTools: values })

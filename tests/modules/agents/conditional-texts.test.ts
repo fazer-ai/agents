@@ -143,6 +143,32 @@ describe("assertConditionalTexts", () => {
     }
   });
 
+  test("the default template names its fields as the settings do", () => {
+    const fieldOf = (sw: Record<string, unknown>) => {
+      try {
+        assertConditionalTexts({
+          settings: { serviceWindow: { templateName: "t", ...sw } },
+        });
+        return null;
+      } catch (e) {
+        return (e as AppError).field;
+      }
+    };
+    const bad = "{% if canal %}x{% endif %}";
+    expect(fieldOf({ templateParams: ["ok", bad] })).toBe(
+      "serviceWindow.templateParams.1",
+    );
+    expect(fieldOf({ templateHeaderParams: [bad] })).toBe(
+      "serviceWindow.templateHeaderParams.0",
+    );
+    expect(fieldOf({ templateButtonParams: [bad] })).toBe(
+      "serviceWindow.templateButtonParams.0",
+    );
+    expect(fieldOf({ templateContent: bad })).toBe(
+      "serviceWindow.templateContent",
+    );
+  });
+
   test("a stored settings text re-sent untouched is not judged", () => {
     const stored = {
       signature: { text: "{% if contact.email %}x{% endif %}" },

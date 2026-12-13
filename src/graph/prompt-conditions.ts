@@ -139,6 +139,54 @@ function scanTags(text: string): ScannedTag[] | ConditionIssue {
   }
 }
 
+const CONDITION_TAGS = new Set(["if", "elsif", "unless"]);
+const COMPARATORS = new Set([
+  "==",
+  "!=",
+  "<>",
+  "<",
+  ">",
+  "<=",
+  ">=",
+  "contains",
+]);
+const CONDITION_TOKEN =
+  /\s*("[^"]*"|'[^']*'|==|!=|<>|<=|>=|<|>|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*)/y;
+
+// Liquid parses `hoje ==`, a trailing `or` and an unterminated quote without complaint, and renders
+// them as a branch nobody wrote. A condition is operand (comparator operand)? joined by and/or.
+function isCompleteCondition(args: string): boolean {
+  const tokens: string[] = [];
+  CONDITION_TOKEN.lastIndex = 0;
+  let at = 0;
+  while (at < args.length) {
+    CONDITION_TOKEN.lastIndex = at;
+    const m = CONDITION_TOKEN.exec(args);
+    if (!m) return args.slice(at).trim() === "";
+    tokens.push(m[1] as string);
+    at = CONDITION_TOKEN.lastIndex;
+  }
+  let i = 0;
+  const operand = () => {
+    const t = tokens[i];
+    if (t === undefined || COMPARATORS.has(t) || t === "and" || t === "or") {
+      return false;
+    }
+    i++;
+    return true;
+  };
+  for (;;) {
+    if (!operand()) return false;
+    if (COMPARATORS.has(tokens[i] ?? "")) {
+      i++;
+      if (!operand()) return false;
+    }
+    if (i === tokens.length) return true;
+    if (tokens[i] !== "and" && tokens[i] !== "or") return false;
+    i++;
+  }
+}
+
 function lineOfError(e: unknown): number | undefined {
   const m = /line:(\d+)/.exec(e instanceof Error ? e.message : String(e));
   return m ? Number(m[1]) : undefined;
@@ -161,6 +209,9 @@ export function checkConditionalBlocks(
     const bare = tag.args.replace(/"[^"]*"|'[^']*'/g, '""');
     if (/[|[\]()]|\.\./.test(bare)) {
       return { code: "expression", name: tag.name, line: tag.line };
+    }
+    if (CONDITION_TAGS.has(tag.name) && !isCompleteCondition(tag.args)) {
+      return { code: "syntax", line: tag.line };
     }
   }
   let parsed: ReturnType<Liquid["parse"]>;
@@ -216,6 +267,22 @@ export function checkConditionalBlocks(
 // The text with each block resolved. A text the checker refuses renders exactly as written: that is
 // a prompt saved before conditions existed, or one written for Chatwoot's own Liquid, and either
 // keeps its behavior. The save path refuses such a text, so only a stored one reaches here.
+// Liquid answers `size` from the object itself (its key count) unless the object owns that key, so
+// an attribute that is not set would read as a number. Owning it, even unset, reads as missing.
+function attributeBag(
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  return { size: undefined, ...values };
+}
+
+function renderScope(values: ConditionValues): Record<string, unknown> {
+  return {
+    ...values,
+    contato: attributeBag(values.contato),
+    conversa: attributeBag(values.conversa),
+  };
+}
+
 export function renderConditionalBlocks(
   text: string,
   values: ConditionValues,
@@ -223,7 +290,7 @@ export function renderConditionalBlocks(
   if (!hasConditionalBlocks(text)) return text;
   if (checkConditionalBlocks(text)) return text;
   try {
-    return liquid.parseAndRenderSync(text, { ...values });
+    return liquid.parseAndRenderSync(text, renderScope(values));
   } catch {
     return text;
   }
@@ -324,7 +391,7 @@ export function explainConditionalBlocks(
   marked += text.slice(from);
   let rendered: string;
   try {
-    rendered = liquid.parseAndRenderSync(marked, { ...values });
+    rendered = liquid.parseAndRenderSync(marked, renderScope(values));
   } catch {
     return [];
   }

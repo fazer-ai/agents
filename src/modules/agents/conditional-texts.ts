@@ -44,10 +44,12 @@ function templateFields(
   choice: TemplateChoice,
 ): ConditionalTextField[] {
   const out: ConditionalTextField[] = [];
+  // The default template keeps its fields flat on `serviceWindow` under their own names.
+  const flat = where === "serviceWindow";
   const lists = [
-    ["params", choice.params],
-    ["headerParams", choice.headerParams],
-    ["buttonParams", choice.buttonParams],
+    [flat ? "templateParams" : "params", choice.params],
+    [flat ? "templateHeaderParams" : "headerParams", choice.headerParams],
+    [flat ? "templateButtonParams" : "buttonParams", choice.buttonParams],
   ] as const;
   for (const [key, list] of lists) {
     list.forEach((value, i) => {
@@ -60,7 +62,7 @@ function templateFields(
   }
   if (choice.content) {
     out.push({
-      path: `${where}.content`,
+      path: `${where}.${flat ? "templateContent" : "content"}`,
       value: choice.content,
       surface: TEMPLATE_SURFACE,
     });

@@ -33,6 +33,18 @@ describe("renderConditionalBlocks", () => {
     );
   });
 
+  it("an attribute named like a Liquid property reads as missing when unset", () => {
+    for (const key of ["size", "first", "last"]) {
+      const tpl = `{% if contato.${key} %}SET{% else %}UNSET{% endif %}`;
+      expect(renderConditionalBlocks(tpl, values({ contato: {} }))).toBe(
+        "UNSET",
+      );
+      expect(
+        renderConditionalBlocks(tpl, values({ contato: { [key]: "x" } })),
+      ).toBe("SET");
+    }
+  });
+
   it("supports unless, and, contains, nesting and the plain variables", () => {
     const tpl = [
       "{% unless dentro_do_horario %}FECHADO{% endunless %}",
@@ -123,6 +135,29 @@ describe("checkConditionalBlocks", () => {
     expect(
       checkConditionalBlocks(
         '{% if contato.plataforma == "ios" and conversa.origem contains "site" %}a{% elsif hoje >= "2026-01-01" or agora < "12:00" %}b{% else %}c{% endif %}{% unless dentro_do_horario or canal == "x" %}d{% else %}e{% endunless %}',
+        scope,
+      ),
+    ).toBeNull();
+  });
+
+  it("refuses a condition Liquid would parse but nobody finished writing", () => {
+    for (const tpl of [
+      "{% if hoje == %}x{% endif %}",
+      "{% if contato.plano or %}x{% endif %}",
+      '{% if contato.plano == "pro %}x{% endif %}',
+      "{% if and contato.plano %}x{% endif %}",
+      '{% if contato.plano "pro" %}x{% endif %}',
+      '{% if contato.plano == "a" %}x{% elsif == "b" %}y{% endif %}',
+      "{% unless contato.plano contains %}x{% endunless %}",
+    ]) {
+      expect(checkConditionalBlocks(tpl, scope)).toEqual({
+        code: "syntax",
+        line: 1,
+      });
+    }
+    expect(
+      checkConditionalBlocks(
+        "{% if contato.plano == -1.5 or contato.plano != empty and hoje <> nil %}x{% endif %}",
         scope,
       ),
     ).toBeNull();

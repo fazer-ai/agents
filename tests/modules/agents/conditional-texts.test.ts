@@ -1,0 +1,382 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import type { AppError } from "@/lib/errors";
+import type { TenantContext } from "@/lib/tenancy";
+import {
+  assertConditionalTexts,
+  conditionalTextFields,
+} from "@/modules/agents/conditional-texts";
+import { createAgent, getAgent, updateAgent } from "@/modules/agents/service";
+import {
+  AGENT_EXPORT_KIND,
+  AGENT_EXPORT_VERSION,
+  importAgent,
+} from "@/modules/agents/transfer";
+import {
+  createExperiment,
+  updateExperiment,
+} from "@/modules/experiments/service";
+import { promptSet } from "@/modules/mcp/write";
+import { dbProbeFailed } from "@/tests/db-gate";
+
+const keyOf = (fn: () => void): string | null => {
+  try {
+    fn();
+    return null;
+  } catch (e) {
+    return (e as AppError).translationKey ?? "thrown";
+  }
+};
+
+const selecting = {
+  attributeContext: { contact: ["plataforma"], conversation: ["origem"] },
+};
+
+describe("assertConditionalTexts", () => {
+  test("accepts a prompt that reads only selected attributes", () => {
+    expect(
+      keyOf(() =>
+        assertConditionalTexts(
+          {
+            systemPrompt:
+              '{% if contato.plataforma == "ios" and conversa.origem %}x{% endif %}',
+          },
+          { settings: selecting },
+        ),
+      ),
+    ).toBeNull();
+  });
+
+  test("refuses each kind of problem with its own key", () => {
+    const cases: Array<[string, string]> = [
+      ["{% if contato.plataforma %}x", "errors.promptConditionSyntax"],
+      ["{% assign a = 1 %}", "errors.promptConditionTag"],
+      [
+        "{% if contato.plataforma | upcase %}x{% endif %}",
+        "errors.promptConditionExpression",
+      ],
+      ["{% if contact.email %}x{% endif %}", "errors.promptConditionVariable"],
+      ["{% if contato.plano %}x{% endif %}", "errors.promptConditionAttribute"],
+    ];
+    for (const [systemPrompt, key] of cases) {
+      expect(
+        keyOf(() =>
+          assertConditionalTexts({ systemPrompt }, { settings: selecting }),
+        ),
+      ).toBe(key);
+    }
+  });
+
+  test("a prompt saved before, re-sent untouched, is not judged", () => {
+    const legacy = "Use {% como no exemplo";
+    expect(
+      keyOf(() =>
+        assertConditionalTexts(
+          { systemPrompt: legacy },
+          { systemPrompt: legacy, settings: selecting },
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      keyOf(() =>
+        assertConditionalTexts(
+          { systemPrompt: `${legacy}.` },
+          { systemPrompt: legacy, settings: selecting },
+        ),
+      ),
+    ).toBe("errors.promptConditionSyntax");
+  });
+
+  test("judges against the selection the write leaves", () => {
+    expect(
+      keyOf(() =>
+        assertConditionalTexts(
+          {
+            systemPrompt: "{% if contato.plano %}x{% endif %}",
+            settings: { attributeContext: { contact: ["plano"] } },
+          },
+          { settings: selecting },
+        ),
+      ),
+    ).toBeNull();
+  });
+
+  test("covers the signature and the cross-inbox case texts", () => {
+    for (const settings of [
+      { signature: { text: "{% if hoje %}x" } },
+      { crossInboxCase: { subjectTemplate: "{% if hoje %}x" } },
+      { crossInboxCase: { openingTemplate: "{% if hoje %}x" } },
+      { crossInboxCase: { noteTemplate: "{% if hoje %}x" } },
+    ]) {
+      expect(keyOf(() => assertConditionalTexts({ settings }))).toBe(
+        "errors.promptConditionSyntax",
+      );
+    }
+  });
+
+  test("a WhatsApp template answers only the clock", () => {
+    const choice = (params: string[]) => ({
+      serviceWindow: {
+        templates: { followup: { name: "t", language: "pt_BR", params } },
+      },
+    });
+    expect(
+      keyOf(() =>
+        assertConditionalTexts({
+          settings: choice(['{% if agora < "12:00" %}bom dia{% endif %}']),
+        }),
+      ),
+    ).toBeNull();
+    for (const p of [
+      "{% if canal %}x{% endif %}",
+      "{% if dentro_do_horario %}x{% endif %}",
+      "{% if contato.plataforma %}x{% endif %}",
+    ]) {
+      expect(
+        keyOf(() =>
+          assertConditionalTexts({
+            settings: { ...selecting, ...choice([p]) },
+          }),
+        ),
+      ).toBe("errors.promptConditionUnavailable");
+    }
+  });
+
+  test("a stored settings text re-sent untouched is not judged", () => {
+    const stored = {
+      signature: { text: "{% if contact.email %}x{% endif %}" },
+    };
+    expect(
+      keyOf(() =>
+        assertConditionalTexts(
+          { settings: structuredClone(stored) },
+          { settings: stored },
+        ),
+      ),
+    ).toBeNull();
+  });
+
+  test("walks the follow-up step templates", () => {
+    const fields = conditionalTextFields({
+      followUp: {
+        steps: [{ template: { name: "t", params: ["{% if hoje %}"] } }],
+      },
+    });
+    expect(fields.map((f) => f.path)).toEqual([
+      "followUp.steps.0.template.params.0",
+    ]);
+  });
+});
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+let tenant = 0n;
+let legacyId = 0n;
+const ctx = (): TenantContext => ({
+  tenantId: tenant,
+  userId: null,
+  role: "TENANT_ADMIN",
+});
+const rejection = (p: Promise<unknown>) =>
+  p.then(
+    () => null,
+    (e: AppError) => e.translationKey,
+  );
+
+describe.skipIf(!dbUp)("conditional texts on every write door", () => {
+  beforeAll(async () => {
+    const t = await suDb.tenant.create({
+      data: { name: "Cond", slug: `cond-${process.pid}` },
+    });
+    tenant = t.id;
+    const legacy = await suDb.agent.create({
+      data: {
+        tenantId: tenant,
+        name: "Legacy",
+        systemPrompt: "Escreva {% exatamente assim",
+        settings: selecting,
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+      },
+    });
+    legacyId = legacy.id;
+  });
+
+  afterAll(async () => {
+    if (tenant) {
+      await suDb.$executeRawUnsafe(
+        `DELETE FROM experiments WHERE tenant_id = ${tenant}`,
+      );
+      await suDb.$executeRawUnsafe(
+        `DELETE FROM agents WHERE tenant_id = ${tenant}`,
+      );
+      await suDb.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tenant}`);
+    }
+    await suDb.$disconnect();
+    await appDb.$disconnect();
+  });
+
+  test("create refuses an attribute the new agent does not select", async () => {
+    expect(
+      await rejection(
+        createAgent(
+          ctx(),
+          {
+            name: "C1",
+            systemPrompt: "{% if contato.plano %}x{% endif %}",
+            settings: selecting,
+          },
+          appDb,
+        ),
+      ),
+    ).toBe("errors.promptConditionAttribute");
+  });
+
+  test("update refuses a broken prompt and a broken signature", async () => {
+    expect(
+      await rejection(
+        updateAgent(ctx(), legacyId, { systemPrompt: "{% if hoje %}x" }, appDb),
+      ),
+    ).toBe("errors.promptConditionSyntax");
+    expect(
+      await rejection(
+        updateAgent(
+          ctx(),
+          legacyId,
+          {
+            settings: {
+              ...selecting,
+              signature: {
+                enabled: true,
+                text: "{% for x in y %}{% endfor %}",
+              },
+            },
+          },
+          appDb,
+        ),
+      ),
+    ).toBe("errors.promptConditionTag");
+  });
+
+  test("a legacy prompt survives a save of something else", async () => {
+    const a = await updateAgent(ctx(), legacyId, { name: "Legacy 2" }, appDb);
+    expect(a.systemPrompt).toBe("Escreva {% exatamente assim");
+    const b = await updateAgent(
+      ctx(),
+      legacyId,
+      { systemPrompt: "Escreva {% exatamente assim", settings: selecting },
+      appDb,
+    );
+    expect(b.systemPrompt).toBe("Escreva {% exatamente assim");
+  });
+
+  test("a valid prompt saves", async () => {
+    await updateAgent(
+      ctx(),
+      legacyId,
+      {
+        systemPrompt:
+          '{% if contato.plataforma == "ios" %}App{% else %}Web{% endif %}',
+      },
+      appDb,
+    );
+    const a = await getAgent(ctx(), legacyId, appDb);
+    expect(a.systemPrompt).toContain("{% if contato.plataforma");
+  });
+
+  test("the MCP dry run refuses what the apply refuses", async () => {
+    const r = await promptSet(
+      {
+        userId: 1n,
+        tenantId: tenant,
+        role: "TENANT_ADMIN",
+        scopes: ["mcp:read", "mcp:write"],
+        clientId: "c",
+        jti: "j",
+      },
+      {
+        agent_id: String(legacyId),
+        system_prompt: "{% if contato.cpf %}x{% endif %}",
+      },
+      { base: appDb },
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain("contato.cpf");
+  });
+
+  test("import refuses what a save refuses", async () => {
+    const exported = {
+      version: AGENT_EXPORT_VERSION,
+      kind: AGENT_EXPORT_KIND,
+      agent: {
+        name: "Imp",
+        systemPrompt: "{% capture x %}y{% endcapture %}",
+        modelConfig: { provider: "openai", model: "gpt-4o-mini" },
+        settings: {},
+        transferWithSummary: false,
+        businessHours: null,
+        followUpHours: null,
+        tools: [],
+        credentials: [],
+      },
+    };
+    expect(await rejection(importAgent(ctx(), exported, appDb))).toBe(
+      "errors.promptConditionTag",
+    );
+  });
+
+  test("an experiment variant is judged against its agent's selection", async () => {
+    expect(
+      await rejection(
+        createExperiment({
+          ctx: ctx(),
+          name: "exp-bad",
+          agentId: legacyId,
+          variants: [
+            { key: "a", systemPrompt: "{% if conversa.plano %}x{% endif %}" },
+          ],
+          base: appDb,
+        }),
+      ),
+    ).toBe("errors.promptConditionAttribute");
+    const { id } = await createExperiment({
+      ctx: ctx(),
+      name: "exp-ok",
+      agentId: legacyId,
+      variants: [
+        { key: "a", systemPrompt: "{% if conversa.origem %}x{% endif %}" },
+      ],
+      base: appDb,
+    });
+    expect(
+      await rejection(
+        updateExperiment({
+          ctx: ctx(),
+          id,
+          variants: [{ key: "a", systemPrompt: "{% raw %}x{% endraw %}" }],
+          base: appDb,
+        }),
+      ),
+    ).toBe("errors.promptConditionTag");
+  });
+});

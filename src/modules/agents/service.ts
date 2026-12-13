@@ -41,6 +41,7 @@ import {
   grantSetChanged,
 } from "@/modules/agents/audit-projection";
 import { readBehaviorSettings } from "@/modules/agents/behavior-settings";
+import { assertConditionalTexts } from "@/modules/agents/conditional-texts";
 import { collectCredentialRefWrites } from "@/modules/agents/credential-paths";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { protectedResolveLabels } from "@/modules/agents/resolve-labels";
@@ -2567,6 +2568,10 @@ export async function updateAgentAndGrants(
       assertSettingsBlocksKept(rest.settings, before?.settings);
     }
     assertSettingsTextSizes(rest.settings, before?.settings);
+    assertConditionalTexts(
+      { systemPrompt: rest.systemPrompt, settings: rest.settings },
+      { systemPrompt: beforeRow?.systemPrompt, settings: before?.settings },
+    );
     assertSettingsDebugWindow(rest.settings, before?.settings);
     assertSettingsModelFallback(rest.settings, before?.settings, "replace");
     assertSettingsSignature(rest.settings, before?.settings);
@@ -2837,6 +2842,10 @@ export function assertAgentCreatable(input: AgentCreate): {
 } {
   assertPromptSize(input.systemPrompt);
   assertSettingsTextSizes(input.settings, undefined);
+  assertConditionalTexts({
+    systemPrompt: input.systemPrompt,
+    settings: input.settings,
+  });
   assertSettingsDebugWindow(input.settings, undefined);
   assertSettingsModelFallback(input.settings, undefined, "replace");
   assertSettingsSignature(input.settings, undefined);

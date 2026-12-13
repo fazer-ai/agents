@@ -780,3 +780,19 @@ describe("a one-time-code template", () => {
     ).toBe("serviceWindowTemplateAuthentication");
   });
 });
+
+describe("buildTemplatePayload with conditional blocks", () => {
+  test("resolves the block on the operator's text, never on the contact's value", () => {
+    const cfg = {
+      ...SERVICE_WINDOW_DEFAULTS,
+      templateName: "reengajamento",
+      templateParams: [
+        '{% if hoje >= "2000-01-01" %}Oi {{nome_contato|cliente}}{% else %}Olá{% endif %}',
+      ],
+    };
+    const payload = buildTemplatePayload(cfg, "{% if hoje %}X{% endif %}");
+    expect(payload?.processedParams.body).toEqual({
+      "1": "Oi {% if hoje %}X{% endif %}",
+    });
+  });
+});

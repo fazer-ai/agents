@@ -452,6 +452,8 @@ const BARE_SLICES: Record<
   // Two. An export batch over the body limit is halved: a slice of an ARRAY of spans. And the low
   // hex digits of a trace id read for the sampling decision: hex, so no cut lands inside a pair.
   "src/graph/langfuse-otel.ts": [2, "array + ascii"],
+  // Drops a tag's trailing whitespace-control dash: the one character the code just checked.
+  "src/graph/prompt-conditions.ts": [1, "index"],
   // The idempotency key's tail is a hex digest.
   "src/graph/tools/documents.ts": [1, "ascii"],
   // Two, in the credential scrub: the closing quote dropped from a `JSON.stringify` output, and an

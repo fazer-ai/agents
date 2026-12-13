@@ -240,3 +240,24 @@ export function buildContactFieldsSection(
     `<contact_fields>\n${rows.join("\n")}\n</contact_fields>`,
   ].join("\n");
 }
+
+// The values the prompt's conditional blocks may read: the SELECTED contact and conversation keys,
+// nothing else, so a block cannot branch on an attribute the operator did not expose. The kanban
+// card has no condition name. Values stay raw here; `conditionValuesFor` bounds them.
+export function selectedAttributeValues(
+  bags: AttributeBags,
+  cfg: AttributeContextConfig,
+): { contact: Record<string, unknown>; conversation: Record<string, unknown> } {
+  const pick = (bag: unknown, keys: string[]) => {
+    const from = plainBag(bag);
+    const out: Record<string, unknown> = {};
+    for (const key of keys) {
+      if (Object.hasOwn(from, key)) out[key] = from[key];
+    }
+    return out;
+  };
+  return {
+    contact: pick(bags.contact, cfg.contact),
+    conversation: pick(bags.conversation, cfg.conversation),
+  };
+}

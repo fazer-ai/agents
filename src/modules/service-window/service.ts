@@ -1,4 +1,8 @@
 import { buildPromptVars, interpolatePromptVars } from "@/graph/prompt";
+import {
+  conditionValuesFor,
+  renderConditionalBlocks,
+} from "@/graph/prompt-conditions";
 import { SERVICE_WINDOW_RANGES } from "@/modules/agents/number-ranges";
 import { APPOINTMENT_VARS, PROACTIVE_KINDS, type ProactiveKind } from "./kinds";
 
@@ -711,8 +715,18 @@ export function buildTemplatePayload(
       ? appointmentVars(occasion.appointment, choice.language)
       : {}),
   };
+  // The blocks resolve on the operator's text before `withFallbacks` fills the contact's
+  // values in, so a value never reaches them; only the clock answers here (`conditional-texts.ts`).
+  const now = new Date();
+  const conditions = conditionValuesFor({ now });
   const fill = (list: string[]) =>
-    list.map((p) => interpolatePromptVars(withFallbacks(p, vars), vars));
+    list.map((p) =>
+      interpolatePromptVars(
+        withFallbacks(renderConditionalBlocks(p, conditions), vars),
+        vars,
+        { conditionals: false },
+      ),
+    );
   const params = fill(choice.params);
   const headerParams = fill(choice.headerParams);
   const buttonParams = fill(choice.buttonParams);
@@ -759,7 +773,7 @@ export function buildTemplatePayload(
   const content = def
     ? renderTemplateText(def, { body: params, header: headerParams })
     : choice.content
-      ? interpolatePromptVars(choice.content, vars)
+      ? interpolatePromptVars(choice.content, vars, { now })
       : params.join(" ") || choice.name;
   return {
     content,

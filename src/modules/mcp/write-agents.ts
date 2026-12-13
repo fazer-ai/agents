@@ -3,6 +3,7 @@ import basePrisma from "@/api/lib/prisma";
 import { normalizeExpectedStatuses } from "@/graph/tools/http-status";
 import { AppError } from "@/lib/errors";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { assertConditionalTexts } from "@/modules/agents/conditional-texts";
 import { configHealthAfterWrite } from "@/modules/agents/config-health-read";
 import type { AgentMode } from "@/modules/agents/mode";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -264,6 +265,10 @@ export async function agentUpdate(
       // the apply refuses.
       const { rest, businessHoursId, followUpHoursId } =
         assertAgentUpdatable(patch);
+      assertConditionalTexts(
+        { systemPrompt: rest.systemPrompt, settings: rest.settings },
+        { systemPrompt: current.systemPrompt, settings: current.settings },
+      );
       await assertSchedulesExist(ctx, businessHoursId, followUpHoursId, base);
       // Against the STORED bag, not `{}`: on an update the question is whether this write CHANGES
       // a ref, and `current` is the same row the diff above was rendered from.

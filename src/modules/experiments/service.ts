@@ -6,6 +6,10 @@ import { AppError, NotFoundError } from "@/lib/errors";
 import { numberRange } from "@/lib/number-range";
 import { parseInput } from "@/lib/parse-input";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import {
+  assertConditionalTexts,
+  ConditionalTextError,
+} from "@/modules/agents/conditional-texts";
 import { markUndisclosed, undisclosedMoved } from "@/modules/audit/projection";
 import { auditMutation, projectionMoved } from "@/modules/audit/service";
 
@@ -179,6 +183,43 @@ export function requireExperimentAgent(
 // key because `deleteAgent` already nulls the binding in its own transaction; this is the write side.
 // Separate from `requireExperimentAgent`: "no agent" and "an agent that is not here" are different
 // refusals, and the second costs a locked read.
+// A variant's prompt replaces the agent's own, so its conditional blocks are judged against that
+// agent's attribute selection, like a prompt save. A prompt some stored variant already carries is
+// not judged again.
+async function assertVariantConditionals(
+  db: ScopedDb,
+  agentId: bigint | null | undefined,
+  variants: Variant[],
+  stored: unknown = [],
+): Promise<void> {
+  if (!variants.some((v) => v.systemPrompt?.includes("{%"))) return;
+  const agent = agentId
+    ? await db.agent.findUnique({
+        where: { id: agentId },
+        select: { settings: true },
+      })
+    : null;
+  const known = new Set(parseVariants(stored).map((v) => v.systemPrompt ?? ""));
+  variants.forEach((v, i) => {
+    if (v.systemPrompt === undefined || known.has(v.systemPrompt)) return;
+    try {
+      assertConditionalTexts(
+        { systemPrompt: v.systemPrompt },
+        { settings: agent?.settings },
+      );
+    } catch (e) {
+      if (e instanceof ConditionalTextError) {
+        throw new ConditionalTextError(
+          `variants.${i}.systemPrompt`,
+          e.issue,
+          e.line,
+        );
+      }
+      throw e;
+    }
+  });
+}
+
 async function assertAgentPresent(
   db: ScopedDb,
   agentId: bigint,
@@ -249,6 +290,7 @@ export async function createExperiment(params: {
   );
   return runScopedOn(base, params.ctx, async (db) => {
     await assertAgentPresent(db, requireExperimentAgent(params.agentId));
+    await assertVariantConditionals(db, params.agentId, variants);
     const exp = await db.experiment.create({
       data: {
         tenantId: params.ctx.tenantId as bigint,
@@ -330,6 +372,14 @@ export async function updateExperiment(params: {
       throw new NotFoundError(
         "experiment not found",
         "errors.experimentNotFound",
+      );
+    }
+    if (variants !== undefined) {
+      await assertVariantConditionals(
+        db,
+        params.agentId !== undefined ? params.agentId : current.agentId,
+        variants,
+        current.variants,
       );
     }
     await db.experiment.update({

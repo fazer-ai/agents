@@ -798,6 +798,15 @@ describe("both languages answer, and answer differently", () => {
     "invalidDocumentValues",
     "invalidIdempotencyKey",
     "unstorableText",
+    // One class, one computed message, seven keys picked by the kind of problem
+    // (src/modules/agents/conditional-texts.ts).
+    "promptConditionAttribute",
+    "promptConditionExpression",
+    "promptConditionLimit",
+    "promptConditionSyntax",
+    "promptConditionTag",
+    "promptConditionUnavailable",
+    "promptConditionVariable",
     // A LITERAL NEITHER READER CAN SPAN: a template message holding a nested template
     // (src/modules/business-hours/service.ts writes `${x ? `${a}..${b}` : c}`), so the literal
     // reader's `[^`]*` stops at the inner backtick and the computed reader skips it for starting

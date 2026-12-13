@@ -1,3 +1,4 @@
+import { assertConditionalTexts } from "@/modules/agents/conditional-texts";
 // Agent export/import: share an agent's full configuration across tenants and instances WITHOUT
 // ever moving a secret. A Full-distribution feature.
 //
@@ -1490,6 +1491,11 @@ export async function importAgent(
   }
   const exp = parsed.data.agent;
   const components = parsed.data.components;
+  // NOTE: As a save judges them, against the selection the export carries: an import is a new agent.
+  assertConditionalTexts({
+    systemPrompt: exp.systemPrompt,
+    settings: exp.settings,
+  });
   const warnings: ImportWarning[] = [];
 
   const imported = await runScopedOn(base, ctx, async (db) => {

@@ -1,9 +1,11 @@
 <div align="center">
 
+<p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="public/assets/logo.png">
-  <img alt="fazer.ai agents" src="public/assets/logo-light.png" width="200">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/logo-dark.png">
+  <img alt="fazer.ai agents" src="docs/readme/logo-light.png" width="200">
 </picture>
+</p>
 
 # fazer.ai agents
 
@@ -22,6 +24,13 @@ They talk like real people, schedule, collect payments and sell. Self-hosted, wi
 </div>
 
 ---
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/playground-en-dark.png">
+  <img alt="In the playground, the agent Lia answers a patient with a price, an insurance plan and installments taken from the knowledge base, and offers open slots for an evaluation." src="docs/readme/playground-en-light.png" width="100%">
+</picture>
+</p>
 
 **fazer.ai agents** is the self-hosted platform for AI agents that take on your customer service: they transcribe voice notes, read images, reply by text or voice, query the knowledge base, schedule, quote, collect payments, move the pipeline and know when to hand off to the human team. On WhatsApp and any other channel, all on your own infrastructure.
 
@@ -66,12 +75,26 @@ Three skills cover the operation, from installation to day-to-day use:
 - Progressive editor: prompt, tools, behavior and knowledge base in one place.
 - **Playground** to chat with the agent before putting it live.
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/agente-en-dark.png">
+  <img alt="The agent editor shows the name, the production mode and the instructions of a dental clinic's virtual receptionist." src="docs/readme/agente-en-light.png" width="100%">
+</picture>
+</p>
+
 ### 💬 WhatsApp and channels (via Chatwoot)
 
 - One agent, **many inboxes**, with per-inbox routing.
 - WhatsApp's 24-hour window respected, with **HSM templates** for proactive sends outside the window.
 - **Channel redirect:** optionally use official WhatsApp only as the entry door and take the conversation to the website chat, with no per-message cost during the service.
 - Omnichannel: any channel Chatwoot supports.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/conversas-en-dark.png">
+  <img alt="The conversation list shows each contact with status, inbox and who is handling it, the AI or a person on the team." src="docs/readme/conversas-en-light.png" width="100%">
+</picture>
+</p>
 
 ### 🎙️ Multimodal and humanization
 
@@ -88,6 +111,13 @@ Three skills cover the operation, from installation to day-to-day use:
 - Integration catalog: toolpacks, MCP servers and native tools.
 - Connect the agent to **external MCP servers**.
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/ferramentas-en-dark.png">
+  <img alt="The agent's native tools, such as reacting with an emoji, skipping a reply, calculator, current time, handing off to a human and moving and updating kanban cards, turned on one by one." src="docs/readme/ferramentas-en-light.png" width="100%">
+</picture>
+</p>
+
 ### 📈 Sales and operations
 
 - **Google Calendar scheduling** with automatic reminders.
@@ -102,6 +132,13 @@ Three skills cover the operation, from installation to day-to-day use:
 - Reusable components (building-block pools) to compose the agent's behavior.
 - Channels, Webhooks, API keys, Logs, Admin and Settings.
 - Multi-language (i18n) and light/dark theme.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/painel-en-dark.png">
+  <img alt="The dashboard shows conversations, AI involvement, resolution, handoffs and first response time over the last 30 days." src="docs/readme/painel-en-light.png" width="100%">
+</picture>
+</p>
 
 ### 🔌 Platform and API
 
@@ -125,6 +162,7 @@ The **Pro** edition adds what operating at scale requires:
 
 - **Multi-tenant:** several customers or brands in a single deploy, isolated in the database by RLS.
 - **Your own branding:** the panel under your identity (white-label).
+
 
 Details at [app.fazer.ai/#/agents](https://app.fazer.ai/#/agents).
 

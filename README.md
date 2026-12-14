@@ -1,9 +1,11 @@
 <div align="center">
 
+<p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="public/assets/logo.png">
-  <img alt="fazer.ai agents" src="public/assets/logo-light.png" width="200">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/logo-dark.png">
+  <img alt="fazer.ai agents" src="docs/readme/logo-light.png" width="200">
 </picture>
+</p>
 
 # fazer.ai agents
 
@@ -22,6 +24,13 @@ Falam como gente, agendam, cobram e vendem. Self-hosted, com qualquer modelo.
 </div>
 
 ---
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/playground-pt-dark.png">
+  <img alt="No playground, a agente Lia responde a uma paciente com preço, convênio e parcelamento tirados da base de conhecimento e oferece horários livres para a avaliação." src="docs/readme/playground-pt-light.png" width="100%">
+</picture>
+</p>
 
 **fazer.ai agents** é a plataforma self-hosted de agentes de IA que tocam o atendimento: transcrevem áudios, leem imagens, respondem por texto ou por voz, consultam a base de conhecimento, agendam, orçam, cobram, movem o funil e sabem quando passar para o time humano. No WhatsApp e em qualquer outro canal, tudo na sua própria infraestrutura.
 
@@ -66,12 +75,26 @@ Três skills acompanham a operação, desde a instalação ao uso no dia a dia:
 - Editor progressivo: prompt, ferramentas, comportamento e base de conhecimento num só lugar.
 - **Playground** para conversar com o agente antes de colocá-lo no ar.
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/agente-pt-dark.png">
+  <img alt="O editor do agente mostra nome, modo de produção e as instruções da recepcionista virtual de uma clínica odontológica." src="docs/readme/agente-pt-light.png" width="100%">
+</picture>
+</p>
+
 ### 💬 WhatsApp e canais (via Chatwoot)
 
 - Um agente, **várias caixas de entrada**, com roteamento por inbox.
 - Janela de 24h do WhatsApp respeitada, com **templates HSM** para envios proativos fora da janela.
 - **Redirecionamento de canal:** opção para usar o WhatsApp oficial só como porta de entrada e leva a conversa para o chat do site, sem custo por mensagem durante o atendimento.
 - Omnichannel: qualquer canal que o Chatwoot suporta.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/conversas-pt-dark.png">
+  <img alt="A lista de conversas mostra cada contato com status, caixa de entrada e quem atende, a IA ou uma pessoa do time." src="docs/readme/conversas-pt-light.png" width="100%">
+</picture>
+</p>
 
 ### 🎙️ Multimodal e humanização
 
@@ -88,6 +111,13 @@ Três skills acompanham a operação, desde a instalação ao uso no dia a dia:
 - Catálogo de integrações: toolpacks, servidores MCP e ferramentas nativas.
 - Conecte o agente a **servidores MCP externos**.
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/ferramentas-pt-dark.png">
+  <img alt="As ferramentas nativas do agente, como reagir com emoji, não responder, calculadora, hora atual, transferir para humano e mover e atualizar cards do kanban, ligadas uma a uma." src="docs/readme/ferramentas-pt-light.png" width="100%">
+</picture>
+</p>
+
 ### 📈 Vendas e operação
 
 - **Agendamento no Google Calendar** com lembretes automáticos.
@@ -102,6 +132,13 @@ Três skills acompanham a operação, desde a instalação ao uso no dia a dia:
 - Componentes reutilizáveis (pools de building blocks) para montar o comportamento do agente.
 - Canais, Webhooks, API keys, Logs, Admin e Configurações.
 - Multi-idioma (i18n) e tema claro/escuro.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/painel-pt-dark.png">
+  <img alt="O painel mostra conversas, envolvimento da IA, resolução, transferências e tempo da primeira resposta nos últimos 30 dias." src="docs/readme/painel-pt-light.png" width="100%">
+</picture>
+</p>
 
 ### 🔌 Plataforma e API
 
@@ -125,6 +162,7 @@ A edição **Pro** acrescenta o que quem opera em escala precisa:
 
 - **Multi-tenant:** vários clientes ou marcas num único deploy, isolados no banco por RLS.
 - **Branding próprio:** painel com a sua identidade (white-label).
+
 
 Detalhes em [app.fazer.ai/#/agents](https://app.fazer.ai/#/agents).
 

@@ -8,7 +8,10 @@ import { chatwootThreadId } from "@/graph/checkpointer";
 import { NOTE_TURN_NATIVES } from "@/graph/tools/channel-natives";
 import { assertSettingsClosedValues } from "@/modules/agents/service";
 import { BLOCK_REFINEMENTS } from "@/modules/agents/settings-schema";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import {
+  type ChatwootClient,
+  ChatwootExpiredError,
+} from "@/modules/chatwoot/client";
 import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import {
   isNewHumanNote,
@@ -27,6 +30,7 @@ import {
   observeNoteDedupeKey,
   observeTurnText,
   reasonStillWanted,
+  retireRefusedObserve,
   runObserve,
   runObserveJob,
   TRIGGER_NOTES_MAX_CHARS,
@@ -38,6 +42,7 @@ import {
 } from "@/modules/observe/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
+import { until } from "../utils/poll";
 import { ScriptedCaptureModel } from "../utils/scripted-models";
 
 // THE NOTE TRIGGER (docs/chatwoot.md, "Notes as a trigger"): a private note a person writes starts a
@@ -1077,6 +1082,354 @@ describe.skipIf(!dbUp)("the note trigger, against a database", () => {
     expect(next?.status).toBe("PENDING");
     expect(next?.payload).toMatchObject({ reason: "note", noteIds: [9312] });
     expect(next?.payload).not.toHaveProperty("queuedNoteIds");
+  });
+
+  test("a note queued behind a failed turn is kept when another note re-arms its retry", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const cfg = readMonitoringConfig({
+      monitoring: { notes: { trigger: "all" } },
+    });
+    const conv = await seedConversation();
+    const arm = (id: number) =>
+      armObserve({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        cfg,
+        atMessageId: id,
+        noteMessageId: id,
+        base: appDb,
+      });
+    await arm(9401);
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+      data: { status: "CLAIMED", claimSeq: 3 },
+    });
+    await arm(9402);
+    // The turn failed: the scheduler puts the row back to PENDING for its retry, payload untouched.
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+      data: { status: "PENDING", claimSeq: 4 },
+    });
+    await arm(9403);
+    const retry = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+    });
+    expect(retry.payload).toMatchObject({ noteIds: [9401, 9402, 9403] });
+    await suDb.schedulerJob.update({
+      where: { id: retry.id },
+      data: { status: "CLAIMED", claimSeq: 5 },
+    });
+    const log = newLog();
+    const model = new ScriptedCaptureModel([{ reply: "As três respondidas." }]);
+    await runObserveJob(
+      {
+        id: retry.id,
+        tenantId,
+        kind: "OBSERVE",
+        payload: retry.payload as Record<string, unknown>,
+        attempts: 1,
+        claimSeq: 5,
+      },
+      appDb,
+      {
+        makeClient: async () =>
+          stubClient(
+            [
+              note(9401, "primeira-pergunta"),
+              note(9402, "segunda-pergunta"),
+              note(9403, "terceira-pergunta"),
+            ],
+            log,
+          ),
+        makeModel: () => model as never,
+      },
+    );
+    const sent = model.seen[0]?.map((m) => String(m.content)).join("\n") ?? "";
+    expect(sent).toContain("segunda-pergunta");
+    expect(log.notes).toEqual(["As três respondidas."]);
+  });
+
+  // The client the tick builds right after arming its deadline, with its expiry and when it was made.
+  const lateClient = (
+    messages: unknown[],
+    log: ClientLog,
+    send: (expiresOn: AbortSignal | undefined, madeAt: number) => Promise<void>,
+  ) =>
+    (async (cfg: { expiresOn?: AbortSignal }) => {
+      const madeAt = Date.now();
+      return {
+        ...stubClient(messages, log),
+        sendPrivateNote: async (_id: number, text: string) => {
+          await send(cfg.expiresOn, madeAt);
+          log.notes.push(text);
+          return {};
+        },
+      };
+    }) as never;
+
+  test("a prose answer ready at the turn's deadline is still filed", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const conv = await seedConversation();
+    const log = newLog();
+    const model = new ScriptedCaptureModel([{ reply: "Resposta no limite." }]);
+    const result = await runObserve(
+      tenantId,
+      {
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        atMessageId: 9421,
+        noteIds: [9421],
+      },
+      appDb,
+      {
+        timeoutMs: 1_500,
+        makeClient: lateClient(
+          [note(9421, "analisa")],
+          log,
+          async (expiresOn, madeAt) => {
+            // The send is asked once the tick's deadline has passed.
+            await until(
+              "the tick's deadline to pass",
+              () => Date.now() >= madeAt + 1_600,
+            );
+            if (expiresOn?.aborted) throw new ChatwootExpiredError("/messages");
+          },
+        ),
+        makeModel: () => model as never,
+      },
+    );
+    expect(result.outcome).toBe("done");
+    expect(log.notes).toEqual(["Resposta no limite."]);
+  });
+
+  test("a prose answer whose send never left, on a turn that wrote nothing, is retried", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const conv = await seedConversation();
+    const log = newLog();
+    const model = new ScriptedCaptureModel([{ reply: "Não saiu." }]);
+    const result = await runObserve(
+      tenantId,
+      {
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        atMessageId: 9431,
+        noteIds: [9431],
+      },
+      appDb,
+      {
+        afterFailure: "retry",
+        makeClient: lateClient([note(9431, "analisa")], log, async () => {
+          throw new ChatwootExpiredError("/messages");
+        }),
+        makeModel: () => model as never,
+      },
+    );
+    expect(result.outcome).toBe("fail");
+    expect(log.notes).toEqual([]);
+  });
+
+  // A granted HTTP POST, the lookup a note turn makes before it answers.
+  const withLookup = async (run: () => Promise<void>) => {
+    const td = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "consultar_pedido",
+        label: "Consultar pedido",
+        method: "POST",
+        urlTemplate: "https://8.8.8.8/v1/pedido",
+        allowedHosts: ["8.8.8.8"],
+      },
+    });
+    const grant = await suDb.agentToolSelection.create({
+      data: {
+        tenantId,
+        agentId,
+        source: "HTTP",
+        toolDefinitionId: td.id,
+        enabledTools: [],
+        knowledgeBaseIds: [],
+      },
+    });
+    try {
+      await run();
+    } finally {
+      await suDb.agentToolSelection.delete({ where: { id: grant.id } });
+      await suDb.toolDefinition.delete({ where: { id: td.id } });
+    }
+  };
+
+  test("a note turn that looks something up by POST goes on to answer", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const conv = await seedConversation();
+    await withLookup(async () => {
+      const model = new ScriptedCaptureModel([
+        { call: "consultar_pedido", args: {} },
+        {
+          call: "private_note",
+          args: { content: "O pedido está em trânsito." },
+        },
+        { reply: "" },
+      ]);
+      const log = await runNote(
+        conv,
+        [note(9451, "como está o pedido?")],
+        model,
+        [9451],
+      );
+      expect(model.boundToolNames).toContain("consultar_pedido");
+      expect(model.seen.length).toBeGreaterThanOrEqual(2);
+      expect(log.notes).toEqual(["O pedido está em trânsito."]);
+    });
+  });
+
+  test("a prose answer that never left is not retried once the turn has written elsewhere", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const conv = await seedConversation();
+    await withLookup(async () => {
+      const log = newLog();
+      const model = new ScriptedCaptureModel([
+        { call: "consultar_pedido", args: {} },
+        { reply: "Em trânsito." },
+      ]);
+      const result = await runObserve(
+        tenantId,
+        {
+          instanceId,
+          conversationId: conv,
+          agentId,
+          reason: "note",
+          atMessageId: 9461,
+          noteIds: [9461],
+        },
+        appDb,
+        {
+          afterFailure: "retry",
+          makeClient: lateClient([note(9461, "pedido?")], log, async () => {
+            throw new ChatwootExpiredError("/messages");
+          }),
+          makeModel: () => model as never,
+        },
+      );
+      expect(model.seen.length).toBe(2);
+      expect(result.outcome).toBe("done");
+    });
+  });
+
+  test("a prose answer whose send may have landed is not retried", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const conv = await seedConversation();
+    const log = newLog();
+    const model = new ScriptedCaptureModel([{ reply: "Talvez tenha saído." }]);
+    const result = await runObserve(
+      tenantId,
+      {
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        atMessageId: 9471,
+        noteIds: [9471],
+      },
+      appDb,
+      {
+        afterFailure: "retry",
+        makeClient: lateClient([note(9471, "analisa")], log, async () => {
+          throw new Error("socket hang up");
+        }),
+        makeModel: () => model as never,
+      },
+    );
+    expect(result.outcome).toBe("done");
+  });
+
+  test("a refusal older than the row's allow leaves its notes answered", async () => {
+    const cfg = readMonitoringConfig({
+      monitoring: { notes: { trigger: "all" } },
+    });
+    const conv = await seedConversation();
+    const arm = (id: number, gateAskedAt: number) =>
+      armObserve({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        cfg,
+        atMessageId: id,
+        noteMessageId: id,
+        gateAskedAt,
+        base: appDb,
+      });
+    expect(await arm(9481, 3_000)).toBe("armed");
+    // A refusal asked before that allow, landing late: the row stays runnable, and then runs.
+    await retireRefusedObserve({
+      tenantId,
+      instanceId,
+      conversationId: conv,
+      agentId,
+      askedAt: 2_000,
+      base: appDb,
+    });
+    expect((await observeRow(conv))?.status).toBe("PENDING");
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+      data: { status: "DONE" },
+    });
+    expect(await arm(9481, 4_000)).toBe("off");
+  });
+
+  test("a note the contact gate retired before it ran is armed again by a later allow", async () => {
+    const cfg = readMonitoringConfig({
+      monitoring: { notes: { trigger: "all" } },
+    });
+    const conv = await seedConversation();
+    const arm = (id: number, gateAskedAt: number) =>
+      armObserve({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        cfg,
+        atMessageId: id,
+        noteMessageId: id,
+        gateAskedAt,
+        base: appDb,
+      });
+    const retire = (askedAt: number) =>
+      retireRefusedObserve({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        askedAt,
+        base: appDb,
+      });
+    // A pending note, retired: a sibling delivery allowed later arms it.
+    expect(await arm(9441, 1_000)).toBe("armed");
+    await retire(2_000);
+    expect((await observeRow(conv))?.status).toBe("DONE");
+    expect(await arm(9441, 3_000)).toBe("armed");
+    const again = await observeRow(conv);
+    expect(again?.status).toBe("PENDING");
+    expect(again?.payload).toMatchObject({ noteIds: [9441] });
+    // A turn being run, retired with a note queued behind it: the queued one never ran, the running
+    // one may have answered.
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+      data: { status: "CLAIMED", claimSeq: 9 },
+    });
+    await arm(9442, 3_500);
+    await retire(4_000);
+    expect(await arm(9441, 5_000)).toBe("off");
+    expect(await arm(9442, 5_000)).toBe("armed");
   });
 
   test("MCP refuses `notes_only` under a decisions engine stored earlier, in the preview and the apply", async () => {

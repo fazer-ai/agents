@@ -2690,6 +2690,8 @@ export interface GraphBuildDeps {
   noReplyChannel?: boolean;
   // See BuildAgentGraphParams.noEffectCount.
   noEffectCount?: () => number;
+  // See BuildAgentGraphParams.answerSent.
+  answerSent?: () => boolean;
   // The spoken-reply notice, asked every round. See BuildAgentGraphParams.spokenNotice.
   spokenNotice?: () => string | null;
   // See BuildAgentGraphParams.standingNotices.
@@ -2900,6 +2902,7 @@ export async function buildModelAndGraph(
     onContradictedHandoff: deps.onContradictedHandoff,
     noReplyChannel: deps.noReplyChannel,
     noEffectCount: deps.noEffectCount,
+    answerSent: deps.answerSent,
     spokenNotice: deps.spokenNotice,
     standingNotices: deps.standingNotices,
     stillWanted: deps.stillWanted,

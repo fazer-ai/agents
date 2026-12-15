@@ -142,6 +142,61 @@ describe("assertConditionalTexts", () => {
     }
   });
 
+  // The runtime reads these texts through readers that cut them at a cap. A block that closes past
+  // the cut is a block the runtime refuses, and the literal fallback would hand its tags and both
+  // branches to the other inbox, so the save judges the text the reader returns.
+  test("judges a cross-inbox or signature text as the reader cuts it", () => {
+    const block = "{% if hoje %}sim{% else %}nao{% endif %}";
+    const cases: Array<[string, number, (t: string) => unknown]> = [
+      [
+        "crossInboxCase.subjectTemplate",
+        500,
+        (t) => ({ crossInboxCase: { subjectTemplate: t } }),
+      ],
+      [
+        "crossInboxCase.openingTemplate",
+        4000,
+        (t) => ({ crossInboxCase: { openingTemplate: t } }),
+      ],
+      [
+        "crossInboxCase.noteTemplate",
+        2000,
+        (t) => ({ crossInboxCase: { noteTemplate: t } }),
+      ],
+      ["signature.text", 500, (t) => ({ signature: { text: t } })],
+    ];
+    for (const [path, max, settingsOf] of cases) {
+      const straddles = `${"a".repeat(max - 20)}${block}`;
+      const fits = `${"a".repeat(max - block.length - 5)}${block}`;
+      const fieldOf = (text: string) => {
+        try {
+          assertConditionalTexts({ settings: settingsOf(text) });
+          return null;
+        } catch (e) {
+          return `${(e as AppError).translationKey} ${(e as { field?: string }).field ?? ""}`;
+        }
+      };
+      expect(`${path}: ${fieldOf(straddles)}`).toBe(
+        `${path}: errors.promptConditionSyntax ${path}`,
+      );
+      expect(`${path}: ${fieldOf(fits)}`).toBe(`${path}: null`);
+    }
+  });
+
+  // Leading blank lines are trimmed by the reader, and the line the error names is still the line
+  // the operator sees in the field.
+  test("names the line of the field, not of the trimmed text", () => {
+    let line: unknown = null;
+    try {
+      assertConditionalTexts({
+        settings: { crossInboxCase: { noteTemplate: "\n\n{% if hoje %}x" } },
+      });
+    } catch (e) {
+      line = (e as { line?: number }).line;
+    }
+    expect(line).toBe(3);
+  });
+
   test("a WhatsApp template answers only the clock", () => {
     const choice = (params: string[]) => ({
       serviceWindow: {

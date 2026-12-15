@@ -6,12 +6,14 @@ import {
 } from "@/graph/prompt-conditions";
 import { AppError } from "@/lib/errors";
 import { readAttributeContextConfig } from "@/modules/chatwoot/attributes";
+import { readCrossInboxCaseConfig } from "@/modules/cross-inbox-case/settings";
 import { stepTemplateChoices } from "@/modules/service-window/save";
 import {
   configuredChoices,
   readServiceWindowConfig,
   type TemplateChoice,
 } from "@/modules/service-window/service";
+import { readSignatureConfig } from "@/modules/signature/service";
 
 // The save rule of the conditional blocks (`src/graph/prompt-conditions.ts`) over every operator
 // text that renders through `interpolatePromptVars`. Only a text this write introduces or changes is
@@ -76,15 +78,45 @@ export function conditionalTextFields(
 ): ConditionalTextField[] {
   const root = bag(settings);
   const out: ConditionalTextField[] = [];
-  const add = (owner: Record<string, unknown>, key: string, path: string) => {
+  // Judged as the runtime's reader returns it: these readers cut the text at a cap, and a block that
+  // closes past the cut would render as a literal. A text the reader only trims is judged as written,
+  // so the line in an error is the line in the field.
+  const add = (
+    owner: Record<string, unknown>,
+    key: string,
+    path: string,
+    read: string | null,
+  ) => {
     const v = owner[key];
-    if (typeof v === "string") out.push({ path, value: v });
+    if (typeof v !== "string") return;
+    out.push({ path, value: read === null || read === v.trim() ? v : read });
   };
-  add(bag(root.signature), "text", "signature.text");
+  add(
+    bag(root.signature),
+    "text",
+    "signature.text",
+    readSignatureConfig(settings).text,
+  );
   const cic = bag(root.crossInboxCase);
-  add(cic, "subjectTemplate", "crossInboxCase.subjectTemplate");
-  add(cic, "openingTemplate", "crossInboxCase.openingTemplate");
-  add(cic, "noteTemplate", "crossInboxCase.noteTemplate");
+  const caseConfig = readCrossInboxCaseConfig(settings);
+  add(
+    cic,
+    "subjectTemplate",
+    "crossInboxCase.subjectTemplate",
+    caseConfig.subjectTemplate,
+  );
+  add(
+    cic,
+    "openingTemplate",
+    "crossInboxCase.openingTemplate",
+    caseConfig.openingTemplate,
+  );
+  add(
+    cic,
+    "noteTemplate",
+    "crossInboxCase.noteTemplate",
+    caseConfig.noteTemplate,
+  );
   for (const { where, choice } of configuredChoices(
     readServiceWindowConfig(settings),
   )) {

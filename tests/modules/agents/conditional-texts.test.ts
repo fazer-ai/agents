@@ -68,6 +68,33 @@ describe("assertConditionalTexts", () => {
     }
   });
 
+  // A text that already held `{%` for another reason (a Chatwoot tag, a percent after a brace) is
+  // refused on its first edit, so every refusal it can hit says how to keep `{%` as text.
+  test("a refusal a literal {% can hit says how to write it as text", async () => {
+    const en = (await import("@/api/locales/en.json")).default.errors;
+    const pt = (await import("@/api/locales/pt-BR.json")).default.errors;
+    const cases: Array<[string, keyof typeof en]> = [
+      ["50{% de desconto", "promptConditionSyntax"],
+      ["{% raw %}x{% endraw %}", "promptConditionTag"],
+      ["{% if contact.email %}x{% endif %}", "promptConditionVariable"],
+      [
+        "{% if contact.email | upcase %}x{% endif %}",
+        "promptConditionExpression",
+      ],
+    ];
+    for (const [systemPrompt, key] of cases) {
+      let message = "";
+      try {
+        assertConditionalTexts({ systemPrompt }, { settings: selecting });
+      } catch (e) {
+        message = (e as AppError).message;
+      }
+      expect(`${key}: ${message}`).toContain("put a space between");
+      expect(`${key}: ${en[key]}`).toContain("put a space between");
+      expect(`${key}: ${pt[key]}`).toContain("ponha um espaço entre");
+    }
+  });
+
   test("a prompt saved before, re-sent untouched, is not judged", () => {
     const legacy = "Use {% como no exemplo";
     expect(

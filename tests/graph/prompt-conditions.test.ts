@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import logger from "@/api/lib/logger";
 import { interpolatePromptVars } from "@/graph/prompt";
 import {
   CONDITION_TAGS_MAX,
@@ -87,6 +88,35 @@ describe("renderConditionalBlocks", () => {
       "{% if contato.plano %}aberto",
     ]) {
       expect(renderConditionalBlocks(tpl, values())).toBe(tpl);
+    }
+  });
+
+  // Falling back to the literal is silent for the customer, so the operator learns it from the log:
+  // one warn per distinct text, naming the problem and the line, never the text.
+  it("warns once per text it leaves as written, with the problem and the line", () => {
+    const warn = spyOn(logger, "warn");
+    try {
+      const tpl = "Linha um\n{% if contact.email %}e-mail{% endif %} #warn-1";
+      renderConditionalBlocks(tpl, values());
+      renderConditionalBlocks(tpl, values());
+      const calls = warn.mock.calls.filter((c) =>
+        String(c[1] ?? "").includes("conditional blocks"),
+      );
+      expect(calls.length).toBe(1);
+      const [fields] = calls[0] as [Record<string, unknown>, string];
+      expect(fields.issue).toBe("variable");
+      expect(fields.line).toBe(2);
+      expect(JSON.stringify(fields)).not.toContain("e-mail");
+      warn.mockClear();
+      renderConditionalBlocks("{% if hoje %}ok{% endif %}", values());
+      renderConditionalBlocks("sem bloco nenhum", values());
+      expect(
+        warn.mock.calls.filter((c) =>
+          String(c[1] ?? "").includes("conditional blocks"),
+        ).length,
+      ).toBe(0);
+    } finally {
+      warn.mockRestore();
     }
   });
 

@@ -1,4 +1,5 @@
 import { Liquid } from "liquidjs";
+import logger from "@/api/lib/logger";
 import { clipText } from "@/lib/text";
 import { isOpenNow } from "@/modules/business-hours/announce";
 import type { Schedule } from "@/modules/business-hours/hours";
@@ -274,15 +275,37 @@ function renderScope(values: ConditionValues): Record<string, unknown> {
   };
 }
 
+// The customer sees nothing when a text falls back to the literal, so the operator learns it from
+// the log: one warn per distinct text per process (every turn renders the same prompt), naming the
+// problem and the line, never the text. The set is bounded and simply starts over when full.
+const warnedTexts = new Set<string>();
+const WARNED_TEXTS_MAX = 500;
+
+function warnLiteral(text: string, issue: string, line?: number): void {
+  const key = `${issue}\u0000${text}`;
+  if (warnedTexts.has(key)) return;
+  if (warnedTexts.size >= WARNED_TEXTS_MAX) warnedTexts.clear();
+  warnedTexts.add(key);
+  logger.warn(
+    { issue, line, length: text.length },
+    "prompt conditions: a text with conditional blocks the checker refuses was used as written",
+  );
+}
+
 export function renderConditionalBlocks(
   text: string,
   values: ConditionValues,
 ): string {
   if (!hasConditionalBlocks(text)) return text;
-  if (checkConditionalBlocks(text)) return text;
+  const issue = checkConditionalBlocks(text);
+  if (issue) {
+    warnLiteral(text, issue.code, issue.line);
+    return text;
+  }
   try {
     return liquid.parseAndRenderSync(text, renderScope(values));
   } catch {
+    warnLiteral(text, "render");
     return text;
   }
 }

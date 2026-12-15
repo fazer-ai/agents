@@ -96,12 +96,16 @@ export function conditionalTextFields(
   return out;
 }
 
+// A text that holds `{%` for another reason (a Chatwoot tag, a percent sign after a brace) hits one
+// of these on its first edit, so each says how to keep `{%` as text.
+const LITERAL_HINT =
+  " (to write {% as text, put a space between the two characters)";
+
 const ISSUE_TEXT: Record<ConditionIssue["code"], string> = {
-  syntax: "a conditional block is malformed or not closed",
-  tag: "only if, elsif, else, unless and their closers are allowed",
-  expression: "a condition may not use filters, ranges or brackets",
-  variable:
-    "a condition may only read contato.*, conversa.*, hoje, agora, canal and dentro_do_horario",
+  syntax: `a conditional block is malformed or not closed${LITERAL_HINT}`,
+  tag: `only if, elsif, else, unless and their closers are allowed${LITERAL_HINT}`,
+  expression: `a condition may not use filters, ranges or brackets${LITERAL_HINT}`,
+  variable: `a condition may only read contato.*, conversa.*, hoje, agora, canal and dentro_do_horario${LITERAL_HINT}`,
   attribute:
     "a condition reads an attribute this agent does not select in Data in context",
   unavailable: "this text cannot answer that name",

@@ -257,6 +257,24 @@ function useVarLabel() {
   };
 }
 
+// A template's text takes conditional blocks, but only on the clock: the same path sends the channel
+// redirect, outside any agent turn, so no schedule, inbox or attribute is at hand there
+// (docs/prompt-conditions.md). Said where the operator types the text.
+function TemplateConditionsHint() {
+  const { t } = useTranslation();
+  return (
+    <p
+      className="text-text-muted text-xs"
+      data-testid="service-window-conditions-hint"
+    >
+      {t(
+        "editor.svcWindowConditionsHint",
+        "Conditions here read only hoje and agora: this template also goes out on the channel redirect, outside any conversation, with no schedule, inbox or attribute to read.",
+      )}
+    </p>
+  );
+}
+
 // One blank of the template, drawn where it sits in the message. Clicking it opens what fills it: a
 // contact or appointment fact (with the text used when that comes empty), or fixed text.
 function SlotChip({
@@ -376,6 +394,7 @@ function SlotChip({
                 onChange(slotToString({ kind: "text", text: e.target.value }))
               }
             />
+            <TemplateConditionsHint />
           </FormField>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
@@ -725,6 +744,7 @@ export function TemplateChoiceEditor({
                 })
               }
             />
+            <TemplateConditionsHint />
           </FormField>
         ))}
     </div>

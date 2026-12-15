@@ -37,13 +37,13 @@ export function ConditionIssueLine({ issue }: { issue: ConditionIssue }) {
       case "tag":
         return t(
           "editor.conditionIssueTag",
-          "Line {{line}}: the tag {{name}} is not allowed. Use only if, elsif, else and unless, closed by endif or endunless.",
+          "Line {{line}}: the tag {{name}} is not allowed. Use only if, elsif, else and unless, closed by endif or endunless. To write {% as text, put a space between the two characters.",
           { line, name },
         );
       case "expression":
         return t(
           "editor.conditionIssueExpression",
-          "Line {{line}}: a condition cannot use filters (|), ranges or brackets.",
+          "Line {{line}}: a condition cannot use filters (|), ranges or brackets. To write {% as text, put a space between the two characters.",
           { line },
         );
       case "attribute":
@@ -60,7 +60,7 @@ export function ConditionIssueLine({ issue }: { issue: ConditionIssue }) {
       default:
         return t(
           "editor.conditionIssueVariable",
-          "Line {{line}}: {{name}} is not a name a condition can read.",
+          "Line {{line}}: {{name}} is not a name a condition can read. To write {% as text, put a space between the two characters.",
           { line, name },
         );
     }

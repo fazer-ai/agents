@@ -1385,6 +1385,177 @@ describe.skipIf(!dbUp)("the note trigger, against a database", () => {
     expect(await arm(9481, 4_000)).toBe("off");
   });
 
+  test("a prose answer that never left on a turn's last attempt ends it, so its queue is re-armed", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const conv = await seedConversation();
+    const log = newLog();
+    const model = new ScriptedCaptureModel([{ reply: "Última tentativa." }]);
+    const result = await runObserve(
+      tenantId,
+      {
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        atMessageId: 9491,
+        noteIds: [9491],
+      },
+      appDb,
+      {
+        afterFailure: "dead_letter",
+        makeClient: lateClient([note(9491, "analisa")], log, async () => {
+          throw new ChatwootExpiredError("/messages");
+        }),
+        makeModel: () => model as never,
+      },
+    );
+    expect(result.outcome).toBe("done");
+  });
+
+  test("the fallback keeps what is left of the deadline when it is longer than its grace", async () => {
+    await setMonitoring({ notes: { trigger: "all" } });
+    const conv = await seedConversation();
+    const log = newLog();
+    const model = new ScriptedCaptureModel([{ reply: "Com tempo de sobra." }]);
+    const result = await runObserve(
+      tenantId,
+      {
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        atMessageId: 9501,
+        noteIds: [9501],
+      },
+      appDb,
+      {
+        timeoutMs: 6_000,
+        noteFallbackGraceMs: 50,
+        makeClient: lateClient(
+          [note(9501, "analisa")],
+          log,
+          async (expiresOn, madeAt) => {
+            // Past the grace, well inside the deadline.
+            await until(
+              "the grace to pass",
+              () => Date.now() >= madeAt + 2_500,
+            );
+            if (expiresOn?.aborted) throw new ChatwootExpiredError("/messages");
+          },
+        ),
+        makeModel: () => model as never,
+      },
+    );
+    expect(result.outcome).toBe("done");
+    expect(log.notes).toEqual(["Com tempo de sobra."]);
+  });
+
+  test("a retry carrying a queued note newer than the delivery that re-armed it is anchored on it", async () => {
+    const cfg = readMonitoringConfig({
+      monitoring: { notes: { trigger: "all" } },
+    });
+    const conv = await seedConversation();
+    const arm = (id: number) =>
+      armObserve({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        cfg,
+        atMessageId: id,
+        noteMessageId: id,
+        base: appDb,
+      });
+    await arm(9511);
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+      data: { status: "CLAIMED", claimSeq: 3 },
+    });
+    await arm(9513);
+    await suDb.schedulerJob.updateMany({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+      data: { status: "PENDING", claimSeq: 4 },
+    });
+    // A delayed delivery of an older note.
+    await arm(9512);
+    expect((await observeRow(conv))?.payload).toMatchObject({
+      noteIds: [9511, 9512, 9513],
+      atMessageId: 9513,
+    });
+  });
+
+  test("a refusal that meets a turn failing back to pending forgets the note that turn did not answer", async () => {
+    const cfg = readMonitoringConfig({
+      monitoring: { notes: { trigger: "all" } },
+    });
+    const conv = await seedConversation();
+    const arm = (id: number, gateAskedAt: number) =>
+      armObserve({
+        tenantId,
+        instanceId,
+        conversationId: conv,
+        agentId,
+        reason: "note",
+        cfg,
+        atMessageId: id,
+        noteMessageId: id,
+        gateAskedAt,
+        base: appDb,
+      });
+    expect(await arm(9521, 1_000)).toBe("armed");
+    const job = await suDb.schedulerJob.findFirstOrThrow({
+      where: { tenantId, kind: "OBSERVE", dedupeKey: rowKey(conv) },
+    });
+    await suDb.schedulerJob.update({
+      where: { id: job.id },
+      data: { status: "CLAIMED", claimSeq: 20 },
+    });
+    // The scheduler failing the turn, holding the row while the refusal arrives.
+    let locked!: () => void;
+    const isLocked = new Promise<void>((r) => {
+      locked = r;
+    });
+    let release!: () => void;
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    const failing = suDb.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM scheduler_jobs WHERE id = ${job.id} FOR UPDATE`;
+        locked();
+        await released;
+        await tx.schedulerJob.update({
+          where: { id: job.id },
+          data: { status: "PENDING", claimSeq: 21 },
+        });
+      },
+      { timeout: 20_000 },
+    );
+    await isLocked;
+    const retiring = retireRefusedObserve({
+      tenantId,
+      instanceId,
+      conversationId: conv,
+      agentId,
+      askedAt: 2_000,
+      base: appDb,
+    });
+    await until("the refusal to wait on the row", async () => {
+      const [w] = await suDb.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+         WHERE NOT l.granted AND c.relname = 'scheduler_jobs'`;
+      const [t] = await suDb.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'`;
+      return Number(w?.n ?? 0) + Number(t?.n ?? 0) > 0;
+    });
+    release();
+    await failing;
+    await retiring;
+    expect((await observeRow(conv))?.status).toBe("DONE");
+    expect(await arm(9521, 3_000)).toBe("armed");
+  });
+
   test("a note the contact gate retired before it ran is armed again by a later allow", async () => {
     const cfg = readMonitoringConfig({
       monitoring: { notes: { trigger: "all" } },

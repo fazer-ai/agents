@@ -306,6 +306,17 @@ describe("a turn that owes an answer goes on until it has sent it", () => {
     expect(ran).toEqual(["lookup", "note"]);
   });
 
+  test("at the tool limit, a turn that still owes its answer is asked for it as text", async () => {
+    const { model } = await run([[{ name: "lookup" }], []], [write("lookup")], {
+      maxToolCalls: 1,
+      answerSent: () => false,
+    });
+    expect(model.calls).toBe(2);
+    const told = (model.seen[1] ?? []).map((m) => String(m.content)).join("\n");
+    expect(told).toContain("a resposta à equipe");
+    expect(told).not.toContain("Encerre sem escrever nada");
+  });
+
   test("the step that sends the answer ends the turn as before", async () => {
     const { model } = await run(
       [[{ name: "note" }], [{ name: "note" }]],

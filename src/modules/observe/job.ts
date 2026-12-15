@@ -269,6 +269,7 @@ export async function retireRefusedObserve(p: {
     withEntityLock(db, `observe-arm:${threadId}`, async () => {
       await forgetUnrunNotes(
         db,
+        p.tenantId,
         observeNoteDedupeKey(threadId, p.agentId),
         p.askedAt,
       );
@@ -301,17 +302,17 @@ export async function retireRefusedObserve(p: {
 // retirement asks, so a row an allow newer than the refusal keeps runnable keeps its marks too.
 async function forgetUnrunNotes(
   db: ScopedDb,
+  tenantId: bigint,
   dedupeKey: string,
   refusedAt: number,
 ): Promise<void> {
-  const row = await db.schedulerJob.findFirst({
-    where: {
-      kind: "OBSERVE",
-      dedupeKey,
-      status: { in: ["PENDING", "CLAIMED"] },
-    },
-    select: { id: true, status: true, payload: true },
-  });
+  // Locked, since a claim or a failure moves the status without the arm's lock.
+  const [row] = await db.$queryRaw<
+    { id: bigint; status: string; payload: unknown }[]
+  >`SELECT id, status, payload FROM scheduler_jobs
+     WHERE tenant_id = ${tenantId} AND kind = 'OBSERVE' AND dedupe_key = ${dedupeKey}
+       AND status IN ('PENDING', 'CLAIMED')
+     FOR UPDATE`;
   if (!row) return;
   if ((readGateMark(row.payload, "gateAllowedAt") ?? 0) > refusedAt) return;
   const unrun = new Set([
@@ -695,6 +696,8 @@ export async function armObserve(
                     p.atMessageId ?? Number.NEGATIVE_INFINITY,
                     (continuing ? readAtMessageId(existing?.payload) : null) ??
                       Number.NEGATIVE_INFINITY,
+                    // The queued notes a retry carries, which can be newer than this delivery.
+                    ...noteIds,
                   ),
                 }
               : {}),
@@ -778,6 +781,8 @@ export interface ObserveDeps {
   // The turn's deadline, injectable so a test can assert the tick gives up without waiting a
   // minute for it. Production never passes it.
   timeoutMs?: number;
+  // The note fallback's grace once the graph ended (`NOTE_FALLBACK_GRACE_MS`), injectable likewise.
+  noteFallbackGraceMs?: number;
   // The fetch the outbound tools use, injectable like makeClient and makeModel, since the observer
   // runs the ordinary toolset. Production never passes it.
   outboundFetch?: typeof fetch;
@@ -1856,10 +1861,11 @@ export async function runObserve(
   // client that cannot post to the customer lets the ordinary graph run. THE TICK'S DEADLINE covers
   // all that follows and, through `expiresOn`, any write a tool handler is still making when it
   // fires: aborting the invoke does not stop a handler mid-sequence.
+  const deadlineAt = Date.now() + (deps.timeoutMs ?? OBSERVE_TIMEOUT_MS);
   const deadline = AbortSignal.timeout(deps.timeoutMs ?? OBSERVE_TIMEOUT_MS);
   // The client's own expiry follows the deadline until the graph ends normally, and from there the
-  // note fallback's grace (`NOTE_FALLBACK_GRACE_MS`): an answer ready as the deadline fires is still
-  // filed.
+  // longer of what is left of it and the note fallback's grace (`NOTE_FALLBACK_GRACE_MS`): an answer
+  // ready as the deadline fires is still filed.
   const clientExpiry = new AbortController();
   const expireClient = () => clientExpiry.abort();
   if (deadline.aborted) expireClient();
@@ -2778,11 +2784,12 @@ export async function runObserve(
   toolLogger.settle();
   deadline.removeEventListener("abort", expireClient);
   if (!clientExpiry.signal.aborted)
-    AbortSignal.timeout(NOTE_FALLBACK_GRACE_MS).addEventListener(
-      "abort",
-      expireClient,
-      { once: true },
-    );
+    AbortSignal.timeout(
+      Math.max(
+        deadlineAt - Date.now(),
+        deps.noteFallbackGraceMs ?? NOTE_FALLBACK_GRACE_MS,
+      ),
+    ).addEventListener("abort", expireClient, { once: true });
   if (refusal !== null) return endOnRefusal(refusal);
   // A NOTE'S ANSWER IS FILED EVEN WHEN THE MODEL WROTE IT AS PROSE. Measured on a note-driven agent:
   // about one turn in seven ends with the whole answer as the final text and no `private_note` call,
@@ -2809,8 +2816,12 @@ export async function runObserve(
         notedFromText = noteSends > 0;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        // A send that provably never left, on a turn that committed nothing, is retried whole.
-        const retry = sentNothing(err) && toolsRan - noEffect === 0;
+        // A send that provably never left, on a turn that committed nothing, is retried whole. Not
+        // on the last attempt: a failure there kills the row, and the notes queued behind it with it.
+        const retry =
+          deps.afterFailure === "retry" &&
+          sentNothing(err) &&
+          toolsRan - noEffect === 0;
         const failure = uncommittedFailure();
         emitFlowEvent(flow, {
           stage: "observe",

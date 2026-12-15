@@ -1325,8 +1325,11 @@ export function buildAgentGraph({
     // is no longer true there; without its own instruction a model mid-plan writes its next step as
     // text, and that text is the reply. No handoff is offered: no tool can perform it on this call.
     // A turn that just chose silence keeps `skip_reply` on this round and is left as it was.
+    // A turn that still owes its answer writes it as text, which its caller files (job.ts).
     const capText = noReplyChannel
-      ? `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Encerre sem escrever nada.`
+      ? answerSent && !answerSent()
+        ? `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Escreva agora, como texto, a resposta à equipe com as informações que já tem.`
+        : `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Encerre sem escrever nada.`
       : `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Sua próxima mensagem vai ao cliente exatamente como você escrever: responda com as informações que já tem e, se faltar algo, diga ao cliente o que falta.`;
     const toldOfCap = hardLimit && !staySilent;
     // The spoken-reply notice rides with the wrap-up, first. Only the callers that deliver a reply

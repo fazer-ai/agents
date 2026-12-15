@@ -259,19 +259,17 @@ function useVarLabel() {
 
 // A template's text takes conditional blocks, but only on the clock: the same path sends the channel
 // redirect, outside any agent turn, so no schedule, inbox or attribute is at hand there
-// (docs/prompt-conditions.md). Said where the operator types the text.
+// (docs/prompt-conditions.md). Said in the description of the field where the operator types the
+// text, so the control keeps its label and the hint reaches it through `aria-describedby`.
 function TemplateConditionsHint() {
   const { t } = useTranslation();
   return (
-    <p
-      className="text-text-muted text-xs"
-      data-testid="service-window-conditions-hint"
-    >
+    <span className="block" data-testid="service-window-conditions-hint">
       {t(
         "editor.svcWindowConditionsHint",
         "Conditions here read only hoje and agora: this template also goes out on the channel redirect, outside any conversation, with no schedule, inbox or attribute to read.",
       )}
-    </p>
+    </span>
   );
 }
 
@@ -378,13 +376,18 @@ function SlotChip({
           <FormField
             label={t("editor.svcWindowSlotTextValue", "Or fixed text")}
             description={
-              example
-                ? t(
-                    "editor.svcWindowSlotExample",
-                    "Example approved by Meta: {{example}}",
-                    { example, interpolation: { escapeValue: false } },
-                  )
-                : undefined
+              <>
+                {example && (
+                  <span className="block">
+                    {t(
+                      "editor.svcWindowSlotExample",
+                      "Example approved by Meta: {{example}}",
+                      { example, interpolation: { escapeValue: false } },
+                    )}
+                  </span>
+                )}
+                <TemplateConditionsHint />
+              </>
             }
           >
             <Input
@@ -394,7 +397,6 @@ function SlotChip({
                 onChange(slotToString({ kind: "text", text: e.target.value }))
               }
             />
-            <TemplateConditionsHint />
           </FormField>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
@@ -728,10 +730,17 @@ export function TemplateChoiceEditor({
         ) : (
           <FormField
             label={t("editor.svcWindowParams", "Body params")}
-            description={t(
-              "editor.svcWindowParamsOnePerLine",
-              "One per line, in the template's order.",
-            )}
+            description={
+              <>
+                <span className="block">
+                  {t(
+                    "editor.svcWindowParamsOnePerLine",
+                    "One per line, in the template's order.",
+                  )}
+                </span>
+                <TemplateConditionsHint />
+              </>
+            }
           >
             <textarea
               className="border-border bg-bg min-h-16 w-full rounded-md border px-3 py-2 text-sm"
@@ -744,7 +753,6 @@ export function TemplateChoiceEditor({
                 })
               }
             />
-            <TemplateConditionsHint />
           </FormField>
         ))}
     </div>

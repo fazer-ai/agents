@@ -1,5 +1,4 @@
 import { Liquid } from "liquidjs";
-import logger from "@/api/lib/logger";
 import { clipText } from "@/lib/text";
 import { isOpenNow } from "@/modules/business-hours/announce";
 import type { Schedule } from "@/modules/business-hours/hours";
@@ -276,20 +275,36 @@ function renderScope(values: ConditionValues): Record<string, unknown> {
 }
 
 // The customer sees nothing when a text falls back to the literal, so the operator learns it from
-// the log: one warn per distinct text per process (every turn renders the same prompt), naming the
-// problem and the line, never the text. The set is bounded and simply starts over when full.
+// the server log. This module also runs in the browser (the editor's preview), so the log is
+// injected by the server at boot (`installPromptConditionsLog`). It hears each distinct text once
+// per process (every turn renders the same prompt), with the problem and the line, never the text.
+// The set is bounded and simply starts over when full.
+export interface LiteralFallback {
+  issue: ConditionIssue["code"] | "render";
+  line?: number;
+  length: number;
+}
+let literalReporter: ((f: LiteralFallback) => void) | null = null;
+export function setLiteralFallbackReporter(
+  report: ((f: LiteralFallback) => void) | null,
+): void {
+  literalReporter = report;
+}
+
 const warnedTexts = new Set<string>();
 const WARNED_TEXTS_MAX = 500;
 
-function warnLiteral(text: string, issue: string, line?: number): void {
+function warnLiteral(
+  text: string,
+  issue: LiteralFallback["issue"],
+  line?: number,
+): void {
+  if (!literalReporter) return;
   const key = `${issue}\u0000${text}`;
   if (warnedTexts.has(key)) return;
   if (warnedTexts.size >= WARNED_TEXTS_MAX) warnedTexts.clear();
   warnedTexts.add(key);
-  logger.warn(
-    { issue, line, length: text.length },
-    "prompt conditions: a text with conditional blocks the checker refuses was used as written",
-  );
+  literalReporter({ issue, line, length: text.length });
 }
 
 export function renderConditionalBlocks(

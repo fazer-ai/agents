@@ -313,6 +313,7 @@ describe("conditional blocks in a template's text", () => {
     expect(text).toContain("hoje");
     expect(text).toContain("agora");
     expect(text).toContain("channel redirect");
+    expect(within(box).getByLabelText("Or fixed text").tagName).toBe("INPUT");
   });
 
   test("the manual params field says it too", async () => {
@@ -333,6 +334,10 @@ describe("conditional blocks in a template's text", () => {
     );
     const hint = await screen.findByTestId("service-window-conditions-hint");
     expect(hint.textContent ?? "").toContain("hoje");
+    // The hint rides in the field's description, so the textarea keeps its label and hears it.
+    const field = screen.getByLabelText("Body params");
+    expect(field.tagName).toBe("TEXTAREA");
+    expect(field.getAttribute("aria-describedby") ?? "").not.toBe("");
   });
 });
 

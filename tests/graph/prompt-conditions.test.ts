@@ -10,6 +10,7 @@ import {
   findPastDateConditions,
   renderConditionalBlocks,
 } from "@/graph/prompt-conditions";
+import { installPromptConditionsLog } from "@/graph/prompt-conditions-log";
 
 const values = (over: Partial<ConditionValues> = {}): ConditionValues => ({
   contato: { plataforma: "ios", plano: "pro", idade: 30, vip: true },
@@ -94,6 +95,7 @@ describe("renderConditionalBlocks", () => {
   // Falling back to the literal is silent for the customer, so the operator learns it from the log:
   // one warn per distinct text, naming the problem and the line, never the text.
   it("warns once per text it leaves as written, with the problem and the line", () => {
+    installPromptConditionsLog();
     const warn = spyOn(logger, "warn");
     try {
       const tpl = "Linha um\n{% if contact.email %}e-mail{% endif %} #warn-1";

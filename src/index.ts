@@ -12,6 +12,7 @@ import {
   startCheckpointRetention,
   stopCheckpointRetention,
 } from "@/graph/checkpoint-retention";
+import { installPromptConditionsLog } from "@/graph/prompt-conditions-log";
 import { assertConnectionBudget } from "@/lib/db-budget";
 import { checkRuntimeRoleAtBoot } from "@/lib/db-guard";
 import { checkSessionZoneAtBoot } from "@/lib/db-session-zone";
@@ -131,6 +132,8 @@ const stopNativeReservation = await keepReservingNativeToolNames();
 // whatever traffic comes first: the one `openapi.json` commits, which the generator reads the same way.
 if (config.env !== "production")
   await app.handle(new Request("http://localhost/api/docs/json"));
+
+installPromptConditionsLog();
 
 let port = config.port;
 

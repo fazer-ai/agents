@@ -41,13 +41,14 @@ import { withSensitiveScope } from "@/lib/sensitive-scope";
 import {
   runScopedOn,
   SCOPED_SNAPSHOT_TX_OPTIONS,
+  type ScopedDb,
   type TenantContext,
 } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
 import { agentObservesNow } from "@/modules/agents/speaks";
 import { overlayMediaAnnotations } from "@/modules/chatwoot/annotations";
-import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { type ChatwootClient, sentNothing } from "@/modules/chatwoot/client";
 import { resetAckSendId } from "@/modules/chatwoot/constants";
 import {
   instanceAgentBotChatwootIds,
@@ -178,6 +179,9 @@ const TRIGGER_NOTES_MAX = 10;
 // would hold both for as long as it was let. Long enough for a multi-call turn, and well under the
 // scheduler's 5-minute stale window, so the reaper never treats a live claim as abandoned.
 export const OBSERVE_TIMEOUT_MS = 120_000;
+// The note fallback's own time once the graph has ended, so a prose answer ready at the deadline is
+// still filed; with the deadline it stays under the reaper's stale window.
+export const NOTE_FALLBACK_GRACE_MS = 20_000;
 export const OBSERVE_CEILING_WINDOW_MS = 10 * 60_000;
 
 // HOW EACH FENCE REFUSAL ENDS THE TICK, one entry per refusal, so a new refusal is a type error
@@ -263,6 +267,12 @@ export async function retireRefusedObserve(p: {
   const threadId = chatwootThreadId(p.tenantId, p.instanceId, p.conversationId);
   await runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
     withEntityLock(db, `observe-arm:${threadId}`, async () => {
+      await forgetUnrunNotes(
+        db,
+        p.tenantId,
+        observeNoteDedupeKey(threadId, p.agentId),
+        p.askedAt,
+      );
       // Both rows of the watcher: its bursts and verdicts, and its note turns.
       for (const dedupeKey of [
         observeDedupeKey(threadId, p.agentId),
@@ -285,6 +295,43 @@ export async function retireRefusedObserve(p: {
         });
     }),
   );
+}
+
+// A note the refusal retires before its turn ran is not answered, so it leaves `notesSeen` and a later
+// allow arms it again: a PENDING row's notes, and the notes queued behind a CLAIMED one. Asked as the
+// retirement asks, so a row an allow newer than the refusal keeps runnable keeps its marks too.
+async function forgetUnrunNotes(
+  db: ScopedDb,
+  tenantId: bigint,
+  dedupeKey: string,
+  refusedAt: number,
+): Promise<void> {
+  // Locked, since a claim or a failure moves the status without the arm's lock.
+  const [row] = await db.$queryRaw<
+    { id: bigint; status: string; payload: unknown }[]
+  >`SELECT id, status, payload FROM scheduler_jobs
+     WHERE tenant_id = ${tenantId} AND kind = 'OBSERVE' AND dedupe_key = ${dedupeKey}
+       AND status IN ('PENDING', 'CLAIMED')
+     FOR UPDATE`;
+  if (!row) return;
+  if ((readGateMark(row.payload, "gateAllowedAt") ?? 0) > refusedAt) return;
+  const unrun = new Set([
+    ...(row.status === "PENDING" ? readNoteIds(row.payload) : []),
+    ...readNoteIds(row.payload, "queuedNoteIds"),
+  ]);
+  if (unrun.size === 0) return;
+  const payload = row.payload as Record<string, unknown>;
+  await db.schedulerJob.update({
+    where: { id: row.id },
+    data: {
+      payload: {
+        ...payload,
+        notesSeen: readNoteIds(payload, "notesSeen").filter(
+          (id) => !unrun.has(id),
+        ),
+      } as Prisma.InputJsonValue,
+    },
+  });
 }
 
 function readGateMark(
@@ -584,10 +631,19 @@ export async function armObserve(
           });
           return;
         }
+        // A pending row's queue is notes that arrived during its failed turn, which its retry carries.
         const noteIds =
           noteId === null
             ? []
-            : [...(continuing ? readNoteIds(existing?.payload) : []), noteId]
+            : [
+                ...(continuing
+                  ? [
+                      ...readNoteIds(existing?.payload),
+                      ...readNoteIds(existing?.payload, "queuedNoteIds"),
+                    ]
+                  : []),
+                noteId,
+              ]
                 .filter((id, i, all) => all.indexOf(id) === i)
                 .sort((a, b) => a - b)
                 .slice(-TRIGGER_NOTES_MAX);
@@ -640,6 +696,8 @@ export async function armObserve(
                     p.atMessageId ?? Number.NEGATIVE_INFINITY,
                     (continuing ? readAtMessageId(existing?.payload) : null) ??
                       Number.NEGATIVE_INFINITY,
+                    // The queued notes a retry carries, which can be newer than this delivery.
+                    ...noteIds,
                   ),
                 }
               : {}),
@@ -723,6 +781,8 @@ export interface ObserveDeps {
   // The turn's deadline, injectable so a test can assert the tick gives up without waiting a
   // minute for it. Production never passes it.
   timeoutMs?: number;
+  // The note fallback's grace once the graph ended (`NOTE_FALLBACK_GRACE_MS`), injectable likewise.
+  noteFallbackGraceMs?: number;
   // The fetch the outbound tools use, injectable like makeClient and makeModel, since the observer
   // runs the ordinary toolset. Production never passes it.
   outboundFetch?: typeof fetch;
@@ -1801,7 +1861,15 @@ export async function runObserve(
   // client that cannot post to the customer lets the ordinary graph run. THE TICK'S DEADLINE covers
   // all that follows and, through `expiresOn`, any write a tool handler is still making when it
   // fires: aborting the invoke does not stop a handler mid-sequence.
+  const deadlineAt = Date.now() + (deps.timeoutMs ?? OBSERVE_TIMEOUT_MS);
   const deadline = AbortSignal.timeout(deps.timeoutMs ?? OBSERVE_TIMEOUT_MS);
+  // The client's own expiry follows the deadline until the graph ends normally, and from there the
+  // longer of what is left of it and the note fallback's grace (`NOTE_FALLBACK_GRACE_MS`): an answer
+  // ready as the deadline fires is still filed.
+  const clientExpiry = new AbortController();
+  const expireClient = () => clientExpiry.abort();
+  if (deadline.aborted) expireClient();
+  else deadline.addEventListener("abort", expireClient, { once: true });
   const opened: ChatwootClient = await loadChatwootClient(
     tenantId,
     instanceId,
@@ -1810,7 +1878,7 @@ export async function runObserve(
       botToken: bot?.accessToken,
       makeClient: deps.makeClient,
       mute: true,
-      expiresOn: deadline,
+      expiresOn: clientExpiry.signal,
     },
   );
   // THE NOTES THIS TURN SENT, counted where they leave rather than where the model asked: a call the
@@ -2197,6 +2265,8 @@ export async function runObserve(
         noReplyChannel: true,
         // A step that grew it wrote nothing somewhere, so the turn goes on (graph.ts `endsOnWrites`).
         noEffectCount: () => noEffect,
+        // A note turn owes its note, so a step of writes alone (a lookup by POST) does not end it.
+        ...(teamNotes.length > 0 ? { answerSent: () => noteSends > 0 } : {}),
         // NOTE: nobody waits on an observation this second, so its model call yields to replies under
         // contention, within the background's share and aging bound; a wait past the threshold is
         // written, at info, so a starved observer shows in the Logs.
@@ -2712,6 +2782,14 @@ export async function runObserve(
     return { outcome: "fail", error: `observe: ${msg}` };
   }
   toolLogger.settle();
+  deadline.removeEventListener("abort", expireClient);
+  if (!clientExpiry.signal.aborted)
+    AbortSignal.timeout(
+      Math.max(
+        deadlineAt - Date.now(),
+        deps.noteFallbackGraceMs ?? NOTE_FALLBACK_GRACE_MS,
+      ),
+    ).addEventListener("abort", expireClient, { once: true });
   if (refusal !== null) return endOnRefusal(refusal);
   // A NOTE'S ANSWER IS FILED EVEN WHEN THE MODEL WROTE IT AS PROSE. Measured on a note-driven agent:
   // about one turn in seven ends with the whole answer as the final text and no `private_note` call,
@@ -2738,16 +2816,30 @@ export async function runObserve(
         notedFromText = noteSends > 0;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        // A send that provably never left, on a turn that committed nothing, is retried whole. Not
+        // on the last attempt: a failure there kills the row, and the notes queued behind it with it.
+        const retry =
+          deps.afterFailure === "retry" &&
+          sentNothing(err) &&
+          toolsRan - noEffect === 0;
+        const failure = uncommittedFailure();
         emitFlowEvent(flow, {
           stage: "observe",
-          level: "warn",
+          level: retry ? failure.level : "warn",
           status: "error",
           provider: cfg.mc.provider,
           model: cfg.mc.model,
           durationMs: Date.now() - startedAt,
-          detail: { reason, failed: "note_from_text", ...failureDetail(err) },
+          detail: {
+            reason,
+            failed: "note_from_text",
+            ...failureDetail(err),
+            ...(retry ? failure.detail : {}),
+          },
           errorMessage: msg,
         });
+        if (retry)
+          return { outcome: "fail", error: `observe: note_from_text: ${msg}` };
         return { outcome: "done" };
       }
     }

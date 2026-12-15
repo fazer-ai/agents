@@ -225,6 +225,10 @@ export interface BuildAgentGraphParams {
   // read around each tool step: a step that grew it was refused somewhere, and the turn goes on so
   // the model can see why. Absent reads as nothing refused.
   noEffectCount?: () => number;
+  // On such a turn, whether the answer it owes has left (a note turn's note, job.ts): until it has, a
+  // step of writes alone does not end the turn, since the model has yet to read what they returned
+  // and answer. Absent reads as answered.
+  answerSent?: () => boolean;
   // What the model is told about a spoken reply, asked on EVERY round: the notice's text while the
   // reply still goes as a voice note, null once it does not (the model chose text, or the customer
   // asked for text mid-turn), so no later round forbids the lists text was chosen to carry. It travels
@@ -969,6 +973,7 @@ export function buildAgentGraph({
   stillWanted,
   noReplyChannel,
   noEffectCount,
+  answerSent,
   spokenNotice,
   standingNotices,
   primaryDeadlineMs,
@@ -1320,8 +1325,11 @@ export function buildAgentGraph({
     // is no longer true there; without its own instruction a model mid-plan writes its next step as
     // text, and that text is the reply. No handoff is offered: no tool can perform it on this call.
     // A turn that just chose silence keeps `skip_reply` on this round and is left as it was.
+    // A turn that still owes its answer writes it as text, which its caller files (job.ts).
     const capText = noReplyChannel
-      ? `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Encerre sem escrever nada.`
+      ? answerSent && !answerSent()
+        ? `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Escreva agora, como texto, a resposta à equipe com as informações que já tem.`
+        : `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Encerre sem escrever nada.`
       : `[Sistema] Você usou as ${max} ferramentas permitidas neste turno e não há mais ferramentas disponíveis. Sua próxima mensagem vai ao cliente exatamente como você escrever: responda com as informações que já tem e, se faltar algo, diga ao cliente o que falta.`;
     const toldOfCap = hardLimit && !staySilent;
     // The spoken-reply notice rides with the wrap-up, first. Only the callers that deliver a reply
@@ -2032,6 +2040,7 @@ export function buildAgentGraph({
   ): boolean => {
     const calls = step.tool_calls ?? [];
     if (!noReplyChannel || refused || calls.length === 0) return false;
+    if (answerSent && !answerSent()) return false;
     const writes = calls.every((c) => {
       const t = toolsByName.get(c.name);
       return t !== undefined && !isReadTool(t);

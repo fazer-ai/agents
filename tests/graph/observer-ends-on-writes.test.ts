@@ -126,6 +126,7 @@ async function run(
     observer?: boolean;
     maxToolCalls?: number;
     noEffectCount?: () => number;
+    answerSent?: () => boolean;
     sharedId?: boolean;
   } = {},
 ) {
@@ -140,6 +141,7 @@ async function run(
     maxToolCalls: opts.maxToolCalls ?? 10,
     ...(opts.observer === false ? {} : { noReplyChannel: true }),
     ...(opts.noEffectCount ? { noEffectCount: opts.noEffectCount } : {}),
+    ...(opts.answerSent ? { answerSent: opts.answerSent } : {}),
   });
   const result = await graph.invoke(
     { messages: [new HumanMessage("conversa")] },
@@ -289,5 +291,39 @@ describe("a responder is unchanged", () => {
     });
     expect(model.calls).toBe(2);
     expect(model.bareCalls).toBe(1);
+  });
+});
+
+describe("a turn that owes an answer goes on until it has sent it", () => {
+  test("a lookup by POST keeps the next call, which reads the result and answers", async () => {
+    const { model } = await run(
+      [[{ name: "lookup" }], [{ name: "note" }], []],
+      [write("lookup"), write("note")],
+      { answerSent: () => ran.includes("note") },
+    );
+    expect(model.calls).toBe(2);
+    expect(toolResults(model.seen[1])).toHaveLength(1);
+    expect(ran).toEqual(["lookup", "note"]);
+  });
+
+  test("at the tool limit, a turn that still owes its answer is asked for it as text", async () => {
+    const { model } = await run([[{ name: "lookup" }], []], [write("lookup")], {
+      maxToolCalls: 1,
+      answerSent: () => false,
+    });
+    expect(model.calls).toBe(2);
+    const told = (model.seen[1] ?? []).map((m) => String(m.content)).join("\n");
+    expect(told).toContain("a resposta à equipe");
+    expect(told).not.toContain("Encerre sem escrever nada");
+  });
+
+  test("the step that sends the answer ends the turn as before", async () => {
+    const { model } = await run(
+      [[{ name: "note" }], [{ name: "note" }]],
+      [write("note")],
+      { answerSent: () => ran.includes("note") },
+    );
+    expect(model.calls).toBe(1);
+    expect(ran).toEqual(["note"]);
   });
 });

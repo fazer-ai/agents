@@ -6,11 +6,16 @@ import { INGEST_ID_WINDOW, ingestVerdict } from "@/graph/ingest-dedup";
 import { armIngest } from "@/graph/ingest-job";
 import { resetLandedAfter, threadResetBoundary } from "@/graph/reset-episode";
 import { parseDbId } from "@/lib/db-id";
-import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { ingestsContinuously } from "@/modules/agents/mode";
 import { writeFlowEvent } from "@/modules/flowlog/service";
 import { readMemoryConfig } from "@/modules/memory/settings";
-import { type ClaimedJob, enqueueJob } from "@/modules/scheduler/service";
+import {
+  type ClaimedJob,
+  enqueueJob,
+  type JobRowParams,
+  upsertJobRow,
+} from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { loadChatwootClient } from "./instance";
 import {
@@ -26,7 +31,11 @@ import { renderAttendantMessage } from "./render";
 import { responderCoversMessage } from "./responder-coverage";
 import { isHumanReplyShape } from "./stranded-delivery";
 import { inboxWatchers, watcherMemoryOwner } from "./watchers";
-import { attendantAudioBlock, readAttendantMedia } from "./webhook";
+import {
+  attendantAudioBlock,
+  isAudioAloneReply,
+  readAttendantMedia,
+} from "./webhook";
 
 // Folding back into the contact's memory the colleague's reply an ingestion lost. The ledger names
 // every colleague's reply at INSERT (`humanReplyMessageId`), so the words are read back over REST by
@@ -85,7 +94,23 @@ export async function armHumanReplyRecovery(
   deliveryRowId: bigint,
   base: PrismaClient = basePrisma,
 ): Promise<void> {
-  await enqueueJob({
+  await enqueueJob({ ...humanReplyRecoveryJob(tenantId, deliveryRowId), base });
+}
+
+// The same arm inside the caller's transaction, for a close that must not commit without it.
+export async function armHumanReplyRecoveryOn(
+  db: ScopedDb,
+  tenantId: bigint,
+  deliveryRowId: bigint,
+): Promise<void> {
+  await upsertJobRow(db, humanReplyRecoveryJob(tenantId, deliveryRowId));
+}
+
+function humanReplyRecoveryJob(
+  tenantId: bigint,
+  deliveryRowId: bigint,
+): JobRowParams {
+  return {
     tenantId,
     kind: RECOVERY_KIND,
     dedupeKey: humanReplyRecoveryDedupeKey(deliveryRowId),
@@ -93,8 +118,7 @@ export async function armHumanReplyRecovery(
     // A bigint does not survive JSON, and the payload column is one. Read back with parseDbId.
     payload: { deliveryRowId: String(deliveryRowId) },
     rearm: "new-work",
-    base,
-  });
+  };
 }
 
 export type HumanReplyRecoveryOutcome =
@@ -166,9 +190,9 @@ export async function recoverStrandedHumanReply(
   const conversationId = row.conversationId;
   const messageId = row.humanReplyMessageId;
   // The update that brought the reply's voice note after it (./stranded-delivery.ts,
-  // `owed-reply-audio`): what it owes is the note, queued apart from the reply, which the thread may
-  // already hold.
-  const noteOnly = row.event === LATE_TRANSCRIPTION_EVENT;
+  // `owed-reply-audio`). What it owes depends on the reply, read below: a reply that is the note alone
+  // owes its own append, and a captioned one owes the note, queued apart from the reply.
+  const lateNote = row.event === LATE_TRANSCRIPTION_EVENT;
 
   // The conversation's own inbox and the agent bound to it, keyed by the CONVERSATION rather than by
   // a payload inbox id, because there is no payload: the same read the takeover recovery makes.
@@ -425,14 +449,11 @@ export async function recoverStrandedHumanReply(
       select: { recentAgentMessageIds: true },
     }),
   );
-  // Not asked of the note: the window names the reply, which may be held without the note, and the
-  // note's job claims no id of its own.
   const verdict =
-    thread === null || noteOnly
+    thread === null
       ? "new"
       : ingestVerdict(thread.recentAgentMessageIds, messageId);
-  if (verdict === "duplicate") return "not-owed";
-  if (verdict === "ancient") {
+  const undecidable = async () => {
     logger.error(
       "chatwoot human-reply recovery: %s names message %d on conversation %d, which is older than everything that thread's memory still remembers; whether the reply reached the agent cannot be decided from here and a person has to read the conversation",
       row.deliveryId,
@@ -466,7 +487,14 @@ export async function recoverStrandedHumanReply(
         },
       },
     );
-    return "undecided";
+    return "undecided" as const;
+  };
+  // NOTE: Not answered yet for a late note, which may be a captioned reply's: the window names the
+  // reply, held without the note, and the note's job claims no id of its own. Answered once the reply
+  // is read back and turns out to be the note alone.
+  if (!lateNote) {
+    if (verdict === "duplicate") return "not-owed";
+    if (verdict === "ancient") return undecidable();
   }
 
   let raw: unknown;
@@ -571,6 +599,12 @@ export async function recoverStrandedHumanReply(
       conversationId,
     );
     return "unreachable";
+  }
+
+  const noteOnly = lateNote && !isAudioAloneReply(normalized);
+  if (lateNote && !noteOnly) {
+    if (verdict === "duplicate") return "not-owed";
+    if (verdict === "ancient") return undecidable();
   }
 
   // Read as the live path reads it (`readAttendantMedia`), by the inbox's reader: a reading an earlier

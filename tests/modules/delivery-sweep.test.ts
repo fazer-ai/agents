@@ -3128,6 +3128,60 @@ describe.skipIf(!dbUp)("a delivery stranded by a process death", () => {
     },
   );
 
+  // The update that brought a voice note is terminal once closed, and nothing else revisits a
+  // PROCESSED row: closed without its recovery, the note would be out of memory for good. The close and
+  // the arm are one write, so an arm that fails leaves the row for the next pass.
+  test("an owed-reply-audio strand whose recovery cannot be armed stays for the next pass", async () => {
+    const convId = 8980;
+    await seedConversation(convId);
+    const rowId = await seedStrandedDelivery({
+      conversationId: convId,
+      ageMs: STALE_MS * 3,
+      claimedAgoMs: STALE_MS * 3,
+      humanReplyShape: "composer",
+      humanReplyMessageId: 7280 + convId,
+      event: "message_updated",
+    });
+    const before = (await statusOf(rowId)).status;
+    const noRecovery = appDb.$extends({
+      query: {
+        schedulerJob: {
+          $allOperations({ args, query }) {
+            if (JSON.stringify(args).includes("HUMAN_REPLY_RECOVERY"))
+              throw new Error("injected: scheduler unavailable");
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+
+    const failed = await sweepStrandedDeliveries({
+      tenantId,
+      base: noRecovery,
+    });
+    expect(failed.owedReplyAudio).toBe(0);
+    expect((await statusOf(rowId)).status).toBe(before);
+
+    const counts = await sweepStrandedDeliveries({ tenantId, base: appDb });
+    expect(counts.owedReplyAudio).toBe(1);
+    expect((await statusOf(rowId)).status).toBe("PROCESSED");
+    expect(
+      await suDb.schedulerJob.count({
+        where: {
+          tenantId,
+          kind: "HUMAN_REPLY_RECOVERY",
+          dedupeKey: humanReplyRecoveryDedupeKey(rowId),
+        },
+      }),
+    ).toBe(1);
+
+    await suDb.schedulerJob.deleteMany({
+      where: { tenantId, kind: "HUMAN_REPLY_RECOVERY" },
+    });
+    await suDb.chatwootWebhookDelivery.delete({ where: { id: rowId } });
+    await clearFlowLog(suDb, { tenantId });
+  });
+
   // NOTE: A LINE THAT NAMES NO REPLY gets no job, whatever the tempting reading ("a stranded
   // `message_created`, re-read the message"). `human_reply_message_id` is NULL by construction for
   // our own bot's output, a private note and a reaction, and that is what keeps them out.

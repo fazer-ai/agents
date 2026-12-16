@@ -531,16 +531,76 @@ describe.skipIf(!dbUp)("the ingestion job defers to a turn in flight", () => {
         "<atendente enviou um arquivo do tipo 'audio'>",
       ],
     ]);
-    expect(
-      (rows[1]?.payload as { attendantAudio?: boolean } | undefined)
-        ?.attendantAudio,
-    ).toBe(true);
+    // A role of its own, which a worker from before the note existed refuses instead of reading the
+    // note as the whole reply (and claiming the reply's id with it).
+    expect(rows.map((r) => (r.payload as { role?: string }).role)).toEqual([
+      "human_agent",
+      "human_agent_audio",
+      "human_agent_audio",
+    ]);
     await suDb.schedulerJob.deleteMany({
       where: {
         tenantId,
         dedupeKey: { startsWith: ingestKeyPrefix(graphThreadId) },
       },
     });
+  });
+
+  // The note completes a reply the thread holds. Queued before the reply's own append lands, it waits
+  // for it instead of standing for it; past the wait it is let go, since a reply that never landed is
+  // recovered from the account with its voice note in it.
+  test("a reply's voice note queued before the reply waits for it, and is let go once too old", async () => {
+    const contactInboxId = 12_593;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const arm = (messageId: number, sentAt: Date) =>
+      armIngest({
+        tenantId,
+        instanceId,
+        conversationId: 4523,
+        contactInboxId,
+        graphThreadId,
+        messageId,
+        text: "<mensagem-de-audio>chego às três</mensagem-de-audio>",
+        role: "human_agent",
+        attendantAudio: true,
+        sentAt,
+        agentId: 1n,
+        compactionEnabled: false,
+        base: appDb,
+      });
+    const row = (messageId: number) =>
+      suDb.schedulerJob.findFirst({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: attendantAudioKey(graphThreadId, messageId, true),
+        },
+        select: { status: true, runAt: true, attempts: true },
+      });
+    await arm(620, new Date());
+    expect(await drainPendingIngest(tenantId, graphThreadId, appDb)).toBe(
+      "incomplete",
+    );
+    const waiting = await row(620);
+    expect(waiting?.status).toBe("PENDING");
+    expect(waiting?.attempts).toBe(0);
+    expect(waiting?.runAt.getTime()).toBeGreaterThan(Date.now());
+    await suDb.schedulerJob.deleteMany({
+      where: {
+        tenantId,
+        dedupeKey: { startsWith: ingestKeyPrefix(graphThreadId) },
+      },
+    });
+
+    await arm(621, new Date(Date.now() - 2 * 60 * 60_000));
+    expect(await drainPendingIngest(tenantId, graphThreadId, appDb)).toBe(
+      "drained",
+    );
+    expect(await row(621)).toBeNull();
   });
 
   // THE KEY DECIDES, NOT THE PAYLOAD. `payload` is a convenience copy a row could be missing; the key

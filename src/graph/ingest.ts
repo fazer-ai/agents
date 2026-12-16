@@ -164,16 +164,17 @@ export interface IngestMessageParams {
   // Write only what completes a message the thread already names, never the message itself. Set
   // for a redelivery whose reply another turn claimed.
   completesOnly?: boolean;
-  // A person's reply whose voice note came after it: `text` is the note's block (its words, or the
-  // marker of an unread audio), written as the attendant's only while what the thread holds of the
-  // reply has no words of the note and not this block. It adds and claims nothing: no frontier, no
-  // dedup id, so the reply's own append still lands whenever it comes.
+  // A captioned reply whose voice note came after it: `text` is the note's block (its words, or the
+  // marker of an unread audio), written as the attendant's beside the reply the channel holds, while
+  // what it holds of the reply has no words of the note and not this block. It claims nothing: no
+  // frontier, no dedup id. A reply the channel does not hold yet is waited for (`awaiting`); one the
+  // window remembers and the channel no longer holds was summarized away, and the note goes with it.
   attendantAudio?: boolean;
 }
 
 export async function ingestMessageIntoThread(
   params: IngestMessageParams,
-): Promise<"ingested" | "skipped" | "deferred"> {
+): Promise<"ingested" | "skipped" | "deferred" | "awaiting"> {
   const base = params.base ?? basePrisma;
   const {
     tenantId,
@@ -317,6 +318,19 @@ export async function ingestMessageIntoThread(
         )?.messages ?? [];
       if (params.attendantAudio === true) {
         const naming = textNaming(channel, messageId);
+        if (naming === "") {
+          // NOTE: The compaction's cost, accepted: a reply it summarized before its note came keeps the
+          // summary as it was, since the note alone, written after it, would read as a new reply.
+          if (recent.includes(messageId)) {
+            logger.info(
+              "ingest: the voice note of reply %s on conversation %s came after the reply was summarized; not written",
+              String(messageId),
+              String(conversationId),
+            );
+            return { outcome: "skipped" as const, closedConversationId: null };
+          }
+          return { outcome: "awaiting" as const, closedConversationId: null };
+        }
         if (
           naming.includes("<mensagem-de-audio>") ||
           naming.includes(params.text)

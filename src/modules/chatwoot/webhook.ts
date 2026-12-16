@@ -1831,15 +1831,33 @@ export function hasPendingInboundMediaUpdate(
 // The same question for a person's voice note: the UAZAPI inbox attaches a phone
 // reply's file in a job, after the message, so the first delivery carrying the audio is an update.
 // The update is read and remembered, never a new reply: the takeover and everything else keyed on
-// `newHumanReplyRoute` stay on `message_created`. Audio only, for the same reason as above.
+// `newHumanReplyRoute` stay on `message_created`. Audio only, for the same reason as above. Asked of
+// the attachment's type, not of a file the reading could download: an audio with no URL yet is still
+// remembered, by its marker.
 export function hasPendingAttendantAudioUpdate(
   n: NormalizedChatwootEvent,
 ): boolean {
   if (n.event !== "message_updated" || humanReplyShape(n) === null)
     return false;
-  const audio = firstAudioAttachment(n);
-  return Boolean(
-    audio && !audio.transcribedText && !n.message?.transcribedText,
+  const audio = (n.message?.attachments ?? []).filter(
+    (a) => a.fileType === "audio",
+  );
+  return (
+    audio.length > 0 &&
+    !n.message?.transcribedText &&
+    audio.every((a) => !a.transcribedText)
+  );
+}
+
+// A reply that is its voice note and nothing else: no caption and no other file. Its creation, made
+// before the file was attached, queued nothing, so the update that brings the audio owes the reply's
+// own append. Any other reply's creation queued what it carried, and the note is added beside it.
+export function isAudioAloneReply(n: NormalizedChatwootEvent): boolean {
+  const attachments = n.message?.attachments ?? [];
+  return (
+    !(n.message?.content ?? "").trim() &&
+    attachments.length > 0 &&
+    attachments.every((a) => a.fileType === "audio")
   );
 }
 
@@ -2537,23 +2555,28 @@ export function attendantAudioBlock(n: NormalizedChatwootEvent): string | null {
     : attendantFileMarker("audio");
 }
 
-// Queues the voice note of a reply whose file came on an update, as a job of its own beside the
-// reply's append (`ArmIngestParams.attendantAudio`): it only adds to the thread, so it never replaces
-// what the creation queued, and the thread decides whether the words are still owed. Retried like a
-// colleague's reply, since no turn will read it either.
+// Queues the voice note of a reply whose file came on an update. A reply that is the note alone
+// (`isAudioAloneReply`) gets the reply's own append, rendered whole, which takes the attendance, the
+// window and the reply's key like any reply's. A captioned one gets the note as a job of its own beside
+// the reply's append (`ArmIngestParams.attendantAudio`): it never replaces what the creation queued,
+// and it waits for the reply to land. Retried like a colleague's reply, since no turn will read it.
 async function armLateAttendantAudio(args: {
   tenantId: bigint;
   instanceId: bigint;
   n: NormalizedChatwootEvent;
   contactInboxId: number | null;
   agentId: bigint;
+  compactionEnabled: boolean;
   sleep?: (ms: number) => Promise<void>;
   base: PrismaClient;
 }): Promise<IngestOutcome> {
   const { n } = args;
   if (n.conversationId === null || n.message?.id == null) return "nothing";
-  const block = attendantAudioBlock(n);
-  if (block === null) return "nothing";
+  const alone = isAudioAloneReply(n);
+  const block = alone
+    ? renderAttendantMessage(attendantRenderable(n))
+    : attendantAudioBlock(n);
+  if (block === null || !block.trim()) return "nothing";
   if (args.contactInboxId === null) return "no-thread";
   const sleep =
     args.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
@@ -2573,10 +2596,10 @@ async function armLateAttendantAudio(args: {
         messageId: n.message.id,
         text: block,
         role: "human_agent",
-        attendantAudio: true,
+        ...(alone ? {} : { attendantAudio: true }),
         sentAt: n.message.createdAt ?? null,
         agentId: args.agentId,
-        compactionEnabled: false,
+        compactionEnabled: args.compactionEnabled,
         base: args.base,
       });
       return "queued";
@@ -7521,6 +7544,7 @@ async function processDelivery(
           base,
         )),
       agentId: rt.agentId,
+      compactionEnabled: readMemoryConfig(rt.settings).compaction.enabled,
       sleep: params.deps?.sleep,
       base,
     });

@@ -405,7 +405,8 @@ async function deliverAttendantReply(p: {
   content?: string;
   // What the message carries: the default voice note and PDF, a voice note alone (with the words
   // our write-back stores on it, when `transcribed`), or no file at all.
-  files?: "both" | "audio" | "transcribed-audio" | "none";
+  // `unfetchable-audio`: a voice note the payload names with no URL to download it from yet.
+  files?: "both" | "audio" | "transcribed-audio" | "unfetchable-audio" | "none";
   // A conversation the bot holds (pending, nobody assigned), which a person's reply takes over.
   botHolds?: boolean;
   // Typed on the phone paired to the inbox: the fork stores it sender-less, marked by
@@ -422,7 +423,11 @@ async function deliverAttendantReply(p: {
   const audio = {
     id: messageId * 10 + 1,
     file_type: "audio",
-    data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+    ...(files === "unfetchable-audio"
+      ? {}
+      : {
+          data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+        }),
     ...(files === "transcribed-audio" ? { transcribed_text: TRANSCRIPT } : {}),
   };
   const pdf = {
@@ -873,8 +878,48 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
         files: "audio",
       });
       expect(providers).toEqual({ stt: 1, vision: 0, auth: 0 });
-      expect((await queuedFor(messageId)).audio).toEqual([
+      // A reply that is the voice note alone: its creation queued nothing, so the update queues the
+      // reply's own append, which takes the attendance and the window like any reply.
+      const queued = await queuedFor(messageId);
+      expect(queued.audio).toEqual([]);
+      expect(queued.reply).toHaveLength(1);
+      expect(queued.reply[0]).toContain(
         `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      );
+      // ...under the agent's own compaction setting (on by default), since this append can close the
+      // attendance before it.
+      const job = await suDb.schedulerJob.findFirstOrThrow({
+        where: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          payload: { path: ["messageId"], equals: messageId },
+        },
+        select: { payload: true },
+      });
+      expect(
+        (job.payload as { compactionEnabled?: boolean }).compactionEnabled,
+      ).toBe(true);
+    });
+
+    test("a voice note with no file to fetch yet is remembered by its mark", async () => {
+      const convId = 37;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "unfetchable-audio",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0, auth: 0 });
+      expect((await queuedFor(messageId)).reply).toEqual([
+        "<atendente enviou um arquivo do tipo 'audio'>",
       ]);
     });
 
@@ -1045,9 +1090,11 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
         device: true,
       });
       expect(providers.stt).toBe(1);
-      expect((await queuedFor(messageId)).audio).toEqual([
+      const queued = await queuedFor(messageId);
+      expect(queued.audio).toEqual([]);
+      expect(queued.reply.at(-1)).toContain(
         `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
-      ]);
+      );
     });
 
     test("the same sender-less row on an inbox whose provider does not reserve its ids is nobody's to read", async () => {
@@ -1184,6 +1231,13 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
         files: "both",
       });
       expect(providers).toEqual({ stt: 1, vision: 0, auth: 0 });
+      // Not the note alone: what the creation queued of the reply is not rewritten without the file's
+      // reading, and the words are queued apart.
+      const queued = await queuedFor(messageId);
+      expect(queued.reply).toEqual([]);
+      expect(queued.audio).toEqual([
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      ]);
     });
 
     test("the watcher beside a responder that remembers queues the words too, so they survive the responder's arm failing", async () => {
@@ -1215,9 +1269,9 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
         files: "audio",
       });
       expect(providers.stt).toBe(1);
-      expect((await queuedFor(messageId)).audio).toEqual([
+      expect((await queuedFor(messageId)).reply.at(-1)).toContain(
         `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
-      ]);
+      );
     });
 
     test("the update names the reply in the ledger, so the sweep can go back for the note", async () => {

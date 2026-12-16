@@ -25,6 +25,7 @@ import { reconcileMirrorFromLive } from "./reconcile";
 import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
   armHumanReplyRecovery,
+  armHumanReplyRecoveryOn,
   namesRecoverableHumanReply,
 } from "./recover-human-reply";
 import { armTakeoverRecovery } from "./recover-takeover";
@@ -997,6 +998,33 @@ async function finishDead(
   }
 }
 
+// `owed-reply-audio`'s close: PROCESSED (no customer waits on a colleague's voice note) and the
+// recovery of the note's memory, in one transaction, for the reason `finishDead` gives.
+async function finishProcessedWithReplyRecovery(
+  row: StrandedRow,
+  tenantId: bigint,
+  base: PrismaClient,
+  label: string,
+): Promise<"won" | "lost" | "failed"> {
+  try {
+    return await runScopedOn(base, sysCtx(tenantId), async (db) => {
+      const { count } = await db.chatwootWebhookDelivery.updateMany({
+        where: casOn(row),
+        data: { status: "PROCESSED", processedAt: new Date() },
+      });
+      if (count === 0) return "lost";
+      await armHumanReplyRecoveryOn(db, tenantId, row.id);
+      return "won";
+    });
+  } catch (error) {
+    logger.error(
+      { error },
+      `chatwoot delivery sweep: ${label} could not be closed with the recovery of its voice note's memory; left for the next sweep`,
+    );
+    return "failed";
+  }
+}
+
 export interface SweepStrandedDeliveriesParams {
   tenantId: bigint;
   base: PrismaClient;
@@ -1801,6 +1829,31 @@ async function record(
     );
     return;
   }
+  // NOTE: Closed together with the recovery it owes, as `finishDead` closes a loss: the row is terminal
+  // and no takeover rides on it, so a close committed without the arm would leave the note out of
+  // memory with nothing left to find it.
+  if (verdict === "owed-reply-audio") {
+    const closed = await finishProcessedWithReplyRecovery(
+      row,
+      tenantId,
+      base,
+      label,
+    );
+    if (closed === "failed") return;
+    if (closed === "lost") {
+      counts.raced += 1;
+      return;
+    }
+    counts.owedReplyAudio += 1;
+    logger.warn(
+      "chatwoot delivery sweep: %s stranded on %s carrying a colleague's voice note that came after the reply (message %s) on conversation %s; nobody is owed a reply, and the recovery of the note's memory is armed",
+      label,
+      row.status,
+      String(row.humanReplyMessageId),
+      String(row.conversationId),
+    );
+    return;
+  }
   if (verdict !== "lost") {
     if (!(await finish(row, tenantId, "PROCESSED", base))) {
       counts.raced += 1;
@@ -1833,21 +1886,6 @@ async function record(
           : mirror.responderHasRoute === true
             ? "has a responder with a route (so that responder's own delivery of the same reply probably owns it)"
             : "has no responder with a route",
-      );
-      return;
-    }
-    if (verdict === "owed-reply-audio") {
-      counts.owedReplyAudio += 1;
-      const memoryArmed = await armReplyMemory(row, tenantId, base, label);
-      logger.warn(
-        "chatwoot delivery sweep: %s stranded on %s carrying a colleague's voice note that came after the reply (message %s) on conversation %s; nobody is owed a reply%s",
-        label,
-        row.status,
-        String(row.humanReplyMessageId),
-        String(row.conversationId),
-        memoryArmed === true
-          ? ", and the recovery of the note's memory is armed"
-          : ", and the recovery of the note's memory could not be armed",
       );
       return;
     }

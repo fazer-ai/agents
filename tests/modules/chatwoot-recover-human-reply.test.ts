@@ -736,6 +736,103 @@ describe.skipIf(!dbUp)(
       }
     });
 
+    // A reply that is the voice note alone queued nothing on its creation, so its update owes the
+    // reply's own append, asked of the window like any stranded reply.
+    test.each([
+      ["the reply's own append, with its words", false, "remembered"],
+      ["nothing, once the window holds the reply", true, "not-owed"],
+    ] as const)(
+      "a stranded update that brought a voice note with no caption queues %s",
+      async (_label, held, outcome) => {
+        const convId = held ? 9153 : 9152;
+        const key = await suDb.vaultEntry.create({
+          data: {
+            tenantId,
+            name: `stt-key-${convId}`,
+            secret: encryptJson("sk-test"),
+          },
+          select: { id: true },
+        });
+        const before = await suDb.agent.findUniqueOrThrow({
+          where: { id: agentDbId },
+          select: { settings: true },
+        });
+        await suDb.agent.update({
+          where: { id: agentDbId },
+          data: {
+            settings: {
+              ...(before.settings as Record<string, unknown>),
+              stt: {
+                enabled: true,
+                provider: "openai",
+                credentialRef: `vault:${key.id}`,
+              },
+            },
+          },
+        });
+        try {
+          pages.set(convId, [
+            {
+              ...restComposerReply(752, ""),
+              attachments: [
+                {
+                  id: 7521,
+                  file_type: "audio",
+                  data_url:
+                    "https://chat.hrr.example/rails/active_storage/m.ogg",
+                },
+              ],
+            },
+          ]);
+          const rowId = await seedStranded(convId, {
+            messageId: 752,
+            event: "message_updated",
+          });
+          if (held) {
+            await suDb.agentThread.create({
+              data: {
+                tenantId,
+                chatwootInstanceId: instanceId,
+                contactInboxId: 91_000 + convId,
+                threadId: `${tenantId}:${instanceId}:ci:${91_000 + convId}`,
+                recentAgentMessageIds: [752],
+              },
+            });
+          }
+          expect(
+            await recoverStrandedHumanReply({
+              tenantId,
+              deliveryRowId: rowId,
+              base: appDb,
+              makeClient: async (config) =>
+                Object.assign(Object.create(await makeClient(config)), {
+                  downloadAttachment: async () => ({
+                    bytes: new ArrayBuffer(64),
+                    contentType: "audio/ogg",
+                  }),
+                }),
+            }),
+          ).toBe(outcome);
+          const jobs = await ingestJobs(convId);
+          if (held) {
+            expect(jobs).toEqual([]);
+          } else {
+            expect(jobs.map((j) => j.dedupeKey)).toEqual([
+              ingestDedupeKey(threadOf(convId), 752),
+            ]);
+            expect(jobs[0]?.text).toContain(
+              `<mensagem-de-audio>${RECOVERED_WORDS}</mensagem-de-audio>`,
+            );
+          }
+        } finally {
+          await suDb.agent.update({
+            where: { id: agentDbId },
+            data: { settings: before.settings ?? {} },
+          });
+        }
+      },
+    );
+
     // NOTE: A ARMADILHA MAIS CARA. Num provedor que não reserva os ids do eco, a nossa própria
     // resposta volta como um `message_created` sem sender e com `external_sender_name`, byte a byte
     // a forma `device` que um colega digitando no telefone pareado produz. A linha guarda a FORMA,

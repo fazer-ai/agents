@@ -34,6 +34,18 @@ function sysCtx(tenantId: bigint): TenantContext {
 
 const DEFER_ON_TURN_MS = 60_000;
 
+// How long a reply's late voice note waits for the reply itself to land, from when the reply was sent.
+// The reply's append is queued on its creation, seconds before the note, and a turn in flight delays
+// both alike. Past this the reply's own append was lost, and its recovery reads the reply back from
+// the account with the voice note already in it (../modules/chatwoot/recover-human-reply.ts).
+const LATE_NOTE_AWAIT_MS = 15 * 60_000;
+
+// The payload role of a reply's late voice note (`ArmIngestParams.attendantAudio`). Not
+// `human_agent`: a worker from before the note existed reads only the two roles it knows and retires
+// anything else unread, where reading this as `human_agent` would write the note as the whole reply
+// and claim the reply's id with it.
+const ATTENDANT_AUDIO_ROLE = "human_agent_audio";
+
 // One row per MESSAGE: `enqueueJob` keeps one live row per (tenant, kind, dedupeKey) and a re-enqueue
 // REPLACES the payload, so a key scoped to the thread would let a burst's second message overwrite
 // the first. Chatwoot message ids are unique per account, so thread and id name exactly one append.
@@ -115,8 +127,9 @@ export interface ArmIngestParams {
   };
   // See `IngestMessageParams.completesOnly`.
   completesOnly?: boolean;
-  // A reply's voice note whose file came after the reply: `text` is the note's block alone, queued
-  // under its own key (`attendantAudioKey`) and written as `IngestMessageParams.attendantAudio`.
+  // A captioned reply's voice note whose file came after the reply: `text` is the note's block alone,
+  // queued under its own key (`attendantAudioKey`) with a role of its own (`ATTENDANT_AUDIO_ROLE`), and
+  // written as `IngestMessageParams.attendantAudio`.
   attendantAudio?: boolean;
   base?: PrismaClient;
 }
@@ -246,7 +259,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     contactInboxId: params.contactInboxId,
     graphThreadId: params.graphThreadId,
     messageId: params.messageId,
-    role: params.role,
+    role: params.attendantAudio ? ATTENDANT_AUDIO_ROLE : params.role,
     ...(params.sentAt && Number.isFinite(params.sentAt.getTime())
       ? { sentAt: params.sentAt.toISOString() }
       : {}),
@@ -259,7 +272,6 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
         }
       : {}),
     ...(params.completesOnly ? { completesOnly: true } : {}),
-    ...(params.attendantAudio ? { attendantAudio: true } : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined
       ? {
@@ -350,7 +362,9 @@ function parsePayload(
     throw new Error("ingest: the job carries no message body");
   }
   const text = decryptJson<string>(payloadSecret);
-  const role = s("role");
+  const stated = s("role");
+  const attendantAudio = stated === ATTENDANT_AUDIO_ROLE;
+  const role = attendantAudio ? "human_agent" : stated;
   const conversationId = n("conversationId");
   const contactInboxId = n("contactInboxId");
   const messageId = n("messageId");
@@ -382,7 +396,7 @@ function parsePayload(
     compactionEnabled: payload.compactionEnabled === true,
     lateParts: latePartsFrom(payload, text),
     completesOnly: payload.completesOnly === true,
-    attendantAudio: payload.attendantAudio === true,
+    attendantAudio,
   };
 }
 
@@ -451,6 +465,28 @@ export async function ingestHandler(
       }).then(() => undefined),
   });
 
+  // NOTE: Waiting on the reply is no failure either, and it is bounded by the reply's age rather than by
+  // attempts: one never sent a date is not waited for.
+  if (outcome === "awaiting") {
+    const sentAt = p.sentAt?.getTime() ?? null;
+    if (sentAt !== null && Date.now() - sentAt < LATE_NOTE_AWAIT_MS) {
+      logger.info(
+        "ingest: the voice note of reply %s waits for the reply to land (thread=%s)",
+        String(p.messageId),
+        p.graphThreadId,
+      );
+      return {
+        outcome: "reschedule",
+        runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
+      };
+    }
+    logger.warn(
+      "ingest: the voice note of reply %s came for a reply the thread does not hold after waiting for it (thread=%s); not written",
+      String(p.messageId),
+      p.graphThreadId,
+    );
+    return { outcome: "done" };
+  }
   // NOTE: `reschedule` rather than `fail`: waiting on a turn is not an error and must not consume an
   // attempt, or a contact in a long conversation would dead-letter their own message.
   if (outcome === "deferred") {

@@ -1073,11 +1073,15 @@ describe.skipIf(!dbUp)("ingestMessageIntoThread", () => {
       await ingest(201, block.replace("dez dias", "dez dias."), true),
     ).toBe("skipped");
 
-    // The note before the reply's own append: both land, since the note claims no id.
-    expect(await ingest(202, block.replace("dez", "doze"), true)).toBe(
-      "ingested",
+    // The note before the reply's own append waits for it, and lands after it: the note claims no
+    // id, and never stands for a reply the thread does not hold.
+    const doze = block.replace("dez", "doze");
+    expect(await ingest(202, doze, true)).toBe("awaiting");
+    expect((await channel()).some((m) => m.content.includes("doze dias"))).toBe(
+      false,
     );
     expect(await ingest(202, "e o contrato")).toBe("ingested");
+    expect(await ingest(202, doze, true)).toBe("ingested");
     const both = await channel();
     expect(both.some((m) => m.content.includes("e o contrato"))).toBe(true);
     expect(both.some((m) => m.content.includes("doze dias"))).toBe(true);
@@ -1136,6 +1140,47 @@ describe.skipIf(!dbUp)("ingestMessageIntoThread", () => {
     expect(await held()).toContain(words);
     // Once the words are held, an unread copy adds nothing.
     expect(await ingest(marker, true)).toBe("skipped");
+  });
+
+  // The reply folded in and then summarized away by the compaction: the window still names it and the
+  // channel no longer does. The note is not written on its own, out of the attendance it belongs to.
+  test("a reply's voice note whose reply was already compacted away is not written", async () => {
+    const contactInboxId = 12396;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const ingest = (saver: MemorySaver, text: string, audio = false) =>
+      ingestMessageIntoThread({
+        tenantId,
+        instanceId,
+        conversationId: 963,
+        contactInboxId,
+        graphThreadId,
+        base: appDb,
+        checkpointer: saver,
+        messageId: 401,
+        text,
+        role: "human_agent",
+        ...(audio ? { attendantAudio: true } : {}),
+      });
+    expect(await ingest(new MemorySaver(), "olha o áudio")).toBe("ingested");
+    // A channel that no longer holds the reply, beside the row that remembers folding it in.
+    const compacted = new MemorySaver();
+    expect(
+      await ingest(
+        compacted,
+        "<mensagem-de-audio>tudo certo</mensagem-de-audio>",
+        true,
+      ),
+    ).toBe("skipped");
+    expect(
+      (
+        (await compacted.get({ configurable: { thread_id: graphThreadId } }))
+          ?.channel_values as { messages?: BaseMessage[] } | undefined
+      )?.messages ?? [],
+    ).toEqual([]);
   });
 
   // Why the watermark is not a high-water mark. Two customer messages do NOT share a latency: one

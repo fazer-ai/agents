@@ -276,6 +276,7 @@ import {
 import { reconcileMirrorFromLive } from "./reconcile";
 import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
+  attendantFileMarker,
   cleanTranscription,
   lateParts,
   renderAttendantMessage,
@@ -2376,12 +2377,17 @@ export async function readAttendantMedia(args: {
   deliveryRowId: bigint | null;
   // A live delivery's evidence of who holds the conversation; without it, the stored row decides.
   live?: ReaderLiveEvidence;
+  // Read the voice note only, leaving the files beside it unread (a late update's pass).
+  audioOnly?: boolean;
   base: PrismaClient;
   sleep?: (ms: number) => Promise<void>;
   deps?: RuntimeDeps;
 }): Promise<void> {
   const { n } = args;
-  if (firstAudioAttachment(n) === null && visualAttachments(n).length === 0)
+  if (
+    firstAudioAttachment(n) === null &&
+    (args.audioOnly === true || visualAttachments(n).length === 0)
+  )
     return;
   let reader: Awaited<ReturnType<typeof mediaReaderFor>>;
   let inboxId = args.inboxId;
@@ -2433,7 +2439,21 @@ export async function readAttendantMedia(args: {
     return;
   }
   if (reader === null) return;
-  await runEagerMedia(args.tenantId, args.instanceId, n, args.base, {
+  // The pass writes what it read on the event it is given, so an audio-only copy hands its
+  // words back to the event every later reader asks.
+  const read =
+    args.audioOnly === true && n.message
+      ? {
+          ...n,
+          message: {
+            ...n.message,
+            attachments: (n.message.attachments ?? []).filter(
+              (a) => a.fileType === "audio",
+            ),
+          },
+        }
+      : n;
+  await runEagerMedia(args.tenantId, args.instanceId, read, args.base, {
     conversationId: args.conversationRowId,
     agentId: reader.agentId,
     inboxId,
@@ -2443,6 +2463,10 @@ export async function readAttendantMedia(args: {
     deps: args.deps,
     admission: "mark",
   });
+  if (read !== n && n.message && read.message) {
+    n.message.transcribedText = read.message.transcribedText;
+    n.message.transcriptionUnavailable = read.message.transcriptionUnavailable;
+  }
 }
 
 // The contact-inbox the mirrored conversation is known by, for a payload that names none. Fails OPEN
@@ -2500,20 +2524,22 @@ async function inboxHasWatcher(
 }
 
 // The late part a person's voice note brings to a reply the thread may already hold: its words, in
-// the block `renderAttendantMessage` writes them in, so the block is a substring of the rendering.
-// Nothing pending: a reply's later deliveries are not waited on.
+// the block `renderAttendantMessage` writes them in, or, unread, the audio's marker, so the block is
+// a substring of the rendering. Nothing pending: a reply's later deliveries are not waited on.
 function attendantLateAudioPart(n: NormalizedChatwootEvent): {
   pending: LatePart[];
   blocks: Partial<Record<LatePart, string>>;
 } {
-  const words = cleanTranscription(
-    attendantRenderable(n).transcribedText ?? "",
-  );
+  const r = attendantRenderable(n);
+  if (!r.attachmentTypes.includes("audio")) return { pending: [], blocks: {} };
+  const words = cleanTranscription(r.transcribedText ?? "");
   return {
     pending: [],
-    blocks: words
-      ? { audio: `<mensagem-de-audio>${words}</mensagem-de-audio>` }
-      : {},
+    blocks: {
+      audio: words
+        ? `<mensagem-de-audio>${words}</mensagem-de-audio>`
+        : attendantFileMarker("audio"),
+    },
   };
 }
 
@@ -2665,9 +2691,9 @@ async function ingestUnhandledMessage(args: {
               lateParts: lateParts(incomingRenderable(n)),
               ...(args.completesOnly ? { completesOnly: true } : {}),
             }
-          : args.lateAttendantAudio === true
-            ? { lateParts: attendantLateAudioPart(n) }
-            : {}),
+          : // NOTE: Every reply, not only the late update: a creation arming after the update replaces
+            // its queued job, and only a copy that carries parts has the update's words merged in.
+            { lateParts: attendantLateAudioPart(n) }),
         agentId: args.agentId,
         compactionEnabled: args.compactionEnabled,
         ...(args.fallbackAfterMs === undefined
@@ -5242,7 +5268,7 @@ async function processDelivery(
       ? null
       : isNewIncoming || transcriptionOnTheWire || hasLateMedia
         ? { id: n.message.id, column: "inbound" as const }
-        : mayBeHumanReply
+        : mayBeHumanReply || attendantLateAudio
           ? { id: n.message.id, column: "humanReply" as const }
           : null;
   const responderCovers =
@@ -7173,7 +7199,8 @@ async function processDelivery(
 
   // A colleague's reply, or a template a person sent, is read before anything renders it: the memory
   // append below, the monitoring transcript and occurrence analysis all read the same reading.
-  // ...and a person's voice note whose file came on an update, by the same route test as the reply.
+  // ...and a person's voice note whose file came on an update, by the same route test as the reply,
+  // read for its audio alone: a file beside it is late visual media, which no update reads.
   const lateAttendantAudio =
     attendantLateAudio &&
     rt !== null &&
@@ -7194,6 +7221,9 @@ async function processDelivery(
       // The election with what this delivery knows of the holder, a template's too (it resolves no
       // runtime); recovery has only the stored row.
       live: liveEvidence(observer === null || responderCovers),
+      ...(humanReplyBy === null && lateAttendantAudio
+        ? { audioOnly: true }
+        : {}),
       base,
       sleep: params.deps?.sleep,
       deps: params.deps,

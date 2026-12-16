@@ -338,12 +338,18 @@ export async function ingestMessageIntoThread(
           : null;
       if (newFiles !== null) additions.files = newFiles;
       // A reply is never stamped pending (its file may not exist yet at creation), so a person's late
-      // words complete it whenever the text naming it lacks them.
+      // voice note completes it while the text naming it holds no words of it, by the part and not the
+      // wording (two readings of one file can differ), or, unread, no mark of it.
+      const namingText =
+        params.role === "human_agent" && held.mentioned
+          ? textNaming(channel, messageId)
+          : "";
       const attendantWords =
         params.role === "human_agent" &&
         held.mentioned &&
         blocks.audio !== undefined &&
-        !textNaming(channel, messageId).includes(blocks.audio)
+        !namingText.includes("<mensagem-de-audio>") &&
+        !namingText.includes(blocks.audio)
           ? blocks.audio
           : null;
       if (attendantWords !== null) additions.audio = attendantWords;

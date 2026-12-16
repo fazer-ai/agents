@@ -89,6 +89,11 @@ export interface AttendantRenderable {
   attachmentsUnread?: number | null;
 }
 
+// The mark an attendant's file leaves in the rendering, read or not.
+export function attendantFileMarker(type: string): string {
+  return `<atendente enviou um arquivo do tipo '${type}'>`;
+}
+
 export function renderAttendantMessage(m: AttendantRenderable): string {
   const types = m.attachmentTypes;
   // The spoken words of a voice note, wherever it sits among the files.
@@ -106,9 +111,7 @@ export function renderAttendantMessage(m: AttendantRenderable): string {
   // per distinct type, and what was read of the files whether or not the row named their types.
   return [
     text,
-    ...[...new Set(types)].map(
-      (type) => `<atendente enviou um arquivo do tipo '${type}'>`,
-    ),
+    ...[...new Set(types)].map((type) => attendantFileMarker(type)),
     spoken ? `<mensagem-de-audio>${spoken}</mensagem-de-audio>` : "",
     imageDescription ? `<imagem>${imageDescription}</imagem>` : "",
     extractedText ? `<documento>${extractedText}</documento>` : "",

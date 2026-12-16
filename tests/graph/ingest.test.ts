@@ -1079,12 +1079,64 @@ describe.skipIf(!dbUp)("ingestMessageIntoThread", () => {
       (await channel()).filter((m) => m.content.includes(block)),
     ).toHaveLength(1);
 
+    // A second reading of the same file, worded a little differently, is the same part.
+    expect(
+      await ingest(201, late.replace("dez dias", "dez dias."), {
+        audio: block.replace("dez dias", "dez dias."),
+      }),
+    ).toBe("skipped");
+
     // An audio-only reply: its creation had nothing to fold in, so the update folds in the reply.
     const alone = `<atendente enviou um arquivo do tipo 'audio'>\n${block}`;
     expect(await ingest(202, alone, { audio: block })).toBe("ingested");
     expect(
       (await channel()).filter((m) => m.content.includes(block)),
     ).toHaveLength(2);
+  });
+
+  test("an attendant's voice note nobody could read leaves its mark on the held reply, and its words complete it later", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 12397;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const marker = "<atendente enviou um arquivo do tipo 'audio'>";
+    const words = "<mensagem-de-audio>pode vir amanhã</mensagem-de-audio>";
+    const ingest = (text: string, audio?: string) =>
+      ingestMessageIntoThread({
+        tenantId,
+        instanceId,
+        conversationId: 962,
+        contactInboxId,
+        graphThreadId,
+        base: appDb,
+        checkpointer: saver,
+        messageId: 301,
+        text,
+        role: "human_agent",
+        ...(audio ? { lateParts: { pending: [], blocks: { audio } } } : {}),
+      });
+    const held = async () =>
+      (
+        (
+          (await saver.get({ configurable: { thread_id: graphThreadId } }))
+            ?.channel_values as { messages?: BaseMessage[] }
+        )?.messages ?? []
+      )
+        .map((m) => String(m.content))
+        .join("\n");
+
+    expect(await ingest("já te explico")).toBe("ingested");
+    expect(await ingest(`já te explico\n${marker}`, marker)).toBe("ingested");
+    expect((await held()).split(marker)).toHaveLength(2);
+    expect(await ingest(`já te explico\n${marker}`, marker)).toBe("skipped");
+    expect(await ingest(`já te explico\n${marker}\n${words}`, words)).toBe(
+      "ingested",
+    );
+    expect(await held()).toContain(words);
+    expect(await ingest(`já te explico\n${marker}`, marker)).toBe("skipped");
   });
 
   // Why the watermark is not a high-water mark. Two customer messages do NOT share a latency: one

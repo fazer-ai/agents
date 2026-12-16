@@ -322,6 +322,8 @@ const INBOX_ANSWERED = 1941;
 const INBOX_WATCHED = 1942;
 // Watched only, by a reader whose speech-to-text and vision are off.
 const INBOX_DEAF = 1943;
+// The responder's, on a UAZAPI number: a reply typed on the paired phone is a person's here.
+const INBOX_UAZAPI = 1944;
 const RESPONDER_BOT = 71;
 const WATCHER_BOT = 72;
 const OFF_WATCHER_BOT = 73;
@@ -403,6 +405,9 @@ async function deliverAttendantReply(p: {
   files?: "both" | "audio" | "transcribed-audio" | "none";
   // A conversation the bot holds (pending, nobody assigned), which a person's reply takes over.
   botHolds?: boolean;
+  // Typed on the phone paired to the inbox: the fork stores it sender-less, marked by
+  // `external_sender_name`.
+  device?: boolean;
 }): Promise<number> {
   seq += 1;
   const messageId = p.messageId ?? 70_000 + seq;
@@ -425,7 +430,9 @@ async function deliverAttendantReply(p: {
     content: p.content ?? "",
     message_type: p.messageType ?? "outgoing",
     private: false,
-    sender: { id: 5, name: "Ana", type: "user" },
+    ...(p.device
+      ? { content_attributes: { external_sender_name: "WhatsApp" } }
+      : { sender: { id: 5, name: "Ana", type: "user" } }),
     attachments:
       files === "both" ? [audio, pdf] : files === "none" ? [] : [audio],
     conversation: {
@@ -618,6 +625,16 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
         chatwootInstanceId: instanceId,
         chatwootInboxId: INBOX_WATCHED,
         name: "Humanos",
+      },
+    });
+    await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: INBOX_UAZAPI,
+        name: "WhatsApp",
+        agentId: responder,
+        provider: "uazapi",
       },
     });
     const deafInbox = await suDb.inbox.create({
@@ -935,6 +952,130 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
         content: "ok",
       });
       expect(providers).toEqual({ stt: 0, vision: 0, auth: 0 });
+    });
+
+    test("typed on the phone paired to a UAZAPI number, it is read and remembered", async () => {
+      const convId = 27;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_UAZAPI,
+        bot: RESPONDER_BOT,
+        files: "none",
+        device: true,
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_UAZAPI,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        device: true,
+      });
+      expect(providers.stt).toBe(1);
+      expect((await rememberedText(messageId)).at(-1)).toContain(
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      );
+    });
+
+    test("the same sender-less row on an inbox whose provider does not reserve its ids is nobody's to read", async () => {
+      const convId = 28;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId: 92_028,
+        event: "message_updated",
+        files: "audio",
+        device: true,
+      });
+      expect(providers.stt).toBe(0);
+      expect(await rememberedText(messageId)).toEqual([]);
+    });
+
+    test("delivered before its creation finishes, the words survive the creation's own arm", async () => {
+      const convId = 29;
+      const messageId = 92_029;
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "segue o áudio",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        files: "none",
+        content: "segue o áudio",
+      });
+      expect(providers.stt).toBe(1);
+      const armed = await rememberedText(messageId);
+      expect(armed.at(-1)).toContain("segue o áudio");
+      expect(armed.at(-1)).toContain(
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      );
+    });
+
+    test("refused a reading, the held caption still gains the voice note's mark", async () => {
+      const convId = 31;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "olha o áudio",
+      });
+      // The conversation's media refusal mark covers the voice note.
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { mediaRefusedThroughMessageId: messageId + 10 },
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "olha o áudio",
+      });
+      expect(providers.stt).toBe(0);
+      const late = (
+        await suDb.schedulerJob.findMany({
+          where: { tenantId, kind: "INGEST_MESSAGE" },
+          select: { payload: true },
+        })
+      )
+        .map((j) => j.payload as Record<string, unknown>)
+        .filter((p) => p.messageId === messageId);
+      expect(late.at(-1)?.lateRanges).toHaveProperty("audio");
+      expect((await rememberedText(messageId)).at(-1)).toContain(
+        "<atendente enviou um arquivo do tipo 'audio'>",
+      );
+    });
+
+    test("a file beside the late voice note is not read on the update", async () => {
+      const convId = 30;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "both",
+      });
+      expect(providers).toEqual({ stt: 1, vision: 0, auth: 0 });
     });
 
     test("on a watched inbox, the elected watcher reads it", async () => {

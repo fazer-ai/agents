@@ -292,6 +292,13 @@ const ATOMIC_FIELDS: Record<string, readonly string[]> = {
   contactAuth: ["rule"],
 };
 
+// Blocks naming a model of their own, with the fields picked FOR their provider. A write that changes
+// the provider drops every one of them it does not send itself, as the editor's picker does: a key
+// kept across the change would go to a vendor that never issued it.
+const PROVIDER_PINNED_FIELDS: Record<string, readonly string[]> = {
+  followUpModel: ["model", "credentialRef", "baseURL"],
+};
+
 // Merge a patch into a stored block key by key, at any depth: a sub-object replaced by a shallow
 // spread would be re-read FILLED WITH DEFAULTS. Two objects merge; anything else, arrays included
 // (a list patch means the new list), replaces.
@@ -378,6 +385,17 @@ export function mergeBehaviorSettings(
     next[key] = TOOL_KEYED_BLOCKS.has(key)
       ? mergeToolKeyedBlock(before, sub)
       : mergeBlock(before, sub);
+    const pinned = PROVIDER_PINNED_FIELDS[key];
+    if (
+      pinned &&
+      Object.hasOwn(sub, "provider") &&
+      (sub as Record<string, unknown>).provider !== before.provider
+    ) {
+      const block = next[key] as Record<string, unknown>;
+      for (const field of pinned) {
+        if (!Object.hasOwn(sub, field)) block[field] = null;
+      }
+    }
     // A value that is ONE decision (the contact gate's `kind`-tagged rule) is replaced, never
     // merged into, or the stored rule would keep fields of the old one.
     const atomic = ATOMIC_FIELDS[key];

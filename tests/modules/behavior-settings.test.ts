@@ -351,3 +351,45 @@ describe("behavior-settings — the merge stores what is stored, not what is der
     expect(readBehaviorSettings(next).observability.fullDetail).toBe(false);
   });
 });
+
+describe("the follow-up model's provider change", () => {
+  const stored = {
+    followUpModel: {
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      credentialRef: "vault:7",
+      baseURL: null,
+    },
+  };
+
+  test("drops the model and key picked for the old provider unless the write sends its own", () => {
+    const moved = mergeBehaviorSettings(stored, {
+      followUpModel: { provider: "openai" },
+    }).followUpModel;
+    const sentKey = mergeBehaviorSettings(stored, {
+      followUpModel: { provider: "openai", credentialRef: "vault:9" },
+    }).followUpModel;
+    expect([moved, sentKey]).toEqual([
+      { provider: "openai", model: null, credentialRef: null, baseURL: null },
+      {
+        provider: "openai",
+        model: null,
+        credentialRef: "vault:9",
+        baseURL: null,
+      },
+    ]);
+  });
+
+  test("a write on the same provider keeps what it does not send", () => {
+    expect(
+      mergeBehaviorSettings(stored, {
+        followUpModel: { provider: "anthropic", model: "claude-sonnet-5-5" },
+      }).followUpModel,
+    ).toEqual({
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      credentialRef: "vault:7",
+      baseURL: null,
+    });
+  });
+});

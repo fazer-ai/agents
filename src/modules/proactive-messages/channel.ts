@@ -42,10 +42,13 @@ export interface ProactiveChannel {
   }): Promise<LocatedConversation | null>;
   // The inbox's approved templates. Throws when the channel cannot be read.
   templates(inbox: ProactiveInbox): Promise<TemplateDefinition[]>;
-  // Sends the template and answers the id the channel gave the message (null when it named none).
+  // Sends the template under the dispatch's send id, which the channel keeps on the message and
+  // returns with every report about it, and answers the id the channel gave the message (null when it
+  // named none).
   sendTemplate(
     conversation: LocatedConversation,
     payload: TemplatePayload,
+    sendId: string,
   ): Promise<{ messageId: number | null }>;
 }
 

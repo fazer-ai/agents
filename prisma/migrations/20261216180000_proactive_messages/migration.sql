@@ -36,7 +36,7 @@ CREATE TABLE "proactive_dispatches" (
     "conversation_id" BIGINT,
     "answer_until" TIMESTAMP(3),
     "sent_at" TIMESTAMP(3),
-    "content_hash" TEXT,
+    "send_id" TEXT,
     "record_secret" TEXT,
     "record_armed_at" TIMESTAMP(3),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -50,7 +50,7 @@ CREATE INDEX "proactive_message_definitions_agent_id_idx" ON "proactive_message_
 CREATE UNIQUE INDEX "proactive_dispatches_tenant_id_integration_instance_id_event_id_key" ON "proactive_dispatches"("tenant_id", "integration_instance_id", "event_id");
 CREATE INDEX "proactive_dispatches_definition_id_created_at_idx" ON "proactive_dispatches"("definition_id", "created_at");
 CREATE INDEX "proactive_dispatches_chatwoot_instance_id_chatwoot_message_id_idx" ON "proactive_dispatches"("chatwoot_instance_id", "chatwoot_message_id");
-CREATE INDEX "proactive_dispatches_chatwoot_instance_id_chatwoot_conversation_id_status_idx" ON "proactive_dispatches"("chatwoot_instance_id", "chatwoot_conversation_id", "status");
+CREATE UNIQUE INDEX "proactive_dispatches_send_id_key" ON "proactive_dispatches"("send_id");
 
 ALTER TABLE "proactive_message_definitions" ADD CONSTRAINT "proactive_message_definitions_tenant_id_fkey" FOREIGN KEY ("tenant_id") REFERENCES "tenants"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE "proactive_message_definitions" ADD CONSTRAINT "proactive_message_definitions_agent_id_fkey" FOREIGN KEY ("agent_id") REFERENCES "agents"("id") ON DELETE CASCADE ON UPDATE CASCADE;

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
@@ -384,12 +384,115 @@ function standingRefusal(
   return null;
 }
 
-// The hash a template's text is matched by when the channel reports on it before its id is known.
-export function proactiveContentHash(content: string | null): string | null {
-  if (content === null) return null;
-  const normalized = content.replace(/\s+/g, " ").trim();
-  if (normalized === "") return null;
-  return createHash("sha256").update(normalized).digest("hex");
+// The prefix of a dispatch's send id, the name its template carries in `content_attributes`.
+export const PROACTIVE_SEND_ID_PREFIX = "proactive:";
+
+function proactiveSendId(dispatchId: bigint): string {
+  return `${PROACTIVE_SEND_ID_PREFIX}${dispatchId}:${randomUUID()}`;
+}
+
+// Everything a dispatch read before the turn wait that decides whether, where, as whom and what it
+// sends, so the same reads right before the send can be held to it. Each part names the reason a
+// difference ends the dispatch with.
+interface SendSnapshot {
+  agent_changed: unknown;
+  mode_changed: unknown;
+  binding_changed: unknown;
+  definition_changed: unknown;
+  conversation_changed: unknown;
+}
+
+type DefinitionRead = NonNullable<
+  Awaited<ReturnType<typeof readDispatchDefinition>>
+>;
+
+function sendSnapshot(
+  def: DefinitionRead,
+  mirror: { inboxId: bigint | null; testActivatedAt: Date | null } | null,
+  conv: LocatedConversation | null,
+): SendSnapshot {
+  return {
+    agent_changed: {
+      id: def.agent.id,
+      enabled: def.agent.enabled,
+      settings: def.agent.settings,
+      businessHoursId: def.agent.businessHoursId,
+    },
+    mode_changed: def.agent.mode,
+    binding_changed: def.inbox,
+    definition_changed: {
+      name: def.name,
+      key: def.key,
+      description: def.description,
+      template: def.template,
+      options: def.options,
+      answerWindowHours: def.answerWindowHours,
+    },
+    conversation_changed: {
+      instance: conv?.chatwootInstanceId ?? null,
+      conversation: conv?.chatwootConversationId ?? null,
+      inboxId: mirror?.inboxId ?? null,
+      testActivatedAt: mirror?.testActivatedAt?.toISOString() ?? null,
+    },
+  };
+}
+
+// The first part of the snapshot that differs, by its reason, or null when none does.
+function snapshotChange(a: SendSnapshot, b: SendSnapshot): string | null {
+  const canon = (v: unknown) =>
+    JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? String(x) : x));
+  for (const k of Object.keys(a) as Array<keyof SendSnapshot>)
+    if (canon(a[k]) !== canon(b[k])) return k;
+  return null;
+}
+
+function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
+  return db.proactiveDispatch
+    .findUniqueOrThrow({
+      where: { id: dispatchId },
+      select: {
+        definition: {
+          select: {
+            name: true,
+            key: true,
+            description: true,
+            template: true,
+            options: true,
+            answerWindowHours: true,
+            agent: {
+              select: {
+                id: true,
+                enabled: true,
+                mode: true,
+                settings: true,
+                businessHoursId: true,
+              },
+            },
+            inbox: {
+              select: {
+                id: true,
+                agentId: true,
+                chatwootInstanceId: true,
+                chatwootInboxId: true,
+                channelType: true,
+                provider: true,
+              },
+            },
+          },
+        },
+      },
+    })
+    .then((r) => r.definition);
+}
+
+function readMirror(db: ScopedDb, conv: LocatedConversation) {
+  return db.conversation.findFirst({
+    where: {
+      chatwootInstanceId: conv.chatwootInstanceId,
+      chatwootConversationId: conv.chatwootConversationId,
+    },
+    select: { inboxId: true, testActivatedAt: true },
+  });
 }
 
 // The send after the ack, run by the receptor's dispatch of the inbound row. At most once: the row
@@ -520,44 +623,9 @@ async function dispatchClaimed(
     return status;
   };
   const readDefinition = () =>
-    scoped((db) =>
-      db.proactiveDispatch.findUniqueOrThrow({
-        where: { id: p.dispatchId },
-        select: {
-          definition: {
-            select: {
-              name: true,
-              key: true,
-              description: true,
-              template: true,
-              options: true,
-              answerWindowHours: true,
-              agent: {
-                select: {
-                  id: true,
-                  enabled: true,
-                  mode: true,
-                  settings: true,
-                  businessHoursId: true,
-                },
-              },
-              inbox: {
-                select: {
-                  id: true,
-                  agentId: true,
-                  chatwootInstanceId: true,
-                  chatwootInboxId: true,
-                  channelType: true,
-                  provider: true,
-                },
-              },
-            },
-          },
-        },
-      }),
-    );
+    scoped((db) => readDispatchDefinition(db, p.dispatchId));
 
-  const def = (await readDefinition()).definition;
+  const def = await readDefinition();
   if (!def) return end("not_sent", "definition_deleted");
   const agent = def.agent;
   const refusal = standingRefusal(agent, def.inbox);
@@ -617,6 +685,12 @@ async function dispatchClaimed(
     }),
   );
 
+  const snapshot = sendSnapshot(
+    def,
+    await scoped((db) => readMirror(db, conv)),
+    conv,
+  );
+
   const graphThreadId =
     conv.contactInboxId === null
       ? null
@@ -648,20 +722,37 @@ async function dispatchClaimed(
   }
   if (p.signal?.aborted) return end("not_sent", "deadline");
 
-  // Right before the send: the agent may still send here, and this run still owns the dispatch. The
-  // ownership is a compare-and-set that also writes the text's hash, so a failure the channel reports
-  // before the id is known finds its dispatch.
-  const again = (await readDefinition()).definition;
-  if (!again) return end("not_sent", "definition_deleted");
-  const late = standingRefusal(again.agent, again.inbox);
-  if (late) return end("not_sent", late);
-  const owned = await scoped((db) =>
-    db.proactiveDispatch.updateMany({
-      where: { id: p.dispatchId, status: "sending" },
-      data: { contentHash: proactiveContentHash(payload.content) },
-    }),
-  );
-  if (owned.count === 0) return currentStatus(base, p.tenantId, p.dispatchId);
+  // Right before the send, as the last await of `sendWithinProactiveLimit`: everything read before the
+  // wait reads the same (who sends, on which inbox, in which conversation, with which definition), the
+  // test gate still holds on that conversation, and this run still owns the dispatch. The ownership
+  // is a compare-and-set that also writes the send's id, so what the channel reports on the message
+  // finds its dispatch, before the id is known too.
+  const LOST = "lost";
+  const sendId = proactiveSendId(p.dispatchId);
+  let lateReason: string | null = null;
+  const stillWanted = async (): Promise<boolean> => {
+    lateReason = await lateRefusal();
+    return lateReason === null;
+  };
+  const lateRefusal = async (): Promise<string | null> => {
+    if (p.signal?.aborted) return "deadline";
+    const again = await readDefinition();
+    if (!again) return "definition_deleted";
+    const standing = standingRefusal(again.agent, again.inbox);
+    if (standing) return standing;
+    const mirror = await scoped((db) => readMirror(db, conv));
+    const changed = snapshotChange(snapshot, sendSnapshot(again, mirror, conv));
+    if (changed) return changed;
+    if (isTestSilenced(again.agent.mode, mirror?.testActivatedAt ?? null))
+      return "test_mode";
+    const owned = await scoped((db) =>
+      db.proactiveDispatch.updateMany({
+        where: { id: p.dispatchId, status: "sending" },
+        data: { sendId },
+      }),
+    );
+    return owned.count === 0 ? LOST : null;
+  };
 
   const timezone = await scoped(async (db) => {
     if (agent.businessHoursId === null) return DEFAULT_TIMEZONE;
@@ -683,12 +774,13 @@ async function dispatchClaimed(
     limit: readLimitsConfig(agent.settings).maxProactivePerDay,
     source: "proactive-message",
     base,
+    stillWanted,
     onOver: (reason) => {
       over = reason;
     },
     send: async () => {
       sentAt.at = now();
-      const sent = await channel.sendTemplate(conv, payload);
+      const sent = await channel.sendTemplate(conv, payload, sendId);
       messageId = sent.messageId;
     },
   });
@@ -697,7 +789,11 @@ async function dispatchClaimed(
       "not_sent",
       over === "breaker" ? "proactive_breaker" : "proactive_limit",
     );
-  if (verdict === "stood-down") return end("not_sent", "stood_down");
+  if (verdict === "stood-down") {
+    const reason = lateReason as string | null;
+    if (reason === LOST) return currentStatus(base, p.tenantId, p.dispatchId);
+    return end("not_sent", reason ?? "stood_down");
+  }
 
   const answerUntil = new Date(
     sentAt.at.getTime() + def.answerWindowHours * 3_600_000,
@@ -806,15 +902,15 @@ async function emitProactiveFailed(
 // What the channel said about a message it carried, when the message is a dispatch's template. True
 // when it was one, so the caller does not treat the template as an agent reply (a failed reply is
 // resent as text, which a template must never be). Statuses only move forward, and `failed` ends it.
-// A report that arrives before the send wrote the message id is matched by the conversation and the
-// text's hash on a dispatch still `sending`, and links the id there.
+// The message is matched by its send id, the name the dispatch gave it before the send, so a report
+// that arrives before the send stored the message id finds its own dispatch and links the id there.
+// Without one, by instance and message id.
 export async function observeProactiveDelivery(p: {
   tenantId: bigint;
   chatwootInstanceId: bigint;
   chatwootMessageId: number;
-  // The conversation and the text the report carries, for the match before the id is known.
-  chatwootConversationId?: number | null;
-  content?: string | null;
+  // The `content_attributes` send id the message carries.
+  sendId?: string | null;
   status: string | null;
   externalError: string | null;
   base?: PrismaClient;
@@ -827,32 +923,28 @@ export async function observeProactiveDelivery(p: {
     definitionKey: true,
   } as const;
   return runScopedOn(base, sysCtx(p.tenantId), async (db) => {
-    let row = await db.proactiveDispatch.findFirst({
+    let row = null;
+    if (p.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX)) {
+      row = await db.proactiveDispatch.findUnique({
+        where: { sendId: p.sendId },
+        select,
+      });
+      if (row)
+        await db.proactiveDispatch.updateMany({
+          where: { id: row.id, chatwootMessageId: null },
+          data: {
+            chatwootInstanceId: p.chatwootInstanceId,
+            chatwootMessageId: p.chatwootMessageId,
+          },
+        });
+    }
+    row ??= await db.proactiveDispatch.findFirst({
       where: {
         chatwootInstanceId: p.chatwootInstanceId,
         chatwootMessageId: p.chatwootMessageId,
       },
       select,
     });
-    const hash = proactiveContentHash(p.content ?? null);
-    if (!row && hash !== null && p.chatwootConversationId != null) {
-      row = await db.proactiveDispatch.findFirst({
-        where: {
-          chatwootInstanceId: p.chatwootInstanceId,
-          chatwootConversationId: p.chatwootConversationId,
-          status: "sending",
-          chatwootMessageId: null,
-          contentHash: hash,
-        },
-        orderBy: { id: "desc" },
-        select,
-      });
-      if (row)
-        await db.proactiveDispatch.updateMany({
-          where: { id: row.id, chatwootMessageId: null },
-          data: { chatwootMessageId: p.chatwootMessageId },
-        });
-    }
     if (!row) return false;
     const failed = p.externalError !== null || p.status === "failed";
     if (failed) {

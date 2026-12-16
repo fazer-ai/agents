@@ -979,6 +979,8 @@ export class ChatwootClient {
       category: string;
       language: string;
       processedParams: Record<string, unknown>;
+      // The caller's own send id, for a sender that matches what Chatwoot reports on the message.
+      sendId?: string;
     },
   ): Promise<unknown> {
     return this.request(
@@ -988,7 +990,9 @@ export class ChatwootClient {
       {
         content: p.content,
         message_type: "outgoing",
-        content_attributes: { [CHATWOOT_SEND_ID_KEY]: engineSendId() },
+        content_attributes: {
+          [CHATWOOT_SEND_ID_KEY]: p.sendId ?? engineSendId(),
+        },
         template_params: {
           name: p.name,
           category: p.category,

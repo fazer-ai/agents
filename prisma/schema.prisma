@@ -2520,9 +2520,10 @@ model ProactiveDispatch {
   conversationId         BigInt?   @map("conversation_id")
   answerUntil            DateTime? @map("answer_until")
   sentAt                 DateTime? @map("sent_at")
-  // A hash of the template's text, written before it goes to the channel: a failure the channel
-  // reports before the message id is known is matched to the dispatch by it.
-  contentHash            String?   @map("content_hash")
+  // The send's own name (`proactive:<dispatch id>:<uuid>`), written before the template goes to the
+  // channel and carried in the message's `content_attributes`: what the channel reports about the
+  // message, before or after its id is known, comes back under it.
+  sendId                 String?   @unique @map("send_id")
   // The send record the agent's history still owes, encrypted (encryptJson), written with the `sent`
   // status and cleared once its ingestion is armed (`recordArmedAt`).
   recordSecret           String?   @map("record_secret")
@@ -2537,7 +2538,6 @@ model ProactiveDispatch {
   @@unique([tenantId, integrationInstanceId, eventId])
   @@index([definitionId, createdAt])
   @@index([chatwootInstanceId, chatwootMessageId])
-  @@index([chatwootInstanceId, chatwootConversationId, status])
   @@map("proactive_dispatches")
 }
 

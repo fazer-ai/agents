@@ -132,6 +132,7 @@ function fakeChatwoot() {
           conversationId: number;
           messageId: number;
           content: string;
+          sendId: string | null;
         }) => Promise<void>)
       | null,
   };
@@ -193,6 +194,7 @@ function fakeChatwoot() {
         conversationId,
         messageId,
         content: String(payload.content ?? ""),
+        sendId: typeof payload.sendId === "string" ? payload.sendId : null,
       });
       return { id: messageId };
     },
@@ -1220,8 +1222,7 @@ describe.skipIf(!dbUp)("proactive messages", () => {
         tenantId,
         chatwootInstanceId: instanceId,
         chatwootMessageId: sent.messageId,
-        chatwootConversationId: sent.conversationId,
-        content: sent.content,
+        sendId: sent.sendId,
         status: null,
         externalError: "131026: Message undeliverable",
         base: appDb,
@@ -1239,6 +1240,194 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     expect(row.recordSecret).toBeNull();
     expect(row.recordArmedAt).toBeNull();
     expect(await eventIdsOf("ev-early")).toHaveLength(1);
+  });
+
+  test("a send names itself before the POST, and the template carries that name to Chatwoot", async () => {
+    cw = fakeChatwoot();
+    await fire(event("ev-sendid", { to: { phone: "+5521999990020" } }));
+    const row = await dispatchOf("ev-sendid");
+    expect(row.status).toBe("sent");
+    expect(row.sendId).toMatch(new RegExp(`^proactive:${row.id}:`));
+    expect(cw.state.sent[0]?.payload.sendId).toBe(row.sendId);
+  });
+
+  test("two sends of the same text to the same conversation keep their own failure", async () => {
+    cw = fakeChatwoot();
+    const phone = "+5521999990021";
+    const first: Array<{ messageId: number; sendId: string | null }> = [];
+    cw.state.onSent = async (sent) => {
+      if (first.length === 0) {
+        first.push(sent);
+        // The second dispatch runs whole while the first one still waits for Chatwoot's answer, and
+        // the first one's failure arrives while both are `sending`.
+        cw.state.onSent = async () => {
+          const a = first[0] as { messageId: number; sendId: string | null };
+          await observeProactiveDelivery({
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootMessageId: a.messageId,
+            sendId: a.sendId,
+            status: null,
+            externalError: "131026: Message undeliverable",
+            base: appDb,
+          });
+        };
+        await fire(event("ev-twin-b", { to: { phone } }));
+      }
+    };
+    await fire(event("ev-twin-a", { to: { phone } }));
+    expect(cw.state.sent).toHaveLength(2);
+    expect(new Set(cw.state.sent.map((x) => x.conversationId)).size).toBe(1);
+    expect(await dispatchOf("ev-twin-a")).toMatchObject({
+      status: "failed",
+      reason: "131026: Message undeliverable",
+    });
+    const b = await dispatchOf("ev-twin-b");
+    expect(b.status).toBe("sent");
+    expect(b.recordArmedAt).not.toBeNull();
+    expect(await eventIdsOf("ev-twin-b")).toEqual([]);
+  });
+
+  // What the dispatch read before the turn wait, changed while it waits: nothing is sent.
+  const changedDuringWait = async (
+    eventId: string,
+    phone: string,
+    change: () => Promise<void>,
+    undo: () => Promise<void>,
+  ) => {
+    try {
+      await fire(event(eventId, { to: { phone } }), {
+        waitForTurn: async () => {
+          await change();
+          return true;
+        },
+      });
+    } finally {
+      await undo();
+    }
+    expect(cw.state.sent).toEqual([]);
+    return dispatchOf(eventId);
+  };
+
+  test("an agent switched to test mode while the dispatch waits sends nothing", async () => {
+    cw = fakeChatwoot();
+    const row = await changedDuringWait(
+      "ev-to-test",
+      "+5521999990022",
+      () =>
+        suDb.agent
+          .update({ where: { id: agentId }, data: { mode: "test" } })
+          .then(() => {}),
+      () =>
+        suDb.agent
+          .update({ where: { id: agentId }, data: { mode: "production" } })
+          .then(() => {}),
+    );
+    expect(row).toMatchObject({ status: "not_sent", reason: "mode_changed" });
+  });
+
+  test("a definition moved to another of the agent's inboxes while its inbox went to another agent sends nothing", async () => {
+    cw = fakeChatwoot();
+    const row = await changedDuringWait(
+      "ev-swap",
+      "+5521999990023",
+      async () => {
+        await suDb.inbox.update({
+          where: { id: inboxDbId },
+          data: { agentId: otherAgentId },
+        });
+        await suDb.proactiveMessageDefinition.update({
+          where: { id: definitionId },
+          data: { inboxId: baileysInboxId },
+        });
+      },
+      async () => {
+        await suDb.proactiveMessageDefinition.update({
+          where: { id: definitionId },
+          data: { inboxId: inboxDbId },
+        });
+        await suDb.inbox.update({
+          where: { id: inboxDbId },
+          data: { agentId },
+        });
+      },
+    );
+    expect(row).toMatchObject({
+      status: "not_sent",
+      reason: "binding_changed",
+    });
+  });
+
+  test("a definition edited while the dispatch waits sends nothing", async () => {
+    cw = fakeChatwoot();
+    const before = await suDb.proactiveMessageDefinition.findUniqueOrThrow({
+      where: { id: definitionId },
+      select: { description: true },
+    });
+    const row = await changedDuringWait(
+      "ev-edited",
+      "+5521999990024",
+      () =>
+        suDb.proactiveMessageDefinition
+          .update({
+            where: { id: definitionId },
+            data: { description: "outra descrição" },
+          })
+          .then(() => {}),
+      () =>
+        suDb.proactiveMessageDefinition
+          .update({
+            where: { id: definitionId },
+            data: { description: before.description },
+          })
+          .then(() => {}),
+    );
+    expect(row).toMatchObject({
+      status: "not_sent",
+      reason: "definition_changed",
+    });
+  });
+
+  test("a test conversation switched off while the dispatch waits sends nothing", async () => {
+    cw = fakeChatwoot();
+    const contactId = 9600;
+    cw.state.contacts.set("+5521999990025", contactId);
+    cw.state.conversations.push({
+      id: 9601,
+      inboxId: CW_INBOX,
+      contactId,
+      status: "open",
+      assigneeId: null,
+    });
+    const mirror = await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 9601,
+        inboxId: inboxDbId,
+        contactInboxId: 9602,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:9601`,
+        testActivatedAt: new Date(),
+      },
+    });
+    await suDb.agent.update({ where: { id: agentId }, data: { mode: "test" } });
+    const row = await changedDuringWait(
+      "ev-test-off",
+      "+5521999990025",
+      () =>
+        suDb.conversation
+          .update({ where: { id: mirror.id }, data: { testActivatedAt: null } })
+          .then(() => {}),
+      () =>
+        suDb.agent
+          .update({ where: { id: agentId }, data: { mode: "production" } })
+          .then(() => {}),
+    );
+    expect(row).toMatchObject({
+      status: "not_sent",
+      reason: "conversation_changed",
+    });
   });
 
   test("a test reception never fires a proactive message, dry run or not", async () => {

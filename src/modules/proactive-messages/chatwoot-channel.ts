@@ -215,7 +215,7 @@ export function chatwootProactiveChannel(p: {
       return client.listTemplateDefinitions(inbox.chatwootInboxId);
     },
 
-    async sendTemplate(conversation, payload) {
+    async sendTemplate(conversation, payload, sendId) {
       const bot = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
         db.chatwootAgentBot.findFirst({
           where: {
@@ -236,7 +236,7 @@ export function chatwootProactiveChannel(p: {
       );
       const res = await client.sendTemplate(
         conversation.chatwootConversationId,
-        payload,
+        { ...payload, sendId },
       );
       const id = Number((res as { id?: unknown } | null)?.id);
       return { messageId: Number.isInteger(id) && id > 0 ? id : null };

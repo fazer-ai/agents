@@ -2,6 +2,17 @@
 
 The ordinary follow-up (`followUp`) chases a customer who went quiet on the BOT: it only acts on a conversation the bot holds (`pending`, no person assigned). Nothing chased the other half: a person on the team asks the customer for something (an order number, a document), snoozes the conversation in Chatwoot "until next reply", and the customer never answers. Chatwoot only unsnoozes on an incoming message, so the conversation sits snoozed forever and nobody reminds the customer or closes it. `snoozedFollowUp` (issue #1184) is that ladder: a reminder on the person's behalf, then another, then a close.
 
+## When the ordinary follow-up's silence starts
+
+The ordinary ladder counts silence from the latest of three instants: the customer's last message (`lastInboundAt`), the bot's last reply (`lastRepliedAt`), and the last time our side moved the silence without a bot reply (`silenceResetAt`). The third one is written in two places:
+
+- **The conversation coming into the bot's hands**: a database trigger on `conversations` (`conversations_silence_reset_on_bot_hold`) stamps it on any UPDATE that moves the row from "not the bot's" to "the bot's" (`pending` and no person assigned, the sweep's own selection). That covers a person or an automation handing the conversation back (unassigned, back to `pending`, or both) and a resolved conversation reopened without a customer message. It sits on the row rather than in the mirror because several writers make that move (the mirror, the live reconcile, the takeover). A row created already in the bot's hands is not a move.
+- **A person answering the customer while the bot still holds it** (takeover off, or a person replying without taking the conversation): the webhook stamps the message's time, by the same route test the takeover uses (`newHumanReplyRoute`), never for a message the engine wrote (`sendId`, `platformSent`). Forward only.
+
+The reset moves a silence that exists and never opens one: with no customer message and no bot reply there is nothing to chase, and the reset alone does not change that. It also floors the step-0 cadence (`lastActivityAt`), because Chatwoot's own activity does not move on a hand-back, and without the floor step 0 would be overdue the moment the bot takes the conversation back. So a hand-back starts a new episode from step 1, counted from the hand-back, whatever steps ran before the person took over. The sweep's SQL, the handler's re-check and the console's estimate read the same expression (`silenceStartedAt`, `SILENCE_STARTED_AT_SQL`).
+
+What does not move it, on purpose: the follow-up's own messages and any proactive send (they move only the activity floor, `lastProactiveAt`), a private note, a label change. The activation fence (`followUpArmedAt`) compares against this same silence start.
+
 Off by default, configured per agent in the console (agent editor, Behavior tab, section "Snoozed follow-up"), or through MCP `agent_settings_set` or REST.
 
 ## Configuration (`settings.snoozedFollowUp`)

@@ -159,9 +159,13 @@ async function rowOf(convId: number) {
 async function episodeOf(convId: number): Promise<string> {
   const c = await suDb.conversation.findFirstOrThrow({
     where: { tenantId, threadId: threadOf(convId) },
-    select: { lastInboundAt: true, lastRepliedAt: true },
+    select: { lastInboundAt: true, lastRepliedAt: true, silenceResetAt: true },
   });
-  const start = silenceStartedAt(c.lastInboundAt, c.lastRepliedAt);
+  const start = silenceStartedAt(
+    c.lastInboundAt,
+    c.lastRepliedAt,
+    c.silenceResetAt,
+  );
   if (!start) throw new Error("conversa sem silêncio");
   return followUpEpisodeKey(start);
 }

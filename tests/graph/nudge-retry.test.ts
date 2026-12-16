@@ -196,8 +196,8 @@ describe("the occasion a nudge refusal belongs to", () => {
         step: 1,
         episodeStartedAt,
       });
-    expect(key(passo(silenceStartedAt(falouEm, null)))).not.toBe(
-      key(passo(silenceStartedAt(falouEm, respondemosEm))),
+    expect(key(passo(silenceStartedAt(falouEm, null, null)))).not.toBe(
+      key(passo(silenceStartedAt(falouEm, respondemosEm, null))),
     );
   });
 

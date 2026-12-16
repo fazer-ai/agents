@@ -175,6 +175,10 @@ import { emitCommandDropped } from "@/modules/flowlog/command";
 import { emitForeignSend } from "@/modules/flowlog/foreign-send";
 import { emitFlowEvent, writeFlowEvent } from "@/modules/flowlog/service";
 import { emitUnroutedMessage } from "@/modules/flowlog/unrouted";
+import {
+  personReplyInstant,
+  stampSilenceReset,
+} from "@/modules/followups/silence-reset";
 import { snoozedDedupeKey } from "@/modules/followups/snoozed-settings";
 import { readTakeoverConfig } from "@/modules/handoff/settings";
 import { recordIngressLag } from "@/modules/instance-health/ingress";
@@ -5260,6 +5264,27 @@ async function processDelivery(
     },
   );
   params.onMirrored?.(mirror.heldBack !== true);
+
+  // A person answering the customer moves the follow-up's silence, whoever holds the conversation.
+  // Best-effort: a lost stamp leaves the ladder counting from the earlier word.
+  const personRepliedAt = personReplyInstant(
+    n,
+    newHumanReplyRoute(n, { whatsappProvider: rt?.whatsappProvider ?? null }),
+  );
+  if (personRepliedAt !== null && mirror.conversationRowId !== null) {
+    await stampSilenceReset(
+      base,
+      params.tenantId,
+      mirror.conversationRowId,
+      personRepliedAt,
+    ).catch((err) => {
+      logger.warn(
+        "chatwoot: could not move the follow-up silence on a person's reply (conv=%s): %s",
+        String(n.conversationId),
+        errMsg(err),
+      );
+    });
+  }
 
   // A reply the channel refused, reported on a `message_updated` for the route's own outgoing
   // message. Below the mirror so the line hangs off the conversation row; it runs no turn, no debounce,

@@ -72,6 +72,7 @@ import {
   lastActivityAt,
   laterStepCanStillSend,
   readFollowUpConfig,
+  SILENCE_STARTED_AT_SQL,
   silenceStartedAt,
   stepDelayMinutes,
 } from "./settings";
@@ -271,6 +272,7 @@ export function followUpSweepSelectionSql(args: {
     unfencedAgentIds.length > 0 ? unfencedAgentIds : [-1n],
   )}]::bigint[]`;
   const followUpIdsSql = Prisma.sql`ARRAY[${Prisma.join(followUpAgentIds)}]::bigint[]`;
+  const silenceStart = Prisma.raw(`(${SILENCE_STARTED_AT_SQL})`);
   return Prisma.sql`
       SELECT c.thread_id,
              a.updated_at AS agent_updated_at,
@@ -286,10 +288,10 @@ export function followUpSweepSelectionSql(args: {
                   AND jd.kind = 'FOLLOWUP'
                   AND jd.dedupe_key = k.dedupe_key
                   AND jd.payload->>'episode' IS DISTINCT FROM
-                        (floor(extract(epoch from GREATEST(c.last_inbound_at, c.last_replied_at)) * 1000))::bigint::text
+                        (floor(extract(epoch from ${silenceStart}) * 1000))::bigint::text
              ) AS other_episode,
              -- The episode, as followUpEpisodeKey() writes it: the silence start in epoch ms.
-             (floor(extract(epoch from GREATEST(c.last_inbound_at, c.last_replied_at)) * 1000))::bigint::text
+             (floor(extract(epoch from ${silenceStart}) * 1000))::bigint::text
                AS episode
       FROM conversations c
       JOIN inboxes i ON i.id = c.inbox_id
@@ -330,14 +332,18 @@ export function followUpSweepSelectionSql(args: {
         -- recovered from the backlog carries an old one. Without the floor it is selected as idle for
         -- days at the very instant the customer receives the answer. Mirrors lastActivityAt() in TS.
         -- And a proactive send that reached the customer (issue #816): movement, not a new silence.
-        AND GREATEST(c.last_event_at, c.last_replied_at, c.last_proactive_at) < ${cutoff}
+        -- And the silence reset: a hand-back does not move Chatwoot's activity, so step 0
+        -- would otherwise be overdue the instant the bot takes the conversation back.
+        AND GREATEST(c.last_event_at, c.last_replied_at, c.last_proactive_at, c.silence_reset_at) < ${cutoff}
         -- WHEN THE CURRENT SILENCE BEGAN, and not "when the customer last spoke" (issue #750). The
         -- two disagree on exactly the conversation this sweep is for: a row the mirror created from
         -- an event that is not a message carries NO inbound instant, so the old form answered "no
         -- silence here" about a conversation whose silence had started minutes ago, with our own
         -- request for a document sitting in it. GREATEST ignores NULLs, and silenceStartedAt() is
         -- the same expression in TS, because the handler re-checks this and the console estimates
-        -- from it: three readers of one question.
+        -- from it: three readers of one question. The silence start below adds the silence reset (the
+        -- conversation coming into the bot's hands, a person answering) to a silence this
+        -- line says exists; the reset alone never opens one.
         AND GREATEST(c.last_inbound_at, c.last_replied_at) IS NOT NULL
         -- Mirrors ourSideHasSpoken (issue #652), whose header carries the measurement and why the OR
         -- is not redundancy. Asked here as well because this is the SELECTION: a conversation that
@@ -349,7 +355,7 @@ export function followUpSweepSelectionSql(args: {
         )
         AND (
           c.last_follow_up_at IS NULL
-          OR GREATEST(c.last_inbound_at, c.last_replied_at) > c.last_follow_up_at
+          OR ${silenceStart} > c.last_follow_up_at
         )
         -- A FOLLOW-UP THAT DIED IN THIS EPISODE is not offered again (issue #796, found by the
         -- verifier). A row goes DEAD when its handler threw MAX_ATTEMPTS times (a model that keeps
@@ -372,8 +378,8 @@ export function followUpSweepSelectionSql(args: {
              AND CASE
                    WHEN j.payload->>'episode' IS NOT NULL THEN
                      j.payload->>'episode'
-                       = (floor(extract(epoch from GREATEST(c.last_inbound_at, c.last_replied_at)) * 1000))::bigint::text
-                   ELSE j.updated_at >= GREATEST(c.last_inbound_at, c.last_replied_at)
+                       = (floor(extract(epoch from ${silenceStart}) * 1000))::bigint::text
+                   ELSE j.updated_at >= ${silenceStart}
                  END
           -- A correlated lookup by the (tenant_id, dedupe_key) index, not an anti-join over every job
           -- of the tenant (see the same fence in ./snoozed.ts).
@@ -411,7 +417,7 @@ export function followUpSweepSelectionSql(args: {
         -- ladder cannot feed itself through this column: step 2 reads the same instant step 1 read,
         -- and only a real new word, the client's or ours, opens the next episode.
         AND a.follow_up_armed_at IS NOT NULL
-        AND GREATEST(c.last_inbound_at, c.last_replied_at) >= a.follow_up_armed_at
+        AND ${silenceStart} >= a.follow_up_armed_at
         -- NOTE: Pause re-engagement while the conversation holds a LIVE appointment, unless this
         -- agent is exempt (unfencedAgentIds above, issue #103).
         --
@@ -507,13 +513,14 @@ async function episodeStillUnstamped(
   tenantId: bigint,
   threadId: string,
 ): Promise<boolean> {
+  const silenceStart = Prisma.raw(`(${SILENCE_STARTED_AT_SQL})`);
   const rows = await db.$queryRaw<unknown[]>`
-    SELECT 1 FROM conversations
-     WHERE tenant_id = ${tenantId}
-       AND thread_id = ${threadId}
-       AND GREATEST(last_inbound_at, last_replied_at) IS NOT NULL
-       AND (last_follow_up_at IS NULL
-            OR GREATEST(last_inbound_at, last_replied_at) > last_follow_up_at)`;
+    SELECT 1 FROM conversations c
+     WHERE c.tenant_id = ${tenantId}
+       AND c.thread_id = ${threadId}
+       AND ${silenceStart} IS NOT NULL
+       AND (c.last_follow_up_at IS NULL
+            OR ${silenceStart} > c.last_follow_up_at)`;
   return rows.length > 0;
 }
 
@@ -837,6 +844,7 @@ export async function followUpHandler(
         lastRepliedAt: true,
         chatwootFirstReplyAt: true,
         lastProactiveAt: true,
+        silenceResetAt: true,
       },
     });
     if (!conv?.inboxId) return null;
@@ -956,6 +964,7 @@ export async function followUpHandler(
     lastFollowUpAt,
     lastInboundAt,
     ctx.conv.lastRepliedAt,
+    ctx.conv.silenceResetAt,
   );
   if (stepIndex === 0) {
     // Step 0 (sequence start) only proceeds for a fresh episode — the sweep's SQL filter already
@@ -976,7 +985,11 @@ export async function followUpHandler(
     // legitimately outlives a re-arm.
     // Same axis as the sweep's SQL, and it has to be: our reply when we have one, the client's
     // message when we do not.
-    const fenceAt = silenceStartedAt(lastInboundAt, ctx.conv.lastRepliedAt);
+    const fenceAt = silenceStartedAt(
+      lastInboundAt,
+      ctx.conv.lastRepliedAt,
+      ctx.conv.silenceResetAt,
+    );
     if (ctx.armedAt == null || fenceAt == null || fenceAt < ctx.armedAt) {
       return { outcome: "done" };
     }
@@ -995,6 +1008,7 @@ export async function followUpHandler(
           lastEventAt,
           ctx.conv.lastRepliedAt,
           ctx.conv.lastProactiveAt,
+          ctx.conv.silenceResetAt,
         )
       : lastFollowUpAt;
   const notDueYet = (later?: Date): JobResult | null => {
@@ -1285,7 +1299,11 @@ export async function followUpHandler(
       idleMin,
       instructions: step.instructions,
       step: stepIndex + 1,
-      episodeStartedAt: silenceStartedAt(lastInboundAt, ctx.conv.lastRepliedAt),
+      episodeStartedAt: silenceStartedAt(
+        lastInboundAt,
+        ctx.conv.lastRepliedAt,
+        ctx.conv.silenceResetAt,
+      ),
       template: step.template,
     }),
     // Deterministic, system-applied actions for this step (fire even if the agent stays silent);

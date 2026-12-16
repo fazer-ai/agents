@@ -825,6 +825,8 @@ async function loadConvRef(
   lastRepliedAt: Date | null;
   chatwootFirstReplyAt: Date | null;
   lastProactiveAt: Date | null;
+  // The follow-up's silence reset, read for the same reason as `lastRepliedAt`.
+  silenceResetAt: Date | null;
   inbox: {
     id: bigint;
     name: string;
@@ -864,6 +866,7 @@ async function loadConvRef(
         lastRepliedAt: true,
         chatwootFirstReplyAt: true,
         lastProactiveAt: true,
+        silenceResetAt: true,
         inbox: {
           select: {
             id: true,
@@ -1405,6 +1408,7 @@ export async function getConversationDetail(
     const fencedSilenceStart = silenceStartedAt(
       conv.lastInboundAt,
       conv.lastRepliedAt,
+      conv.silenceResetAt,
     );
     // A follow-up that died in THIS episode (its row went DEAD after the silence began): the
     // sweep leaves the conversation out until either side speaks again, so no step 1 is promised.
@@ -1424,6 +1428,7 @@ export async function getConversationDetail(
       conv.lastFollowUpAt,
       conv.lastInboundAt,
       conv.lastRepliedAt,
+      conv.silenceResetAt,
     );
     // Whoever opened the episode. The handler drops a pending later step in both shapes of a
     // fresh episode, and the inbound webhook's cancel of that job can be lost or delayed, so this
@@ -1437,6 +1442,7 @@ export async function getConversationDetail(
       conv.lastEventAt,
       conv.lastRepliedAt,
       conv.lastProactiveAt,
+      conv.silenceResetAt,
     );
     const fencedStep0Job =
       job != null &&

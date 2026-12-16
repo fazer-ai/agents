@@ -1677,6 +1677,31 @@ describe.skipIf(!dbUp)("the ingestion job defers to a turn in flight", () => {
     expect(await f.fallbackLeft()).toBe(0);
   });
 
+  // The note queued apart names the reply, but holding the note is not holding the reply: the
+  // watcher's fallback for the reply itself still waits.
+  test("a reply's voice note, once in memory, leaves the reply's own fallback waiting", async () => {
+    const f = await fallbackFixture(12691, 861);
+    await f.arm(10 * 60_000);
+    await armIngest({
+      tenantId,
+      instanceId,
+      conversationId: 991,
+      contactInboxId: 12691,
+      graphThreadId: f.graphThreadId,
+      messageId: 861,
+      text: "<mensagem-de-audio>chego às três</mensagem-de-audio>",
+      role: "human_agent",
+      attendantAudio: true,
+      agentId: 1n,
+      compactionEnabled: false,
+      base: appDb,
+    });
+    expect(await drainPendingIngest(tenantId, f.graphThreadId, appDb)).toBe(
+      "incomplete",
+    );
+    expect(await f.fallbackLeft()).toBe(1);
+  });
+
   // A reader's turn that took the message as its input, whole or still waiting on a part.
   async function turnHeld(
     graphThreadId: string,

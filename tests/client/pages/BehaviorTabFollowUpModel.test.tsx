@@ -113,6 +113,20 @@ describe("the follow-up model field", () => {
     ]).toEqual([true, true]);
   });
 
+  // Drawn like the memory's summary model: the title carries a "?" whose help says what the model does,
+  // and that sentence is not spelled out under the fields.
+  test("is titled like the summary model, its explanation behind a help button", () => {
+    renderWith({ followUp: true, snoozed: true });
+    const helps = screen.queryAllByRole("button", {
+      name: /^(Show help|Mostrar ajuda): (Follow-up model|Modelo do follow-up)$/,
+    }).length;
+    const spelled = screen.queryAllByText(
+      /model that writes the follow-ups|modelo que escreve os follow-ups|writes the reminders|escreve os lembretes/i,
+    ).length;
+    const titleTags = screen.getAllByText(FIELD).map((el) => el.tagName);
+    expect([helps, spelled, titleTags]).toEqual([2, 0, ["P", "P"]]);
+  });
+
   // The endpoint checks hold Save while the field is on screen, and only then.
   test("an endpoint that is not a URL holds Save while a ladder draws the field", () => {
     const bad: FollowUpModelState = {

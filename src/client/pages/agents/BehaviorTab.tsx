@@ -2346,12 +2346,18 @@ export function BehaviorTab({
   // have no way to see or change when its reminders fire.
   // The follow-up turns' own model, drawn in both ladders' sections like the schedule above it: one
   // value, edited from either.
-  const followUpModelField = (description: string) => (
-    <FormField
-      group
-      label={t("editor.followUpModel", "Follow-up model")}
-      description={description}
-    >
+  // Drawn like the memory's summary model: a title with a "?" holding what the model does, then the
+  // fields. `note` is a line that must stay in sight (the snoozed section's "shared" reminder).
+  const followUpModelField = (help: string, note?: string) => (
+    <div className="flex flex-col gap-3">
+      <p className="flex items-center gap-1.5 text-sm font-medium">
+        {t("editor.followUpModel", "Follow-up model")}
+        <HelpPopover
+          content={help}
+          label={t("editor.followUpModel", "Follow-up model")}
+        />
+      </p>
+      {note && <p className="text-text-secondary text-xs">{note}</p>}
       <ModelOverrideFields
         value={followUpModel}
         onChange={setFollowUpModel}
@@ -2368,7 +2374,7 @@ export function BehaviorTab({
           "Required for OpenAI-compatible endpoints, unless the credential already carries one.",
         )}
       />
-    </FormField>
+    </div>
   );
 
   const followUpScheduleField = (description: string) => (
@@ -5108,7 +5114,7 @@ export function BehaviorTab({
                   )}
                   {followUpModelField(
                     t(
-                      "editor.followUpModelHint",
+                      "editor.followUpModelHelp",
                       "The model that writes the follow-ups. By default it is the agent's own model. If the model set here cannot run, no follow-up is sent.",
                     ),
                   )}
@@ -5224,8 +5230,12 @@ export function BehaviorTab({
                   )}
                   {followUpModelField(
                     t(
-                      "editor.snoozedFollowUpModelHint",
-                      "The same model as the follow-up above. It writes the reminders, and if it cannot run, no reminder is sent.",
+                      "editor.snoozedFollowUpModelHelp",
+                      "The model that writes the reminders. By default it is the agent's own model. If the model set here cannot run, no reminder is sent.",
+                    ),
+                    t(
+                      "editor.snoozedFollowUpModelShared",
+                      "The same model as the follow-up above.",
                     ),
                   )}
                 </>

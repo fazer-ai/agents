@@ -1,13 +1,22 @@
 import { Eye } from "lucide-react";
 import type React from "react";
 import { useTranslation } from "react-i18next";
-import { FormField, Input, NumberInput, Select } from "@/client/components";
+import {
+  FormField,
+  Input,
+  NumberInput,
+  Select,
+  SwitchField,
+} from "@/client/components";
 import { MONITORING_RANGES } from "@/modules/agents/number-ranges";
 import {
   OBSERVATION_LIMITS,
   type ObservationState,
 } from "./observationFormState";
 import { Section } from "./SectionNav";
+
+const TRANSCRIPT_EXAMPLE =
+  "[#m6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?";
 
 // The Behavior tab's Observation block: WHEN a monitoring agent looks and how much of the
 // conversation it reads. What decides (the engine, its classifier, its questions and rules) is on
@@ -214,6 +223,50 @@ export function ObservationSection({
             value={observation.windowMessages}
             onChange={(e) => patch({ windowMessages: e.target.value })}
           />
+        </FormField>
+        <FormField
+          group
+          className="sm:col-span-2"
+          label={t("editor.observationTranscript", "Transcript")}
+          description={t(
+            "editor.observationTranscriptHint",
+            "What each message line shows besides who wrote it and the text. With all three: {{example}}",
+            // Not translated: it is the line the model reads, which the runtime writes in Portuguese.
+            { example: TRANSCRIPT_EXAMPLE },
+          )}
+        >
+          <div className="flex flex-col gap-2">
+            <SwitchField
+              checked={observation.transcriptMessageIds}
+              onCheckedChange={(v) => patch({ transcriptMessageIds: v })}
+              label={t("editor.observationTranscriptIds", "Message id")}
+              help={t(
+                "editor.observationTranscriptIdsHelp",
+                "Each line starts with the Chatwoot message id, as #m6847. A tool argument can then name the exact message the agent acted on.",
+              )}
+            />
+            <SwitchField
+              checked={observation.transcriptDates}
+              onCheckedChange={(v) => patch({ transcriptDates: v })}
+              label={t("editor.observationTranscriptDates", "Date and time")}
+              help={t(
+                "editor.observationTranscriptDatesHelp",
+                "Each line shows when it was sent, in the timezone of the agent's business hours (America/Sao_Paulo when it has none).",
+              )}
+            />
+            <SwitchField
+              checked={observation.transcriptSenderNames}
+              onCheckedChange={(v) => patch({ transcriptSenderNames: v })}
+              label={t(
+                "editor.observationTranscriptSenderNames",
+                "Name of who sent it",
+              )}
+              help={t(
+                "editor.observationTranscriptSenderNamesHelp",
+                "A customer line shows the sender's name. In a WhatsApp group that is the participant who wrote it, so the agent knows who asked for what.",
+              )}
+            />
+          </div>
         </FormField>
         <FormField
           label={t("editor.observationBurst", "Burst window (seconds)")}

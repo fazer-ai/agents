@@ -388,6 +388,16 @@ A watcher beside an answering AI agent (an SDR that moves the card and fills the
 
 The watcher's memory keeps receiving every message regardless (continuous ingestion), so when it runs after a handoff it reads the whole conversation.
 
+### What the transcript shows (issue #2029)
+
+By default a transcript line is the role and the text (`Cliente: ...`, `Atendente (pessoa): ...`), which leaves a watcher unable to say which participant of a WhatsApp group asked for something, or which message it is acting on. `settings.monitoring.transcript` adds three things to each line, every one off by default so a watcher configured before the key existed reads what it read:
+
+- `messageIds`: the Chatwoot message id, as `#m6847`. A tool argument can then name the message (HTTP and code tools take free arguments, so no placeholder is needed).
+- `dates`: the local date and time the message was sent, `DD/MM/YYYY HH:mm`, in the agent's timezone (its business hours', the same one `{{hora_atual}}` reads, `America/Sao_Paulo` without one).
+- `senderNames`: on a customer line, the name Chatwoot reports as the message's sender (`sender.name`). In a group conversation every participant is a contact of their own, so this is the participant and not the group. Whitespace is collapsed and the name is bounded, so it cannot open a line of its own. A message with no named sender reads `Cliente:`. Attendant lines are unchanged.
+
+With all three: `[#m6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?`. The rows are always read with the id, the date and the name (`readObserveEvidence`), and the view is applied where the transcript renders (`observeTranscriptView`), so the `llm` and `decisions` engines read the same lines. The console edits the block under Observation, "Transcript"; REST and `agent_settings_set` take it in `monitoring.transcript`. Private notes are a separate block and are not affected.
+
 ## A person answering the customer ends the attendance (`takeover.onHumanReply`, issue #430)
 
 The gate above reads status and assignee, and **nothing writes them when a colleague simply answers**. Measured on a live fork: a reply typed in the Chatwoot composer leaves the conversation `pending` with no assignee even with `enable_auto_assignment` on, and so does a reply typed on the phone paired to the number the inbox is connected to. Chatwoot's own `mark_pending_conversation_as_open_for_human_response` is guarded by `captain_pending_conversation?`, which the fork hard-returns `false`. So the next customer message drives a full turn and the agent speaks into a thread a person is already holding.

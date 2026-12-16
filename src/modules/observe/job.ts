@@ -63,6 +63,7 @@ import {
   renderTranscript,
   stripFences,
   type TranscriptLine,
+  type TranscriptView,
   transcriptFromRows,
 } from "@/modules/chatwoot/transcript";
 import { loadChatwootLabels } from "@/modules/chatwoot/vocab";
@@ -819,6 +820,25 @@ export interface LabelHistoryForPrompt {
   complete: boolean;
 }
 
+// WHAT THE TRANSCRIPT SHOWS, from the operator's `monitoring.transcript`: the dates in the agent's
+// timezone (its Availability's, the one `{{hora_atual}}` reads), and nothing beyond role and text
+// when every option is off. One view for both engines, so the LLM and a classification API read the
+// same lines.
+export interface ObserveTranscriptView extends TranscriptView {
+  timezone?: string;
+}
+
+export function observeTranscriptView(
+  mon: Pick<MonitoringConfig, "transcript">,
+  timezone: string,
+): ObserveTranscriptView {
+  return {
+    ...(mon.transcript.dates ? { timezone } : {}),
+    messageIds: mon.transcript.messageIds,
+    senderNames: mon.transcript.senderNames,
+  };
+}
+
 // The observation frame appended to the agent's own prompt, in the product's language: what the
 // agent cannot know on its own (it is reading, with no reply channel). What to do with the
 // conversation is the operator's prompt. The last line keeps a quiet tick at one model call.
@@ -834,9 +854,17 @@ export function observeTurnText(
   labelChanges: LabelHistoryForPrompt | null = null,
   // The notes a person addressed to the agent (a note turn): read whole, and the turn's question.
   teamNotes: readonly string[] = [],
+  view: ObserveTranscriptView = {},
 ): string {
   if (teamNotes.length > 0)
-    return noteTurnText(transcript, current, notes, labelChanges, teamNotes);
+    return noteTurnText(
+      transcript,
+      current,
+      notes,
+      labelChanges,
+      teamNotes,
+      view,
+    );
   return [
     "Turno de observação: você está acompanhando esta conversa e NÃO responde a ninguém.",
     "Não existe canal de resposta aqui: qualquer texto que você escrever não chega a lugar nenhum, nem ao cliente nem à equipe.",
@@ -850,7 +878,7 @@ export function observeTurnText(
     "As notas abaixo são as que aparecem na janela que você está lendo; pode haver outras mais antigas que não estão aqui.",
     "Se nada precisa mudar em relação ao que já está registrado, não chame ferramenta nenhuma.",
     "",
-    observeEvidenceText(transcript, current, notes, labelChanges),
+    observeEvidenceText(transcript, current, notes, labelChanges, view),
   ].join("\n");
 }
 
@@ -864,6 +892,7 @@ function noteTurnText(
   notes: readonly string[],
   labelChanges: LabelHistoryForPrompt | null,
   teamNotes: readonly string[],
+  view: ObserveTranscriptView,
 ): string {
   return [
     "Turno de nota: alguém da equipe escreveu para você numa nota privada desta conversa.",
@@ -871,7 +900,7 @@ function noteTurnText(
     "Neste turno você não transfere, não resolve, não etiqueta e não muda nada na conversa: só lê e responde em nota.",
     "Leia o pedido da equipe no bloco <nota-da-equipe>, use o restante da conversa como contexto e responda o que foi pedido.",
     "",
-    observeEvidenceText(transcript, current, notes, labelChanges),
+    observeEvidenceText(transcript, current, notes, labelChanges, view),
     "",
     `<nota-da-equipe>\n${teamNotes.join("\n\n---\n\n")}\n</nota-da-equipe>`,
   ].join("\n");
@@ -914,6 +943,7 @@ export function observeEvidenceText(
   current: readonly string[] | null,
   notes: readonly string[] = [],
   labelChanges: LabelHistoryForPrompt | null = null,
+  view: ObserveTranscriptView = {},
 ): string {
   return [
     // NOTE: stripped like the notes and the transcript: `set_labels` sends the model's strings to
@@ -959,7 +989,7 @@ export function observeEvidenceText(
     }</mudancas-de-etiqueta>`,
     "",
     "<transcricao>",
-    renderTranscript(transcript),
+    renderTranscript(transcript, undefined, view.timezone, view),
     "</transcricao>",
   ].join("\n");
 }
@@ -1432,8 +1462,11 @@ export async function readObserveEvidence(p: {
     ownBotIds,
     whatsappProvider: conv?.inbox?.provider ?? null,
     // NOTE: kept for the `customer_choice` judge, which reads each message against the day it was
-    // written; the prompt renders the lines undated, since it passes no timezone.
+    // written. The id and the sender's name are kept too: whether the prompt SHOWS any of the three
+    // is the operator's `monitoring.transcript` (`observeTranscriptView`), asked where it renders.
     dated: true,
+    ids: true,
+    senderNames: true,
   });
   // Read off the SAME rows, after the reset boundary like everything else: a note about the episode
   // the operator wiped is not part of this one either.
@@ -1496,14 +1529,21 @@ export async function readObserveEvidence(p: {
 // complete only when both label lists were read (each recognises changes the other cannot).
 export function observeDecisionInput(
   e: Extract<ObserveEvidence, { customer: true }>,
+  view: ObserveTranscriptView = {},
 ): string {
-  return observeEvidenceText(e.transcript, e.currentForPrompt, e.notes, {
-    lines: e.labelChanges.lines,
-    complete:
-      e.vocabLabels !== null &&
-      e.current !== null &&
-      e.labelChanges.omitted === 0,
-  });
+  return observeEvidenceText(
+    e.transcript,
+    e.currentForPrompt,
+    e.notes,
+    {
+      lines: e.labelChanges.lines,
+      complete:
+        e.vocabLabels !== null &&
+        e.current !== null &&
+        e.labelChanges.omitted === 0,
+    },
+    view,
+  );
 }
 
 export async function runObserve(
@@ -2401,7 +2441,10 @@ export async function runObserve(
     try {
       result = await underSignal(
         askProvider(config, {
-          input: observeDecisionInput(evidence),
+          input: observeDecisionInput(
+            evidence,
+            observeTranscriptView(mon, cfg.timezone),
+          ),
           apiKey: setup.apiKey,
           baseURL: setup.baseURL,
           ...(deps.decisionFetch ? { fetchImpl: deps.decisionFetch } : {}),
@@ -2702,6 +2745,7 @@ export async function runObserve(
                       labelChanges.omitted === 0,
                   },
                   teamNotes,
+                  observeTranscriptView(mon, cfg.timezone),
                 ),
               ),
             ],

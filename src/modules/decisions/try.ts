@@ -53,6 +53,7 @@ import {
   attributeFillsOf,
   fillContextOf,
   observeDecisionInput,
+  observeTranscriptView,
   readObserveEvidence,
 } from "@/modules/observe/job";
 import { readMonitoringConfig } from "@/modules/observe/settings";
@@ -316,7 +317,10 @@ export async function tryDecisionsAgent(
   const callDeadline = AbortSignal.timeout(deps.timeoutMs ?? TRY_TIMEOUT_MS);
   try {
     result = await askProvider(config, {
-      input: observeDecisionInput(evidence),
+      input: observeDecisionInput(
+        evidence,
+        observeTranscriptView(mon, cfg.timezone),
+      ),
       apiKey: key.secret,
       baseURL: key.baseUrl ?? null,
       ...(deps.decisionFetch ? { fetchImpl: deps.decisionFetch } : {}),

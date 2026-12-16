@@ -110,6 +110,9 @@ export interface ChatwootMessageRow {
   // replies write no claim row here, and exempting them from the outgoing boundary would read its
   // answers as ours.
   senderId: number | null;
+  // `sender.name`, when the page named one: in a WhatsApp group the participant who wrote it, each
+  // of them a contact of their own. Optional because a hand-built row carries none.
+  senderName?: string | null;
   // `content_attributes.external_sender_name`: a person answering on the phone paired to the inbox's
   // number. The fork stores that echo sender-less, so `senderType` is null, and this is the only
   // field that separates it from Chatwoot's own sender-less outgoing messages (automation rule,
@@ -379,6 +382,10 @@ export function parseChatwootMessages(raw: unknown): ChatwootMessageRow[] {
       activityStatus: activityStatusFrom(ca),
       senderType: senderTypeOf(item.sender),
       senderId: isRecord(item.sender) ? num(item.sender.id) : null,
+      senderName:
+        isRecord(item.sender) && typeof item.sender.name === "string"
+          ? item.sender.name
+          : null,
       externalSenderName:
         typeof ca?.external_sender_name === "string"
           ? ca.external_sender_name

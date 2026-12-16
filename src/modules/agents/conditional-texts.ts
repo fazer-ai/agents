@@ -7,10 +7,10 @@ import {
 import { AppError } from "@/lib/errors";
 import { readAttributeContextConfig } from "@/modules/chatwoot/attributes";
 import { readCrossInboxCaseConfig } from "@/modules/cross-inbox-case/settings";
-import { stepTemplateChoices } from "@/modules/service-window/save";
 import {
   configuredChoices,
   readServiceWindowConfig,
+  stepTemplateChoices,
   type TemplateChoice,
 } from "@/modules/service-window/service";
 import { readSignatureConfig } from "@/modules/signature/service";

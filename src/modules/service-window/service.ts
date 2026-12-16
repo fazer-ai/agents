@@ -99,6 +99,38 @@ export function readTemplateChoice(v: unknown): TemplateChoice | null {
   };
 }
 
+function stepList(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function stepBag(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : {};
+}
+
+// Every follow-up step's own template, in both ladders, named by its place in the bag as written:
+// the path a refusal names is the one the writer sent. Here and not in save.ts, which reaches the
+// Chatwoot management module: the conditional-text rule reads this from the agents service, and
+// that import closed a module cycle through the delivery recovery.
+export function stepTemplateChoices(
+  settings: unknown,
+): Array<{ where: string; choice: TemplateChoice }> {
+  const bag = stepBag(settings);
+  const out: Array<{ where: string; choice: TemplateChoice }> = [];
+  const collect = (steps: unknown, at: string) => {
+    stepList(steps).forEach((step, i) => {
+      const choice = readTemplateChoice(stepBag(step).template);
+      if (choice) out.push({ where: `${at}.${i}.template`, choice });
+    });
+  };
+  collect(stepBag(bag.followUp).steps, "followUp.steps");
+  stepList(stepBag(bag.snoozedFollowUp).cadences).forEach((cadence, c) => {
+    collect(stepBag(cadence).steps, `snoozedFollowUp.cadences.${c}.steps`);
+  });
+  return out;
+}
+
 // The offset key, written from the number so "24", "24.0" and 24 are one reminder.
 export function reminderOffsetKey(hours: number): string {
   return String(hours);

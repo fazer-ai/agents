@@ -24,6 +24,7 @@ import {
 } from "@/modules/business-hours/hours";
 import {
   followUpModelOverridden,
+  followUpModelSectionId,
   readFollowUpModelConfig,
 } from "@/modules/followups/model-settings";
 import { readFollowUpConfig } from "@/modules/followups/settings";
@@ -811,7 +812,7 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
   const followUpModelIssue: ConfigIssue = {
     key: "followUpModel",
     tab: "behavior",
-    sectionId: "proactive",
+    sectionId: followUpModelSectionId(input.settings),
   };
   const followUpModelEndpointOwed = endpointCouldStillArrive(
     endpointsKnown,

@@ -46,6 +46,7 @@ const CONV_OWN_MODEL_OTHER_CALLER = 2032;
 const CONV_NO_KEY = 2033;
 const CONV_KEY_GONE = 2034;
 const CONV_UNSET = 2035;
+const CONV_BAD_ENDPOINT = 2036;
 
 function stub() {
   const messages: Array<[number, string]> = [];
@@ -181,6 +182,21 @@ describe.skipIf(!dbUp)("runAgentNudge: the follow-up turns' own model", () => {
       chatwootInboxId: 84,
       convId: CONV_KEY_GONE,
     });
+    // An endpoint config health reports as not a URL: no client can dial it, so it holds too.
+    await seedAgentOn({
+      name: "Endpoint inválido",
+      agentKey,
+      settings: {
+        followUpModel: {
+          provider: "openai-compatible",
+          model: "qwen-3",
+          credentialRef: `vault:${followUpKey}`,
+          baseURL: "localhost:8080",
+        },
+      },
+      chatwootInboxId: 86,
+      convId: CONV_BAD_ENDPOINT,
+    });
     await seedAgentOn({
       name: "Sem override",
       agentKey,
@@ -282,6 +298,7 @@ describe.skipIf(!dbUp)("runAgentNudge: the follow-up turns' own model", () => {
   test.each([
     ["another vendor with no key of its own", CONV_NO_KEY],
     ["its own key no longer resolves", CONV_KEY_GONE],
+    ["its endpoint is not a URL", CONV_BAD_ENDPOINT],
   ])(
     "%s: the step is held, never run on the agent's key",
     async (_l, convId) => {

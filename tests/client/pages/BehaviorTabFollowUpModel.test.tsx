@@ -96,6 +96,23 @@ describe("the follow-up model field", () => {
     ]);
   });
 
+  // Each section draws it under the switch that turns that section on, never above it.
+  test("comes after the switch of the section that draws it", () => {
+    renderWith({ followUp: true, snoozed: true });
+    const after = (anchor: RegExp, field: Element) =>
+      Boolean(
+        screen.getByText(anchor).compareDocumentPosition(field) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    const [first, second] = screen.getAllByText(FIELD);
+    if (!first || !second)
+      throw new Error("expected the field in both sections");
+    expect([
+      after(/^(Send a follow-up when|Enviar follow-up quando)/, first),
+      after(/^(Remind the customer when|Lembrar o cliente quando)/, second),
+    ]).toEqual([true, true]);
+  });
+
   // The endpoint checks hold Save while the field is on screen, and only then.
   test("an endpoint that is not a URL holds Save while a ladder draws the field", () => {
     const bad: FollowUpModelState = {

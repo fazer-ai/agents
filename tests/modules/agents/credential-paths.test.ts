@@ -4,7 +4,10 @@ import {
   collectCredentialRefWrites,
   SETTINGS_CREDENTIAL_PATHS,
 } from "@/modules/agents/credential-paths";
-import { credentialFieldTargets } from "@/modules/agents/transfer";
+import {
+  credentialFieldTargets,
+  fieldTargetForPath,
+} from "@/modules/agents/transfer";
 
 // The list of settings paths that hold a credential ref has to equal what the behavior readers
 // actually produce, in BOTH directions. This is the test that would have caught the fifth entry
@@ -86,6 +89,28 @@ describe("credentialFieldTargets", () => {
       tab: "behavior",
       sectionId: "memory",
     });
+  });
+  test("the follow-up model's key links to the section that draws its field", () => {
+    const withLadders = (followUp: boolean, snoozed: boolean) => ({
+      followUpModel: { credentialRef: "fu-key" },
+      followUp: { enabled: followUp },
+      snoozedFollowUp: { enabled: snoozed },
+    });
+    const at = (followUp: boolean, snoozed: boolean): unknown[] => [
+      credentialFieldTargets({}, withLadders(followUp, snoozed)).get("fu-key"),
+      fieldTargetForPath(
+        "settings.followUpModel.credentialRef",
+        withLadders(followUp, snoozed),
+      ),
+    ];
+    expect(at(false, true)).toEqual([
+      { tab: "behavior", sectionId: "snoozedFollowUp" },
+      { kind: "agentField", tab: "behavior", sectionId: "snoozedFollowUp" },
+    ]);
+    expect(at(true, true)).toEqual([
+      { tab: "behavior", sectionId: "proactive" },
+      { kind: "agentField", tab: "behavior", sectionId: "proactive" },
+    ]);
   });
 });
 

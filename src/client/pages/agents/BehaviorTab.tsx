@@ -1403,6 +1403,7 @@ function SnoozedFollowUpEditor({
   setSnoozedFollowUp,
   issues,
   stepRefusals,
+  sharedFields,
 }: {
   agentId: string;
   snoozedFollowUp: SnoozedFollowUpState;
@@ -1413,6 +1414,9 @@ function SnoozedFollowUpEditor({
   // By cadence, then by step: the server refuses a note as
   // `snoozedFollowUp.cadences[1].steps[0].instructions`.
   stepRefusals: readonly (readonly (string | null)[])[];
+  // The schedule and the model shared with the follow-up, drawn right under the switch that turns
+  // the section on, where the follow-up draws them under its own switch.
+  sharedFields?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const { labels, multiAccount } = useInboxLabels(agentId);
@@ -1460,6 +1464,7 @@ function SnoozedFollowUpEditor({
       />
       {snoozedFollowUp.enabled && (
         <>
+          {sharedFields}
           <div className="flex flex-col gap-1.5">
             <SwitchField
               checked={snoozedFollowUp.signature}
@@ -5203,26 +5208,28 @@ export function BehaviorTab({
               "A person on the team asks the customer for something, such as an order number or a document, and snoozes the conversation in Chatwoot until the next reply. If the customer never answers, nothing else reminds them or closes it.\n\nEach step is a reminder the agent writes on that person's behalf, with no tools; the last step can add labels and resolve. The customer answering ends the reminders.\n\nSteps fire inside the follow-up's allowed schedule. To pick the pace in one click, create a Chatwoot macro that snoozes and adds a cadence's label.",
             )}
           >
-            {snoozedFollowUp.enabled &&
-              followUpScheduleField(
-                t(
-                  "editor.snoozedFollowUpScheduleHint",
-                  "Shared with the follow-up above. Reminders only fire inside this schedule.",
-                ),
-              )}
-            {snoozedFollowUp.enabled &&
-              followUpModelField(
-                t(
-                  "editor.snoozedFollowUpModelHint",
-                  "The same model as the follow-up above. It writes the reminders, and if it cannot run, no reminder is sent.",
-                ),
-              )}
             <SnoozedFollowUpEditor
               agentId={agentId}
               snoozedFollowUp={snoozedFollowUp}
               setSnoozedFollowUp={setSnoozedFollowUp}
               issues={snoozedIssues}
               stepRefusals={refusals.snoozedFollowUpSteps}
+              sharedFields={
+                <>
+                  {followUpScheduleField(
+                    t(
+                      "editor.snoozedFollowUpScheduleHint",
+                      "Shared with the follow-up above. Reminders only fire inside this schedule.",
+                    ),
+                  )}
+                  {followUpModelField(
+                    t(
+                      "editor.snoozedFollowUpModelHint",
+                      "The same model as the follow-up above. It writes the reminders, and if it cannot run, no reminder is sent.",
+                    ),
+                  )}
+                </>
+              }
             />
           </Section>
         </div>

@@ -2321,9 +2321,13 @@ describe("the follow-up turns' own model (settings.followUpModel)", () => {
   test("another vendor with no key of its own is flagged on either ladder", () => {
     const own = { provider: "anthropic", model: "x" };
     expect(computeConfigIssues(ladders(own))).toEqual([ISSUE]);
+    // Only the snoozed ladder on: the field is drawn in its section, so the issue links there.
     expect(computeConfigIssues(ladders(own, { snoozed: true }))).toEqual([
-      ISSUE,
+      { ...ISSUE, sectionId: "snoozedFollowUp" },
     ]);
+    expect(
+      computeConfigIssues(ladders(own, { followUp: true, snoozed: true })),
+    ).toEqual([ISSUE]);
   });
 
   test("its own key, referenced and not filled in, is pending", () => {

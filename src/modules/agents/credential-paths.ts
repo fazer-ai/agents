@@ -1,3 +1,4 @@
+import { followUpModelSectionId } from "@/modules/followups/model-settings";
 import type { CredentialUse } from "@/modules/vault/secret-types";
 import type { BehaviorSettingsPatch } from "./behavior-settings";
 
@@ -97,7 +98,7 @@ export const SETTINGS_CREDENTIAL_PATHS = [
     use: "apiKey",
   },
   // The follow-up turns' own model, both ladders. Drawn in the follow-up and snoozed follow-up
-  // sections; the refusal lands on the first.
+  // sections, and `credentialSectionId` picks the one the agent's settings draw.
   {
     path: ["followUpModel", "credentialRef"],
     tab: "behavior",
@@ -267,4 +268,16 @@ export function collectCredentialRefWrites(
     }
   }
   return out;
+}
+
+// The section a credential field is drawn in for these settings. Only the follow-up model moves: its
+// field sits in the snoozed follow-up's section when that ladder alone is on.
+export function credentialSectionId(
+  path: readonly string[],
+  sectionId: string,
+  settings: unknown,
+): string {
+  return path[0] === "followUpModel"
+    ? followUpModelSectionId(settings)
+    : sectionId;
 }

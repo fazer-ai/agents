@@ -6,6 +6,7 @@ import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
+import { isValidHttpUrl } from "@/client/lib/validation";
 import config from "@/config";
 import {
   type ModelOverride,
@@ -2456,7 +2457,11 @@ export function followUpTurnModel(
       model: cfg.mc.model,
       baseURL: cfg.credentialBaseUrl ?? cfg.mc.baseURL,
     },
-    { ownCredentialBaseURL: cfg.followUpModelCredentialBaseUrl },
+    // The same endpoint check config health makes, so a base URL it reports holds the step here.
+    {
+      ownCredentialBaseURL: cfg.followUpModelCredentialBaseUrl,
+      isUsableBaseURL: isValidHttpUrl,
+    },
   );
   if (!r.runnable) {
     logger.warn(

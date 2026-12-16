@@ -3,6 +3,8 @@
 // four absent (the default) runs the turn on the agent's model and key.
 
 import type { ModelOverride } from "@/graph/model-override";
+import { readFollowUpConfig } from "./settings";
+import { readSnoozedFollowUpConfig } from "./snoozed-settings";
 
 function str(v: unknown): string | null {
   return typeof v === "string" && v.trim() ? v.trim() : null;
@@ -25,4 +27,15 @@ export function readFollowUpModelConfig(settings: unknown): ModelOverride {
 
 export function followUpModelOverridden(o: ModelOverride): boolean {
   return Boolean(o.provider || o.model || o.credentialRef || o.baseURL);
+}
+
+// The editor section that draws the follow-up model's field first: the follow-up's while it is on,
+// the snoozed follow-up's when only that one is on (the follow-up hides the field when off).
+export function followUpModelSectionId(
+  settings: unknown,
+): "proactive" | "snoozedFollowUp" {
+  return !readFollowUpConfig(settings).enabled &&
+    readSnoozedFollowUpConfig(settings).enabled
+    ? "snoozedFollowUp"
+    : "proactive";
 }

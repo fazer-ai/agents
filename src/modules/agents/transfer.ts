@@ -36,6 +36,7 @@ import { auditSafe } from "@/modules/agents/audit-projection";
 import {
   type CredentialFieldTab,
   collectCredentialRefWrites,
+  credentialSectionId,
   credRefSlot,
   remapCredRefAt,
   SETTINGS_CREDENTIAL_PATHS,
@@ -552,7 +553,13 @@ export function credentialFieldTargets(
   add(modelConfig.credentialRef, "general", "general-model");
   for (const { path, tab, sectionId } of SETTINGS_CREDENTIAL_PATHS) {
     const slot = credRefSlot(settings, path);
-    if (slot) add(slot.holder[slot.key], tab, sectionId);
+    if (slot) {
+      add(
+        slot.holder[slot.key],
+        tab,
+        credentialSectionId(path, sectionId, settings),
+      );
+    }
   }
   return out;
 }
@@ -561,13 +568,20 @@ export function credentialFieldTargets(
 // import warning about a stored ref name it (`settings.tts.credentialRef`). The sibling above keys
 // the same map by credential NAME, which only works while the ref is still portable — after the
 // remap there are no names left, only `vault:<id>`.
-export function fieldTargetForPath(path: string): ImportWarningTarget {
+export function fieldTargetForPath(
+  path: string,
+  settings: unknown,
+): ImportWarningTarget {
   if (path === "modelConfig.credentialRef") {
     return { kind: "agentField", tab: "general", sectionId: "general-model" };
   }
   for (const { path: p, tab, sectionId } of SETTINGS_CREDENTIAL_PATHS) {
     if (`settings.${p.join(".")}` === path) {
-      return { kind: "agentField", tab, sectionId };
+      return {
+        kind: "agentField",
+        tab,
+        sectionId: credentialSectionId(p, sectionId, settings),
+      };
     }
   }
   return { kind: "vault" };
@@ -1671,7 +1685,7 @@ export async function importAgent(
         warnings.push({
           code: "credentialKindUnusable",
           params: { field: write.path, kind: facts.kind },
-          target: fieldTargetForPath(write.path),
+          target: fieldTargetForPath(write.path, settings),
         });
       }
     }

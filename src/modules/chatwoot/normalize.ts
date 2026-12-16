@@ -256,6 +256,7 @@ export function normalizeChatwootEvent(
       emailBodyImages: emailBodyImageUrlsFrom(ca),
       imported: ca?.imported === true,
       externalError: ca ? str(ca.external_error) || null : null,
+      deliveryStatus: deliveryStatusOf(payload.status),
       replyText: ca ? str(ca[CHATWOOT_REPLY_TEXT_KEY]) || null : null,
       replyByOperator: ca?.[CHATWOOT_REPLY_BY_OPERATOR_KEY] === true,
       sendId:
@@ -1182,4 +1183,11 @@ function additionalContactFields(sender: Record<string, unknown>): {
   const out: Partial<Record<AdditionalContactField, string | null>> = {};
   for (const key of ADDITIONAL_CONTACT_FIELDS) out[key] = str(bag[key]) || null;
   return { additionalAttributes: out };
+}
+
+const DELIVERY_STATUSES = new Set(["sent", "delivered", "read", "failed"]);
+
+// A message's delivery status as Chatwoot names it, or null for anything else.
+function deliveryStatusOf(raw: unknown): string | null {
+  return typeof raw === "string" && DELIVERY_STATUSES.has(raw) ? raw : null;
 }

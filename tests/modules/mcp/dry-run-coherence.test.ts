@@ -7,6 +7,7 @@ import { encryptJson } from "@/api/lib/crypto";
 import config from "@/config";
 import { AppError } from "@/lib/errors";
 import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
+import * as proactiveMessages from "@/modules/mcp/proactive-messages";
 import { buildMcpServer } from "@/modules/mcp/server";
 import * as writeRoot from "@/modules/mcp/write";
 import * as writeAgents from "@/modules/mcp/write-agents";
@@ -514,6 +515,35 @@ const TABLE: Record<string, Row> = {
       },
     ],
   },
+  proactive_message_create: {
+    args: {
+      agent_id: NOPE,
+      key: "reminder",
+      name: "Reminder",
+      inbox_id: NOPE,
+      template: {
+        name: "reminder",
+        language: "pt_BR",
+        category: "UTILITY",
+        body_fields: [],
+      },
+    },
+    why: "agent does not exist",
+    pastOwnership:
+      "read: the preview runs `assertProactiveDefinitionCreatable`, the same function the create runs before it writes, so a taken key, another agent's inbox, an unknown template and an option with no button are refused by both halves. tests/modules/proactive-messages.test.ts drives the taken key and the template on an agent that exists.",
+  },
+  proactive_message_delete: {
+    args: { proactive_message_id: NOPE },
+    why: "definition does not exist",
+    pastOwnership:
+      "read: past the row nothing refuses. The dispatches keep their rows with the reference cleared.",
+  },
+  proactive_message_update: {
+    args: { proactive_message_id: NOPE, name: "x" },
+    why: "definition does not exist",
+    pastOwnership:
+      "read: the preview runs `assertProactiveDefinitionUpdatable`, the same function the update runs before it writes. tests/modules/proactive-messages.test.ts drives a rename onto a taken key.",
+  },
   proactive_breaker_set: {
     args: { mode: "fixed", limit: -5 },
     why: "limit below 1",
@@ -636,6 +666,7 @@ const FNS = {
   ...writeInstanceHealth,
   ...writeKnowledge,
   ...writeOccurrences,
+  ...proactiveMessages,
   ...writeSettings,
   ...writeWebhooks,
   ...writeRoot,

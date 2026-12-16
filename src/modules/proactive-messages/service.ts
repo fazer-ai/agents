@@ -1,0 +1,572 @@
+import type { Prisma, PrismaClient } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
+import basePrisma from "@/api/lib/prisma";
+import { AppError, NotFoundError } from "@/lib/errors";
+import { parseInput } from "@/lib/parse-input";
+import { isUniqueViolation } from "@/lib/pg-error";
+import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
+import { auditMutation } from "@/modules/audit/service";
+import type { LoadChatwootClientDeps } from "@/modules/chatwoot/instance";
+import type { TemplateDefinition } from "@/modules/service-window/service";
+import {
+  inboxSupportsTemplates,
+  type ProactiveChannel,
+  type ProactiveInbox,
+} from "./channel";
+import { chatwootProactiveChannel } from "./chatwoot-channel";
+import {
+  type ProactiveDefinitionInput,
+  type ProactiveDefinitionPatch,
+  type ProactiveDefinitionWrite,
+  type ProactiveOption,
+  type ProactiveTemplate,
+  proactiveDefinitionPatchSchema,
+  proactiveDefinitionWriteSchema,
+  readProactiveOptions,
+  readProactiveTemplate,
+} from "./definition";
+import { proactiveTemplateProblem } from "./template";
+
+// The definitions an operator registers on an agent (docs/proactive-messages.md), and the dispatch
+// history the console lists under each. One core for the three transports: the REST routes, the MCP
+// tools and the editor all reach these functions, which audit their own writes.
+
+export interface ProactiveDefinitionDto {
+  id: string;
+  agentId: string;
+  key: string;
+  name: string;
+  inboxId: string | null;
+  // Whether the inbox can send an approved template. False with no inbox: every dispatch is refused.
+  inboxSupportsTemplates: boolean;
+  description: string;
+  template: ProactiveTemplate | null;
+  options: ProactiveOption[];
+  answerWindowHours: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ProactiveDispatchDto {
+  id: string;
+  eventId: string;
+  key: string;
+  status: string;
+  reason: string | null;
+  conversationId: string | null;
+  chatwootConversationId: number | null;
+  answerUntil: Date | null;
+  sentAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const SELECT = {
+  id: true,
+  agentId: true,
+  key: true,
+  name: true,
+  inboxId: true,
+  description: true,
+  template: true,
+  options: true,
+  answerWindowHours: true,
+  createdAt: true,
+  updatedAt: true,
+  inbox: { select: { channelType: true, provider: true } },
+} as const;
+
+type Row = Prisma.ProactiveMessageDefinitionGetPayload<{
+  select: typeof SELECT;
+}>;
+
+function toDto(r: Row): ProactiveDefinitionDto {
+  return {
+    id: String(r.id),
+    agentId: String(r.agentId),
+    key: r.key,
+    name: r.name,
+    inboxId: r.inboxId === null ? null : String(r.inboxId),
+    inboxSupportsTemplates: r.inbox ? inboxSupportsTemplates(r.inbox) : false,
+    description: r.description,
+    template: readProactiveTemplate(r.template),
+    options: readProactiveOptions(r.options),
+    answerWindowHours: r.answerWindowHours,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  };
+}
+
+// What the audit trail keeps of a definition: everything but the timestamps.
+function auditProjection(d: ProactiveDefinitionDto) {
+  return {
+    key: d.key,
+    name: d.name,
+    agentId: d.agentId,
+    inboxId: d.inboxId,
+    description: d.description,
+    template: d.template,
+    options: d.options,
+    answerWindowHours: d.answerWindowHours,
+  };
+}
+
+function tenantOf(ctx: TenantContext): bigint {
+  if (ctx.tenantId === null) throw new AppError("tenant required", 400);
+  return ctx.tenantId;
+}
+
+export interface ProactiveServiceDeps {
+  base?: PrismaClient;
+  // The channel a save reads the inbox's templates from. Defaults to Chatwoot.
+  channel?: (agentId: bigint) => ProactiveChannel;
+  // The Chatwoot client the default channel uses (tests).
+  makeClient?: LoadChatwootClientDeps["makeClient"];
+}
+
+function channelOf(
+  ctx: TenantContext,
+  agentId: bigint,
+  deps: ProactiveServiceDeps,
+): ProactiveChannel {
+  return (
+    deps.channel?.(agentId) ??
+    chatwootProactiveChannel({
+      tenantId: tenantOf(ctx),
+      agentId,
+      deps: {
+        base: deps.base ?? basePrisma,
+        ...(deps.makeClient ? { makeClient: deps.makeClient } : {}),
+      },
+    })
+  );
+}
+
+function notFound(): NotFoundError {
+  return new NotFoundError(
+    "proactive message not found",
+    "errors.proactiveMessageNotFound",
+  );
+}
+
+async function requireAgent(db: ScopedDb, agentId: bigint): Promise<void> {
+  const agent = await db.agent.findUnique({
+    where: { id: agentId },
+    select: { id: true },
+  });
+  if (!agent)
+    throw new NotFoundError("agent not found", "errors.agentNotFound");
+}
+
+// The inbox a definition names: one of THIS agent's inboxes. Another agent's inbox, or one the
+// mirror does not have, is refused by the same sentence: the operator picks from the agent's own.
+async function requireAgentInbox(
+  db: ScopedDb,
+  agentId: bigint,
+  inboxId: bigint,
+): Promise<ProactiveInbox> {
+  const inbox = await db.inbox.findUnique({
+    where: { id: inboxId },
+    select: {
+      id: true,
+      agentId: true,
+      chatwootInstanceId: true,
+      chatwootInboxId: true,
+      channelType: true,
+      provider: true,
+    },
+  });
+  if (!inbox || inbox.agentId !== agentId)
+    throw new AppError(
+      "the inbox is not one of this agent's inboxes",
+      400,
+      "errors.proactiveInboxNotAgents",
+      undefined,
+      "inboxId",
+    );
+  return inbox;
+}
+
+// The template, checked against the inbox's approved ones when the channel answers. An inbox with no
+// templates is let through (the editor warns), and so is a channel that cannot be read right now: a
+// save is not refused for an outage, and the dispatch checks again before it sends.
+async function assertTemplateUsable(
+  channel: ProactiveChannel,
+  inbox: ProactiveInbox,
+  template: ProactiveTemplate,
+  options: ProactiveOption[],
+): Promise<void> {
+  if (!channel.supportsTemplates(inbox)) return;
+  let defs: TemplateDefinition[];
+  try {
+    defs = await channel.templates(inbox);
+  } catch (err) {
+    logger.warn(
+      { err, inboxId: String(inbox.id) },
+      "proactive message: could not read the inbox's templates; saved without checking",
+    );
+    return;
+  }
+  const problem = proactiveTemplateProblem(template, defs);
+  if (problem)
+    throw new AppError(
+      problem.message,
+      400,
+      `errors.${problem.key}`,
+      problem.params,
+      "template",
+    );
+  const def = defs.find(
+    (d) =>
+      d.name === template.name &&
+      d.language.toLowerCase() === template.language.toLowerCase(),
+  );
+  for (const o of options) {
+    const button = def?.buttons[o.index];
+    if (def && button?.type !== "QUICK_REPLY")
+      throw new AppError(
+        `option ${o.index + 1} names no quick-reply button of template "${template.name}"`,
+        400,
+        "errors.proactiveOptionNoButton",
+        { index: o.index + 1, name: template.name },
+        "options",
+      );
+  }
+}
+
+function assertOptionsDistinct(options: ProactiveOption[]): void {
+  const seen = new Set<number>();
+  for (const o of options) {
+    if (seen.has(o.index))
+      throw new AppError(
+        `two options name button ${o.index + 1}`,
+        400,
+        "errors.proactiveOptionRepeated",
+        { index: o.index + 1 },
+        "options",
+      );
+    seen.add(o.index);
+  }
+}
+
+function keyTaken(key: string): AppError {
+  return new AppError(
+    `another proactive message of this workspace already uses the key "${key}"`,
+    409,
+    "errors.proactiveKeyTaken",
+    { key },
+    "key",
+  );
+}
+
+export async function listProactiveDefinitions(
+  ctx: TenantContext,
+  agentId: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<ProactiveDefinitionDto[]> {
+  return runScopedOn(base, ctx, async (db) => {
+    await requireAgent(db, agentId);
+    const rows = await db.proactiveMessageDefinition.findMany({
+      where: { agentId },
+      orderBy: { id: "asc" },
+      select: SELECT,
+    });
+    return rows.map(toDto);
+  });
+}
+
+export async function getProactiveDefinition(
+  ctx: TenantContext,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<ProactiveDefinitionDto> {
+  const row = await runScopedOn(base, ctx, (db) =>
+    db.proactiveMessageDefinition.findUnique({ where: { id }, select: SELECT }),
+  );
+  if (!row) throw notFound();
+  return toDto(row);
+}
+
+// The writer's own question, for the MCP preview: what the create would refuse, without writing.
+export async function assertProactiveDefinitionCreatable(
+  ctx: TenantContext,
+  agentId: bigint,
+  input: ProactiveDefinitionWrite,
+  deps: ProactiveServiceDeps = {},
+): Promise<ProactiveDefinitionInput> {
+  const base = deps.base ?? basePrisma;
+  const data = parseInput(proactiveDefinitionWriteSchema, input);
+  assertOptionsDistinct(data.options);
+  const inbox = await runScopedOn(base, ctx, async (db) => {
+    await requireAgent(db, agentId);
+    const taken = await db.proactiveMessageDefinition.findUnique({
+      where: { tenantId_key: { tenantId: tenantOf(ctx), key: data.key } },
+      select: { id: true },
+    });
+    if (taken) throw keyTaken(data.key);
+    // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
+    return requireAgentInbox(db, agentId, BigInt(data.inboxId));
+  });
+  const channel = channelOf(ctx, agentId, deps);
+  await assertTemplateUsable(channel, inbox, data.template, data.options);
+  return data;
+}
+
+export async function createProactiveDefinition(
+  ctx: TenantContext,
+  agentId: bigint,
+  input: ProactiveDefinitionWrite,
+  deps: ProactiveServiceDeps = {},
+): Promise<ProactiveDefinitionDto> {
+  const base = deps.base ?? basePrisma;
+  const data = await assertProactiveDefinitionCreatable(
+    ctx,
+    agentId,
+    input,
+    deps,
+  );
+  try {
+    return await runScopedOn(base, ctx, async (db) => {
+      const row = await db.proactiveMessageDefinition.create({
+        data: {
+          tenantId: tenantOf(ctx),
+          agentId,
+          key: data.key,
+          name: data.name,
+          // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
+          inboxId: BigInt(data.inboxId),
+          description: data.description,
+          template: data.template as Prisma.InputJsonValue,
+          options: data.options as unknown as Prisma.InputJsonValue,
+          answerWindowHours: data.answerWindowHours,
+        },
+        select: SELECT,
+      });
+      const dto = toDto(row);
+      await auditMutation(db, ctx, {
+        action: "proactive_message.create",
+        target: `proactive_message:${dto.id}`,
+        after: auditProjection(dto),
+      });
+      return dto;
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) throw keyTaken(data.key);
+    throw err;
+  }
+}
+
+export async function assertProactiveDefinitionUpdatable(
+  ctx: TenantContext,
+  id: bigint,
+  patch: ProactiveDefinitionPatch,
+  deps: ProactiveServiceDeps = {},
+): Promise<{
+  current: ProactiveDefinitionDto;
+  next: ProactiveDefinitionInput;
+}> {
+  const base = deps.base ?? basePrisma;
+  const data = parseInput(proactiveDefinitionPatchSchema, patch);
+  const current = await getProactiveDefinition(ctx, id, base);
+  const merged = parseInput(proactiveDefinitionWriteSchema, {
+    key: current.key,
+    name: current.name,
+    inboxId: current.inboxId ?? "",
+    description: current.description,
+    template: current.template ?? undefined,
+    options: current.options,
+    answerWindowHours: current.answerWindowHours,
+    ...data,
+  });
+  assertOptionsDistinct(merged.options);
+  // biome-ignore lint/plugin/no-bigint-cast: the definition's own agent, read back as a string.
+  const agentId = BigInt(current.agentId);
+  const inbox = await runScopedOn(base, ctx, async (db) => {
+    if (merged.key !== current.key) {
+      const taken = await db.proactiveMessageDefinition.findUnique({
+        where: { tenantId_key: { tenantId: tenantOf(ctx), key: merged.key } },
+        select: { id: true },
+      });
+      if (taken) throw keyTaken(merged.key);
+    }
+    // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
+    return requireAgentInbox(db, agentId, BigInt(merged.inboxId));
+  });
+  const channel = channelOf(ctx, agentId, deps);
+  await assertTemplateUsable(channel, inbox, merged.template, merged.options);
+  return { current, next: merged };
+}
+
+export async function updateProactiveDefinition(
+  ctx: TenantContext,
+  id: bigint,
+  patch: ProactiveDefinitionPatch,
+  deps: ProactiveServiceDeps = {},
+): Promise<ProactiveDefinitionDto> {
+  const base = deps.base ?? basePrisma;
+  const { current, next } = await assertProactiveDefinitionUpdatable(
+    ctx,
+    id,
+    patch,
+    deps,
+  );
+  try {
+    return await runScopedOn(base, ctx, async (db) => {
+      const row = await db.proactiveMessageDefinition.update({
+        where: { id },
+        data: {
+          key: next.key,
+          name: next.name,
+          // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
+          inboxId: BigInt(next.inboxId),
+          description: next.description,
+          template: next.template as Prisma.InputJsonValue,
+          options: next.options as unknown as Prisma.InputJsonValue,
+          answerWindowHours: next.answerWindowHours,
+        },
+        select: SELECT,
+      });
+      const dto = toDto(row);
+      await auditMutation(db, ctx, {
+        action: "proactive_message.update",
+        target: `proactive_message:${dto.id}`,
+        before: auditProjection(current),
+        after: auditProjection(dto),
+      });
+      return dto;
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) throw keyTaken(next.key);
+    throw err;
+  }
+}
+
+export async function deleteProactiveDefinition(
+  ctx: TenantContext,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<void> {
+  await runScopedOn(base, ctx, async (db) => {
+    const row = await db.proactiveMessageDefinition.findUnique({
+      where: { id },
+      select: SELECT,
+    });
+    if (!row) throw notFound();
+    await db.proactiveMessageDefinition.delete({ where: { id } });
+    await auditMutation(db, ctx, {
+      action: "proactive_message.delete",
+      target: `proactive_message:${id}`,
+      before: auditProjection(toDto(row)),
+    });
+  });
+}
+
+export const DISPATCH_LIST_MAX = 100;
+
+// The definition's recent dispatches, newest first: what the console lists with each one's state and
+// the reason it stopped.
+export async function listProactiveDispatches(
+  ctx: TenantContext,
+  definitionId: bigint,
+  limit = 20,
+  base: PrismaClient = basePrisma,
+): Promise<ProactiveDispatchDto[]> {
+  const take = Math.min(Math.max(1, Math.trunc(limit)), DISPATCH_LIST_MAX);
+  return runScopedOn(base, ctx, async (db) => {
+    const def = await db.proactiveMessageDefinition.findUnique({
+      where: { id: definitionId },
+      select: { id: true },
+    });
+    if (!def) throw notFound();
+    const rows = await db.proactiveDispatch.findMany({
+      where: { definitionId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take,
+    });
+    return rows.map(dispatchDto);
+  });
+}
+
+export function dispatchDto(r: {
+  id: bigint;
+  eventId: string;
+  definitionKey: string;
+  status: string;
+  reason: string | null;
+  conversationId: bigint | null;
+  chatwootConversationId: number | null;
+  answerUntil: Date | null;
+  sentAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}): ProactiveDispatchDto {
+  return {
+    id: String(r.id),
+    eventId: r.eventId,
+    key: r.definitionKey,
+    status: r.status,
+    reason: r.reason,
+    conversationId: r.conversationId === null ? null : String(r.conversationId),
+    chatwootConversationId: r.chatwootConversationId,
+    answerUntil: r.answerUntil,
+    sentAt: r.sentAt,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  };
+}
+
+export interface ProactiveInboxOption {
+  id: string;
+  name: string | null;
+  supportsTemplates: boolean;
+  // The inbox's approved templates. Empty for an inbox that cannot send one, and for one whose
+  // templates could not be read (`templatesRead` false).
+  templates: TemplateDefinition[];
+  templatesRead: boolean;
+}
+
+// The agent's inboxes as the definition form offers them: each one's capability and its templates.
+export async function listProactiveInboxes(
+  ctx: TenantContext,
+  agentId: bigint,
+  deps: ProactiveServiceDeps = {},
+): Promise<ProactiveInboxOption[]> {
+  const base = deps.base ?? basePrisma;
+  const inboxes = await runScopedOn(base, ctx, async (db) => {
+    await requireAgent(db, agentId);
+    return db.inbox.findMany({
+      where: { agentId },
+      orderBy: { id: "asc" },
+      select: {
+        id: true,
+        name: true,
+        chatwootInstanceId: true,
+        chatwootInboxId: true,
+        channelType: true,
+        provider: true,
+      },
+    });
+  });
+  const channel = channelOf(ctx, agentId, deps);
+  return Promise.all(
+    inboxes.map(async (ib) => {
+      const supports = channel.supportsTemplates(ib);
+      let templates: TemplateDefinition[] = [];
+      let read = true;
+      if (supports) {
+        try {
+          templates = await channel.templates(ib);
+        } catch {
+          read = false;
+        }
+      }
+      return {
+        id: String(ib.id),
+        name: ib.name,
+        supportsTemplates: supports,
+        templates,
+        templatesRead: read,
+      };
+    }),
+  );
+}

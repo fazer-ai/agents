@@ -49,6 +49,15 @@ import { MODEL_RESPONSE_CHAR_RANGE } from "@/modules/tool-definitions/response-t
 import { OUTBOUND_DELIVERY_STATUSES } from "@/modules/webhooks/outbound/deliveries";
 import { hasScope, type VerifiedToken } from "./oauth/tokens";
 import {
+  type ProactiveWriteArgs,
+  proactiveMessageCreate,
+  proactiveMessageDelete,
+  proactiveMessageDispatches,
+  proactiveMessageInboxes,
+  proactiveMessageList,
+  proactiveMessageUpdate,
+} from "./proactive-messages";
+import {
   agentCallFloor,
   agentConfigHealth,
   agentGet,
@@ -1645,6 +1654,49 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { locale?: "pt-BR" | "en-US" }, eff) =>
         writeContent(await documentStarterList(eff, args)),
+    );
+
+    // Proactive message reads, here with the other reads for the scope contract.
+    registerTenantTool(
+      server,
+      principal,
+      "proactive_message_list",
+      {
+        description:
+          "List an agent's proactive messages: what an external system fires by key through a GENERIC integration's receptor, sent as an approved WhatsApp template.",
+        inputSchema: { agent_id: z.string() },
+      },
+      async (args: { agent_id: string }, eff) =>
+        writeContent(await proactiveMessageList(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "proactive_message_inboxes",
+      {
+        description:
+          "An agent's inboxes for a proactive message: whether each can send a template (official WhatsApp API only), and its templates.",
+        inputSchema: { agent_id: z.string() },
+      },
+      async (args: { agent_id: string }, eff) =>
+        writeContent(await proactiveMessageInboxes(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "proactive_message_dispatches",
+      {
+        description:
+          "A proactive message's recent dispatches, newest first, with status and the reason one stopped.",
+        inputSchema: {
+          proactive_message_id: z.string(),
+          limit: z.number().int().min(1).max(100).optional(),
+        },
+      },
+      async (args: { proactive_message_id: string; limit?: number }, eff) =>
+        writeContent(await proactiveMessageDispatches(eff, args)),
     );
 
     registerTenantTool(
@@ -3478,6 +3530,82 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       },
       async (args: { business_hours_id: string; dry_run?: boolean }, eff) =>
         writeContent(await businessHoursDelete(eff, args)),
+    );
+
+    const proactiveTemplateArg = z.object({
+      name: z.string(),
+      language: z.string(),
+      category: z.string(),
+      body_fields: z.array(z.string()).optional(),
+      header_fields: z.array(z.string()).optional(),
+      button_fields: z.array(z.string()).optional(),
+    });
+    const proactiveOptionArg = z.object({
+      index: z.number().int(),
+      text: z.string(),
+      behavior: z.literal("agent").optional(),
+    });
+    const proactiveWriteArgs = {
+      key: z.string().optional(),
+      name: z.string().optional(),
+      inbox_id: z.string().optional(),
+      description: z.string().optional(),
+      template: proactiveTemplateArg.optional(),
+      options: z.array(proactiveOptionArg).optional(),
+      answer_window_hours: z.number().int().optional(),
+      dry_run: z.boolean().optional(),
+    };
+
+    registerTenantTool(
+      server,
+      principal,
+      "proactive_message_create",
+      {
+        description:
+          "Register a proactive message on an agent. key (unique in the workspace) is what the external system sends as `message`. template names an approved template of inbox_id. body_fields/header_fields map each variable, in order, to a dispatch data field, button_fields one per button (the field ending a dynamic URL, else empty). options: one per quick-reply button. Creates NOTHING unless dry_run is false.",
+        inputSchema: { agent_id: z.string(), ...proactiveWriteArgs },
+      },
+      async (
+        args: ProactiveWriteArgs & { agent_id: string; dry_run?: boolean },
+        eff,
+      ) => writeContent(await proactiveMessageCreate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "proactive_message_update",
+      {
+        description:
+          "Change a proactive message. Fields left out keep their value. Applies NOTHING unless dry_run is false.",
+        inputSchema: {
+          proactive_message_id: z.string(),
+          ...proactiveWriteArgs,
+        },
+      },
+      async (
+        args: ProactiveWriteArgs & {
+          proactive_message_id: string;
+          dry_run?: boolean;
+        },
+        eff,
+      ) => writeContent(await proactiveMessageUpdate(eff, args)),
+    );
+
+    registerTenantTool(
+      server,
+      principal,
+      "proactive_message_delete",
+      {
+        description:
+          "Delete a proactive message definition. Its dispatches stay. Previews the target and deletes NOTHING unless dry_run is false.",
+        inputSchema: {
+          proactive_message_id: z.string(),
+          dry_run: z.boolean().optional(),
+        },
+      },
+      async (args: { proactive_message_id: string; dry_run?: boolean }, eff) =>
+        writeContent(await proactiveMessageDelete(eff, args)),
     );
 
     registerTenantTool(

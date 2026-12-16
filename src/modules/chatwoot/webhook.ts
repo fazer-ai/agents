@@ -192,6 +192,7 @@ import {
 } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
+import { observeProactiveDelivery } from "@/modules/proactive-messages/dispatch";
 import {
   announceErasedDeaths,
   cancelPendingJob,
@@ -5289,7 +5290,35 @@ async function processDelivery(
   // A reply the channel refused, reported on a `message_updated` for the route's own outgoing
   // message. Below the mirror so the line hangs off the conversation row; it runs no turn, no debounce,
   // no model. Best-effort: it reports a message already gone.
-  const channelFailure = channelFailureOf(n, params.agentBotId);
+  // A proactive message's template: what the channel said about it ends up on its dispatch, and a
+  // failure is never resent as text the way a failed reply is.
+  let proactiveTemplate = false;
+  if (
+    n.event === "message_updated" &&
+    n.message?.id != null &&
+    n.message.messageType === "outgoing" &&
+    (n.message.externalError || n.message.deliveryStatus)
+  ) {
+    try {
+      proactiveTemplate = await observeProactiveDelivery({
+        tenantId: params.tenantId,
+        chatwootInstanceId: params.instanceId,
+        chatwootMessageId: n.message.id,
+        status: n.message.deliveryStatus ?? null,
+        externalError: n.message.externalError ?? null,
+        base,
+      });
+    } catch (e) {
+      logger.warn(
+        "chatwoot: could not record a proactive message's delivery status (msg=%s): %s",
+        String(n.message.id),
+        errMsg(e),
+      );
+    }
+  }
+  const channelFailure = proactiveTemplate
+    ? null
+    : channelFailureOf(n, params.agentBotId);
   if (channelFailure && params.agentBotId !== null) {
     try {
       await handleChannelFailure({

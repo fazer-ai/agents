@@ -72,7 +72,17 @@ export const integrationsController = new Elysia({
       });
     }
 
-    return { ack: true, outcome: result.outcome };
+    return {
+      ack: true,
+      outcome: result.outcome,
+      ...(result.proactive
+        ? {
+            delivery_id: result.proactive.deliveryId,
+            status: result.proactive.status,
+            reason: result.proactive.reason,
+          }
+        : {}),
+    };
   },
   {
     detail: {
@@ -145,6 +155,58 @@ export const integrationsController = new Elysia({
                   },
                 },
                 {
+                  type: "object",
+                  title: "Proactive message",
+                  required: ["event_id", "kind", "message", "to"],
+                  properties: {
+                    event_id: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: 512,
+                      description:
+                        "The idempotency key of the dispatch. The same event_id twice sends once, and it is what a status question names.",
+                    },
+                    kind: { type: "string", enum: ["proactive_message"] },
+                    message: {
+                      type: "string",
+                      description:
+                        "The key of a proactive message registered on an agent of this workspace.",
+                    },
+                    to: {
+                      type: "object",
+                      required: ["phone"],
+                      properties: {
+                        phone: {
+                          type: "string",
+                          description:
+                            "The customer's number with country code, as +5521999990000.",
+                        },
+                      },
+                    },
+                    data: {
+                      type: "object",
+                      additionalProperties: true,
+                      description:
+                        "The fields the definition maps to the template's variables. A field the template needs and that is missing or blank refuses the event.",
+                    },
+                  },
+                },
+                {
+                  type: "object",
+                  title: "Proactive message status",
+                  required: ["event_id", "kind"],
+                  properties: {
+                    event_id: {
+                      type: "string",
+                      description: "The event_id the dispatch was fired with.",
+                    },
+                    kind: {
+                      type: "string",
+                      enum: ["proactive_message.status"],
+                    },
+                  },
+                },
+                {
                   title: "Provider notification",
                   description:
                     "A provider's own payload, read by that integration's mapper, or a notification of any JSON shape that a fetch-back instance uses to read the record back.",
@@ -167,11 +229,35 @@ export const integrationsController = new Elysia({
                 t.Literal("no-mapper"),
                 t.Literal("invalid"),
                 t.Literal("uncorrelated"),
+                t.Literal("refused"),
+                t.Literal("status"),
               ],
               {
                 description:
-                  "queued = accepted for async dispatch; duplicate = replay of an already-recorded delivery; ignored = deliberately-unhandled lifecycle event; no-mapper = the integration has no inbound mapper registered; invalid = the payload failed the mapper schema (recorded for inspection); uncorrelated = a GENERIC event whose `conversation_ref` does not name a conversation on this integration (unknown, minted by another integration, or its integration deleted): nothing was recorded and nothing will act on it, so stop sending events for that ref.",
+                  "queued = accepted for async dispatch; duplicate = replay of an already-recorded delivery; ignored = deliberately-unhandled lifecycle event; no-mapper = the integration has no inbound mapper registered; invalid = the payload failed the mapper schema (recorded for inspection); uncorrelated = a GENERIC event whose `conversation_ref` does not name a conversation on this integration (unknown, minted by another integration, or its integration deleted): nothing was recorded and nothing will act on it, so stop sending events for that ref; refused = a proactive message refused before anything was sent, `reason` says why; status = the answer to a proactive message status question.",
               },
+            ),
+            delivery_id: t.Optional(
+              t.Nullable(
+                t.String({
+                  description:
+                    "A proactive message's dispatch id. Null on a status question for an event_id never received.",
+                }),
+              ),
+            ),
+            status: t.Optional(
+              t.String({
+                description:
+                  "A proactive message's dispatch status: queued, sending, sent, delivered, read, failed, refused, not_sent, or unknown for an event_id never received.",
+              }),
+            ),
+            reason: t.Optional(
+              t.Nullable(
+                t.String({
+                  description:
+                    "Why a proactive message was refused, not sent or failed: unknown_key, unsupported_inbox, invalid_phone, invalid_data, missing_field: <fields>, test_mode, proactive_limit, proactive_breaker, or the channel's error.",
+                }),
+              ),
             ),
           }),
         ),

@@ -512,6 +512,13 @@ function parseInboxConversation(
 // is the full address, and only substrings of it can match.
 const CONTACT_SEARCH_MAX_PAGES = 5;
 
+// A positive integer `id` on a JSON object, or null.
+function idOf(raw: unknown): number | null {
+  if (!raw || typeof raw !== "object") return null;
+  const id = Number((raw as { id?: unknown }).id);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
 function parseContact(raw: unknown): ChatwootContact | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -2154,6 +2161,85 @@ export class ChatwootClient {
       if (c) return c.id;
     }
     return null;
+  }
+
+  // The contact holding exactly this phone (E.164, with the `+`), or null, through the contacts
+  // filter's whole-value comparison, for the reason `findContactIdByIdentifier` gives. A phone is
+  // unique per account in Chatwoot, so one row is the answer.
+  async findContactIdByPhone(phone: string): Promise<number | null> {
+    const res = (await this.request(
+      this.config.adminToken,
+      "POST",
+      "/contacts/filter",
+      {
+        payload: [
+          {
+            attribute_key: "phone_number",
+            filter_operator: "equal_to",
+            values: [phone],
+            query_operator: null,
+          },
+        ],
+      },
+    )) as { payload?: unknown } | null;
+    const rows = Array.isArray(res?.payload) ? res.payload : [];
+    for (const row of rows) {
+      const c = parseContact(row);
+      if (c) return c.id;
+    }
+    return null;
+  }
+
+  // Creates a contact with its pairing on `inboxId` (admin token), the pairing Chatwoot keys a
+  // WhatsApp contact by (its number without the `+`). The fork answers
+  // `{ payload: { contact, contact_inbox } }`; the pairing's id is null when the answer has none.
+  async createContactInInbox(p: {
+    inboxId: number;
+    phone: string;
+    name?: string | null;
+  }): Promise<{ contactId: number; contactInboxId: number | null }> {
+    const res = (await this.request(
+      this.config.adminToken,
+      "POST",
+      "/contacts",
+      {
+        inbox_id: p.inboxId,
+        phone_number: p.phone,
+        ...(p.name ? { name: p.name } : {}),
+      },
+    )) as { payload?: unknown } | null;
+    const payload = res?.payload as
+      | { contact?: unknown; contact_inbox?: unknown }
+      | undefined;
+    const c = parseContact(payload?.contact ?? payload);
+    if (!c) throw new ChatwootApiError(502, "POST /contacts: missing id");
+    return { contactId: c.id, contactInboxId: idOf(payload?.contact_inbox) };
+  }
+
+  // The contact's pairing on an inbox, created when it has none. Chatwoot finds an existing pairing by
+  // its source id, so a call for a pairing that exists answers that one. Null when the answer names
+  // no id.
+  async ensureContactInbox(p: {
+    contactId: number;
+    inboxId: number;
+    sourceId: string;
+  }): Promise<number | null> {
+    const res = await this.request(
+      this.config.adminToken,
+      "POST",
+      `/contacts/${p.contactId}/contact_inboxes`,
+      { inbox_id: p.inboxId, source_id: p.sourceId },
+    );
+    return idOf(res);
+  }
+
+  // Whether the inbox keeps one conversation per contact (`lock_to_single_conversation`), which is
+  // what decides where Chatwoot puts the contact's next message. False when the inbox does not say.
+  async inboxLocksToSingleConversation(inboxId: number): Promise<boolean> {
+    const inbox = (await this.getInbox(inboxId)) as {
+      lock_to_single_conversation?: unknown;
+    } | null;
+    return inbox?.lock_to_single_conversation === true;
   }
 
   // Creates a contact (admin token) and returns its id. Chatwoot answers 422 when the email, the

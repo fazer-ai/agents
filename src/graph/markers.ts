@@ -26,7 +26,8 @@ type SystemMarker =
   | "called_off"
   | "turn_review_veto"
   | "turn_review_held"
-  | "set_aside";
+  | "set_aside"
+  | "proactive_record";
 
 // A message's type, read like `msgType` (./trace.ts): one rebuilt from a checkpoint may carry only
 // `_getType`. Every reader of tool results here uses it, so a pairing and the predicate it feeds
@@ -300,6 +301,52 @@ export function nudgeMessage(
       ...sourceStamp(source),
     },
   });
+}
+
+// THE SEND RECORD OF A PROACTIVE MESSAGE (../modules/proactive-messages/record.ts): an automatic
+// message the business system sent the customer, written into the agent's thread so the next turn
+// knows what the customer is answering. Our words about someone else's send, so it carries a marker
+// like the attendant's note does, and the conversation it went out on (NULL claims no attendance, as
+// for an ingested message). `answerUntil` is when a reply stops counting as an answer to it, which
+// the memory compaction reads to keep the record while that window is open.
+const PROACTIVE_RECORD_KWARG = "fazerProactiveRecord";
+
+export function proactiveRecordMessage(
+  conversationId: number | null,
+  text: string,
+  record: { dispatchId: string; answerUntil: Date | null },
+  id?: string,
+  sentAt?: Date | null,
+): HumanMessage {
+  return new HumanMessage({
+    ...(id ? { id } : {}),
+    content: text,
+    additional_kwargs: {
+      [MARKER_KWARG]: "proactive_record" satisfies SystemMarker,
+      [PROACTIVE_RECORD_KWARG]: {
+        dispatchId: record.dispatchId,
+        answerUntil: record.answerUntil?.toISOString() ?? null,
+      },
+      ...(conversationId === null ? {} : conversationStamp(conversationId)),
+      ...sentAtStamp(sentAt),
+    },
+  });
+}
+
+export function isProactiveRecord(message: BaseMessage): boolean {
+  return hasMarker(message, "proactive_record");
+}
+
+// Whether a send record still answers for its dispatch at `now`: its window has not closed. A record
+// with no readable window is not kept, so a damaged stamp can never pin a message forever.
+export function proactiveRecordOpen(message: BaseMessage, now: Date): boolean {
+  if (!isProactiveRecord(message)) return false;
+  const bag = message.additional_kwargs?.[PROACTIVE_RECORD_KWARG] as
+    | { answerUntil?: unknown }
+    | undefined;
+  const until =
+    typeof bag?.answerUntil === "string" ? Date.parse(bag.answerUntil) : NaN;
+  return Number.isFinite(until) && until > now.getTime();
 }
 
 // The playground's simulated follow-up carries the same marker, unstamped: a session belongs to no

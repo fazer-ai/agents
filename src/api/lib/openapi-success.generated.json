@@ -8382,6 +8382,7 @@
               "heartbeat",
               "kanban.card_moved",
               "llm.usage",
+              "proactive_message.failed",
               "tenant.created"
             ],
             "type": "string"
@@ -8954,6 +8955,277 @@
         "resumedAt",
         "tripped",
         "windowStart"
+      ],
+      "type": "object"
+    },
+    "ProactiveDefinitionDto": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "answerWindowHours": {
+          "type": "number"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "inboxId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inboxSupportsTemplates": {
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/components/schemas/ProactiveOption"
+          },
+          "type": "array"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ProactiveTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "answerWindowHours",
+        "createdAt",
+        "description",
+        "id",
+        "inboxId",
+        "inboxSupportsTemplates",
+        "key",
+        "name",
+        "options",
+        "template",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ProactiveDispatchDto": {
+      "properties": {
+        "answerUntil": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chatwootConversationId": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "conversationId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sentAt": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "answerUntil",
+        "chatwootConversationId",
+        "conversationId",
+        "createdAt",
+        "eventId",
+        "id",
+        "key",
+        "reason",
+        "sentAt",
+        "status",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ProactiveInboxOption": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supportsTemplates": {
+          "type": "boolean"
+        },
+        "templates": {
+          "items": {
+            "$ref": "#/components/schemas/TemplateDefinition"
+          },
+          "type": "array"
+        },
+        "templatesRead": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "supportsTemplates",
+        "templates",
+        "templatesRead"
+      ],
+      "type": "object"
+    },
+    "ProactiveOption": {
+      "properties": {
+        "behavior": {
+          "properties": {
+            "type": {
+              "enum": [
+                "agent"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        "index": {
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "behavior",
+        "index",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ProactiveTemplate": {
+      "properties": {
+        "bodyFields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "buttonFields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "category": {
+          "type": "string"
+        },
+        "headerFields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "language": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bodyFields",
+        "buttonFields",
+        "category",
+        "headerFields",
+        "language",
+        "name"
       ],
       "type": "object"
     },
@@ -13454,6 +13726,42 @@
           "instance",
           "openThemes",
           "runs"
+        ],
+        "type": "object"
+      }
+    },
+    "DELETE /v1/proactive-messages/{id}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "ok": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "instance",
+          "ok"
         ],
         "type": "object"
       }
@@ -20638,6 +20946,147 @@
         "type": "object"
       }
     },
+    "GET /v1/proactive-messages": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "proactiveMessages": {
+            "items": {
+              "$ref": "#/components/schemas/ProactiveDefinitionDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance",
+          "proactiveMessages"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/proactive-messages/inboxes": {
+      "200": {
+        "properties": {
+          "inboxes": {
+            "items": {
+              "$ref": "#/components/schemas/ProactiveInboxOption"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "inboxes",
+          "instance"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/proactive-messages/{id}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "proactiveMessage": {
+            "$ref": "#/components/schemas/ProactiveDefinitionDto"
+          }
+        },
+        "required": [
+          "instance",
+          "proactiveMessage"
+        ],
+        "type": "object"
+      }
+    },
+    "GET /v1/proactive-messages/{id}/dispatches": {
+      "200": {
+        "properties": {
+          "dispatches": {
+            "items": {
+              "$ref": "#/components/schemas/ProactiveDispatchDto"
+            },
+            "type": "array"
+          },
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "dispatches",
+          "instance"
+        ],
+        "type": "object"
+      }
+    },
     "GET /v1/tenant-settings": {
       "200": {
         "properties": {
@@ -21356,8 +21805,8 @@
       "200": {
         "properties": {
           "events": {
-            "maxItems": 12,
-            "minItems": 12,
+            "maxItems": 13,
+            "minItems": 13,
             "prefixItems": [
               {
                 "enum": [
@@ -21422,6 +21871,12 @@
               {
                 "enum": [
                   "channel.disconnected"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "proactive_message.failed"
                 ],
                 "type": "string"
               },
@@ -22244,6 +22699,39 @@
         "required": [
           "instance",
           "monitor"
+        ],
+        "type": "object"
+      }
+    },
+    "PATCH /v1/proactive-messages/{id}": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "proactiveMessage": {
+            "$ref": "#/components/schemas/ProactiveDefinitionDto"
+          }
+        },
+        "required": [
+          "instance",
+          "proactiveMessage"
         ],
         "type": "object"
       }
@@ -25767,6 +26255,16 @@
           "ack": {
             "type": "boolean"
           },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "outcome": {
             "enum": [
               "duplicate",
@@ -25774,8 +26272,23 @@
               "invalid",
               "no-mapper",
               "queued",
+              "refused",
+              "status",
               "uncorrelated"
             ],
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
             "type": "string"
           }
         },
@@ -26646,6 +27159,39 @@
         "required": [
           "instance",
           "monitor"
+        ],
+        "type": "object"
+      }
+    },
+    "POST /v1/proactive-messages": {
+      "200": {
+        "properties": {
+          "instance": {
+            "properties": {
+              "instanceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "instanceId",
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "proactiveMessage": {
+            "$ref": "#/components/schemas/ProactiveDefinitionDto"
+          }
+        },
+        "required": [
+          "instance",
+          "proactiveMessage"
         ],
         "type": "object"
       }

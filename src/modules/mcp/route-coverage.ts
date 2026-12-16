@@ -104,6 +104,17 @@ export const ROUTE_COVERAGE: Record<string, Coverage> = {
   "POST /v1/business-hours/": { tool: "business_hours_create" },
   "PATCH /v1/business-hours/:id": { tool: "business_hours_update" },
   "DELETE /v1/business-hours/:id": { tool: "business_hours_delete" },
+  "GET /v1/proactive-messages/": { tool: "proactive_message_list" },
+  "GET /v1/proactive-messages/inboxes": { tool: "proactive_message_inboxes" },
+  "GET /v1/proactive-messages/:id": {
+    gap: "one proactive message by id (proactive_message_list returns every field)",
+  },
+  "POST /v1/proactive-messages/": { tool: "proactive_message_create" },
+  "PATCH /v1/proactive-messages/:id": { tool: "proactive_message_update" },
+  "DELETE /v1/proactive-messages/:id": { tool: "proactive_message_delete" },
+  "GET /v1/proactive-messages/:id/dispatches": {
+    tool: "proactive_message_dispatches",
+  },
   "GET /v1/chatwoot/deployment": { tool: "instance_list" },
   "POST /v1/chatwoot/deployment": { tool: "deployment_connect" },
   "PATCH /v1/chatwoot/deployment": { tool: "deployment_update" },

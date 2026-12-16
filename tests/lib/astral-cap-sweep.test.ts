@@ -594,6 +594,8 @@ const BARE_SLICES: Record<
   "src/modules/other-inboxes/context.ts": [1, "array"],
   "src/modules/other-inboxes/read.ts": [1, "array"],
   "src/modules/playground/service.ts": [1, "array"],
+  // The data fields a send record lists: `Object.entries(data).slice(0, DATA_FIELDS_MAX)`.
+  "src/modules/proactive-messages/record.ts": [1, "array"],
   // The page of a document list: `rows.slice(0, take)` keeps the first `take` rows.
   "src/modules/rag/documents.ts": [1, "array"],
   // The balloon's own LINES, cut from the array `split("\n")` returned, to ask whether the run at

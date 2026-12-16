@@ -1,0 +1,89 @@
+# Proactive messages fired by an external system
+
+An operator registers, on an agent, the messages their own system may send to a customer on its own initiative: an appointment reminder, a notice, a request to confirm. The system fires one by key and phone number through a `GENERIC` integration's receptor, the message goes out as an approved WhatsApp template, and the agent reads a record of the send before the customer's reply, so the reply is understood and the conversation continues with it.
+
+Code: `src/modules/proactive-messages/` (definition, dispatch, record, template, channel adapter), the receptor branch in `src/modules/webhooks/inbound/service.ts`, REST in `src/api/v1/proactive-messages.controller.ts`, MCP in `src/modules/mcp/proactive-messages.ts`, the console tab in `src/client/pages/agents/ProactiveMessagesTab.tsx`.
+
+## The definition (`ProactiveMessageDefinition`)
+
+One row per message, owned by an agent:
+
+- `key`: what the external system sends as `message`. Unique per workspace (`@@unique([tenantId, key])`), so a key names one message whatever agent it lives on. A taken key is refused with 409 (`errors.proactiveKeyTaken`), on create and on a rename.
+- `name`, `description`: the description is what the agent reads in the record of each send (what the message is and how to act on replies).
+- `inboxId`: one of the agent's own inboxes. Another agent's inbox is refused (`errors.proactiveInboxNotAgents`).
+- `template`: `{ name, language, category, bodyFields, headerFields, buttonFields }`. Each variable of the template, in reading order, maps to a field of the dispatch `data`. `buttonFields` has one entry per button: the field that ends a dynamic URL button, empty otherwise. When the inbox can send templates and Chatwoot answers, the template is checked against the inbox's approved templates on every write.
+- `options`: one per quick-reply button, `{ index, text, behavior: { type: "agent" } }`. `index` is the button's position in the template, and an option naming a button that is not a quick reply is refused (`errors.proactiveOptionNoButton`), as is a repeated one. The only behavior today is `agent`: the tap reaches the agent as the customer's answer and the agent decides. The shape is the one a fixed action per option will extend.
+- `answerWindowHours` (1 to 720, default 168): how long a reply still counts as an answer to a send. The record says until when.
+
+Only an official WhatsApp API inbox (`Channel::Whatsapp` with provider `whatsapp_cloud`, `inboxSupportsTemplates`) can send a template. A definition on any other inbox can be saved, the console and the definition DTO (`inboxSupportsTemplates`) say it cannot send, and every dispatch to it is refused with `unsupported_inbox`.
+
+## Firing one: the receptor
+
+The external system POSTs to a `GENERIC` integration's receptor (`/api/v1/integrations/inbound/:routeToken`), authenticated the way that integration is (HMAC over the raw body by default, see integrations.md). A body whose `kind` is `proactive_message` or `proactive_message.status` takes this branch instead of the conversation-ref event.
+
+```json
+{
+  "event_id": "unique-id-of-this-send",
+  "kind": "proactive_message",
+  "message": "appointment_reminder",
+  "to": { "phone": "+5521999999999" },
+  "data": { "name": "Ana", "date": "18/12", "time": "14:00" }
+}
+```
+
+- `event_id` is the idempotency key, unique per integration (`@@unique([tenantId, integrationInstanceId, eventId])`). A replay answers `duplicate` with the dispatch's current status and sends nothing again. A body without a non-blank `event_id` of up to 512 characters answers 400 and records nothing.
+- `to.phone` is normalized to E.164 (`+` and 8 to 15 digits, bare digits gain the `+`).
+- The answer is synchronous and names the dispatch: `{ ack, outcome, delivery_id, status, reason }`, where `delivery_id` is the dispatch id.
+
+Refused before anything is sent (`outcome: "refused"`, `status: "refused"`), in the order a sender fixes them: `unknown_key`, `unsupported_inbox`, `invalid_phone`, `invalid_data` (`data` not an object), `missing_field: a, b` (a field the template needs is absent or blank). A refusal is recorded as a dispatch too, so the console and the status question show it.
+
+An accepted message answers `queued`, writes an `InboundDelivery` (`dedupeKey` `proactive:<eventId>`) and is processed like every inbound delivery: detached after the ack, and re-dispatched by the inbound sweep if the process dies first. A test reception never fires one (`ignored`), because the send would reach a real phone.
+
+### The status question
+
+```json
+{ "event_id": "unique-id-of-this-send", "kind": "proactive_message.status" }
+```
+
+Same receptor and same authentication. The answer carries `status` and `reason`, or `status: "unknown"` with `delivery_id: null` for an `event_id` never received on this integration.
+
+Statuses: `queued`, `sending`, `sent`, `delivered`, `read`, `failed`, `refused`, `not_sent`. `sent`, `delivered` and `read` only move forward.
+
+## The dispatch (`runProactiveDispatch`)
+
+The claim is a compare-and-set from `queued` to `sending`, so a dispatch runs at most once. A dispatch found in `sending` (the process died mid-send) ends `failed` with `interrupted` rather than risk a second message. Then, in order:
+
+1. The definition still exists (`not_sent`, `definition_deleted`) and the agent is enabled (`not_sent`, `agent_disabled`).
+2. The inbox can still send (`failed`, `unsupported_inbox`), the template is still approved and fits (`failed`, `template_unusable: ...`), and every field is present (`failed`, `missing_field: ...`).
+3. A test-mode agent only reaches a conversation where the test was switched on. The conversation is looked up without opening anything, and when it is not one under test the dispatch ends `not_sent` with `test_mode`.
+4. The conversation: the contact is found by phone in Chatwoot, or created in the inbox. An inbox that locks to a single conversation reuses the contact's latest one, whatever its status. Otherwise the newest unresolved conversation in that inbox is reused, and a new one is opened (`pending`) when there is none. A person holding the conversation does not stop the send: the template goes out and the record lands in the thread, like any other proactive send.
+5. The send waits for a turn in flight to clear, then goes through `sendWithinProactiveLimit` (source `proactive-message`): over the per-conversation limit it ends `not_sent` with `proactive_limit`, under the account breaker with `proactive_breaker` (proactive-breaker.md).
+6. Sent: `chatwootMessageId`, `sentAt` and `answerUntil` are stored, and the record is ingested.
+
+Any error the channel throws ends the dispatch `failed` with `channel_error: <message>`. The function never throws into the delivery processor.
+
+## What the agent reads
+
+The send is ingested into the conversation's thread as a `proactive_record` message (`proactiveRecordMessage` in `src/graph/markers.ts`, ingest role `proactive_record`, id `ingest:<chatwootMessageId>`), so the next turn sees it in place, before the reply. The text (`renderSendRecord`, pt-BR) says it is a system record of an automatic message, not written by the agent or by a person, then the message name, the definition's description, the text as sent, the data inside a fence, the options with what each does, and the answer window's end in the agent's timezone.
+
+While an agent has at least one definition, its system prompt carries a `<mensagens-automaticas>` section (`PROACTIVE_PROMPT_SECTION`): read the record as context, treat a reply inside the window as an answer to it, and never claim an action happened because an option was tapped.
+
+Compaction keeps every record whose window is still open: they are left out of the summary and kept as messages after it, so an answer that arrives after a compaction still finds its record (`src/modules/memory/compact.ts`).
+
+## Delivery and failure
+
+Chatwoot's `message_updated` for the outgoing template is matched to its dispatch by instance and message id (`observeProactiveDelivery`, called from the Agent Bot webhook). A delivery status moves `sent` to `delivered` to `read`, never back. An `external_error` or a `failed` status ends the dispatch `failed` with the channel's error as `reason` (a number without WhatsApp, for example), and the usual channel-failure resend does not run for it.
+
+Every dispatch that ends `failed` or `not_sent` emits the outbound webhook event `proactive_message.failed` with `{ event_id, key, status, reason }`, once (api-and-fleet.md). A sync refusal does not emit it: the sender already has the answer.
+
+## Configuration surfaces
+
+- Console: the agent editor's "Proactive messages" tab (hidden for voice and monitoring agents). It lists the definitions, edits one with the inbox picker and its capability warning, the template picker, the variable to field mapping, the options read off the quick-reply buttons and the answer window, shows a copyable example payload with the receptor URL of a `GENERIC` integration, and lists each definition's recent dispatches with status and reason.
+- REST, `/v1/proactive-messages`: `GET /?agentId=`, `GET /inboxes?agentId=` (each inbox's capability and templates), `GET /:id`, `POST /` (with `agentId` in the body), `PATCH /:id`, `DELETE /:id`, `GET /:id/dispatches?limit=` (newest first, up to 100). Writes are audited as `proactive_message.create`, `.update` and `.delete`.
+- MCP: `proactive_message_list`, `proactive_message_inboxes`, `proactive_message_dispatches` (read scope), `proactive_message_create`, `proactive_message_update`, `proactive_message_delete` (dry run first).
+
+## Limits of v1
+
+- Only the official WhatsApp API sends. A session (Baileys, Z-API) inbox cannot send a template and is refused.
+- An option's behavior is always `agent`. A fixed action per option (a tap that confirms in the operator's system without a turn) is the next step and the stored shape is ready for it.
+- Deleting a definition keeps its dispatches (the reference is cleared). A later dispatch with that key is refused `unknown_key`.

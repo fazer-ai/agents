@@ -25,6 +25,7 @@ export const OUTBOUND_EVENTS = [
   "document.approval_outcome",
   "channel.connected",
   "channel.disconnected",
+  "proactive_message.failed",
   "heartbeat",
 ] as const;
 

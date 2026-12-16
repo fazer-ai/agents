@@ -1,0 +1,927 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import type { BaseMessage } from "@langchain/core/messages";
+import { MemorySaver } from "@langchain/langgraph-checkpoint";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/../generated/prisma/client";
+import { decryptJson, encryptJson } from "@/api/lib/crypto";
+import { contactInboxThreadId } from "@/graph/checkpointer";
+import { ingestHandler } from "@/graph/ingest-job";
+import { isProactiveRecord } from "@/graph/markers";
+import { loadAgentConfig } from "@/graph/prepare";
+import { buildThreadStateGraph } from "@/graph/thread-state";
+import { runScopedOn, type TenantContext } from "@/lib/tenancy";
+import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { settleFlowEvents } from "@/modules/flowlog/scheduled";
+import { createIntegrationInstance } from "@/modules/integrations/service";
+import type { VerifiedToken } from "@/modules/mcp/oauth/tokens";
+import {
+  proactiveMessageCreate,
+  proactiveMessageDispatches,
+} from "@/modules/mcp/proactive-messages";
+import { chatwootProactiveChannel } from "@/modules/proactive-messages/chatwoot-channel";
+import type { ProactiveDefinitionWrite } from "@/modules/proactive-messages/definition";
+import {
+  observeProactiveDelivery,
+  type ProactiveDispatchDeps,
+  runProactiveDispatch,
+} from "@/modules/proactive-messages/dispatch";
+import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
+import {
+  createProactiveDefinition,
+  listProactiveDispatches,
+  updateProactiveDefinition,
+} from "@/modules/proactive-messages/service";
+import { claimDueTrafficJobs } from "@/modules/scheduler/service";
+import type { TemplateDefinition } from "@/modules/service-window/service";
+import { DEFAULT_SIGNATURE_HEADER } from "@/modules/webhooks/inbound/auth";
+import {
+  processInboundDelivery,
+  receiveInbound,
+} from "@/modules/webhooks/inbound/service";
+import { dbProbeFailed } from "@/tests/db-gate";
+import { seedChatwootInstance } from "../utils/chatwoot";
+import { flowLogRows } from "../utils/flowlog";
+
+// A proactive message end to end (docs/proactive-messages.md): an external system fires a key and a
+// phone through the GENERIC receptor, and the template goes out on the conversation Chatwoot would
+// put the customer's reply in, past the same gates as a nudge, with a record in the agent's history.
+// Real database, the real Chatwoot adapter over an in-memory Chatwoot.
+
+const appUrl = process.env.TEST_APP_DATABASE_URL;
+const suUrl = process.env.MIGRATION_DATABASE_URL;
+let dbUp = false;
+let su: PrismaClient | undefined;
+let app: PrismaClient | undefined;
+if (appUrl && suUrl) {
+  try {
+    su = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl }),
+    });
+    await su.$queryRaw`SELECT 1`;
+    app = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: appUrl }),
+    });
+    await app.$queryRaw`SELECT 1`;
+    dbUp = true;
+  } catch (err) {
+    dbUp = dbProbeFailed(err);
+  }
+}
+const appDb = app as PrismaClient;
+const suDb = su as PrismaClient;
+
+const SLUG = `proactive-${process.pid}`;
+const SECRET = "proactive-hmac-secret";
+const sign = (body: string) =>
+  createHmac("sha256", SECRET).update(body).digest("hex");
+
+const TEMPLATE: TemplateDefinition = {
+  name: "lembrete_consulta",
+  language: "pt_BR",
+  category: "UTILITY",
+  parameterFormat: "NAMED",
+  header: null,
+  body: "Olá {{nome}}, sua consulta é amanhã às {{horario}}.",
+  footer: null,
+  buttons: [
+    { type: "QUICK_REPLY", text: "Confirmar", url: null },
+    { type: "QUICK_REPLY", text: "Remarcar", url: null },
+  ],
+  examples: { header: [], body: ["Ana", "14:30"], buttons: [] },
+};
+
+// An in-memory Chatwoot account: contacts by phone, their conversations, the messages sent.
+interface FakeConversation {
+  id: number;
+  inboxId: number;
+  contactId: number;
+  status: string;
+  assigneeId: number | null;
+}
+// Ids keep growing across resets, as Chatwoot's do: a message id names one message of the account.
+let nextChatwootId = 5000;
+function fakeChatwoot() {
+  const state = {
+    get nextId() {
+      return nextChatwootId;
+    },
+    set nextId(v: number) {
+      nextChatwootId = v;
+    },
+    contacts: new Map<string, number>(),
+    pairings: new Map<string, number>(),
+    conversations: [] as FakeConversation[],
+    sent: [] as Array<{
+      conversationId: number;
+      messageId: number;
+      payload: Record<string, unknown>;
+    }>,
+    lockToSingle: false,
+    templates: [TEMPLATE],
+    sendFails: null as string | null,
+  };
+  const pairing = (contactId: number, inboxId: number) => {
+    const key = `${contactId}:${inboxId}`;
+    let id = state.pairings.get(key);
+    if (id === undefined) {
+      id = state.nextId++;
+      state.pairings.set(key, id);
+    }
+    return id;
+  };
+  const client = {
+    findContactIdByPhone: async (phone: string) =>
+      state.contacts.get(phone) ?? null,
+    createContactInInbox: async (p: { inboxId: number; phone: string }) => {
+      const id = state.nextId++;
+      state.contacts.set(p.phone, id);
+      return { contactId: id, contactInboxId: pairing(id, p.inboxId) };
+    },
+    ensureContactInbox: async (p: { contactId: number; inboxId: number }) =>
+      pairing(p.contactId, p.inboxId),
+    listContactConversations: async (contactId: number) =>
+      state.conversations
+        .filter((c) => c.contactId === contactId)
+        .map((c) => ({
+          id: c.id,
+          inboxId: c.inboxId,
+          status: c.status,
+          canReply: null,
+        })),
+    inboxLocksToSingleConversation: async () => state.lockToSingle,
+    createConversation: async (p: {
+      inboxId: number;
+      contactId: number;
+      status?: string;
+    }) => {
+      const c: FakeConversation = {
+        id: state.nextId++,
+        inboxId: p.inboxId,
+        contactId: p.contactId,
+        status: p.status ?? "open",
+        assigneeId: null,
+      };
+      state.conversations.push(c);
+      return { id: c.id, inboxId: c.inboxId, status: c.status, canReply: null };
+    },
+    listTemplateDefinitions: async () => state.templates,
+    sendTemplate: async (
+      conversationId: number,
+      payload: Record<string, unknown>,
+    ) => {
+      if (state.sendFails) throw new Error(state.sendFails);
+      const messageId = state.nextId++;
+      state.sent.push({ conversationId, messageId, payload });
+      return { id: messageId };
+    },
+  };
+  return { state, client: client as unknown as ChatwootClient };
+}
+
+let tenantId = 0n;
+let instanceId = 0n;
+let agentId = 0n;
+let otherAgentId = 0n;
+let inboxDbId = 0n;
+let baileysInboxId = 0n;
+let otherAgentInboxId = 0n;
+let genericId = 0n;
+let route = "";
+let definitionId = 0n;
+const CW_INBOX = 77;
+const ctx = (): TenantContext => ({
+  tenantId,
+  userId: null,
+  role: "TENANT_ADMIN",
+});
+
+let cw = fakeChatwoot();
+const channelFor = (p: { tenantId: bigint; agentId: bigint }) =>
+  chatwootProactiveChannel({
+    ...p,
+    deps: { base: appDb, makeClient: async () => cw.client },
+  });
+const serviceDeps = () => ({
+  base: appDb,
+  channel: (a: bigint) => channelFor({ tenantId, agentId: a }),
+});
+
+const post = async (body: Record<string, unknown>) => {
+  const raw = JSON.stringify(body);
+  return receiveInbound({
+    routeToken: route,
+    rawBody: raw,
+    getHeader: (n) =>
+      n.toLowerCase() === DEFAULT_SIGNATURE_HEADER ? sign(raw) : null,
+    base: appDb,
+  });
+};
+
+const dispatchDeps = (
+  extra: Partial<ProactiveDispatchDeps> = {},
+): ProactiveDispatchDeps => ({
+  channel: channelFor,
+  turnDeadline: () => Date.now(),
+  ...extra,
+});
+
+// The receptor's ack, then the dispatch the route runs detached, here awaited.
+async function fire(
+  body: Record<string, unknown>,
+  deps: Partial<ProactiveDispatchDeps> = {},
+) {
+  const r = await post(body);
+  if (r.deliveryId !== undefined && r.tenantId !== undefined)
+    await processInboundDelivery({
+      deliveryId: r.deliveryId,
+      tenantId: r.tenantId,
+      base: appDb,
+      deps: { proactive: dispatchDeps(deps) },
+    });
+  return r;
+}
+
+const dispatchOf = (eventId: string) =>
+  suDb.proactiveDispatch.findFirstOrThrow({ where: { tenantId, eventId } });
+
+const event = (eventId: string, extra: Record<string, unknown> = {}) => ({
+  event_id: eventId,
+  kind: "proactive_message",
+  message: "lembrete",
+  to: { phone: "+55 21 99999-0001" },
+  data: { patient: "Ana", time: "14:30" },
+  ...extra,
+});
+
+function principal(): VerifiedToken {
+  return {
+    userId: 1n,
+    tenantId,
+    role: "TENANT_ADMIN",
+    scopes: ["mcp:read", "mcp:write"],
+    clientId: "c",
+    jti: "j",
+  };
+}
+
+const definitionInput = (
+  over: Partial<ProactiveDefinitionWrite> = {},
+): ProactiveDefinitionWrite => ({
+  key: "lembrete",
+  name: "Lembrete de consulta",
+  inboxId: String(inboxDbId),
+  description: "Lembra o paciente da consulta de amanhã.",
+  template: {
+    name: "lembrete_consulta",
+    language: "pt_BR",
+    category: "UTILITY",
+    bodyFields: ["patient", "time"],
+    headerFields: [],
+    buttonFields: ["", ""],
+  },
+  options: [
+    { index: 0, text: "Confirmar", behavior: { type: "agent" } },
+    { index: 1, text: "Remarcar", behavior: { type: "agent" } },
+  ],
+  ...over,
+});
+
+describe.skipIf(!dbUp)("proactive messages", () => {
+  beforeAll(async () => {
+    const t = await suDb.tenant.create({ data: { name: SLUG, slug: SLUG } });
+    tenantId = t.id;
+    const inst = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 1,
+      baseUrl: `https://${SLUG}.test.local`,
+      adminToken: encryptJson("ADMIN"),
+    });
+    instanceId = inst.id;
+    const mkAgent = async (name: string) =>
+      (
+        await suDb.agent.create({
+          data: {
+            tenantId,
+            name,
+            systemPrompt: "x",
+            modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+            settings: {},
+          },
+        })
+      ).id;
+    agentId = await mkAgent("Atendente");
+    otherAgentId = await mkAgent("Outro");
+    const mkInbox = async (cwInbox: number, agent: bigint, provider: string) =>
+      (
+        await suDb.inbox.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            chatwootInboxId: cwInbox,
+            name: `Inbox ${cwInbox}`,
+            channelType: "Channel::Whatsapp",
+            provider,
+            agentId: agent,
+          },
+        })
+      ).id;
+    inboxDbId = await mkInbox(CW_INBOX, agentId, "whatsapp_cloud");
+    baileysInboxId = await mkInbox(78, agentId, "baileys");
+    otherAgentInboxId = await mkInbox(79, otherAgentId, "whatsapp_cloud");
+    await suDb.chatwootAgentBot.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        agentId,
+        chatwootAgentBotId: 11,
+        accessToken: encryptJson("BOT"),
+        webhookSecret: encryptJson("s"),
+        webhookRouteTokenHash: `${SLUG}-bot`,
+        name: "bot",
+      },
+    });
+    const v = await suDb.vaultEntry.create({
+      data: { tenantId, name: "p-hmac", secret: encryptJson(SECRET) },
+      select: { id: true },
+    });
+    const g = await createIntegrationInstance(
+      ctx(),
+      {
+        catalogType: "GENERIC",
+        name: "Sistema da clínica",
+        inboundAuthStrategy: "HMAC_SHA256",
+        inboundSecretRef: `vault:${v.id}`,
+      },
+      appDb,
+    );
+    genericId = g.id;
+    route = g.routeToken as string;
+    await suDb.webhookSubscription.create({
+      data: {
+        tenantId,
+        url: "https://hooks.example/p",
+        events: ["proactive_message.failed"],
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await settleFlowEvents();
+    if (tenantId) {
+      await suDb.$executeRawUnsafe(
+        `DELETE FROM tenants WHERE id = ${tenantId}`,
+      );
+    }
+    await suDb.$disconnect();
+    await appDb.$disconnect();
+  });
+
+  const failedEvents = () =>
+    suDb.outboundWebhookDelivery.findMany({
+      where: { tenantId, event: "proactive_message.failed" },
+      orderBy: { id: "asc" },
+      select: { payload: true },
+    });
+
+  // ── the definition ──
+
+  test("a definition is saved against the inbox's approved template, and its options by button", async () => {
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput(),
+      serviceDeps(),
+    );
+    definitionId = BigInt(def.id);
+    expect(def).toMatchObject({
+      key: "lembrete",
+      inboxSupportsTemplates: true,
+      answerWindowHours: 168,
+      options: [
+        { index: 0, text: "Confirmar", behavior: { type: "agent" } },
+        { index: 1, text: "Remarcar", behavior: { type: "agent" } },
+      ],
+    });
+    const audit = await suDb.auditLog.count({
+      where: { tenantId, action: "proactive_message.create" },
+    });
+    expect(audit).toBe(1);
+  });
+
+  test("the key is unique across the workspace's agents, and a repeat is refused by name", async () => {
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        otherAgentId,
+        definitionInput({ inboxId: String(otherAgentInboxId) }),
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      translationKey: "errors.proactiveKeyTaken",
+    });
+  });
+
+  test("another agent's inbox is refused, and a template the inbox does not have is refused", async () => {
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({ key: "x1", inboxId: String(otherAgentInboxId) }),
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      translationKey: "errors.proactiveInboxNotAgents",
+    });
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({
+          key: "x2",
+          template: {
+            ...(definitionInput()
+              .template as ProactiveDefinitionWrite["template"]),
+            bodyFields: ["patient"],
+          },
+        }),
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      translationKey: "errors.serviceWindowTemplateBodyCount",
+    });
+  });
+
+  test("an inbox that cannot send a template is saved, marked so the editor warns", async () => {
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({ key: "sem_modelo", inboxId: String(baileysInboxId) }),
+      serviceDeps(),
+    );
+    expect(def.inboxSupportsTemplates).toBe(false);
+  });
+
+  test("the MCP preview writes nothing, and the apply goes through the same checks", async () => {
+    const args = {
+      agent_id: String(agentId),
+      key: "mcp_key",
+      name: "Pelo MCP",
+      inbox_id: String(inboxDbId),
+      template: {
+        name: "lembrete_consulta",
+        language: "pt_BR",
+        category: "UTILITY",
+        body_fields: ["patient", "time"],
+        button_fields: ["", ""],
+      },
+    };
+    const mcpDeps = { base: appDb, makeClient: async () => cw.client };
+    const preview = await proactiveMessageCreate(principal(), args, mcpDeps);
+    expect(preview).toMatchObject({ ok: true, data: { dryRun: true } });
+    expect(
+      await suDb.proactiveMessageDefinition.count({
+        where: { tenantId, key: "mcp_key" },
+      }),
+    ).toBe(0);
+    const dup = await proactiveMessageCreate(
+      principal(),
+      { ...args, key: "lembrete" },
+      mcpDeps,
+    );
+    expect(dup).toMatchObject({ ok: false });
+  });
+
+  // ── synchronous refusals ──
+
+  test("a missing data field is refused at once, recorded, and nothing is sent", async () => {
+    cw = fakeChatwoot();
+    const r = await fire(event("ev-missing", { data: { patient: "Ana" } }));
+    expect(r.outcome).toBe("refused");
+    expect(r.proactive).toMatchObject({
+      status: "refused",
+      reason: "missing_field: time",
+    });
+    expect(r.deliveryId).toBeUndefined();
+    expect(cw.state.sent).toEqual([]);
+    expect((await dispatchOf("ev-missing")).status).toBe("refused");
+  });
+
+  test("an unknown key, an invalid phone and an inbox without templates are refused before anything is sent", async () => {
+    cw = fakeChatwoot();
+    expect(
+      (await fire(event("ev-unknown", { message: "nao_existe" }))).proactive,
+    ).toMatchObject({ status: "refused", reason: "unknown_key" });
+    expect(
+      (await fire(event("ev-phone", { to: { phone: "12" } }))).proactive,
+    ).toMatchObject({ status: "refused", reason: "invalid_phone" });
+    expect(
+      (await fire(event("ev-inbox", { message: "sem_modelo" }))).proactive,
+    ).toMatchObject({ status: "refused", reason: "unsupported_inbox" });
+    expect(cw.state.sent).toEqual([]);
+    expect(cw.state.contacts.size).toBe(0);
+  });
+
+  // ── the dispatch ──
+
+  let firstMessageId = 0;
+  test("a phone with no contact gets a contact and a conversation, the template with both variables, and the agent's history the record", async () => {
+    cw = fakeChatwoot();
+    const r = await fire(event("ev-new"));
+    expect(r.outcome).toBe("queued");
+    expect(cw.state.contacts.get("+5521999990001")).toBeDefined();
+    expect(cw.state.conversations).toHaveLength(1);
+    const [sent] = cw.state.sent;
+    expect(sent?.conversationId).toBe(cw.state.conversations[0]?.id);
+    const tp = sent?.payload as {
+      processedParams: { body: Record<string, string> };
+      content: string;
+    };
+    expect(tp.processedParams.body).toEqual({ nome: "Ana", horario: "14:30" });
+    expect(tp.content).toContain("Olá Ana, sua consulta é amanhã às 14:30.");
+    firstMessageId = sent?.messageId ?? 0;
+
+    const row = await dispatchOf("ev-new");
+    expect(row).toMatchObject({
+      status: "sent",
+      chatwootMessageId: firstMessageId,
+      definitionId,
+    });
+    expect(row.answerUntil && row.sentAt).toBeTruthy();
+    expect(
+      (row.answerUntil as Date).getTime() - (row.sentAt as Date).getTime(),
+    ).toBe(168 * 3_600_000);
+    // Counted as our side speaking, so the proactive limit sees it.
+    expect(
+      await suDb.agentTurnDelivery.count({
+        where: {
+          tenantId,
+          conversationId: row.conversationId as bigint,
+          proactive: true,
+        },
+      }),
+    ).toBe(1);
+
+    // The record reaches the agent's thread through the ordinary ingestion job.
+    const contactInboxId = cw.state.pairings.values().next().value as number;
+    const [job] = (
+      await claimDueTrafficJobs(50, appDb, new Date(), tenantId)
+    ).filter((j) => j.kind === "INGEST_MESSAGE");
+    expect(job).toBeDefined();
+    const saver = new MemorySaver();
+    expect((await ingestHandler(job as never, appDb, saver)).outcome).toBe(
+      "done",
+    );
+    const state = await buildThreadStateGraph(saver).getState({
+      configurable: {
+        thread_id: contactInboxThreadId(tenantId, instanceId, contactInboxId),
+      },
+    });
+    const messages = ((state.values as { messages?: BaseMessage[] }).messages ??
+      []) as BaseMessage[];
+    expect(messages).toHaveLength(1);
+    const record = messages[0] as BaseMessage;
+    expect(isProactiveRecord(record)).toBe(true);
+    expect(record.id).toBe(`ingest:${firstMessageId}`);
+    expect(String(record.content)).toContain(
+      "Olá Ana, sua consulta é amanhã às 14:30.",
+    );
+    expect(String(record.content)).toContain("Não foi escrita por você");
+    // The job carried the text encrypted, never in its JSON payload.
+    expect(JSON.stringify((job as { payload: unknown }).payload)).not.toContain(
+      "Ana",
+    );
+    expect(
+      decryptJson<string>((job as { payloadSecret: string }).payloadSecret),
+    ).toContain("Lembrete de consulta");
+  });
+
+  test("the same event_id twice sends once, and the replay answers the first dispatch", async () => {
+    const before = cw.state.sent.length;
+    const r = await fire(event("ev-new"));
+    expect(r.outcome).toBe("duplicate");
+    expect(r.proactive?.status).toBe("sent");
+    expect(cw.state.sent.length).toBe(before);
+  });
+
+  test("the same event_id fired at once from several requests is accepted once", async () => {
+    const body = event("ev-race", { to: { phone: "+5521999990009" } });
+    const answers = await Promise.all([1, 2, 3, 4, 5].map(() => post(body)));
+    expect(answers.map((a) => a.outcome).sort()).toEqual([
+      "duplicate",
+      "duplicate",
+      "duplicate",
+      "duplicate",
+      "queued",
+    ]);
+    expect(
+      await suDb.proactiveDispatch.count({
+        where: { tenantId, eventId: "ev-race" },
+      }),
+    ).toBe(1);
+    const accepted = answers.find((a) => a.outcome === "queued");
+    if (accepted?.deliveryId !== undefined && accepted.tenantId !== undefined)
+      await processInboundDelivery({
+        deliveryId: accepted.deliveryId,
+        tenantId: accepted.tenantId,
+        base: appDb,
+        deps: { proactive: dispatchDeps() },
+      });
+    expect((await dispatchOf("ev-race")).status).toBe("sent");
+  });
+
+  test("a contact with an open conversation held by a person gets it there, nothing else changed", async () => {
+    cw = fakeChatwoot();
+    const contactId = 9100;
+    cw.state.contacts.set("+5521999990002", contactId);
+    cw.state.conversations.push(
+      {
+        id: 9200,
+        inboxId: CW_INBOX,
+        contactId,
+        status: "resolved",
+        assigneeId: null,
+      },
+      { id: 9201, inboxId: CW_INBOX, contactId, status: "open", assigneeId: 3 },
+    );
+    await fire(event("ev-held", { to: { phone: "+5521999990002" } }));
+    expect(cw.state.sent.map((s) => s.conversationId)).toEqual([9201]);
+    expect(cw.state.conversations).toHaveLength(2);
+    expect(cw.state.conversations[1]).toMatchObject({
+      status: "open",
+      assigneeId: 3,
+    });
+    expect((await dispatchOf("ev-held")).chatwootConversationId).toBe(9201);
+  });
+
+  test("on an inbox locked to one conversation, the last one is used even when resolved", async () => {
+    cw = fakeChatwoot();
+    cw.state.lockToSingle = true;
+    const contactId = 9300;
+    cw.state.contacts.set("+5521999990003", contactId);
+    cw.state.conversations.push(
+      {
+        id: 9301,
+        inboxId: CW_INBOX,
+        contactId,
+        status: "resolved",
+        assigneeId: null,
+      },
+      { id: 9302, inboxId: 1, contactId, status: "open", assigneeId: null },
+    );
+    await fire(event("ev-lock", { to: { phone: "+5521999990003" } }));
+    expect(cw.state.sent.map((s) => s.conversationId)).toEqual([9301]);
+  });
+
+  test("over the proactive limit nothing is sent, the outcome says so and the limit's line is written", async () => {
+    cw = fakeChatwoot();
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: { settings: { limits: { maxProactivePerDay: 1 } } },
+    });
+    try {
+      await fire(event("ev-limit-1", { to: { phone: "+5521999990004" } }));
+      await fire(event("ev-limit-2", { to: { phone: "+5521999990004" } }));
+      expect(cw.state.sent).toHaveLength(1);
+      const row = await dispatchOf("ev-limit-2");
+      expect(row).toMatchObject({
+        status: "not_sent",
+        reason: "proactive_limit",
+      });
+      const status = await post({
+        event_id: "ev-limit-2",
+        kind: "proactive_message.status",
+      });
+      expect(status).toMatchObject({
+        outcome: "status",
+        proactive: { status: "not_sent", reason: "proactive_limit" },
+      });
+      const lines = await flowLogRows(suDb, {
+        where: {
+          tenantId,
+          stage: "proactive_limit",
+          conversationId: row.conversationId,
+        },
+        orderBy: { id: "asc" },
+        select: { detail: true },
+      });
+      expect(lines.length).toBeGreaterThan(0);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { settings: {} },
+      });
+    }
+  });
+
+  test("a test-mode agent sends nothing to a contact outside the test gate, and creates nothing", async () => {
+    cw = fakeChatwoot();
+    await suDb.agent.update({ where: { id: agentId }, data: { mode: "test" } });
+    try {
+      await fire(event("ev-test", { to: { phone: "+5521999990005" } }));
+      expect(cw.state.sent).toEqual([]);
+      expect(cw.state.contacts.size).toBe(0);
+      expect(await dispatchOf("ev-test")).toMatchObject({
+        status: "not_sent",
+        reason: "test_mode",
+      });
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "production" },
+      });
+    }
+  });
+
+  test("a test-mode agent reaches a conversation where the test was switched on", async () => {
+    cw = fakeChatwoot();
+    const contactId = 9400;
+    cw.state.contacts.set("+5521999990006", contactId);
+    cw.state.conversations.push({
+      id: 9401,
+      inboxId: CW_INBOX,
+      contactId,
+      status: "open",
+      assigneeId: null,
+    });
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 9401,
+        inboxId: inboxDbId,
+        contactInboxId: 9402,
+        status: "open",
+        threadId: `${tenantId}:${instanceId}:9401`,
+        testActivatedAt: new Date(),
+      },
+    });
+    await suDb.agent.update({ where: { id: agentId }, data: { mode: "test" } });
+    try {
+      await fire(event("ev-test-on", { to: { phone: "+5521999990006" } }));
+      expect(cw.state.sent.map((s) => s.conversationId)).toEqual([9401]);
+    } finally {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { mode: "production" },
+      });
+    }
+  });
+
+  test("a number without WhatsApp ends failed, readable by event_id, and the failure event is delivered", async () => {
+    cw = fakeChatwoot();
+    await fire(event("ev-nowa", { to: { phone: "+5521999990007" } }));
+    const sent = cw.state.sent[0];
+    expect(sent).toBeDefined();
+    const matched = await observeProactiveDelivery({
+      tenantId,
+      chatwootInstanceId: instanceId,
+      chatwootMessageId: sent?.messageId as number,
+      status: null,
+      externalError: "131026: Message undeliverable",
+      base: appDb,
+    });
+    expect(matched).toBe(true);
+    const status = await post({
+      event_id: "ev-nowa",
+      kind: "proactive_message.status",
+    });
+    expect(status.proactive).toMatchObject({
+      status: "failed",
+      reason: "131026: Message undeliverable",
+    });
+    const events = (await failedEvents()).map(
+      (e) => (e.payload as { data: Record<string, unknown> }).data,
+    );
+    expect(events).toContainEqual({
+      event_id: "ev-nowa",
+      key: "lembrete",
+      status: "failed",
+      reason: "131026: Message undeliverable",
+    });
+    // A late `delivered` does not walk a failure back.
+    await observeProactiveDelivery({
+      tenantId,
+      chatwootInstanceId: instanceId,
+      chatwootMessageId: sent?.messageId as number,
+      status: "delivered",
+      externalError: null,
+      base: appDb,
+    });
+    expect((await dispatchOf("ev-nowa")).status).toBe("failed");
+  });
+
+  test("delivery statuses only move forward", async () => {
+    const row = await dispatchOf("ev-new");
+    const at = (status: string) =>
+      observeProactiveDelivery({
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootMessageId: row.chatwootMessageId as number,
+        status,
+        externalError: null,
+        base: appDb,
+      });
+    await at("read");
+    await at("delivered");
+    expect((await dispatchOf("ev-new")).status).toBe("read");
+  });
+
+  test("a message that is no dispatch's template is left to the reply path", async () => {
+    expect(
+      await observeProactiveDelivery({
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootMessageId: 123456789,
+        status: null,
+        externalError: "131000: x",
+        base: appDb,
+      }),
+    ).toBe(false);
+  });
+
+  test("a run that finds the dispatch already claimed sends nothing, and the dispatch ends failed", async () => {
+    cw = fakeChatwoot();
+    const row = await suDb.proactiveDispatch.create({
+      data: {
+        tenantId,
+        integrationInstanceId: genericId,
+        definitionId,
+        definitionKey: "lembrete",
+        eventId: "ev-interrupted",
+        status: "sending",
+      },
+    });
+    const status = await runProactiveDispatch({
+      tenantId,
+      dispatchId: row.id,
+      phone: "+5521999990008",
+      data: { patient: "Ana", time: "14:30" },
+      base: appDb,
+      deps: dispatchDeps(),
+    });
+    expect(status).toBe("failed");
+    expect(cw.state.sent).toEqual([]);
+    expect((await dispatchOf("ev-interrupted")).reason).toBe("interrupted");
+  });
+
+  test("the console's dispatch list shows the definition's recent dispatches with status and reason", async () => {
+    const list = await listProactiveDispatches(ctx(), definitionId, 50, appDb);
+    const byEvent = new Map(list.map((d) => [d.eventId, d]));
+    expect(byEvent.get("ev-missing")).toMatchObject({
+      status: "refused",
+      reason: "missing_field: time",
+    });
+    expect(byEvent.get("ev-new")?.status).toBe("read");
+    const viaMcp = await proactiveMessageDispatches(
+      principal(),
+      { proactive_message_id: String(definitionId) },
+      { base: appDb },
+    );
+    expect(viaMcp).toMatchObject({ ok: true });
+  });
+
+  test("the system prompt explains the mechanism only for an agent with a definition", async () => {
+    const load = (a: bigint) =>
+      runScopedOn(appDb, ctx(), (db) =>
+        loadAgentConfig(db, {
+          tenantId,
+          instanceId,
+          conversationId: 0,
+          agentId: a,
+          threadId: `${tenantId}:${instanceId}:0`,
+        }),
+      );
+    const withDefs = await load(agentId);
+    expect(withDefs?.systemPrompt).toContain(PROACTIVE_PROMPT_SECTION);
+    const bare = await suDb.agent.create({
+      data: {
+        tenantId,
+        name: "Sem mensagens",
+        systemPrompt: "x",
+        modelConfig: { provider: "openai", model: "gpt-5.4-mini" },
+        settings: {},
+      },
+    });
+    const without = await load(bare.id);
+    expect(without?.systemPrompt).not.toContain("<mensagens-automaticas>");
+  });
+
+  test("renaming a key to one already taken is refused", async () => {
+    const other = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({ key: "segundo" }),
+      serviceDeps(),
+    );
+    await expect(
+      updateProactiveDefinition(
+        ctx(),
+        BigInt(other.id),
+        { key: "lembrete" },
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+});

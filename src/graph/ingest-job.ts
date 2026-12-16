@@ -14,7 +14,11 @@ import {
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { getCheckpointer } from "./checkpointer";
-import { type IngestRole, ingestMessageIntoThread } from "./ingest";
+import {
+  type IngestRole,
+  ingestMessageIntoThread,
+  type ProactiveRecordMeta,
+} from "./ingest";
 import { heldParts } from "./ingest-dedup";
 import type { LatePart } from "./markers";
 import { buildThreadStateGraph } from "./thread-state";
@@ -103,6 +107,8 @@ export interface ArmIngestParams {
   };
   // See `IngestMessageParams.completesOnly`.
   completesOnly?: boolean;
+  // The dispatch of a `proactive_record` (`IngestMessageParams.record`).
+  record?: ProactiveRecordMeta;
   base?: PrismaClient;
 }
 
@@ -236,6 +242,12 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
         }
       : {}),
     ...(params.completesOnly ? { completesOnly: true } : {}),
+    ...(params.record
+      ? {
+          recordDispatchId: params.record.dispatchId,
+          recordAnswerUntil: params.record.answerUntil?.toISOString() ?? null,
+        }
+      : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined
       ? {
@@ -338,7 +350,9 @@ function parsePayload(
     instanceId === null ||
     agentId === null ||
     graphThreadId === null ||
-    (role !== "customer" && role !== "human_agent") ||
+    (role !== "customer" &&
+      role !== "human_agent" &&
+      role !== "proactive_record") ||
     conversationId === null ||
     contactInboxId === null ||
     messageId === null
@@ -360,7 +374,21 @@ function parsePayload(
     compactionEnabled: payload.compactionEnabled === true,
     lateParts: latePartsFrom(payload, text),
     completesOnly: payload.completesOnly === true,
+    ...(role === "proactive_record"
+      ? {
+          record: {
+            dispatchId: s("recordDispatchId") ?? "",
+            answerUntil: answerUntilOf(s("recordAnswerUntil")),
+          },
+        }
+      : {}),
   };
+}
+
+function answerUntilOf(raw: string | null): Date | null {
+  if (raw === null) return null;
+  const d = new Date(raw);
+  return Number.isFinite(d.getTime()) ? d : null;
 }
 
 export async function ingestHandler(
@@ -411,6 +439,7 @@ export async function ingestHandler(
     ...(p.lateParts ? { lateParts: p.lateParts } : {}),
     ...(p.completesOnly ? { completesOnly: true } : {}),
     role: p.role,
+    ...(p.record ? { record: p.record } : {}),
     sentAt: p.sentAt,
     base,
     ...(checkpointer ? { checkpointer } : {}),

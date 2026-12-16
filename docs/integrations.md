@@ -95,6 +95,10 @@ Consequences worth knowing:
 - **`GET /instances/:id` sets `Cache-Control: no-store`.** It is the only read that returns the decrypted token and nothing global sets the header (same treatment as `branding.controller.ts`).
 - **`POST /instances/:id/route-token` rotates.** It mints a new token, replaces both columns, and returns the plaintext. **The old URL stops resolving the moment it commits**, so the caller must tell the operator to update the provider — the editor does this with a danger-styled confirm. Rotation covers the two cases the stored copy cannot: a row created before the column existed (`routeToken` null — hash-only, plaintext gone for good) and a leaked URL. Outbound-only catalog entries (Calendar/Drive) have no inbound surface, so rotating one is a 400.
 
+### Proactive messages on the same receptor
+
+A `GENERIC` receptor also takes `kind: "proactive_message"` (fire a registered message by key to a phone number, sent as an approved WhatsApp template) and `kind: "proactive_message.status"` (ask where one stands), with the instance's own authentication. Their answers add `delivery_id`, `status` and `reason`, and two outcomes: `refused` and `status`. A body of either kind must be what the signature covers, and a test reception ignores it. The whole feature is in [proactive-messages.md](proactive-messages.md).
+
 ## Mappers (`src/modules/integrations/mappers.ts`)
 
 A mapper is a **pure translator**: `(raw: unknown) => MapResult`. No DB, no network, no LLM (correlation/idempotency/dispatch happen in the receptor around it). It returns `{ ok: true, event: { kind, externalId, dedupeKey, occurredAt?, ...allowlisted fields } }`, or `{ ok: false, reason: "unhandled" }` for payloads it deliberately skips, or `{ ok: false, reason: "invalid", detail }` when the shape should have matched and did not (`detail` = zod issue paths only, never values). Shape validated with zod per integration; optional provider fields that arrive as explicit `null` (Asaas does this) use `.nullish()`, not bare `.optional()`.

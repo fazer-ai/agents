@@ -49,6 +49,7 @@ describe("the editor of a text agent", () => {
       "Redirect",
       "Tools",
       "Knowledge",
+      "Proactive messages",
       "Playground",
       "Channels",
     ]);

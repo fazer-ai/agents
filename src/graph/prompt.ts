@@ -7,6 +7,11 @@ import {
 } from "@/modules/business-hours/announce";
 import type { Schedule } from "@/modules/business-hours/hours";
 import {
+  conditionValuesFor,
+  hasConditionalBlocks,
+  renderConditionalBlocks,
+} from "./prompt-conditions";
+import {
   DEFAULT_TIMEZONE,
   flooredLocalParts,
   formatParts,
@@ -246,6 +251,12 @@ export interface PromptRenderOpts {
   // event (every re-engaged one). Null for callers with no triggering message (compaction, the
   // observer, the playground), and the variables then resolve empty rather than invent an age.
   messageAt?: Date | null;
+  // The stored values of the attributes the agent selects, for the conditional blocks
+  // (`./prompt-conditions.ts`). Omitted: every `contato.*`/`conversa.*` reads empty.
+  attributes?: { contact?: unknown; conversation?: unknown };
+  // False when the caller already resolved the blocks, before filling values into the text (the
+  // WhatsApp template params): a second pass would read a value as a block.
+  conditionals?: boolean;
 }
 
 // How long ago the customer wrote, as a phrase rather than an instant, so the model does not have to
@@ -323,7 +334,22 @@ export function interpolatePromptVars(
   // inside one prompt.
   const tz =
     opts.availability?.schedule?.timezone || opts.timezone || DEFAULT_TIMEZONE;
-  return template.replace(
+  // The blocks resolve on the operator's template BEFORE any value is filled in, so a value
+  // never reaches the condition engine.
+  const source =
+    opts.conditionals !== false && hasConditionalBlocks(template)
+      ? renderConditionalBlocks(
+          template,
+          conditionValuesFor({
+            now: opts.now ?? new Date(),
+            timezone: tz,
+            canal: vars.canal ?? vars.inbox_name ?? "",
+            attributes: opts.attributes,
+            availability: opts.availability,
+          }),
+        )
+      : template;
+  return source.replace(
     PLACEHOLDER,
     (match, key: string, fmt: string | undefined) => {
       const timeVar = TIME_VARS[key];

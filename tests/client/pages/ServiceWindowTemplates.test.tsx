@@ -289,6 +289,58 @@ describe("ServiceWindowTemplates", () => {
   });
 });
 
+describe("conditional blocks in a template's text", () => {
+  // The template path also serves the channel redirect, outside any agent turn, so a condition
+  // there reads only the clock. The editor says why where the operator types the text.
+  test("the fixed text and the manual params say only hoje and agora are read, and why", async () => {
+    stubTemplates();
+    render(
+      <Harness
+        initial={{
+          def: {
+            ...SERVICE_WINDOW_FORM_DEFAULTS.def,
+            name: "lembrete_agendamento",
+            language: "pt_BR",
+          },
+        }}
+      />,
+    );
+    const chips = await screen.findAllByRole("button", { name: /^\+ choose$/ });
+    fireEvent.click(chips[0] as HTMLElement);
+    const box = await screen.findByRole("dialog", { name: "What goes here" });
+    const hint = within(box).getByTestId("service-window-conditions-hint");
+    const text = hint.textContent ?? "";
+    expect(text).toContain("hoje");
+    expect(text).toContain("agora");
+    expect(text).toContain("channel redirect");
+    expect(within(box).getByLabelText("Or fixed text").tagName).toBe("INPUT");
+  });
+
+  test("the manual params field says it too", async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ templates: [], reminderOffsets: [] }), {
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    render(
+      <Harness
+        initial={{
+          def: {
+            ...SERVICE_WINDOW_FORM_DEFAULTS.def,
+            name: "manual",
+            language: "pt_BR",
+          },
+        }}
+      />,
+    );
+    const hint = await screen.findByTestId("service-window-conditions-hint");
+    expect(hint.textContent ?? "").toContain("hoje");
+    // The hint rides in the field's description, so the textarea keeps its label and hears it.
+    const field = screen.getByLabelText("Body params");
+    expect(field.tagName).toBe("TEXTAREA");
+    expect(field.getAttribute("aria-describedby") ?? "").not.toBe("");
+  });
+});
+
 describe("a stored template the inbox no longer has", () => {
   test("shows as its own option, and choosing the empty one clears it", async () => {
     stubTemplates();

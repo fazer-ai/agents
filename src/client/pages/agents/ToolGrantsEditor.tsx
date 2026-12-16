@@ -74,6 +74,7 @@ import {
 } from "./CrossInboxCaseFields";
 import { nativeToolAnchor } from "./editorTabs";
 import { HandoffDestinationsFields } from "./HandoffDestinationsFields";
+import type { ConditionAttributes } from "./PromptConditions";
 import {
   ResolveConversationFields,
   type ResolveConversationState,
@@ -153,6 +154,9 @@ const PRIORITY_TOOL = "set_conversation_priority";
 interface Props {
   // The agent being edited: scopes the handoff target picker to the accounts it serves.
   agentId: string;
+  // The attributes this agent selects in Data in context: a condition in a case text that reads
+  // another is refused on save, so the editor marks it first.
+  conditionAttributes?: ConditionAttributes;
   // WHETHER THIS AGENT ONLY WATCHES. A monitoring turn builds its Chatwoot client MUTED, and the
   // assembly drops every tool that puts something in front of the customer (the natives flagged
   // `deliversToCustomer`, the document tools, a toolpack's delivery tools), so offering those grants
@@ -578,6 +582,7 @@ export function offeredPackTools<T extends { deliversToCustomer?: boolean }>(
 // the Knowledge tab; this component preserves any RAG grant untouched.
 export function ToolGrantsEditor({
   agentId,
+  conditionAttributes,
   observing,
   voice,
   decides,
@@ -2198,6 +2203,7 @@ export function ToolGrantsEditor({
           >
             <CrossInboxCaseFields
               agentId={agentId}
+              conditionAttributes={conditionAttributes}
               value={crossInboxCase}
               onChange={setCrossInboxCase}
             />

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   FormField,
@@ -6,7 +6,6 @@ import {
   NumberInput,
   Select,
   SwitchField,
-  Textarea,
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { CARRY_ATTACHMENTS_RANGES } from "@/modules/agents/number-ranges";
@@ -25,6 +24,10 @@ import {
   normalizeCaseLabels,
 } from "@/modules/cross-inbox-case/settings";
 import { type InboxLabelOption, LabelPicker } from "./LabelPicker";
+import {
+  type ConditionAttributes,
+  ConditionalTemplateField,
+} from "./PromptConditions";
 
 // Mirrors agent.settings.crossInboxCase (modules/cross-inbox-case/settings). The inbox is kept
 // with the instance it was picked from, because an inbox id only means something inside one Chatwoot
@@ -169,12 +172,19 @@ export function CrossInboxCaseFields({
   agentId,
   value,
   onChange,
+  conditionAttributes,
 }: {
   agentId: string;
   value: CrossInboxCaseState;
   onChange: (next: CrossInboxCaseState) => void;
+  // What the save judges the texts' conditions against (Data in context). Omitted: any attribute.
+  conditionAttributes?: ConditionAttributes;
 }) {
   const { t } = useTranslation();
+  const conditionScope = useMemo(
+    () => ({ attributes: conditionAttributes }),
+    [conditionAttributes],
+  );
   const [inboxes, setInboxes] = useState<Inbox[]>([]);
   const [labels, setLabels] = useState<InboxLabelOption[]>([]);
   const [multiAccount, setMultiAccount] = useState(false);
@@ -292,11 +302,10 @@ export function CrossInboxCaseFields({
             "Subject of the case's emails. Takes the prompt's variables, such as nome_contato, and resumo, a line the agent writes. Empty uses Chatwoot's default.",
           )}
         >
-          <Input
+          <ConditionalTemplateField
             value={value.subjectTemplate}
-            onChange={(e) =>
-              onChange({ ...value, subjectTemplate: e.target.value })
-            }
+            onChange={(v) => onChange({ ...value, subjectTemplate: v })}
+            scope={conditionScope}
             maxLength={500}
             placeholder="Solicitação de {{nome_contato}}: {{resumo}}"
           />
@@ -309,11 +318,11 @@ export function CrossInboxCaseFields({
           "First message the customer gets in the case. Takes the prompt's variables, numero_caso and mensagem, the agent's part (without it, the text is fixed). Not signed. Empty: the agent writes it.",
         )}
       >
-        <Textarea
+        <ConditionalTemplateField
           value={value.openingTemplate}
-          onChange={(e) =>
-            onChange({ ...value, openingTemplate: e.target.value })
-          }
+          onChange={(v) => onChange({ ...value, openingTemplate: v })}
+          scope={conditionScope}
+          multiline
           rows={5}
           maxLength={CROSS_INBOX_CASE_OPENING_TEMPLATE_MAX}
           placeholder={
@@ -328,9 +337,11 @@ export function CrossInboxCaseFields({
           "The team's private note on the case, in markdown. Takes assunto, motivo, link_origem and the prompt's variables. Empty: the subject as title, a link to the origin and the reason.",
         )}
       >
-        <Textarea
+        <ConditionalTemplateField
           value={value.noteTemplate}
-          onChange={(e) => onChange({ ...value, noteTemplate: e.target.value })}
+          onChange={(v) => onChange({ ...value, noteTemplate: v })}
+          scope={conditionScope}
+          multiline
           rows={4}
           maxLength={CROSS_INBOX_CASE_NOTE_TEMPLATE_MAX}
           placeholder={

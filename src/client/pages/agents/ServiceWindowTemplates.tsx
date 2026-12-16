@@ -22,6 +22,7 @@ import {
 } from "@/client/components";
 import { api } from "@/client/lib/api";
 import { cn } from "@/client/lib/utils";
+import type { ConditionScope } from "@/graph/prompt-conditions";
 import { clipText } from "@/lib/text";
 import {
   buildTemplatePayload,
@@ -32,6 +33,7 @@ import {
   type TemplateDefinition,
   templatePlaceholders,
 } from "@/modules/service-window/service";
+import { ConditionalTemplateField } from "./PromptConditions";
 
 // The 24h window's templates (docs/service-window.md): a default, and an optional template per
 // proactive kind and per reminder offset. Each choice is filled per component from the synced
@@ -257,6 +259,28 @@ function useVarLabel() {
   };
 }
 
+// A template's text takes conditional blocks, but only on the clock: the same path sends the channel
+// redirect, outside any agent turn, so no schedule, inbox or attribute is at hand there
+// (docs/prompt-conditions.md). Said in the description of the field where the operator types the
+// text, so the control keeps its label and the hint reaches it through `aria-describedby`.
+// What the save judges a template's text against (conditional-texts.ts), so the field marks the same.
+const TEMPLATE_CONDITION_SCOPE = {
+  vars: ["hoje", "agora"],
+  attributes: null,
+} as const satisfies ConditionScope;
+
+function TemplateConditionsHint() {
+  const { t } = useTranslation();
+  return (
+    <span className="block" data-testid="service-window-conditions-hint">
+      {t(
+        "editor.svcWindowConditionsHint",
+        "Conditions here read only hoje and agora: this template also goes out on the channel redirect, outside any conversation, with no schedule, inbox or attribute to read.",
+      )}
+    </span>
+  );
+}
+
 // One blank of the template, drawn where it sits in the message. Clicking it opens what fills it: a
 // contact or appointment fact (with the text used when that comes empty), or fixed text.
 function SlotChip({
@@ -360,20 +384,26 @@ function SlotChip({
           <FormField
             label={t("editor.svcWindowSlotTextValue", "Or fixed text")}
             description={
-              example
-                ? t(
-                    "editor.svcWindowSlotExample",
-                    "Example approved by Meta: {{example}}",
-                    { example, interpolation: { escapeValue: false } },
-                  )
-                : undefined
+              <>
+                {example && (
+                  <span className="block">
+                    {t(
+                      "editor.svcWindowSlotExample",
+                      "Example approved by Meta: {{example}}",
+                      { example, interpolation: { escapeValue: false } },
+                    )}
+                  </span>
+                )}
+                <TemplateConditionsHint />
+              </>
             }
           >
-            <Input
+            <ConditionalTemplateField
               value={src.kind === "text" ? src.text : ""}
               placeholder={example}
-              onChange={(e) =>
-                onChange(slotToString({ kind: "text", text: e.target.value }))
+              scope={TEMPLATE_CONDITION_SCOPE}
+              onChange={(text) =>
+                onChange(slotToString({ kind: "text", text }))
               }
             />
           </FormField>
@@ -709,19 +739,28 @@ export function TemplateChoiceEditor({
         ) : (
           <FormField
             label={t("editor.svcWindowParams", "Body params")}
-            description={t(
-              "editor.svcWindowParamsOnePerLine",
-              "One per line, in the template's order.",
-            )}
+            description={
+              <>
+                <span className="block">
+                  {t(
+                    "editor.svcWindowParamsOnePerLine",
+                    "One per line, in the template's order.",
+                  )}
+                </span>
+                <TemplateConditionsHint />
+              </>
+            }
           >
-            <textarea
-              className="border-border bg-bg min-h-16 w-full rounded-md border px-3 py-2 text-sm"
+            <ConditionalTemplateField
+              multiline
+              rows={3}
+              perLine
+              scope={TEMPLATE_CONDITION_SCOPE}
               value={value.params.join("\n")}
-              onChange={(e) =>
+              onChange={(text) =>
                 onChange({
                   ...value,
-                  params:
-                    e.target.value === "" ? [] : e.target.value.split("\n"),
+                  params: text === "" ? [] : text.split("\n"),
                 })
               }
             />

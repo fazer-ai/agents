@@ -68,6 +68,7 @@ import {
   buildContactFieldsSection,
   isAttributeContextEmpty,
   readAttributeContextConfig,
+  selectedAttributeValues,
 } from "@/modules/chatwoot/attributes";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
 import {
@@ -1050,6 +1051,17 @@ export async function loadAgentConfig(
     // playground's time simulation reaches it through `now` above: an operator testing "what does
     // it say at 22:00" sees the agent report itself closed, exactly as the gate would.
     availability: { schedule },
+    // NOTE: Only the selected keys, from the same mirrored row the attribute block reads.
+    attributes: conv
+      ? selectedAttributeValues(
+          attributeBagsFrom({
+            conversationAttributes: conv.customAttributes,
+            contactAttributes: conv.contact?.customAttributes,
+            kanbanAttributes: conv.kanbanAttributes,
+          }),
+          attributeContext,
+        )
+      : undefined,
   };
   const systemPrompt = interpolatePromptVars(
     promptTemplate,

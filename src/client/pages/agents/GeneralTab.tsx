@@ -35,6 +35,7 @@ import {
   InstructionsTokens,
 } from "./CallFloor";
 import { CapabilityMap } from "./CapabilityMap";
+import type { ConditionAttributes } from "./PromptConditions";
 import { PromptPanel } from "./PromptPanel";
 import { TabActionBar } from "./TabActionBar";
 import type { GrantState, ToolCatalog } from "./types";
@@ -89,6 +90,8 @@ interface GeneralTabProps {
   // The agent's Availability (from the Behavior tab's schedule picker), so the prompt preview resolves
   // {{esta_aberto}} & co. to what the runtime would say. null = no Availability configured.
   availability?: { schedule: Schedule | null };
+  // The attributes selected in Data in context, for the prompt's conditional blocks.
+  conditionAttributes?: ConditionAttributes;
   // Resolved tool set, for the read-only capability map / agent graph shown at the bottom of this tab.
   catalog?: ToolCatalog;
   grants?: GrantState[];
@@ -131,6 +134,7 @@ export function GeneralTab({
   onDelete,
   previewVars,
   availability,
+  conditionAttributes,
   catalog,
   grants,
   watcher,
@@ -161,6 +165,7 @@ export function GeneralTab({
         availability={availability}
         companyFallback={tenantName}
         agentFallback={name}
+        conditionAttributes={conditionAttributes}
         onExpand={() => promptModal.open()}
       />
       {promptError && <p className="text-error mt-1 text-xs">{promptError}</p>}
@@ -558,6 +563,7 @@ export function GeneralTab({
             availability={availability}
             companyFallback={tenantName}
             agentFallback={name}
+            conditionAttributes={conditionAttributes}
           />
         </div>
       </Modal>

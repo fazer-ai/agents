@@ -13,7 +13,7 @@ import {
   misplacedAppointmentVar,
   PROACTIVE_KINDS,
   readServiceWindowConfig,
-  readTemplateChoice,
+  stepTemplateChoices,
   type TemplateChoice,
   templateChoiceProblem,
 } from "@/modules/service-window/service";
@@ -28,36 +28,6 @@ function rawServiceWindow(settings: unknown): Record<string, unknown> | null {
   return block && typeof block === "object"
     ? (block as Record<string, unknown>)
     : null;
-}
-
-function rawList(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function rawBag(v: unknown): Record<string, unknown> {
-  return v && typeof v === "object" && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : {};
-}
-
-// Every follow-up step's own template, in both ladders, named by its place in the bag as written:
-// the path a refusal names is the one the writer sent.
-export function stepTemplateChoices(
-  settings: unknown,
-): Array<{ where: string; choice: TemplateChoice }> {
-  const bag = rawBag(settings);
-  const out: Array<{ where: string; choice: TemplateChoice }> = [];
-  const collect = (steps: unknown, at: string) => {
-    rawList(steps).forEach((step, i) => {
-      const choice = readTemplateChoice(rawBag(step).template);
-      if (choice) out.push({ where: `${at}.${i}.template`, choice });
-    });
-  };
-  collect(rawBag(bag.followUp).steps, "followUp.steps");
-  rawList(rawBag(bag.snoozedFollowUp).cadences).forEach((cadence, c) => {
-    collect(rawBag(cadence).steps, `snoozedFollowUp.cadences.${c}.steps`);
-  });
-  return out;
 }
 
 // The step templates this write sets or changes: one the write leaves as it was is not re-judged.

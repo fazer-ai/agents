@@ -28,6 +28,7 @@ import {
   mergeBlock,
   readBehaviorSettings,
 } from "@/modules/agents/behavior-settings";
+import { assertConditionalTexts } from "@/modules/agents/conditional-texts";
 import { configHealthAfterWrite } from "@/modules/agents/config-health-read";
 import {
   credRefSlot,
@@ -435,6 +436,10 @@ export async function promptSet(
     // a preview must never claim a diff the apply would reject.
     assertPromptSize(args.system_prompt);
     const current = await getAgent(ctx, agentId, base);
+    assertConditionalTexts(
+      { systemPrompt: args.system_prompt },
+      { systemPrompt: current.systemPrompt, settings: current.settings },
+    );
     const beforeProj = { systemPrompt: current.systemPrompt };
     const afterProj = { systemPrompt: args.system_prompt };
     const diff = diffFields(beforeProj, afterProj);
@@ -666,6 +671,14 @@ export async function agentSettingsSet(
         // preview that promises a write the apply would refuse is worse than no preview. Against the
         // stored bag, so re-sending a legacy value untouched is not a refusal.
         assertSettingsTextSizes(patch, current.settings);
+        assertConditionalTexts(
+          { settings: patch },
+          { settings: current.settings },
+          {
+            ...((current.settings as Record<string, unknown> | null) ?? {}),
+            ...patch,
+          },
+        );
         assertSettingsDebugWindow(patch, current.settings);
         assertSettingsModelFallback(patch, current.settings, "merge");
         // NOTE: on the PATCH and before the merge, as above, and also because this reader is a FILTER:

@@ -1,5 +1,5 @@
 import { Lightbulb, Maximize2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { HelpPopover, Markdown } from "@/client/components";
 import {
@@ -21,8 +21,34 @@ import {
   TIME_ROUND_MINUTES,
   timeVarKind,
 } from "@/graph/prompt";
+import {
+  CONDITION_VARS,
+  conditionValuesFor,
+  diagnoseConditionalText,
+  explainConditionalBlocks,
+  findPastDateConditions,
+  hasConditionalBlocks,
+} from "@/graph/prompt-conditions";
+import {
+  DEFAULT_TIMEZONE,
+  formatParts,
+  partsInTimezone,
+  zonedWallClockToInstant,
+} from "@/graph/time";
 import type { Schedule } from "@/modules/business-hours/hours";
 import { HighlightedPromptEditor } from "./HighlightedPromptEditor";
+import {
+  type ConditionAttributes,
+  ConditionIssueLine,
+  type ConditionSimulation,
+  ConditionSimulator,
+  PastDateWarnings,
+} from "./PromptConditions";
+
+// The skeleton the "conditional block" chip inserts: one branch per case, the operator fills in the
+// condition. The key is a placeholder name on purpose, so the editor flags it until it is replaced.
+const CONDITION_BLOCK_TEMPLATE =
+  '{% if contato.chave == "valor" %}\n\n{% else %}\n\n{% endif %}';
 
 // Rich tooltip content for the {{var:FORMAT}} suffix help: the format tokens with descriptions, the
 // MM-vs-mm gotcha, and live examples rendered through the real interpolatePromptVars (so they can
@@ -133,6 +159,9 @@ interface PromptPanelProps {
   variant?: "inline" | "fill";
   // When set, renders an "expand" affordance in the editor header that opens the larger modal view.
   onExpand?: () => void;
+  // The attributes the agent selects in Data in context: the names a conditional block may read, and
+  // the ones the preview lets the operator simulate. Omitted: any attribute name is accepted.
+  conditionAttributes?: ConditionAttributes;
 }
 
 // A single pane toggled between the editor and the live markdown preview (never both at once): the
@@ -149,6 +178,7 @@ export function PromptPanel({
   availability,
   variant = "inline",
   onExpand,
+  conditionAttributes,
 }: PromptPanelProps) {
   const { t } = useTranslation();
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -156,6 +186,53 @@ export function PromptPanel({
   const fill = variant === "fill";
   // Exact time-of-day vars in the prompt defeat prompt caching; nudge toward the rounded sibling.
   const exactUsages = findExactTimeVarUsages(value);
+  // The agent's own zone, the one `hoje` and `agora` are read in at runtime.
+  const timezone = availability?.schedule?.timezone || DEFAULT_TIMEZONE;
+  const [sim, setSim] = useState<ConditionSimulation>(() => {
+    const parts = partsInTimezone(new Date(), timezone);
+    return {
+      date: formatParts(parts, "YYYY-MM-DD"),
+      time: formatParts(parts, "HH:mm"),
+      attributes: {},
+    };
+  });
+  const hasBlocks = hasConditionalBlocks(value);
+  // One diagnosis for the problem line below the field and the tag it underlines in the field.
+  const conditions = diagnoseConditionalText(value, {
+    attributes: conditionAttributes,
+  });
+  const conditionIssue = conditions.issue;
+  const conditionIssueId = useId();
+  const pastDates = hasBlocks
+    ? findPastDateConditions(
+        value,
+        formatParts(partsInTimezone(new Date(), timezone), "YYYY-MM-DD"),
+      )
+    : [];
+  const attributeNames = conditionAttributes ?? {
+    contact: [],
+    conversation: [],
+  };
+  const conditionNames = [
+    ...CONDITION_VARS,
+    ...attributeNames.contact.map((k) => `contato.${k}`),
+    ...attributeNames.conversation.map((k) => `conversa.${k}`),
+  ];
+  const previewNow =
+    (hasBlocks
+      ? zonedWallClockToInstant(`${sim.date}T${sim.time}`, timezone)
+      : null) ?? new Date();
+  const simulatedAttributes = (() => {
+    const contact: Record<string, string> = {};
+    const conversation: Record<string, string> = {};
+    for (const [name, v] of Object.entries(sim.attributes)) {
+      const [root, key] = name.split(".");
+      if (!key) continue;
+      if (root === "contato") contact[key] = v;
+      if (root === "conversa") conversation[key] = v;
+    }
+    return { contact, conversation };
+  })();
 
   // Preview a context var from the shared playground values, falling back to the example / real one.
   const previewVar = (key: string, fallback: string | null) => {
@@ -163,9 +240,12 @@ export function PromptPanel({
     return typeof v === "string" && v.trim() !== "" ? v : fallback;
   };
 
-  // Insert a {{variable}} at the caret (or append), then restore focus just past it.
+  // Insert text at the caret (or append), then restore focus just past it.
   function insertVariable(name: string) {
-    const token = `{{${name}}}`;
+    insertText(`{{${name}}}`);
+  }
+
+  function insertText(token: string) {
     const el = promptRef.current;
     if (!el) {
       onChange(value + token);
@@ -231,6 +311,8 @@ export function PromptPanel({
             rows={fill ? 24 : 12}
             fill={fill}
             aria-label={t("editor.systemPrompt", "Agent instructions")}
+            conditionTags={conditions.tags}
+            aria-describedby={conditionIssue ? conditionIssueId : undefined}
           />
           <div className="flex shrink-0 flex-col gap-1.5">
             <span className="text-text-muted flex items-center gap-1 text-xs">
@@ -267,6 +349,52 @@ export function PromptPanel({
                 </button>
               ))}
             </div>
+            <span className="text-text-muted flex items-center gap-1 text-xs">
+              {t(
+                "editor.conditionHint",
+                "Conditional block (the text enters only when the condition holds):",
+              )}
+              <HelpPopover
+                content={
+                  <span>
+                    {t(
+                      "editor.conditionHelp",
+                      'Write {% if canal == "WhatsApp" %} ... {% endif %} around the instructions that apply only in that case. Accepted: if, elsif, else, unless, and, or, contains. A condition reads the names below and never puts a value in the prompt.',
+                    )}
+                  </span>
+                }
+                label={t("editor.conditionHelpAria", "Conditional blocks")}
+                align="start"
+                contentClassName="text-xs"
+              />
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => insertText(CONDITION_BLOCK_TEMPLATE)}
+                className="border-border bg-bg-tertiary text-accent hover:bg-bg-hover rounded border px-1.5 py-0.5 font-mono text-xs"
+                data-testid="insert-condition-block"
+              >
+                {"{% if … %}"}
+              </button>
+              {conditionNames.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => insertText(`{% if ${name} %}\n\n{% endif %}`)}
+                  className="border-border bg-bg-tertiary text-text-secondary hover:bg-bg-hover hover:text-text-primary rounded border px-1.5 py-0.5 font-mono text-xs"
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            {conditionIssue && (
+              <ConditionIssueLine
+                id={conditionIssueId}
+                issue={conditionIssue}
+              />
+            )}
+            <PastDateWarnings items={pastDates} />
             {exactUsages.length > 0 && (
               <div className="flex flex-col gap-1">
                 {exactUsages.map(({ name, suggestion }) => (
@@ -326,11 +454,13 @@ export function PromptPanel({
                   {
                     wrap: wrapPreviewVar,
                     availability,
+                    now: previewNow,
+                    attributes: simulatedAttributes,
                     // A sample instant, for the reason the sample contact exists: rendered against
                     // nothing the age variable resolves EMPTY, and an operator reads an empty
                     // preview as a variable that does not work.
                     messageAt: new Date(
-                      Date.now() - PROMPT_PREVIEW_MESSAGE_AGE_MS,
+                      previewNow.getTime() - PROMPT_PREVIEW_MESSAGE_AGE_MS,
                     ),
                   },
                 )}
@@ -341,11 +471,34 @@ export function PromptPanel({
               </span>
             )}
           </div>
+          {hasBlocks && (
+            <ConditionSimulator
+              attributes={attributeNames}
+              value={sim}
+              onChange={setSim}
+              blocks={explainConditionalBlocks(
+                value,
+                conditionValuesFor({
+                  now: previewNow,
+                  timezone,
+                  canal:
+                    previewVar("canal", PROMPT_PREVIEW_CONTACT.inboxName) ?? "",
+                  attributes: simulatedAttributes,
+                  availability,
+                }),
+              )}
+            />
+          )}
           <span className="text-text-muted shrink-0 text-xs">
-            {t(
-              "editor.promptPreviewNote",
-              "Time is the current value; contact details are examples.",
-            )}
+            {hasBlocks
+              ? t(
+                  "editor.promptPreviewNoteSimulated",
+                  "Date and time are the simulated ones above; contact details are examples.",
+                )
+              : t(
+                  "editor.promptPreviewNote",
+                  "Time is the current value; contact details are examples.",
+                )}
           </span>
         </div>
       )}

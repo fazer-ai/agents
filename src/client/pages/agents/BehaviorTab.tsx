@@ -27,7 +27,14 @@ import {
   UserRoundCheck,
   Volume2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -82,6 +89,7 @@ import {
   PROMPT_PREVIEW_CONTACT,
   type PromptRenderOpts,
 } from "@/graph/prompt";
+import { diagnoseConditionalText } from "@/graph/prompt-conditions";
 import { REPLY_AS_TEXT_TOOL } from "@/graph/tools/catalog";
 import { inRange, type NumberRange } from "@/lib/number-range";
 import { clipText } from "@/lib/text";
@@ -169,6 +177,7 @@ import {
   otherInboxesBlocksSave,
 } from "./OtherInboxesFields";
 import type { ObservationState } from "./observationFormState";
+import { ConditionIssueLine } from "./PromptConditions";
 import { Section, SectionNav } from "./SectionNav";
 import {
   EMPTY_CHOICE,
@@ -199,6 +208,7 @@ import {
   ttsNormalizerPickerSource,
   ttsNormalizerProviderChanged,
 } from "./ttsFormState";
+
 import type { BehaviorRefusals, Hours } from "./types";
 
 // Transcription providers (mirror src/modules/stt/providers.ts).
@@ -1846,6 +1856,19 @@ export function BehaviorTab({
   // a time or schedule name would make the signature change on every message, the one property the
   // feature exists to remove.
   const signatureRef = useRef<HTMLTextAreaElement>(null);
+  // The signature's conditions, judged against Data in context as the save judges them: the tag at
+  // fault underlined in the field, and the problem written under it.
+  const signatureConditions = useMemo(
+    () =>
+      diagnoseConditionalText(signature.text, {
+        attributes: {
+          contact: attributeContext.contact,
+          conversation: attributeContext.conversation,
+        },
+      }),
+    [signature.text, attributeContext.contact, attributeContext.conversation],
+  );
+  const signatureConditionIssueId = useId();
   // How much a SELECTION would free, since an insert REPLACES it. Tracked in state because the
   // chips' disabled state is decided at render and a selection change does not otherwise cause one:
   // without it a chip stays greyed out while the very text it would overwrite sits highlighted.
@@ -3635,7 +3658,19 @@ export function BehaviorTab({
                       })
                     }
                     aria-label={t("editor.signatureText", "Signature")}
+                    conditionTags={signatureConditions.tags}
+                    aria-describedby={
+                      signatureConditions.issue
+                        ? signatureConditionIssueId
+                        : undefined
+                    }
                   />
+                  {signatureConditions.issue && (
+                    <ConditionIssueLine
+                      id={signatureConditionIssueId}
+                      issue={signatureConditions.issue}
+                    />
+                  )}
                   <div className="mt-1.5 flex flex-col gap-1.5">
                     <span className="text-text-muted text-xs">
                       {t("editor.signatureVarsHint", "Insert a variable:")}

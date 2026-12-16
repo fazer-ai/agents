@@ -1338,6 +1338,13 @@ function AgentEditor() {
   // agent is bound to, as the Behavior tab currently has it (unsaved changes included, so the preview
   // answers for the schedule the operator is looking at). Not configured → null, which the runtime and
   // the gate both read as always on.
+  const conditionAttributes = useMemo(
+    () => ({
+      contact: attributeContext.contact,
+      conversation: attributeContext.conversation,
+    }),
+    [attributeContext.contact, attributeContext.conversation],
+  );
   const promptAvailability = useMemo(() => {
     const h = hours.find((x) => String(x.id) === businessHoursId);
     // NOTE: Built field by field rather than passed through: the sibling picker guards windows/exceptions
@@ -5152,6 +5159,7 @@ function AgentEditor() {
                     currentRef.current["modelConfig.credentialRef"],
                   )}
                   availability={promptAvailability}
+                  conditionAttributes={conditionAttributes}
                   name={name}
                   setName={setName}
                   systemPrompt={systemPrompt}
@@ -5320,6 +5328,7 @@ function AgentEditor() {
               <CallFloorContext.Provider value={callFloor}>
                 <ToolsTab
                   agentId={id}
+                  conditionAttributes={conditionAttributes}
                   observing={watcher}
                   voice={voiceAgent}
                   decides={decides}

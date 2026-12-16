@@ -174,6 +174,77 @@ describe.skipIf(!dbUp)("attribute context in the system prompt", () => {
     expect(prompt).not.toContain("chamar de Maria");
   });
 
+  test("conditional blocks branch on selected attributes only, and the signature too", async () => {
+    // NOTE: `nao_selecionado` is stored on the conversation but not selected, so it reads empty.
+    await suDb.conversation.updateMany({
+      where: { tenantId, chatwootConversationId: CONV_ID },
+      data: {
+        customAttributes: {
+          origem: "Instagram",
+          nao_selecionado: "sim",
+        },
+      },
+    });
+    await suDb.agent.update({
+      where: { id: agentSelected },
+      data: {
+        systemPrompt:
+          '{% if contato.plano == "pro" %}PLANO-PRO{% else %}PLANO-OUTRO{% endif %} {% if conversa.nao_selecionado %}VAZOU{% else %}FORA{% endif %} {% if conversa.origem contains "Insta" %}INSTA {{nome_contato}}{% endif %}',
+        settings: {
+          attributeContext: {
+            conversation: ["origem", "observacao"],
+            contact: ["plano", "cpf"],
+            task: ["orcamento"],
+          },
+          signature: {
+            enabled: true,
+            text: '{% if contato.plano == "pro" %}Equipe Pro{% else %}Equipe{% endif %}',
+          },
+        },
+      },
+    });
+    try {
+      const loaded = await load(agentSelected);
+      const prompt = loaded?.systemPrompt ?? "";
+      expect(prompt.startsWith("PLANO-PRO FORA INSTA Maria")).toBe(true);
+      expect(prompt).not.toContain("{%");
+      expect(prompt).not.toContain("VAZOU");
+      const { signatureFor } = await import("@/modules/signature/service");
+      expect(
+        loaded
+          ? signatureFor(
+              loaded.signatureConfig,
+              loaded.promptVars,
+              loaded.promptOpts,
+            )
+          : null,
+      ).toBe("Equipe Pro");
+    } finally {
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: CONV_ID },
+        data: {
+          customAttributes: {
+            origem: "Instagram",
+            observacao: "cliente pediu para chamar de {{nome_contato}}",
+          },
+        },
+      });
+      await suDb.agent.update({
+        where: { id: agentSelected },
+        data: {
+          systemPrompt: "Você é um assistente.",
+          settings: {
+            attributeContext: {
+              conversation: ["origem", "observacao"],
+              contact: ["plano", "cpf"],
+              task: ["orcamento"],
+            },
+          },
+        },
+      });
+    }
+  });
+
   test("an agent without the setting gets no block at all", async () => {
     const loaded = await load(agentNone);
     expect(loaded?.systemPrompt).toBe("Você é um assistente.");

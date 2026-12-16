@@ -1,4 +1,8 @@
 import { buildPromptVars, interpolatePromptVars } from "@/graph/prompt";
+import {
+  conditionValuesFor,
+  renderConditionalBlocks,
+} from "@/graph/prompt-conditions";
 import { SERVICE_WINDOW_RANGES } from "@/modules/agents/number-ranges";
 import { APPOINTMENT_VARS, PROACTIVE_KINDS, type ProactiveKind } from "./kinds";
 
@@ -93,6 +97,38 @@ export function readTemplateChoice(v: unknown): TemplateChoice | null {
     buttonParams: strings(bag.buttonParams),
     content: str(bag.content),
   };
+}
+
+function stepList(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function stepBag(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : {};
+}
+
+// Every follow-up step's own template, in both ladders, named by its place in the bag as written:
+// the path a refusal names is the one the writer sent. Here and not in save.ts, which reaches the
+// Chatwoot management module: the conditional-text rule reads this from the agents service, and
+// that import closed a module cycle through the delivery recovery.
+export function stepTemplateChoices(
+  settings: unknown,
+): Array<{ where: string; choice: TemplateChoice }> {
+  const bag = stepBag(settings);
+  const out: Array<{ where: string; choice: TemplateChoice }> = [];
+  const collect = (steps: unknown, at: string) => {
+    stepList(steps).forEach((step, i) => {
+      const choice = readTemplateChoice(stepBag(step).template);
+      if (choice) out.push({ where: `${at}.${i}.template`, choice });
+    });
+  };
+  collect(stepBag(bag.followUp).steps, "followUp.steps");
+  stepList(stepBag(bag.snoozedFollowUp).cadences).forEach((cadence, c) => {
+    collect(stepBag(cadence).steps, `snoozedFollowUp.cadences.${c}.steps`);
+  });
+  return out;
 }
 
 // The offset key, written from the number so "24", "24.0" and 24 are one reminder.
@@ -711,8 +747,18 @@ export function buildTemplatePayload(
       ? appointmentVars(occasion.appointment, choice.language)
       : {}),
   };
+  // The blocks resolve on the operator's text before `withFallbacks` fills the contact's
+  // values in, so a value never reaches them; only the clock answers here (`conditional-texts.ts`).
+  const now = new Date();
+  const conditions = conditionValuesFor({ now });
   const fill = (list: string[]) =>
-    list.map((p) => interpolatePromptVars(withFallbacks(p, vars), vars));
+    list.map((p) =>
+      interpolatePromptVars(
+        withFallbacks(renderConditionalBlocks(p, conditions), vars),
+        vars,
+        { conditionals: false },
+      ),
+    );
   const params = fill(choice.params);
   const headerParams = fill(choice.headerParams);
   const buttonParams = fill(choice.buttonParams);
@@ -759,7 +805,7 @@ export function buildTemplatePayload(
   const content = def
     ? renderTemplateText(def, { body: params, header: headerParams })
     : choice.content
-      ? interpolatePromptVars(choice.content, vars)
+      ? interpolatePromptVars(choice.content, vars, { now })
       : params.join(" ") || choice.name;
   return {
     content,

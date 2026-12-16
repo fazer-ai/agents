@@ -1,6 +1,7 @@
 import { forwardRef } from "react";
 import { HighlightedTemplateField } from "@/client/components/HighlightedTemplateField";
 import { isKnownPromptVar, PROMPT_PLACEHOLDER_SOURCE } from "@/graph/prompt";
+import type { ConditionTagSpan } from "@/graph/prompt-conditions";
 
 // Prompt textarea with inline {{variable}} highlighting. A thin wrapper over the generic
 // HighlightedTemplateField, wired with the prompt's placeholder pattern and known-variable set. The
@@ -18,6 +19,9 @@ export const HighlightedPromptEditor = forwardRef<
     maxLength?: number;
     onSelect?: () => void;
     "aria-label"?: string;
+    "aria-describedby"?: string;
+    // The text's `{% %}` tags, painted and the faulty one underlined (`diagnoseConditionalText`).
+    conditionTags?: readonly ConditionTagSpan[];
   }
 >(
   (
@@ -29,6 +33,8 @@ export const HighlightedPromptEditor = forwardRef<
       maxLength,
       onSelect,
       "aria-label": ariaLabel,
+      "aria-describedby": ariaDescribedBy,
+      conditionTags,
     },
     ref,
   ) => (
@@ -44,6 +50,8 @@ export const HighlightedPromptEditor = forwardRef<
       maxLength={maxLength}
       onSelect={onSelect}
       aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      conditionTags={conditionTags}
     />
   ),
 );

@@ -230,7 +230,7 @@ export function ObservationSection({
           label={t("editor.observationTranscript", "Transcript")}
           description={t(
             "editor.observationTranscriptHint",
-            "What each message line shows besides who wrote it and the text. With all three: {{example}}",
+            "What each message line shows besides who wrote it and the text. With all three, the line the agent reads, always in Portuguese: {{example}}",
             // Not translated: it is the line the model reads, which the runtime writes in Portuguese.
             { example: TRANSCRIPT_EXAMPLE },
           )}

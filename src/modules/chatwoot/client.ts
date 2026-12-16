@@ -768,6 +768,9 @@ export class ChatwootClient {
       activity?: ActivityNoteKind;
       // Extra keys of ours for the same rows, e.g. a turn-errors message's key. Same rule.
       activityAttributes?: Record<string, string>;
+      // The message this one quotes (`content_attributes.in_reply_to`), which the fork turns into the
+      // channel's quote (WhatsApp Cloud's `context`).
+      inReplyTo?: number;
     } = {},
   ): Promise<unknown> {
     return this.request(
@@ -785,6 +788,7 @@ export class ChatwootClient {
         // contact (`MessageFinder` filters both, `ActionCableListener#contact_tokens` skips both).
         content_attributes: {
           [CHATWOOT_SEND_ID_KEY]: opts.sendId ?? engineSendId(),
+          ...(opts.inReplyTo != null ? { in_reply_to: opts.inReplyTo } : {}),
           ...(opts.activity &&
           (opts.private === true || opts.messageType === "activity")
             ? {
@@ -830,6 +834,8 @@ export class ChatwootClient {
       byOperator?: boolean;
       // The send's name, as `sendMessage` takes it.
       sendId?: string;
+      // The message the voice note quotes, as `sendMessage` takes it.
+      inReplyTo?: number;
     } = {},
   ): Promise<unknown> {
     this.assertToken(this.config.botToken, "POST audio message");
@@ -858,6 +864,7 @@ export class ChatwootClient {
           ? { [CHATWOOT_REPLY_TEXT_KEY]: opts.replyText }
           : {}),
         ...(opts.byOperator ? { [CHATWOOT_REPLY_BY_OPERATOR_KEY]: true } : {}),
+        ...(opts.inReplyTo != null ? { in_reply_to: opts.inReplyTo } : {}),
         [CHATWOOT_SEND_ID_KEY]: opts.sendId || engineSendId(),
       }),
     );

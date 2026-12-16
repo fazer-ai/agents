@@ -51,6 +51,8 @@ export const TOOL_ARG_AUDIENCE: Record<string, Record<string, ArgAudience>> = {
   set_voice_preference: { preference: "internal" },
   // Posted on the customer's own message.
   react_to_message: { emoji: "customer" },
+  // Finds the message to quote; the customer sees the quote, never these words.
+  quote_message: { text: "internal", occurrence: "internal" },
   skip_reply: { reason: "internal", detail: "internal" },
   calculator: { expression: "internal" },
   get_current_time: { roundToMinutes: "internal" },

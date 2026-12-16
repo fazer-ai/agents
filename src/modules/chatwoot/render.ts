@@ -184,6 +184,27 @@ export function cleanTranscription(s: string): string {
 
 const QUOTE_MAX = 200;
 
+// What a quoted message is shown as, ahead of the words that answer it: `<em resposta a: "…">`, the
+// quoted text on one line and clipped. Shared by the customer's quotes (below) and the agent's own
+// (`graph/quote.ts`), so the model reads both the same way. Null when the quoted text is empty.
+export function quoteMarker(quoted: string): string | null {
+  const snippet = quoteSnippet(quoted);
+  return snippet ? `<em resposta a: "${snippet}">` : null;
+}
+
+// The quoted text as the marker carries it: one line, clipped.
+export function quoteSnippet(quoted: string): string {
+  return clipText(quoted.replace(/\s+/g, " ").trim(), QUOTE_MAX);
+}
+
+// A reply that opens with the marker above, as a model that read it in its history writes it. The
+// customer never reads the marker: a quote reaches them as the channel's own quote.
+const LEADING_QUOTE_MARKER = /^\s*<em resposta a: ".*?">[ \t]*(?:\r?\n)?/;
+
+export function withoutLeadingQuoteMarker(text: string): string {
+  return text.replace(LEADING_QUOTE_MARKER, "");
+}
+
 // O PREFIXO É CONTRATO: `unwrapFileMarker` (../playground/sessions.ts) reconhece este marcador por
 // `startsWith`; ver a nota no ramo de imagem de `renderInboundMessage`.
 // A voice note whose file or transcription did not arrive before the reply stopped waiting. It says
@@ -308,9 +329,7 @@ export function renderInboundMessage(
       m.inReplyTo != null && ctx.resolveQuoted
         ? ctx.resolveQuoted(m.inReplyTo)
         : null;
-    const para = quoted
-      ? ` para: "${clipText(quoted.replace(/\s+/g, " ").trim(), QUOTE_MAX)}"`
-      : "";
+    const para = quoted ? ` para: "${quoteSnippet(quoted)}"` : "";
     // The subject rides along here too. It cannot happen on a mailbox (nobody reacts to an email),
     // but `hasAnswerableContent` admits a message for its subject alone, and a renderer that dropped
     // it on this one branch would be the predicate and the renderer disagreeing again, on a shape the
@@ -418,10 +437,8 @@ export function renderInboundMessage(
 
   if (m.inReplyTo != null && ctx.resolveQuoted) {
     const quoted = ctx.resolveQuoted(m.inReplyTo);
-    if (quoted) {
-      const snippet = clipText(quoted.replace(/\s+/g, " ").trim(), QUOTE_MAX);
-      if (snippet) body = `<em resposta a: "${snippet}">\n${body}`;
-    }
+    const marker = quoted ? quoteMarker(quoted) : null;
+    if (marker) body = `${marker}\n${body}`;
   }
   // OUTERMOST, and after the quote marker for that reason: the quote is context for the body, the
   // subject is the envelope both sit in, and an email client shows it above everything else.

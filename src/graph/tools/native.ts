@@ -7,6 +7,12 @@ import { z } from "zod";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
 import {
+  channelQuotes,
+  findQuoteTarget,
+  QUOTE_MARK,
+  type QuoteChannel,
+} from "@/graph/quote";
+import {
   applyResolveLabels,
   type ResolveLabelsResult,
 } from "@/graph/resolve-labels";
@@ -26,6 +32,7 @@ import { withKeyedQueue } from "@/lib/locks";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { xmlAttr, xmlEscape } from "@/lib/xml";
+import { overlayMediaAnnotations } from "@/modules/chatwoot/annotations";
 import {
   type AttributeRefusal,
   type AttributeRefusalReporter,
@@ -51,6 +58,7 @@ import {
   withConversationLabels,
 } from "@/modules/chatwoot/labels";
 import { literalForChatwoot } from "@/modules/chatwoot/liquid";
+import { parseChatwootMessages } from "@/modules/chatwoot/messages";
 import {
   attributesForModel,
   type ChatwootVocab,
@@ -211,6 +219,9 @@ export interface TurnState {
   // Drive file), as opposed to an acknowledgement, which only says an answer is coming. Settling an
   // older message as answered reads this, and the turn limit reads the field above.
   answeredOutsideTheReply?: boolean;
+  // The message the reply quotes, recorded by `quote_message` (the last call wins) and sent by the
+  // runtime as the `in_reply_to` of the reply's first message. `snippet` is the text it was found by.
+  quote?: { messageId: number; snippet: string };
 }
 
 // Isolated from TurnState on purpose: reactive turns and proactive nudges share handoff delivery,
@@ -502,6 +513,12 @@ export interface PendingAttachment {
 export interface ToolCtx {
   client: ChatwootClient;
   conversationId: number;
+  // The inbox's channel, for `quote_message`: only a channel that turns `in_reply_to` into a quote is
+  // offered one (graph/quote.ts `channelQuotes`). Absent ⇒ the channel is not known to quote.
+  quoteChannel?: QuoteChannel;
+  // The Chatwoot instance, with `tenantId`, keys the in-process media overlay `quote_message` reads a
+  // voice note's transcription from. Absent ⇒ only the transcription on the page is read.
+  instanceId?: bigint;
   // An observer turn a person's private note started (observe/job.ts): its only output is a private
   // note (`NOTE_TURN_NATIVES`), whatever the agent was granted.
   noteTurn?: boolean;
@@ -3207,6 +3224,102 @@ function reactToMessageTool(ctx: ToolCtx) {
   );
 }
 
+const QUOTE_MESSAGE_DESCRIPTION =
+  "Make your next reply go out QUOTING a message of this conversation (WhatsApp's reply-to-message), so the customer sees which message you are talking about. Use it when the customer typed what they should have done by tapping a button of a message (e.g. wrote 'confirmar' instead of tapping Confirmar): quote that message and ask for the tap, instead of resending it. Also use it when you answer about one specific earlier message. `text` is a piece of that message's text, copied as you see it in the conversation; `occurrence` picks among messages that contain the same text (1 = the most recent, 2 = the one before). This sends nothing by itself: after it, write your reply normally, without repeating the quoted text and without any quote marker. Never resend the quoted message.";
+
+// Records the message the reply quotes. Nothing is sent here: the runtime sends the reply's first
+// message with `in_reply_to`, through the same gates as any reply. The model names the message by its
+// words and never sees an id. See docs/chatwoot.md, "Quoting a message".
+function quoteMessageTool(ctx: ToolCtx) {
+  return nativeTool(
+    async (
+      { text, occurrence }: { text: string; occurrence?: number },
+      config: ToolRunnableConfig,
+    ) => {
+      const conv = String(ctx.conversationId);
+      if (!ctx.turnState) {
+        return didNothing(
+          "Quoting is not available on this turn. Nothing was quoted: answer without quoting.",
+        );
+      }
+      if (!channelQuotes(ctx.quoteChannel)) {
+        logger.info(
+          {
+            conversationId: conv,
+            quoteSkipped: "channel",
+            channelType: ctx.quoteChannel?.channelType ?? null,
+            whatsappProvider: ctx.quoteChannel?.whatsappProvider ?? null,
+          },
+          "quote_message: this channel does not quote, the reply goes without a quote",
+        );
+        return didNothing(
+          "This channel cannot quote a message. Nothing was quoted: answer without quoting.",
+        );
+      }
+      let rows: ReturnType<typeof parseChatwootMessages>;
+      try {
+        rows = parseChatwootMessages(
+          await ctx.client.getMessages(ctx.conversationId),
+        );
+      } catch (e) {
+        logger.warn(
+          { conversationId: conv, err: e instanceof Error ? e.message : e },
+          "quote_message: the conversation could not be read",
+        );
+        return didNothing(
+          "Could not read the conversation to find that message. Nothing was quoted: answer without quoting.",
+        );
+      }
+      if (ctx.tenantId != null && ctx.instanceId != null)
+        overlayMediaAnnotations(ctx.tenantId, ctx.instanceId, rows);
+      const target = findQuoteTarget(rows, text, occurrence ?? 1);
+      if (!target) {
+        logger.info(
+          { conversationId: conv, quoteSkipped: "no_match" },
+          "quote_message: no message of the conversation contains the text, the reply goes without a quote",
+        );
+        return didNothing(
+          "No message of this conversation contains that text. Nothing was quoted: answer without quoting, or call again with words copied from the message.",
+        );
+      }
+      ctx.turnState.quote = { messageId: target.id, snippet: target.snippet };
+      const said = `Your next reply will go out quoting this message: "${target.snippet}". Write the reply normally, without repeating that text or any quote marker.`;
+      const id = config?.toolCall?.id;
+      if (!id) return acted(said);
+      return new ToolMessage({
+        content: said,
+        tool_call_id: id,
+        name: "quote_message",
+        additional_kwargs: { [QUOTE_MARK]: target.snippet },
+      });
+    },
+    {
+      name: "quote_message",
+      description: withOperatorNote(
+        QUOTE_MESSAGE_DESCRIPTION,
+        ctx,
+        "quote_message",
+      ),
+      schema: z.object({
+        text: z
+          .string()
+          .min(1)
+          .describe(
+            "A piece of the text of the message to quote, copied as it appears in the conversation.",
+          ),
+        occurrence: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "Which of the messages containing that text: 1 = the most recent (default), 2 = the one before, and so on.",
+          ),
+      }),
+    },
+  );
+}
+
 // What the model reads when it asks a turn that answers a customer for a reason that hands over. A
 // bare "expected acknowledged" teaches it to stay silent under the one reason left.
 const SKIP_REPLY_REFUSED_REASON =
@@ -4313,6 +4426,7 @@ export function buildChannelNativeTools(
     updateKanbanTaskTool(ctx),
     setVoicePreferenceTool(ctx),
     reactToMessageTool(ctx),
+    quoteMessageTool(ctx),
     sendImageTool(ctx),
     ...openCaseTools(ctx, natives[OPEN_CASE_TOOL_NAME]),
     skipReplyTool(ctx),

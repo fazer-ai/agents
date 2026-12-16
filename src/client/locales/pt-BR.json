@@ -689,6 +689,7 @@
       "handoff": "Transferindo para um humano",
       "note": "Escrevendo uma nota interna",
       "openCase": "Abrindo o caso em outra caixa",
+      "quote": "Citando uma mensagem",
       "react": "Reagindo a uma mensagem",
       "resolve": "Encerrando o atendimento",
       "search": "Consultando a base de conhecimento",
@@ -4480,6 +4481,10 @@
     "private_note": {
       "desc": "Publica uma nota interna visível só para os atendentes, não para o cliente.",
       "label": "Nota privada"
+    },
+    "quote_message": {
+      "desc": "Responde citando uma mensagem da conversa (API oficial do WhatsApp), por exemplo para pedir o toque no botão de um lembrete.",
+      "label": "Citar mensagem"
     },
     "react_to_message": {
       "desc": "Reage à última mensagem do cliente com um emoji (reação do WhatsApp).",

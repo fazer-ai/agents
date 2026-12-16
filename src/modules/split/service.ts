@@ -253,8 +253,14 @@ export async function deliverReply(
   // is seconds the customer can still write in, and right after `calledOff`, with no I/O between the
   // two. A no sends nothing and comes back `heldBack`.
   beforeFirstSend: (() => Promise<boolean>) | null = null,
+  // The message the reply quotes. Only the first message that lands carries it: the quote marks the
+  // start of the answer, and on every balloon it would read as the same message quoted again.
+  inReplyTo: number | null = null,
 ): Promise<ReplyDelivery> {
   const literal = modelText ? literalForChatwoot : (text: string) => text;
+  // The quote, for a send made after `landed` messages of this reply.
+  const quoted = (landed: number): { inReplyTo?: number } =>
+    inReplyTo != null && landed === 0 ? { inReplyTo } : {};
   return withFlowStage(
     flow,
     "split",
@@ -299,7 +305,10 @@ export async function deliverReply(
           return { delivered: 0, failed: false, unproven: false };
         }
         try {
-          await client.sendMessage(conversationId, single, { sendId });
+          await client.sendMessage(conversationId, single, {
+            sendId,
+            ...quoted(0),
+          });
           return landed;
         } catch (e) {
           // Nothing has been sent on this path yet, so the caller's anchor is the only boundary.
@@ -336,7 +345,10 @@ export async function deliverReply(
             return { delivered: 0, failed: true, unproven: true };
           }
           try {
-            await client.sendMessage(conversationId, single, { sendId });
+            await client.sendMessage(conversationId, single, {
+              sendId,
+              ...quoted(0),
+            });
             return landed;
           } catch (retryErr) {
             const retryVerdict = await accountForRejectedSend(
@@ -406,6 +418,7 @@ export async function deliverReply(
           try {
             const res = await client.sendMessage(conversationId, chunk, {
               sendId,
+              ...quoted(delivered),
             });
             noteDelivered(createdMessageId(res));
           } catch (e) {
@@ -497,6 +510,7 @@ export async function deliverReply(
                 createdMessageId(
                   await client.sendMessage(conversationId, owed, {
                     sendId: retrySendId,
+                    ...quoted(delivered),
                   }),
                 ),
               );

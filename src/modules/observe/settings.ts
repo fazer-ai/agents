@@ -42,6 +42,12 @@ export type MonitoringAttendedBy = "any" | "human" | "ai";
 
 export type Attendance = "human" | "ai";
 
+export interface MonitoringTranscript {
+  messageIds: boolean;
+  dates: boolean;
+  senderNames: boolean;
+}
+
 export interface MonitoringConfig {
   engine: MonitoringEngine;
   // The `decisions` engine's block, CARRIED as stored and validated where it is used
@@ -57,6 +63,12 @@ export interface MonitoringConfig {
   notes: MonitoringNotes;
   // How much of the conversation the model reads, in messages, newest first.
   window: { messages: number };
+  // WHAT EACH TRANSCRIPT LINE SHOWS beyond its role and text, every one off by default so a watcher
+  // configured before the key existed reads what it read. `messageIds` prefixes `#<id>`, so a tool
+  // argument can name the message the watcher acts on. `dates` its local date and time, in the
+  // agent's timezone. `senderNames` the name of who sent a customer line, which in a WhatsApp group
+  // is the participant and not the group (docs/chatwoot.md, "What the transcript shows").
+  transcript: MonitoringTranscript;
   // The burst window the OBSERVE job coalesces on, separate from the responder's debounce because
   // a watcher's work can wait longer than a reply.
   debounce: { windowSeconds: number; maxWindowSeconds: number };
@@ -69,6 +81,7 @@ export const MONITORING_DEFAULTS: Readonly<MonitoringConfig> = Object.freeze({
   attendedBy: "any" as MonitoringAttendedBy,
   notes: { trigger: "off" as MonitoringNoteTrigger, prefix: "" },
   window: { messages: 20 },
+  transcript: { messageIds: false, dates: false, senderNames: false },
   debounce: { windowSeconds: 20, maxWindowSeconds: 60 },
 });
 
@@ -97,6 +110,7 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
       ...def,
       notes: { ...def.notes },
       window: { ...def.window },
+      transcript: { ...def.transcript },
       debounce: { ...def.debounce },
     };
   }
@@ -138,6 +152,10 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
     notesBag.trigger === "all" || notesBag.trigger === "prefix"
       ? notesBag.trigger
       : "off";
+  const transcriptBag =
+    bag.transcript && typeof bag.transcript === "object"
+      ? (bag.transcript as Record<string, unknown>)
+      : {};
   const attendedBy: MonitoringAttendedBy =
     bag.attendedBy === "human" || bag.attendedBy === "ai"
       ? bag.attendedBy
@@ -164,6 +182,11 @@ export function readMonitoringConfig(settings: unknown): MonitoringConfig {
         WINDOW_MESSAGES_MAX,
         def.window.messages,
       ),
+    },
+    transcript: {
+      messageIds: transcriptBag.messageIds === true,
+      dates: transcriptBag.dates === true,
+      senderNames: transcriptBag.senderNames === true,
     },
     debounce: { windowSeconds, maxWindowSeconds },
   };

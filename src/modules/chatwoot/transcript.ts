@@ -141,6 +141,29 @@ export interface TranscriptLine {
   at?: Date | null;
   // The Chatwoot message the line renders, kept only for a reader that asks (`ids`).
   messageId?: number;
+  // Who sent a customer line, from the message's own `sender.name`: in a WhatsApp group every
+  // participant is a contact of their own, so this is the participant and not the group. Kept only
+  // for a reader that asks (`senderNames`), and absent when the page named nobody.
+  senderName?: string;
+}
+
+// What a reader asks the rendered lines to show beyond the role and the text. The monitoring block
+// turns each on (`monitoring.transcript`, docs/chatwoot.md): a watcher whose tools record work about
+// one message needs to name it, and one reading a group needs to know which participant spoke.
+export interface TranscriptView {
+  // `#<id>`, the Chatwoot message id, at the start of the line.
+  messageIds?: boolean;
+  // The name of who sent a customer line, after the role: `Cliente (Maria):`.
+  senderNames?: boolean;
+}
+
+// A sender's name is what a participant typed as their own profile name: one line, no fence tag,
+// bounded, so it can neither open a line of its own nor close the transcript block.
+const SENDER_NAME_MAX_CHARS = 80;
+function cleanSenderName(name: string | null | undefined): string | null {
+  if (!name) return null;
+  const one = stripFences(name).replace(/\s+/g, " ").trim();
+  return one ? clipTextEnd(one, SENDER_NAME_MAX_CHARS) : null;
 }
 
 const ROLE_LABEL: Record<TranscriptLine["role"], string> = {
@@ -184,6 +207,7 @@ export function transcriptFromRows(
     whatsappProvider?: string | null;
     dated?: boolean;
     ids?: boolean;
+    senderNames?: boolean;
   } = {},
 ): TranscriptLine[] {
   const ownBotIds = opts.ownBotIds ?? new Set<number>();
@@ -214,6 +238,10 @@ export function transcriptFromRows(
           renderAttendantMessage(toAttendantRenderable(m));
     const clean = stripFences(text).trim();
     if (!clean) continue;
+    const senderName =
+      opts.senderNames && m.messageType === "incoming"
+        ? cleanSenderName(m.senderName)
+        : null;
     out.push({
       role:
         m.messageType === "incoming"
@@ -222,6 +250,7 @@ export function transcriptFromRows(
       text: clean,
       ...(opts.dated ? { at: m.createdAt ?? null } : {}),
       ...(opts.ids ? { messageId: m.id } : {}),
+      ...(senderName ? { senderName } : {}),
     });
   }
   return out;
@@ -232,22 +261,32 @@ export function transcriptFromRows(
 // with no label (or, in a multi-line message, as a bare continuation line), so the model reads words
 // it cannot attribute. The message the budget runs out on keeps its label and says it was cut.
 // With a timezone, a dated line is prefixed with its local date and time: a "hoje" written weeks ago
-// is read against the day it was written, not the day it is read.
+// is read against the day it was written, not the day it is read. The view adds the message id and
+// the sender's name, each only where the line carries it.
 export function renderTranscript(
   lines: readonly TranscriptLine[],
   maxChars: number = TRANSCRIPT_MAX_CHARS,
   timezone?: string,
+  view: TranscriptView = {},
 ): string {
   const kept: string[] = [];
   let room = maxChars;
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i] as TranscriptLine;
     const sep = kept.length > 0 ? 1 : 0;
-    const when =
-      timezone && l.at
-        ? `[${formatParts(partsInTimezone(l.at, timezone), "DD/MM/YYYY HH:mm")}] `
-        : "";
-    const label = `${when}${ROLE_LABEL[l.role]}: `;
+    const stamp: string[] = [];
+    if (view.messageIds && l.messageId !== undefined)
+      stamp.push(`#${l.messageId}`);
+    if (timezone && l.at)
+      stamp.push(
+        formatParts(partsInTimezone(l.at, timezone), "DD/MM/YYYY HH:mm"),
+      );
+    const when = stamp.length > 0 ? `[${stamp.join(" · ")}] ` : "";
+    const who =
+      view.senderNames && l.senderName
+        ? `${ROLE_LABEL[l.role]} (${l.senderName})`
+        : ROLE_LABEL[l.role];
+    const label = `${when}${who}: `;
     const line = `${label}${l.text}`;
     if (line.length + sep <= room) {
       kept.unshift(line);

@@ -42,6 +42,7 @@ describe("parseChatwootMessages", () => {
       cloudEcho: false,
       imported: false,
       senderId: null,
+      senderName: null,
     });
     expect(rows[1]?.messageType).toBe("outgoing");
   });

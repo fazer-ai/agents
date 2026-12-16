@@ -52,6 +52,10 @@ export interface ObservationState {
   // another mode is chosen, so switching back does not lose it.
   noteTrigger: MonitoringNoteTrigger;
   notePrefix: string;
+  // What each transcript line shows beyond its role and text (`monitoring.transcript`).
+  transcriptMessageIds: boolean;
+  transcriptDates: boolean;
+  transcriptSenderNames: boolean;
   // Numbers travel as text: an emptied field is a state the operator passes through, not a value.
   windowMessages: string;
   windowSeconds: string;
@@ -91,6 +95,9 @@ export function observationToForm(settings: unknown): ObservationState {
     attendedBy: c.attendedBy,
     noteTrigger: c.notes.trigger,
     notePrefix: c.notes.prefix,
+    transcriptMessageIds: c.transcript.messageIds,
+    transcriptDates: c.transcript.dates,
+    transcriptSenderNames: c.transcript.senderNames,
     windowMessages: String(c.window.messages),
     windowSeconds: String(c.debounce.windowSeconds),
     maxWindowSeconds: String(c.debounce.maxWindowSeconds),
@@ -218,6 +225,11 @@ function draftFromForm(
         : "any",
     notes: { trigger: form.noteTrigger, prefix: form.notePrefix },
     window: { messages: intOr(form.windowMessages, d.window.messages) },
+    transcript: {
+      messageIds: form.transcriptMessageIds,
+      dates: form.transcriptDates,
+      senderNames: form.transcriptSenderNames,
+    },
     debounce: {
       windowSeconds,
       // The ceiling is never below the window: the reader would raise it on load, and a save that
@@ -296,6 +308,9 @@ export function timingOf(form: ObservationState): string {
     noteTrigger: form.noteTrigger,
     notePrefix: form.notePrefix,
     windowMessages: form.windowMessages,
+    transcriptMessageIds: form.transcriptMessageIds,
+    transcriptDates: form.transcriptDates,
+    transcriptSenderNames: form.transcriptSenderNames,
     windowSeconds: form.windowSeconds,
     maxWindowSeconds: form.maxWindowSeconds,
   });

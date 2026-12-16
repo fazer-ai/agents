@@ -132,6 +132,7 @@ import {
   buildCallbacks,
   buildModelAndGraph,
   buildToolset,
+  followUpTurnModel,
   loadAgentConfig,
 } from "./prepare";
 import {
@@ -396,6 +397,10 @@ export interface RunAgentNudgeParams {
   // instead, because a transfer would take the conversation from the person who holds it. Honored only
   // with `requireLiveBotOwnership`, the mode whose probe reads the live state the question needs.
   holder?: "bot" | "snoozed-human";
+  // The turn generates on the follow-up turns' own model (`settings.followUpModel`) instead of the
+  // agent's, when one is set. Only the two follow-up ladders pass it; every other caller keeps the
+  // agent's model. One that is set and cannot run answers `agent-unavailable` (the ladders retry it).
+  followUpModel?: boolean;
   // The agent the caller validated its plan against. The inbox's agent is re-read here, and a different
   // one (the inbox was rebound in between) answers `no-agent` instead of running someone else's plan.
   expectAgentId?: bigint;
@@ -872,6 +877,18 @@ async function runAgentNudgeBody(
   // gate that produced them. Everything downstream (toolset, graph, guardrail) reads this binding,
   // so the block reaches all three without a second name to keep in sync.
   let cfg: AgentConfig = loaded.cfg;
+  // The follow-up turns' own model, resolved before any gate spends anything. Unset is the agent's
+  // model (undefined); set and unable to run holds the step as the agent's own unresolvable credential
+  // does, and never falls back to the agent's key. A step that only closes reaches no model, so it
+  // is not held.
+  const turnModel = params.followUpModel ? followUpTurnModel(cfg) : undefined;
+  if (turnModel === null && !params.postActionsOnly) {
+    logger.info(
+      "agentNudge: the follow-up turns' own model cannot run (conv=%s), nothing posted",
+      String(conversationId),
+    );
+    return "agent-unavailable";
+  }
   const contactInboxId = cfg.contactInboxId;
   const templateOccasion = templateOccasionOf(params.nudge, cfg.timezone);
 
@@ -2011,6 +2028,7 @@ async function runAgentNudgeBody(
     {
       standingNotices,
       makeModel: params.deps?.makeModel,
+      ...(turnModel ? { primaryModel: turnModel } : {}),
       checkpointer,
       // NOTE: THE SAME SEAM THE REACTIVE TURN HANDS DOWN: a nudge runs from a scheduler job that
       // `/reset` retires, and the asks above and below sit BETWEEN steps while a tool call happens
@@ -2053,7 +2071,12 @@ async function runAgentNudgeBody(
       // signal that a provider they are paying for is not taking their traffic.
       onModelFallback: (info) => {
         turnErrors.fallbackAnswered(info);
-        emitFallbackAnswered(flow, "generate", cfg.mc.provider, info);
+        emitFallbackAnswered(
+          flow,
+          "generate",
+          (turnModel ?? cfg.mc).provider,
+          info,
+        );
       },
       // NOTE: the turn's real ending when there was a second provider and it failed too. ATTRIBUTION,
       // not a second alarm, so `info` while `status` stays "error": the `generate` stage around this
@@ -2165,6 +2188,8 @@ async function runAgentNudgeBody(
       base,
       persistUsage: params.deps?.persistUsage,
       node: "nudge",
+      // NOTE: priced on the model that ran, the follow-up turns' own when one is set.
+      ...(turnModel ? { billedModel: turnModel } : {}),
       // Same id as the ExecutionLog turn → the Langfuse trace correlates 1:1 with our Logs.
       turnId: flow.turnId,
       tools,

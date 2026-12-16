@@ -1100,6 +1100,16 @@ const choiceCheck = z.looseObject({
   baseURL: baseURL(),
 });
 
+// The model the follow-up turns run on (both ladders, `followUp` and `snoozedFollowUp`), as an
+// override of the agent's (`resolveModelOverride`). All four absent runs them on the agent's model;
+// one that cannot run leaves the step unsent and retried, never on the agent's key.
+const followUpModel = z.looseObject({
+  provider: oneOf(MODEL_PROVIDERS).nullable().optional(),
+  model: z.string().nullable().optional(),
+  credentialRef: credentialRef(),
+  baseURL: baseURL(),
+});
+
 const modelFallback = z.looseObject({
   // Where the turn goes when the agent's own provider cannot take it (`resolveModelOverride`). Unlike
   // its siblings, absent does NOT mean the agent's model (that is the provider that just failed): a
@@ -1789,6 +1799,7 @@ export const BEHAVIOR_PATCH_SHAPE = {
   grounding: grounding.optional(),
   followUp: followUp.optional(),
   snoozedFollowUp: snoozedFollowUp.optional(),
+  followUpModel: followUpModel.optional(),
   handoff: handoff.optional(),
   takeover: takeover.optional(),
   conversationNotes: conversationNotes.optional(),

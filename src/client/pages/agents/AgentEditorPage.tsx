@@ -207,6 +207,10 @@ import {
   watcherTabKeys,
 } from "./editorTabs";
 import { followUpToForm, followUpToStored } from "./followUpFormState";
+import {
+  followUpModelToForm,
+  followUpModelToStored,
+} from "./followUpModelFormState";
 import { GeneralTab } from "./GeneralTab";
 import { GuardrailsTab } from "./GuardrailsTab";
 import {
@@ -670,6 +674,7 @@ function readBehaviorState(a: Agent) {
     serviceWindow: serviceWindowToForm(sw),
     followUp: followUpToForm(s),
     snoozedFollowUp: snoozedFollowUpToForm(s),
+    followUpModel: followUpModelToForm(s),
     handoff: {
       mode: str(ho.mode) || "route",
       target: num(ho.targetAgentId)
@@ -1025,6 +1030,11 @@ function AgentEditor() {
   // through ./snoozedFollowUpFormState.
   const [snoozedFollowUp, setSnoozedFollowUp] = useState(() =>
     snoozedFollowUpToForm({}),
+  );
+  // The follow-up turns' own model, one value for both ladders. Mirrors agent.settings.followUpModel
+  // through ./followUpModelFormState.
+  const [followUpModel, setFollowUpModel] = useState(() =>
+    followUpModelToForm({}),
   );
   // Image/document extraction (vision). Mirrors agent.settings.vision (modules/vision).
   const [vision, setVision] = useState(() => visionToForm({}));
@@ -1407,6 +1417,9 @@ function AgentEditor() {
       guardrails.enabled && guardrails.classifier === "decisions",
     guardrailsGroundingModelShown:
       guardrails.enabled && guardrails.factualGrounding.enabled,
+    followUpModelShown:
+      agentMode !== "monitoring" &&
+      (followUp.enabled || snoozedFollowUp.enabled),
     followUpEnabled: followUp.enabled,
     followUpSteps: followUp.steps.length,
     turnRules: guardrails.turnReview.rules.length,
@@ -1506,6 +1519,7 @@ function AgentEditor() {
     "settings.memory.compaction.credentialRef": memory.credentialRef,
     "settings.knowledge.suggestionReview.credentialRef": review.credentialRef,
     "settings.choiceCheck.credentialRef": choiceCheck.credentialRef,
+    "settings.followUpModel.credentialRef": followUpModel.credentialRef,
     "settings.modelFallback.credentialRef": modelFallback.credentialRef,
     // NOTE: Through the writer: an untouched block goes out as stored, not as the form holds it.
     "settings.monitoring.decisions.credentialRef": decisionsBlockToStore(
@@ -1621,7 +1635,13 @@ function AgentEditor() {
       const now = refusalRef.current[owner];
       const held = now.field;
       const target = held
-        ? editorTargetFor(held, { guardrailsEnabled: guardrails.enabled })
+        ? editorTargetFor(held, {
+            guardrailsEnabled: guardrails.enabled,
+            ladders: {
+              followUpEnabled: followUp.enabled,
+              snoozedFollowUpEnabled: snoozedFollowUp.enabled,
+            },
+          })
         : null;
       if (
         settlesRefusal({
@@ -1663,10 +1683,22 @@ function AgentEditor() {
     // list, so there is no single box to put the sentence in).
     const target = held
       ? placed
-        ? editorTargetFor(held, { guardrailsEnabled: guardrails.enabled })
+        ? editorTargetFor(held, {
+            guardrailsEnabled: guardrails.enabled,
+            ladders: {
+              followUpEnabled: followUp.enabled,
+              snoozedFollowUpEnabled: snoozedFollowUp.enabled,
+            },
+          })
         : null
       : named
-        ? editorTargetFor(named, { guardrailsEnabled: guardrails.enabled })
+        ? editorTargetFor(named, {
+            guardrailsEnabled: guardrails.enabled,
+            ladders: {
+              followUpEnabled: followUp.enabled,
+              snoozedFollowUpEnabled: snoozedFollowUp.enabled,
+            },
+          })
         : null;
     return [
       {
@@ -1794,6 +1826,7 @@ function AgentEditor() {
       setServiceWindow(b.serviceWindow);
       setFollowUp(b.followUp);
       setSnoozedFollowUp(b.snoozedFollowUp);
+      setFollowUpModel(b.followUpModel);
       setVision(b.vision);
       setLimits(b.limits);
       setObservability(b.observability);
@@ -1848,6 +1881,7 @@ function AgentEditor() {
     setServiceWindow(b.serviceWindow);
     setFollowUp(b.followUp);
     setSnoozedFollowUp(b.snoozedFollowUp);
+    setFollowUpModel(b.followUpModel);
     setVision(b.vision);
     setLimits(b.limits);
     setObservability(b.observability);
@@ -2107,6 +2141,7 @@ function AgentEditor() {
       serviceWindow: f.serviceWindow,
       followUp: f.followUp,
       snoozedFollowUp: f.snoozedFollowUp,
+      followUpModel: f.followUpModel,
       vision: f.vision,
       limits: f.limits,
       observability: {
@@ -2151,6 +2186,7 @@ function AgentEditor() {
       serviceWindow,
       followUp,
       snoozedFollowUp,
+      followUpModel,
       vision,
       limits,
       observability,
@@ -2233,6 +2269,7 @@ function AgentEditor() {
       followUp: followUpToStored(followUp),
       // NOTE: through the pair, for the same reason as `followUp`: this save REPLACES the block.
       snoozedFollowUp: snoozedFollowUpToStored(snoozedFollowUp),
+      followUpModel: followUpModelToStored(followUpModel),
       // NOTE: through the pair, for the same reason as `limits` below: this save REPLACES the block,
       // and the output limits have no control to keep them (./visionFormState).
       vision: visionToStored(vision),
@@ -2364,6 +2401,7 @@ function AgentEditor() {
     serviceWindow: typeof serviceWindow;
     followUp: typeof followUp;
     snoozedFollowUp: typeof snoozedFollowUp;
+    followUpModel: typeof followUpModel;
     vision: typeof vision;
     limits: typeof limits;
     attributeContext: typeof attributeContext;
@@ -2409,6 +2447,7 @@ function AgentEditor() {
     serviceWindow,
     followUp,
     snoozedFollowUp,
+    followUpModel,
     vision,
     limits,
     attributeContext,
@@ -2472,6 +2511,7 @@ function AgentEditor() {
       serviceWindow: b.serviceWindow,
       followUp: b.followUp,
       snoozedFollowUp: b.snoozedFollowUp,
+      followUpModel: b.followUpModel,
       vision: b.vision,
       limits: b.limits,
       attributeContext: b.attributeContext,
@@ -2951,6 +2991,10 @@ function AgentEditor() {
   // t('editor.configIssuePending.choiceCheckModel', 'The choice-check credential is referenced but not filled in yet, so every tool that requires the customer\'s choice is refused.')
   // t('editor.configIssueUnresolved.choiceCheckModel', 'The choice-check credential no longer exists, so every tool that requires the customer\'s choice is refused.')
   // t('editor.configIssueWrongKind.choiceCheckModel', 'The choice-check credential is a type that cannot be used as an API key, so every tool that requires the customer\'s choice is refused. Pick a credential that holds a single key.')
+  // t('editor.configIssue.followUpModel', 'A separate model is set for the follow-ups but its configuration cannot run, so no follow-up is sent. Check its provider, model, key and endpoint.')
+  // t('editor.configIssuePending.followUpModel', 'The follow-up model credential is referenced but not filled in yet, so no follow-up is sent.')
+  // t('editor.configIssueUnresolved.followUpModel', 'The follow-up model credential no longer exists, so no follow-up is sent.')
+  // t('editor.configIssueWrongKind.followUpModel', 'The follow-up model credential is a type that cannot be used as an API key, so no follow-up is sent. Pick a credential that holds a single key.')
   // t('editor.configIssueUnresolved.vision', 'The image-reading credential no longer exists, so images and documents are not read.')
   // t('editor.configIssueUnresolved.decisions', 'The classifier\'s API key no longer exists, so this agent decides nothing.')
   // t('editor.configIssueUnresolved.embedding', 'A knowledge base needs indexing, but the embedding credential no longer exists.')
@@ -3082,6 +3126,9 @@ function AgentEditor() {
     savedModelFallbackCredentialBaseURL: savedModelFallbackCredBaseUrl,
     savedChoiceCheckCredentialBaseURL: vaultBaseUrl(
       choiceCheckToForm(syncedAgentRef.current?.settings).credentialRef,
+    ),
+    savedFollowUpModelCredentialBaseURL: vaultBaseUrl(
+      followUpModelToForm(syncedAgentRef.current?.settings).credentialRef,
     ),
     ttsNormalize: tts.normalize,
     ttsNormalizeProvider: tts.normalizeProvider,
@@ -3552,6 +3599,7 @@ function AgentEditor() {
     setServiceWindow(b.serviceWindow);
     setFollowUp(b.followUp);
     setSnoozedFollowUp(b.snoozedFollowUp);
+    setFollowUpModel(b.followUpModel);
     setVision(b.vision);
     setLimits(b.limits);
     setObservability(b.observability);
@@ -5569,6 +5617,11 @@ function AgentEditor() {
                 setFollowUp={setFollowUp}
                 snoozedFollowUp={snoozedFollowUp}
                 setSnoozedFollowUp={setSnoozedFollowUp}
+                followUpModel={followUpModel}
+                setFollowUpModel={setFollowUpModel}
+                followUpModelCredBaseUrl={vaultBaseUrl(
+                  followUpModel.credentialRef,
+                )}
                 redirectSuppressesFollowUp={
                   channelRedirect.enabled &&
                   (channelRedirect.entryInboxId !== "" ||
@@ -5651,6 +5704,10 @@ function AgentEditor() {
                   modelFallbackCredential: refusal.at(
                     "settings.modelFallback.credentialRef",
                     currentRef.current["settings.modelFallback.credentialRef"],
+                  ),
+                  followUpModelCredential: refusal.at(
+                    "settings.followUpModel.credentialRef",
+                    currentRef.current["settings.followUpModel.credentialRef"],
                   ),
                   awayMessage: refusal.at(
                     "availability.awayMessage",

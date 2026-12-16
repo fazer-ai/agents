@@ -25,6 +25,7 @@ import {
   readObservabilityConfig,
   storableObservability,
 } from "@/modules/flowlog/settings";
+import { readFollowUpModelConfig } from "@/modules/followups/model-settings";
 import { readFollowUpConfig } from "@/modules/followups/settings";
 import { readSnoozedFollowUpConfig } from "@/modules/followups/snoozed-settings";
 import {
@@ -85,6 +86,8 @@ export interface BehaviorSettings {
   followUp: ReturnType<typeof readFollowUpConfig>;
   // NOTE: The ladder for a snoozed conversation a PERSON owns; `followUp` is the bot's.
   snoozedFollowUp: ReturnType<typeof readSnoozedFollowUpConfig>;
+  // NOTE: All four fields null is the agent's own model, for both ladders.
+  followUpModel: ReturnType<typeof readFollowUpModelConfig>;
   handoff: ReturnType<typeof readHandoffConfig>;
   // NOTE: The second block whose default is ON (see modules/handoff/settings for why), and it is kept
   // apart from `handoff` above because the Tools tab REPLACES that one wholesale.
@@ -148,6 +151,7 @@ export const BEHAVIOR_SETTINGS_KEYS = [
   "grounding",
   "followUp",
   "snoozedFollowUp",
+  "followUpModel",
   "handoff",
   "takeover",
   "conversationNotes",
@@ -196,6 +200,7 @@ export function readBehaviorSettings(
     grounding: readGrounding(settings),
     followUp: readFollowUpConfig(settings),
     snoozedFollowUp: readSnoozedFollowUpConfig(settings),
+    followUpModel: readFollowUpModelConfig(settings),
     handoff: readHandoffConfig(settings),
     takeover: readTakeoverConfig(settings),
     conversationNotes: readConversationNotesConfig(settings),
@@ -244,6 +249,7 @@ export interface BehaviorSettingsPatch {
   grounding?: Record<string, unknown>;
   followUp?: Record<string, unknown>;
   snoozedFollowUp?: Record<string, unknown>;
+  followUpModel?: Record<string, unknown>;
   handoff?: Record<string, unknown>;
   takeover?: Record<string, unknown>;
   conversationNotes?: Record<string, unknown>;
@@ -284,6 +290,13 @@ const MERGE_MAX_DEPTH = 8;
 // Fields inside a block that the merge replaces whole instead of descending into.
 const ATOMIC_FIELDS: Record<string, readonly string[]> = {
   contactAuth: ["rule"],
+};
+
+// Blocks naming a model of their own, with the fields picked FOR their provider. A write that changes
+// the provider drops every one of them it does not send itself, as the editor's picker does: a key
+// kept across the change would go to a vendor that never issued it.
+const PROVIDER_PINNED_FIELDS: Record<string, readonly string[]> = {
+  followUpModel: ["model", "credentialRef", "baseURL"],
 };
 
 // Merge a patch into a stored block key by key, at any depth: a sub-object replaced by a shallow
@@ -372,6 +385,17 @@ export function mergeBehaviorSettings(
     next[key] = TOOL_KEYED_BLOCKS.has(key)
       ? mergeToolKeyedBlock(before, sub)
       : mergeBlock(before, sub);
+    const pinned = PROVIDER_PINNED_FIELDS[key];
+    if (
+      pinned &&
+      Object.hasOwn(sub, "provider") &&
+      (sub as Record<string, unknown>).provider !== before.provider
+    ) {
+      const block = next[key] as Record<string, unknown>;
+      for (const field of pinned) {
+        if (!Object.hasOwn(sub, field)) block[field] = null;
+      }
+    }
     // A value that is ONE decision (the contact gate's `kind`-tagged rule) is replaced, never
     // merged into, or the stored rule would keep fields of the old one.
     const atomic = ATOMIC_FIELDS[key];

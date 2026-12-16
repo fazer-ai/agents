@@ -51,6 +51,8 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   suggestionReviewModel: "degraded",
   // The agent still answers; every choice-guarded tool is refused.
   choiceCheckModel: "degraded",
+  // The agent still answers; no follow-up step of either ladder is sent.
+  followUpModel: "degraded",
   // The one override whose whole purpose is the day the primary fails.
   modelFallback: "degraded",
   vision: "degraded",

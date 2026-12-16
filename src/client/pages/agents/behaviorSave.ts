@@ -44,6 +44,7 @@ export const BEHAVIOR_BLOCKS = [
   "serviceWindow",
   "followUp",
   "snoozedFollowUp",
+  "followUpModel",
   "vision",
   "limits",
   "observability",

@@ -254,6 +254,8 @@ import {
   foreignBotMessageOf,
   type HumanReplyShape,
   heldByAnotherParty,
+  humanReplyRoute,
+  humanReplyShape,
   inboundTranscriptionOnUpdate,
   incomingRenderable,
   isIncomingMessage,
@@ -273,6 +275,7 @@ import {
 import { reconcileMirrorFromLive } from "./reconcile";
 import { armDeliveryRecoveryOn, isRecoverableStrand } from "./recover-delivery";
 import {
+  attendantFileMarker,
   cleanTranscription,
   lateParts,
   renderAttendantMessage,
@@ -1510,8 +1513,12 @@ function ledgerFactsOf(
   routeAgentBotId: number | null,
 ): Omit<LedgerFacts, "bindingGeneration"> {
   // Asked ONCE and read twice: the two fields are a pair, and a row saying a takeover was owed
-  // while naming no message would blank the recovery's fence on exactly the rows it exists for.
-  const humanReplyShape = newHumanReplyShape(n);
+  // while naming no message would blank the recovery's fence on exactly the rows it exists for. An
+  // update whose voice note came after the reply names the reply the same way: what it owes is that
+  // note's memory and no takeover, which ./stranded-delivery.ts tells apart by the event.
+  const shape = hasPendingAttendantAudioUpdate(n)
+    ? humanReplyShape(n)
+    : newHumanReplyShape(n);
   return {
     event: n.event,
     conversationId: n.conversationId,
@@ -1527,7 +1534,7 @@ function ledgerFactsOf(
     // NOTE: What this delivery OWED: the payload half of the human-reply route, written before any inbox
     // is read so a process death still leaves the owed takeover behind. The recovery re-decides the
     // provider half against the inbox as it stands then.
-    humanReplyShape,
+    humanReplyShape: shape,
     // NOTE: WHO the delivery was, which neither the payload nor the recovery can re-derive: Chatwoot fans
     // a message to up to two bot routes and only the one holding the conversation passes the gate, so a
     // recovery resolving the identity from the inbox asks a stricter question and leaves the bot on the
@@ -1537,8 +1544,7 @@ function ledgerFactsOf(
     // the row is claimed and `inboundMessageId` is null for a colleague's outgoing reply, so without
     // this the recovery could walk back a hand-back an operator made while it waited. Same condition
     // and answer as the shape.
-    humanReplyMessageId:
-      humanReplyShape !== null ? (n.message?.id ?? null) : null,
+    humanReplyMessageId: shape !== null ? (n.message?.id ?? null) : null,
   };
 }
 
@@ -1816,6 +1822,21 @@ export function hasPendingInboundMediaUpdate(
   n: NormalizedChatwootEvent,
 ): boolean {
   if (n.event !== "message_updated" || !isIncomingMessage(n)) return false;
+  const audio = firstAudioAttachment(n);
+  return Boolean(
+    audio && !audio.transcribedText && !n.message?.transcribedText,
+  );
+}
+
+// The same question for a person's voice note: the UAZAPI inbox attaches a phone
+// reply's file in a job, after the message, so the first delivery carrying the audio is an update.
+// The update is read and remembered, never a new reply: the takeover and everything else keyed on
+// `newHumanReplyRoute` stay on `message_created`. Audio only, for the same reason as above.
+export function hasPendingAttendantAudioUpdate(
+  n: NormalizedChatwootEvent,
+): boolean {
+  if (n.event !== "message_updated" || humanReplyShape(n) === null)
+    return false;
   const audio = firstAudioAttachment(n);
   return Boolean(
     audio && !audio.transcribedText && !n.message?.transcribedText,
@@ -2358,12 +2379,17 @@ export async function readAttendantMedia(args: {
   deliveryRowId: bigint | null;
   // A live delivery's evidence of who holds the conversation; without it, the stored row decides.
   live?: ReaderLiveEvidence;
+  // Read the voice note only, leaving the files beside it unread (a late update's pass).
+  audioOnly?: boolean;
   base: PrismaClient;
   sleep?: (ms: number) => Promise<void>;
   deps?: RuntimeDeps;
 }): Promise<void> {
   const { n } = args;
-  if (firstAudioAttachment(n) === null && visualAttachments(n).length === 0)
+  if (
+    firstAudioAttachment(n) === null &&
+    (args.audioOnly === true || visualAttachments(n).length === 0)
+  )
     return;
   let reader: Awaited<ReturnType<typeof mediaReaderFor>>;
   let inboxId = args.inboxId;
@@ -2415,7 +2441,22 @@ export async function readAttendantMedia(args: {
     return;
   }
   if (reader === null) return;
-  await runEagerMedia(args.tenantId, args.instanceId, n, args.base, {
+  // The pass writes what it read on the event it is given, so an audio-only copy hands its
+  // words back to the event every later reader asks.
+  const read =
+    args.audioOnly === true && n.message
+      ? {
+          ...n,
+          message: {
+            ...n.message,
+            attachments: (n.message.attachments ?? []).filter(
+              (a) => a.fileType === "audio",
+            ),
+            emailBodyImages: [],
+          },
+        }
+      : n;
+  await runEagerMedia(args.tenantId, args.instanceId, read, args.base, {
     conversationId: args.conversationRowId,
     agentId: reader.agentId,
     inboxId,
@@ -2425,6 +2466,10 @@ export async function readAttendantMedia(args: {
     deps: args.deps,
     admission: "mark",
   });
+  if (read !== n && n.message && read.message) {
+    n.message.transcribedText = read.message.transcribedText;
+    n.message.transcriptionUnavailable = read.message.transcriptionUnavailable;
+  }
 }
 
 // The contact-inbox the mirrored conversation is known by, for a payload that names none. Fails OPEN
@@ -2479,6 +2524,76 @@ async function inboxHasWatcher(
     (n) => n > 0,
     () => true,
   );
+}
+
+// What a person's voice note brings to a reply the thread may already hold: its words, in the block
+// `renderAttendantMessage` writes them in, or, unread, the audio's marker. Null without an audio.
+export function attendantAudioBlock(n: NormalizedChatwootEvent): string | null {
+  const r = attendantRenderable(n);
+  if (!r.attachmentTypes.includes("audio")) return null;
+  const words = cleanTranscription(r.transcribedText ?? "");
+  return words
+    ? `<mensagem-de-audio>${words}</mensagem-de-audio>`
+    : attendantFileMarker("audio");
+}
+
+// Queues the voice note of a reply whose file came on an update, as a job of its own beside the
+// reply's append (`ArmIngestParams.attendantAudio`): it only adds to the thread, so it never replaces
+// what the creation queued, and the thread decides whether the words are still owed. Retried like a
+// colleague's reply, since no turn will read it either.
+async function armLateAttendantAudio(args: {
+  tenantId: bigint;
+  instanceId: bigint;
+  n: NormalizedChatwootEvent;
+  contactInboxId: number | null;
+  agentId: bigint;
+  sleep?: (ms: number) => Promise<void>;
+  base: PrismaClient;
+}): Promise<IngestOutcome> {
+  const { n } = args;
+  if (n.conversationId === null || n.message?.id == null) return "nothing";
+  const block = attendantAudioBlock(n);
+  if (block === null) return "nothing";
+  if (args.contactInboxId === null) return "no-thread";
+  const sleep =
+    args.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  for (let attempt = 1; attempt <= INGEST_ARM_ATTEMPTS; attempt++) {
+    try {
+      await armIngest({
+        tenantId: args.tenantId,
+        instanceId: args.instanceId,
+        conversationId: n.conversationId,
+        contactInboxId: args.contactInboxId,
+        graphThreadId: resolveGraphThreadId(
+          args.tenantId,
+          args.instanceId,
+          n.conversationId,
+          args.contactInboxId,
+        ),
+        messageId: n.message.id,
+        text: block,
+        role: "human_agent",
+        attendantAudio: true,
+        sentAt: n.message.createdAt ?? null,
+        agentId: args.agentId,
+        compactionEnabled: false,
+        base: args.base,
+      });
+      return "queued";
+    } catch (err) {
+      logger.warn(
+        "ingest arm (attendant audio) attempt %d/%d failed (conv=%s): %s",
+        attempt,
+        INGEST_ARM_ATTEMPTS,
+        String(n.conversationId),
+        errMsg(err),
+      );
+      if (attempt < INGEST_ARM_ATTEMPTS) {
+        await sleep(INGEST_ARM_BACKOFF_MS * 2 ** (attempt - 1));
+      }
+    }
+  }
+  return "failed";
 }
 
 async function ingestUnhandledMessage(args: {
@@ -4910,6 +5025,8 @@ async function processDelivery(
   // carry an audio attachment that was absent at creation time; it is eligible for STT only.
   const isNewIncoming = isNewIncomingMessage(n);
   const hasLateMedia = hasPendingInboundMediaUpdate(n);
+  // Asked of the wire, before the reading below stashes the words on the event.
+  const attendantLateAudio = hasPendingAttendantAudioUpdate(n);
 
   // A human agent's reply is folded into memory too and ends the agent's attendance (the
   // takeover below), both decided by the inbox's agent; both routes a person answers by, see
@@ -4925,7 +5042,11 @@ async function processDelivery(
   // (thread, message). The wire's answer is right here; later readers re-ask (`carriesTranscription`).
   const transcriptionOnTheWire = inboundTranscriptionOnUpdate(n) !== null;
   const wantsRuntime =
-    isNewIncoming || hasLateMedia || mayBeHumanReply || transcriptionOnTheWire;
+    isNewIncoming ||
+    hasLateMedia ||
+    mayBeHumanReply ||
+    attendantLateAudio ||
+    transcriptionOnTheWire;
   // RETRIED, because this pair runs BEFORE the claim: a transient error rejects with the row
   // PENDING and its role unsaid, after Chatwoot's retry was spent on the ack, and the recovery refuses
   // an unstated role on a non-responder route. Same attempts, backoff and injected sleep as the ingest arm.
@@ -5195,7 +5316,7 @@ async function processDelivery(
       ? null
       : isNewIncoming || transcriptionOnTheWire || hasLateMedia
         ? { id: n.message.id, column: "inbound" as const }
-        : mayBeHumanReply
+        : mayBeHumanReply || attendantLateAudio
           ? { id: n.message.id, column: "humanReply" as const }
           : null;
   const responderCovers =
@@ -7126,7 +7247,17 @@ async function processDelivery(
 
   // A colleague's reply, or a template a person sent, is read before anything renders it: the memory
   // append below, the monitoring transcript and occurrence analysis all read the same reading.
-  if ((humanReplyBy !== null && rt !== null) || isNewPersonTemplate(n)) {
+  // ...and a person's voice note whose file came on an update, by the same route test as the reply,
+  // read for its audio alone: a file beside it is late visual media, which no update reads.
+  const lateAttendantAudio =
+    attendantLateAudio &&
+    rt !== null &&
+    humanReplyRoute(n, { whatsappProvider: rt.whatsappProvider }) !== null;
+  if (
+    (humanReplyBy !== null && rt !== null) ||
+    isNewPersonTemplate(n) ||
+    lateAttendantAudio
+  ) {
     await readAttendantMedia({
       tenantId: params.tenantId,
       instanceId: params.instanceId,
@@ -7138,6 +7269,9 @@ async function processDelivery(
       // The election with what this delivery knows of the holder, a template's too (it resolves no
       // runtime); recovery has only the stored row.
       live: liveEvidence(observer === null || responderCovers),
+      ...(humanReplyBy === null && lateAttendantAudio
+        ? { audioOnly: true }
+        : {}),
       base,
       sleep: params.deps?.sleep,
       deps: params.deps,
@@ -7369,6 +7503,69 @@ async function processDelivery(
     // reason, or every replay would read "no route asked" and return to DEAD. A switched-off observer
     // stays silent: the message waits for its switch.
     params.onIngest?.("no-reader");
+  }
+  // A person's voice note whose file came on this update, read above, goes to memory on its own job
+  // on every route that remembers, the observer's beside a remembering responder included: the job
+  // only adds what the thread still lacks, so two routes arming it cost nothing, and the one that
+  // heard the words keeps them when the other could not read the file.
+  if (lateAttendantAudio && rt !== null && routeIngests) {
+    const audio = await armLateAttendantAudio({
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      n,
+      contactInboxId:
+        n.contactInboxId ??
+        (await storedContactInboxId(
+          params.tenantId,
+          mirror.conversationRowId,
+          base,
+        )),
+      agentId: rt.agentId,
+      sleep: params.deps?.sleep,
+      base,
+    });
+    // NOTE: Reported like a colleague's reply that could not be remembered, and a spent enqueue
+    // leaves the row for the sweep: the ledger names the reply on this update, and the recovery reads
+    // the voice note back and queues it again (./recover-human-reply.ts).
+    if (
+      (audio === "failed" || audio === "no-thread") &&
+      mirror.conversationRowId !== null
+    ) {
+      logger.error(
+        audio === "failed"
+          ? "chatwoot: a colleague's voice note could not be remembered (conv=%s): the ingest job was not queued"
+          : "chatwoot: a colleague's voice note could not be remembered (conv=%s): the conversation names no contact-inbox thread to hold it",
+        convLabel,
+      );
+      emitFlowEvent(
+        {
+          tenantId: params.tenantId,
+          turnId: crypto.randomUUID(),
+          source: "inbox",
+          conversationId: mirror.conversationRowId,
+          agentId: rt.agentId,
+          base,
+        },
+        {
+          stage: "memory",
+          level: "error",
+          status: "error",
+          detail: {
+            reason:
+              audio === "failed"
+                ? "human_reply_not_remembered"
+                : "human_reply_no_thread",
+            messageId: n.message?.id ?? null,
+            ...(audio === "failed" ? { attempts: INGEST_ARM_ATTEMPTS } : {}),
+          },
+        },
+      );
+    }
+    if (audio === "failed") {
+      throw new Error(
+        `chatwoot: a colleague's voice note could not be remembered (conv=${convLabel}); leaving the delivery for the sweep`,
+      );
+    }
   }
   // NOTE: A colleague's reply nobody could remember (`failed`: retries spent; `no-thread`: nowhere to
   // hold it, permanent) is reported as an `error` line on the conversation, on EVERY route: this is the

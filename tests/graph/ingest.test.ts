@@ -1019,6 +1019,125 @@ describe.skipIf(!dbUp)("ingestMessageIntoThread", () => {
     expect(at.lastAgentMessageId).toBe(101);
   });
 
+  // A voice note sent from the phone paired to a UAZAPI inbox gets its file after the message is
+  // created, so the reply's creation folds in the caption alone (or nothing, for an audio-only reply)
+  // and the note comes on a later delivery, queued apart as the reply's audio.
+  test("a reply's voice note that came after it is added as the attendant's, once, and claims nothing", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 12398;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const block =
+      "<mensagem-de-audio>o prazo é de dez dias</mensagem-de-audio>";
+    const ingest = (messageId: number, text: string, audio = false) =>
+      ingestMessageIntoThread({
+        tenantId,
+        instanceId,
+        conversationId: 961,
+        contactInboxId,
+        graphThreadId,
+        base: appDb,
+        checkpointer: saver,
+        messageId,
+        text,
+        role: "human_agent",
+        ...(audio ? { attendantAudio: true } : {}),
+      });
+    const channel = async () =>
+      (
+        (
+          (await saver.get({ configurable: { thread_id: graphThreadId } }))
+            ?.channel_values as { messages?: BaseMessage[] }
+        )?.messages ?? []
+      ).map((m) => ({
+        content: String(m.content),
+        marker: m.additional_kwargs?.fazerMarker,
+      }));
+
+    expect(await ingest(201, "segue o áudio")).toBe("ingested");
+    expect(await ingest(201, block, true)).toBe("ingested");
+    const held = await channel();
+    const completion = held.filter((m) => m.content.includes(block));
+    expect(completion).toHaveLength(1);
+    // The attendant's words, not the customer's.
+    expect(completion[0]?.marker).toBe("human_agent");
+    expect(
+      held.filter((m) => m.content.includes("segue o áudio")),
+    ).toHaveLength(1);
+    // Queued again by the other route, or read again worded a little differently: the note is held.
+    expect(await ingest(201, block, true)).toBe("skipped");
+    expect(
+      await ingest(201, block.replace("dez dias", "dez dias."), true),
+    ).toBe("skipped");
+
+    // The note before the reply's own append: both land, since the note claims no id.
+    expect(await ingest(202, block.replace("dez", "doze"), true)).toBe(
+      "ingested",
+    );
+    expect(await ingest(202, "e o contrato")).toBe("ingested");
+    const both = await channel();
+    expect(both.some((m) => m.content.includes("e o contrato"))).toBe(true);
+    expect(both.some((m) => m.content.includes("doze dias"))).toBe(true);
+    const row = await suDb.agentThread.findUniqueOrThrow({
+      where: {
+        tenantId_chatwootInstanceId_contactInboxId: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          contactInboxId,
+        },
+      },
+      select: { recentAgentMessageIds: true },
+    });
+    expect(row.recentAgentMessageIds).toEqual([201, 202]);
+  });
+
+  test("a reply's voice note nobody could read leaves its mark, and its words still come after it", async () => {
+    const saver = new MemorySaver();
+    const contactInboxId = 12397;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const marker = "<atendente enviou um arquivo do tipo 'audio'>";
+    const words = "<mensagem-de-audio>pode vir amanhã</mensagem-de-audio>";
+    const ingest = (text: string, audio = false) =>
+      ingestMessageIntoThread({
+        tenantId,
+        instanceId,
+        conversationId: 962,
+        contactInboxId,
+        graphThreadId,
+        base: appDb,
+        checkpointer: saver,
+        messageId: 301,
+        text,
+        role: "human_agent",
+        ...(audio ? { attendantAudio: true } : {}),
+      });
+    const held = async () =>
+      (
+        (
+          (await saver.get({ configurable: { thread_id: graphThreadId } }))
+            ?.channel_values as { messages?: BaseMessage[] }
+        )?.messages ?? []
+      )
+        .map((m) => String(m.content))
+        .join("\n");
+
+    expect(await ingest("já te explico")).toBe("ingested");
+    expect(await ingest(marker, true)).toBe("ingested");
+    expect((await held()).split(marker)).toHaveLength(2);
+    expect(await ingest(marker, true)).toBe("skipped");
+    expect(await ingest(words, true)).toBe("ingested");
+    expect(await held()).toContain(words);
+    // Once the words are held, an unread copy adds nothing.
+    expect(await ingest(marker, true)).toBe("skipped");
+  });
+
   // Why the watermark is not a high-water mark. Two customer messages do NOT share a latency: one
   // with media waits on the eager pass (STT/vision) before reaching ingestion, the other waits on
   // nothing. The LATER one can be folded in first, and a monotonic watermark would then read the

@@ -802,8 +802,8 @@ export function revokeDeleteByPrefixSql(
              atOrBelowMessageId === undefined
                ? Prisma.empty
                : Prisma.sql`AND NOT (
-                   substring(dedupe_key from char_length(${prefix}) + 1) ~ '^[0-9]{1,18}$'
-                   AND (substring(dedupe_key from char_length(${prefix}) + 1))::bigint > ${atOrBelowMessageId}
+                   substring(dedupe_key from char_length(${prefix}) + 1) ~ '^[0-9]{1,18}(:|$)'
+                   AND split_part(substring(dedupe_key from char_length(${prefix}) + 1), ':', 1)::bigint > ${atOrBelowMessageId}
                  )`
            }
         RETURNING id, tenant_id, dedupe_key, last_error,
@@ -838,9 +838,10 @@ export async function revokeJobsByKeyPrefixOn(
   // Only rows at or below this message id, when given: a customer message arriving while /reset waits
   // arms its own ingestion (armIngest takes no queue) and must survive. Omitted means everything,
   // unlike `cancelPendingJobsByPrefixUpToMessage`: text from before the reset must never land back.
-  // Read from the key suffix (`ingest:<thread>:<messageId>`), not `payload.messageId`, which Prisma's
-  // JSON filters cannot see when absent; evaluated inside the DELETE, since read-then-delete lets a
-  // concurrent arm escape. An unparseable suffix is deleted: only proof of "above" spares a row.
+  // Read from the key suffix (`ingest:<thread>:<messageId>`, or `…:<messageId>:<part>` for a part of
+  // that message queued apart), not `payload.messageId`, which Prisma's JSON filters cannot see when
+  // absent; evaluated inside the DELETE, since read-then-delete lets a concurrent arm escape. An
+  // unparseable suffix is deleted: only proof of "above" spares a row.
   atOrBelowMessageId?: number,
 ): Promise<{ count: number; erasedDeaths: ErasedDeath[] }> {
   // NOTE: deleted when the kind is delete-on-done: a revoked ingestion can never reach `completeJob`

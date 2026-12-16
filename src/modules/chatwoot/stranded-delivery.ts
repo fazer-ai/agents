@@ -84,6 +84,11 @@ export type StrandedVerdict =
   // (./recover-takeover.ts re-asks every gate), and files the gap line, so the operator reads the
   // uncertainty rather than a coin toss.
   | "role-unstated"
+  // Stranded on the `message_updated` that brought a colleague's voice note after the reply: the file
+  // was attached in a job, so this update was the first delivery carrying it. It owes the note's
+  // memory and nothing else (the takeover belongs to the reply's creation), and ./recover-human-reply.ts
+  // reads it back by the reply's id and queues only the note. Terminal like `observer-strand`.
+  | "owed-reply-audio"
   // Stranded carrying the TRANSCRIPTION of a customer message, on the `message_updated` that wrote it.
   // Not `no-message`: wherever nothing ran a turn at creation (an inaudible voice note, an observer
   // with no responder, a conversation a colleague owns) the words are the message's only readable
@@ -121,6 +126,16 @@ export function classifyStrandedDelivery(
   // both ids null and no stamp: the signature the fence reads as "a build we cannot read". See
   // docs/chatwoot.md, "Webhook receiver".
   const bears = bearsTurn(row);
+  // NOTE: Asked before the benign answer below: an update names a reply (its shape) only when it brought
+  // the reply's voice note, which ./webhook.ts records at INSERT.
+  if (
+    bears === "no" &&
+    row.event === LATE_TRANSCRIPTION_EVENT &&
+    row.conversationId !== null &&
+    isHumanReplyShape(row.humanReplyShape)
+  ) {
+    return "owed-reply-audio";
+  }
   if (bears === "no") return "no-message";
   // NOTE: ANSWERED BEFORE THE LEGACY FENCE, and that ordering is the point rather than a shortcut: the
   // pair that identifies a transcription row (a `message_updated` naming an inbound message) is

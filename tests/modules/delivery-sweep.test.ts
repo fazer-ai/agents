@@ -3063,11 +3063,18 @@ describe.skipIf(!dbUp)("a delivery stranded by a process death", () => {
     ["owed-takeover", { routeObserved: false }, "owed"],
     ["observer-strand", { routeObserved: true }, "observerStrands"],
     ["role-unstated", { claimed: false }, "roleUnstated"],
+    ["owed-reply-audio", { event: "message_updated" }, "owedReplyAudio"],
   ] as const)(
     "a %s strand that names the reply arms the recovery of its memory",
     async (_verdict, shape, counter) => {
       const convId =
-        counter === "owed" ? 8971 : counter === "observerStrands" ? 8972 : 8973;
+        counter === "owed"
+          ? 8971
+          : counter === "observerStrands"
+            ? 8972
+            : counter === "roleUnstated"
+              ? 8973
+              : 8979;
       await seedConversation(convId);
       const rowId = await seedStrandedDelivery({
         conversationId: convId,
@@ -3082,6 +3089,7 @@ describe.skipIf(!dbUp)("a delivery stranded by a process death", () => {
         ...("routeObserved" in shape
           ? { routeObserved: shape.routeObserved }
           : {}),
+        ...("event" in shape ? { event: shape.event } : {}),
       });
 
       const counts = await sweepStrandedDeliveries({ tenantId, base: appDb });
@@ -3095,6 +3103,18 @@ describe.skipIf(!dbUp)("a delivery stranded by a process death", () => {
           },
         }),
       ).toBe(1);
+      // The update that brought a voice note owes no takeover: the reply's creation did.
+      if (counter === "owedReplyAudio") {
+        expect(
+          await suDb.schedulerJob.count({
+            where: {
+              tenantId,
+              kind: "TAKEOVER_RECOVERY",
+              dedupeKey: takeoverRecoveryDedupeKey(rowId),
+            },
+          }),
+        ).toBe(0);
+      }
       // AND THE ROW STAYS OFF THE WORKLIST. `DEAD` is the list of customers who wrote and were never
       // answered, and a colleague's own reply belongs on no such list — recovering its memory must
       // not put it there.

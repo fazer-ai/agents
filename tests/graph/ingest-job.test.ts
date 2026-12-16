@@ -10,6 +10,7 @@ import { INGEST_ID_WINDOW } from "@/graph/ingest-dedup";
 import { byMessageId, drainPendingIngest } from "@/graph/ingest-drain";
 import {
   armIngest,
+  attendantAudioKey,
   fallbackHandler,
   ingestDedupeKey,
   ingestFallbackKey,
@@ -423,6 +424,123 @@ describe.skipIf(!dbUp)("the ingestion job defers to a turn in flight", () => {
     expect(apagadas.erasedDeaths.map((d) => d.dedupeKey)).toEqual([
       `ingest:${graphThreadId}:702`,
     ]);
+  });
+
+  // A reply's voice note queued apart keeps its message id at the head of the key's suffix, so the
+  // reset revokes it by that id like the reply's own append.
+  test("a voice note queued apart from its reply is revoked by the reply's id", async () => {
+    const contactInboxId = 12_591;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    for (const [id, heard] of [
+      [700, true],
+      [800, false],
+      [900, true],
+      [901, false],
+    ] as const) {
+      await suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: attendantAudioKey(graphThreadId, id, heard),
+          runAt: new Date(),
+          status: "PENDING",
+          payload: { messageId: id },
+        },
+      });
+    }
+    const revoked = await runScopedOn(
+      appDb,
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      (db) =>
+        revokeJobsByKeyPrefixOn(
+          db,
+          "INGEST_MESSAGE",
+          ingestKeyPrefix(graphThreadId),
+          800,
+        ),
+    );
+    expect(revoked.count).toBe(2);
+    const left = await suDb.schedulerJob.findMany({
+      where: {
+        tenantId,
+        kind: "INGEST_MESSAGE",
+        dedupeKey: { startsWith: ingestKeyPrefix(graphThreadId) },
+      },
+      select: { dedupeKey: true },
+      orderBy: { dedupeKey: "asc" },
+    });
+    expect(left.map((r) => r.dedupeKey)).toEqual([
+      attendantAudioKey(graphThreadId, 900, true),
+      attendantAudioKey(graphThreadId, 901, false),
+    ]);
+  });
+
+  // The voice note never takes the place of the reply's queued append, and its unread marker never
+  // takes the place of words queued for it: each has a key of its own.
+  test("a reply's late voice note is queued apart, and its marker beside its words, never over them", async () => {
+    const contactInboxId = 12_592;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const arm = (text: string, attendantAudio: boolean) =>
+      armIngest({
+        tenantId,
+        instanceId,
+        conversationId: 4522,
+        contactInboxId,
+        graphThreadId,
+        messageId: 610,
+        text,
+        role: "human_agent",
+        ...(attendantAudio ? { attendantAudio: true } : {}),
+        agentId: 1n,
+        compactionEnabled: false,
+        base: appDb,
+      });
+    await arm("o PDF segue", false);
+    await arm("<mensagem-de-audio>pode vir</mensagem-de-audio>", true);
+    await arm("<atendente enviou um arquivo do tipo 'audio'>", true);
+    const rows = await suDb.schedulerJob.findMany({
+      where: {
+        tenantId,
+        kind: "INGEST_MESSAGE",
+        dedupeKey: { startsWith: ingestKeyPrefix(graphThreadId) },
+      },
+      select: { dedupeKey: true, payloadSecret: true, payload: true },
+      orderBy: { id: "asc" },
+    });
+    expect(
+      rows.map((r) => [
+        r.dedupeKey,
+        decryptJson<string>(r.payloadSecret as string),
+      ]),
+    ).toEqual([
+      [ingestDedupeKey(graphThreadId, 610), "o PDF segue"],
+      [
+        attendantAudioKey(graphThreadId, 610, true),
+        "<mensagem-de-audio>pode vir</mensagem-de-audio>",
+      ],
+      [
+        attendantAudioKey(graphThreadId, 610, false),
+        "<atendente enviou um arquivo do tipo 'audio'>",
+      ],
+    ]);
+    expect(
+      (rows[1]?.payload as { attendantAudio?: boolean } | undefined)
+        ?.attendantAudio,
+    ).toBe(true);
+    await suDb.schedulerJob.deleteMany({
+      where: {
+        tenantId,
+        dedupeKey: { startsWith: ingestKeyPrefix(graphThreadId) },
+      },
+    });
   });
 
   // THE KEY DECIDES, NOT THE PAYLOAD. `payload` is a convenience copy a row could be missing; the key

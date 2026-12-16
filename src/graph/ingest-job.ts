@@ -46,6 +46,18 @@ export function ingestDedupeKey(
   return `${ingestKeyPrefix(graphThreadId)}${messageId}`;
 }
 
+// The key of a reply's voice note that came after it (`ArmIngestParams.attendantAudio`), under the
+// append's prefix so the turn's drain and the `/reset` revoke reach it with the reply's own rows. The
+// words and the unread marker have one key each: a later arm replaces the row waiting on its key, and
+// a marker must never take the place of words still queued.
+export function attendantAudioKey(
+  graphThreadId: string,
+  messageId: number,
+  heard: boolean,
+): string {
+  return `${ingestDedupeKey(graphThreadId, messageId)}:${heard ? "audio" : "audio-unread"}`;
+}
+
 // The fallback's own key, one per message like the append's.
 export function ingestFallbackKey(
   graphThreadId: string,
@@ -103,6 +115,9 @@ export interface ArmIngestParams {
   };
   // See `IngestMessageParams.completesOnly`.
   completesOnly?: boolean;
+  // A reply's voice note whose file came after the reply: `text` is the note's block alone, queued
+  // under its own key (`attendantAudioKey`) and written as `IngestMessageParams.attendantAudio`.
+  attendantAudio?: boolean;
   base?: PrismaClient;
 }
 
@@ -209,12 +224,20 @@ async function withQueuedParts(
 
 export async function armIngest(armed: ArmIngestParams): Promise<void> {
   const fallback = armed.fallbackAfterMs !== undefined;
+  const dedupeKey =
+    armed.attendantAudio === true
+      ? attendantAudioKey(
+          armed.graphThreadId,
+          armed.messageId,
+          armed.text.includes("<mensagem-de-audio>"),
+        )
+      : fallback
+        ? ingestFallbackKey(armed.graphThreadId, armed.messageId)
+        : ingestDedupeKey(armed.graphThreadId, armed.messageId);
   const params = await withQueuedParts(
     armed,
     fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
-    fallback
-      ? ingestFallbackKey(armed.graphThreadId, armed.messageId)
-      : ingestDedupeKey(armed.graphThreadId, armed.messageId),
+    dedupeKey,
   );
   const payloadSecret = encryptJson(params.text);
   const payload = {
@@ -236,6 +259,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
         }
       : {}),
     ...(params.completesOnly ? { completesOnly: true } : {}),
+    ...(params.attendantAudio ? { attendantAudio: true } : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined
       ? {
@@ -249,9 +273,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     // NOTE: A fallback is a kind of its own and not a deferred append: it is no memory line until it
     // runs, and then it only arms the ordinary append if none exists (`fallbackHandler`).
     kind: fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
-    dedupeKey: fallback
-      ? ingestFallbackKey(params.graphThreadId, params.messageId)
-      : ingestDedupeKey(params.graphThreadId, params.messageId),
+    dedupeKey,
     // NOTE: The key names ONE message, so a re-arm is that same append being armed again, never a
     // second one. The row is also deleted on DONE (JOB_DELETE_ON_DONE), so a completed ingest
     // leaves nothing for a later arm to inherit in the first place.
@@ -360,6 +382,7 @@ function parsePayload(
     compactionEnabled: payload.compactionEnabled === true,
     lateParts: latePartsFrom(payload, text),
     completesOnly: payload.completesOnly === true,
+    attendantAudio: payload.attendantAudio === true,
   };
 }
 
@@ -410,6 +433,7 @@ export async function ingestHandler(
     text: p.text,
     ...(p.lateParts ? { lateParts: p.lateParts } : {}),
     ...(p.completesOnly ? { completesOnly: true } : {}),
+    ...(p.attendantAudio ? { attendantAudio: true } : {}),
     role: p.role,
     sentAt: p.sentAt,
     base,
@@ -444,7 +468,7 @@ export async function ingestHandler(
   // do. Left there, it would arm a second append ten minutes on, which a thread that moved past the
   // dedup window could no longer tell apart from a lost one. One already running arms an append the
   // dedup still refuses.
-  if (outcome === "ingested") {
+  if (outcome === "ingested" && !p.attendantAudio) {
     await runScopedOn(base, sysCtx(tenantId), (db) =>
       db.schedulerJob.deleteMany({
         where: {

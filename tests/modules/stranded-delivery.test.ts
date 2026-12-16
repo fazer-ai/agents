@@ -244,6 +244,36 @@ describe("classifying a delivery stranded non-terminal", () => {
       expected: "owed-transcription",
     },
     {
+      // The update that brought a colleague's voice note after the reply names the reply, and owes
+      // that note's memory only: no takeover, which belongs to the creation, and no customer waiting.
+      name: "an update naming a colleague's reply owes its voice note",
+      ageMs: STALE_MS * 3,
+      event: "message_updated",
+      inboundMessageId: null,
+      humanReplyShape: "device",
+      routeObserved: false,
+      expected: "owed-reply-audio",
+    },
+    {
+      name: "...on any route, and before any claim",
+      ageMs: STALE_MS * 3,
+      event: "message_updated",
+      inboundMessageId: null,
+      humanReplyShape: "composer",
+      status: "PENDING",
+      claimed: false,
+      expected: "owed-reply-audio",
+    },
+    {
+      name: "an update naming a reply but no conversation owes nothing anyone can find",
+      ageMs: STALE_MS * 3,
+      event: "message_updated",
+      inboundMessageId: null,
+      conversationId: null,
+      humanReplyShape: "composer",
+      expected: "no-message",
+    },
+    {
       // NOTE: a colleague's reply whose delivery died between the INSERT and the claim: the shape is
       // on the row (written at INSERT), and the role is not, because the claim writes it. Read as the
       // responder's, a WATCHER's row is silently mis-served: the takeover correctly answers `not-owed` and the

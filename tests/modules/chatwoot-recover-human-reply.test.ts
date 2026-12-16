@@ -3,7 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
 import { chatwootThreadId, contactInboxThreadId } from "@/graph/checkpointer";
-import { ingestDedupeKey } from "@/graph/ingest-job";
+import { attendantAudioKey, ingestDedupeKey } from "@/graph/ingest-job";
 import { createChatwootClient } from "@/modules/chatwoot/client";
 import {
   recoverStrandedHumanReply,
@@ -374,6 +374,8 @@ describe.skipIf(!dbUp)(
         // clear leaves it: the command's own stamp plus the one the clearing transaction writes,
         // which is the one the fences read.
         resetAtMessageId?: number;
+        // The update that brought the reply's voice note after it, which names the reply too.
+        event?: "message_created" | "message_updated";
       } = {},
     ) {
       const messageId = over.messageId === undefined ? 700 : over.messageId;
@@ -412,7 +414,7 @@ describe.skipIf(!dbUp)(
           tenantId,
           chatwootInstanceId: instanceId,
           deliveryId: `hrr-${process.pid}-${deliverySeq}`,
-          event: "message_created",
+          event: over.event ?? "message_created",
           status: "PROCESSED",
           receivedAt: new Date(Date.now() - 40 * 60 * 1000),
           conversationId: convId,
@@ -641,6 +643,91 @@ describe.skipIf(!dbUp)(
         expect(jobs[0]?.text).toContain(
           "<atendente enviou um arquivo do tipo 'audio'>",
         );
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentDbId },
+          data: { settings: before.settings ?? {} },
+        });
+      }
+    });
+
+    // The update that brought a reply's voice note after the reply names the same reply, which the
+    // thread already holds: what is owed is the note alone, queued apart from it.
+    test("a stranded update that brought a reply's voice note queues only the note, beside a reply already held", async () => {
+      const convId = 9151;
+      const key = await suDb.vaultEntry.create({
+        data: {
+          tenantId,
+          name: `stt-key-${convId}`,
+          secret: encryptJson("sk-test"),
+        },
+        select: { id: true },
+      });
+      const before = await suDb.agent.findUniqueOrThrow({
+        where: { id: agentDbId },
+        select: { settings: true },
+      });
+      await suDb.agent.update({
+        where: { id: agentDbId },
+        data: {
+          settings: {
+            ...(before.settings as Record<string, unknown>),
+            stt: {
+              enabled: true,
+              provider: "openai",
+              credentialRef: `vault:${key.id}`,
+            },
+          },
+        },
+      });
+      try {
+        pages.set(convId, [
+          {
+            ...restComposerReply(751, "segue o áudio"),
+            attachments: [
+              {
+                id: 7511,
+                file_type: "audio",
+                data_url: "https://chat.hrr.example/rails/active_storage/n.ogg",
+              },
+            ],
+          },
+        ]);
+        const rowId = await seedStranded(convId, {
+          messageId: 751,
+          event: "message_updated",
+        });
+        await suDb.agentThread.create({
+          data: {
+            tenantId,
+            chatwootInstanceId: instanceId,
+            contactInboxId: 91_000 + convId,
+            threadId: `${tenantId}:${instanceId}:ci:${91_000 + convId}`,
+            recentAgentMessageIds: [751],
+          },
+        });
+        expect(
+          await recoverStrandedHumanReply({
+            tenantId,
+            deliveryRowId: rowId,
+            base: appDb,
+            makeClient: async (config) =>
+              Object.assign(Object.create(await makeClient(config)), {
+                downloadAttachment: async () => ({
+                  bytes: new ArrayBuffer(64),
+                  contentType: "audio/ogg",
+                }),
+              }),
+          }),
+        ).toBe("remembered");
+        const jobs = await ingestJobs(convId);
+        expect(jobs.map((j) => [j.dedupeKey, j.text])).toEqual([
+          [
+            attendantAudioKey(threadOf(convId), 751, true),
+            `<mensagem-de-audio>${RECOVERED_WORDS}</mensagem-de-audio>`,
+          ],
+        ]);
+        expect(await ingestArmedFor(convId, 751)).toBe(false);
       } finally {
         await suDb.agent.update({
           where: { id: agentDbId },

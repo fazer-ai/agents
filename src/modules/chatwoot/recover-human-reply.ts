@@ -17,6 +17,7 @@ import {
   attendantRenderable,
   type HumanReplyShape,
   isNewHumanReplyToCustomer,
+  LATE_TRANSCRIPTION_EVENT,
   normalizeChatwootEvent,
   resolveHumanReplyRoute,
 } from "./normalize";
@@ -25,7 +26,7 @@ import { renderAttendantMessage } from "./render";
 import { responderCoversMessage } from "./responder-coverage";
 import { isHumanReplyShape } from "./stranded-delivery";
 import { inboxWatchers, watcherMemoryOwner } from "./watchers";
-import { readAttendantMedia } from "./webhook";
+import { attendantAudioBlock, readAttendantMedia } from "./webhook";
 
 // Folding back into the contact's memory the colleague's reply an ingestion lost. The ledger names
 // every colleague's reply at INSERT (`humanReplyMessageId`), so the words are read back over REST by
@@ -143,6 +144,7 @@ export async function recoverStrandedHumanReply(
       where: { id: params.deliveryRowId },
       select: {
         deliveryId: true,
+        event: true,
         chatwootInstanceId: true,
         conversationId: true,
         humanReplyShape: true,
@@ -163,6 +165,10 @@ export async function recoverStrandedHumanReply(
   const instanceId = row.chatwootInstanceId;
   const conversationId = row.conversationId;
   const messageId = row.humanReplyMessageId;
+  // The update that brought the reply's voice note after it (./stranded-delivery.ts,
+  // `owed-reply-audio`): what it owes is the note, queued apart from the reply, which the thread may
+  // already hold.
+  const noteOnly = row.event === LATE_TRANSCRIPTION_EVENT;
 
   // The conversation's own inbox and the agent bound to it, keyed by the CONVERSATION rather than by
   // a payload inbox id, because there is no payload: the same read the takeover recovery makes.
@@ -419,8 +425,10 @@ export async function recoverStrandedHumanReply(
       select: { recentAgentMessageIds: true },
     }),
   );
+  // Not asked of the note: the window names the reply, which may be held without the note, and the
+  // note's job claims no id of its own.
   const verdict =
-    thread === null
+    thread === null || noteOnly
       ? "new"
       : ingestVerdict(thread.recentAgentMessageIds, messageId);
   if (verdict === "duplicate") return "not-owed";
@@ -577,10 +585,13 @@ export async function recoverStrandedHumanReply(
     chatwootInboxId: bound.chatwootInboxId,
     conversationRowId: bound.conversationRowId,
     deliveryRowId: null,
+    ...(noteOnly ? { audioOnly: true } : {}),
     base,
     deps: params.makeClient ? { makeClient: params.makeClient } : undefined,
   });
-  const text = renderAttendantMessage(attendantRenderable(normalized));
+  const text = noteOnly
+    ? (attendantAudioBlock(normalized) ?? "")
+    : renderAttendantMessage(attendantRenderable(normalized));
   // An empty reply is nothing to remember, and the receiver's ingestion answers the same way.
   if (!text.trim()) return "not-owed";
 
@@ -660,6 +671,7 @@ export async function recoverStrandedHumanReply(
       messageId,
       text,
       role: "human_agent",
+      ...(noteOnly ? { attendantAudio: true } : {}),
       sentAt: messageCreatedAt(message),
       agentId: owner.agentId,
       compactionEnabled: readMemoryConfig(owner.settings).compaction.enabled,

@@ -21,7 +21,10 @@ import type { ChatwootMessageRow } from "@/modules/chatwoot/messages";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { renderAttendantMessage } from "@/modules/chatwoot/render";
 import { transcriptFromRows } from "@/modules/chatwoot/transcript";
-import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import {
+  processChatwootDelivery,
+  recordAndProcessChatwootDelivery,
+} from "@/modules/chatwoot/webhook";
 import { clearContactAuthState } from "@/modules/contact-auth/state";
 import { mediaStateOf } from "@/modules/occurrences/media";
 import { dbProbeFailed } from "@/tests/db-gate";
@@ -322,6 +325,8 @@ const INBOX_ANSWERED = 1941;
 const INBOX_WATCHED = 1942;
 // Watched only, by a reader whose speech-to-text and vision are off.
 const INBOX_DEAF = 1943;
+// The responder's, on a UAZAPI number: a reply typed on the paired phone is a person's here.
+const INBOX_UAZAPI = 1944;
 const RESPONDER_BOT = 71;
 const WATCHER_BOT = 72;
 const OFF_WATCHER_BOT = 73;
@@ -333,6 +338,8 @@ let tenantId = 0n;
 let instanceId = 0n;
 const agentOf = new Map<number, bigint>();
 const providers = { stt: 0, vision: 0, auth: 0 };
+// Conversation status toggles, which is what the human-reply takeover does.
+let toggles = 0;
 
 const sttFetch = (async () => {
   providers.stt += 1;
@@ -363,10 +370,20 @@ function stubClient() {
     updateAttachmentMeta: async () => ({}),
     sendMessage: async () => ({}),
     sendPrivateNote: async () => ({}),
-    toggleStatus: async () => ({}),
+    toggleStatus: async () => {
+      toggles += 1;
+      return {};
+    },
     assignTeam: async () => ({}),
     toggleTyping: async () => ({}),
     getMessages: async () => ({ payload: [] }),
+    // The takeover's live read: the conversation as the bot holds it.
+    getConversation: async (id: number) => ({
+      id,
+      status: "pending",
+      inbox_id: INBOX_ANSWERED,
+      meta: {},
+    }),
   } as unknown as ChatwootClient;
   return async () => client;
 }
@@ -382,36 +399,57 @@ async function deliverAttendantReply(p: {
   messageType?: "outgoing" | "template";
   // A payload that names no inbox: only the mirrored conversation knows it.
   sparse?: boolean;
+  // A transport that creates the message first and attaches the file later (the UAZAPI inbox's
+  // media job) delivers the file on a `message_updated`.
+  event?: "message_created" | "message_updated";
+  content?: string;
+  // What the message carries: the default voice note and PDF, a voice note alone (with the words
+  // our write-back stores on it, when `transcribed`), or no file at all.
+  files?: "both" | "audio" | "transcribed-audio" | "none";
+  // A conversation the bot holds (pending, nobody assigned), which a person's reply takes over.
+  botHolds?: boolean;
+  // Typed on the phone paired to the inbox: the fork stores it sender-less, marked by
+  // `external_sender_name`.
+  device?: boolean;
+  // Through the receiver's own ledger insert, which writes the facts the sweep reads.
+  ledger?: boolean;
+  base?: PrismaClient;
 }): Promise<number> {
   seq += 1;
   const messageId = p.messageId ?? 70_000 + seq;
+  const event = p.event ?? "message_created";
+  const files = p.files ?? "both";
+  const audio = {
+    id: messageId * 10 + 1,
+    file_type: "audio",
+    data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+    ...(files === "transcribed-audio" ? { transcribed_text: TRANSCRIPT } : {}),
+  };
+  const pdf = {
+    id: messageId * 10 + 2,
+    file_type: "file",
+    data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
+  };
   const n = normalizeChatwootEvent({
-    event: "message_created",
+    event,
     id: messageId,
-    content: "",
+    content: p.content ?? "",
     message_type: p.messageType ?? "outgoing",
     private: false,
-    sender: { id: 5, name: "Ana", type: "user" },
-    attachments: [
-      {
-        id: messageId * 10 + 1,
-        file_type: "audio",
-        data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
-      },
-      {
-        id: messageId * 10 + 2,
-        file_type: "file",
-        data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
-      },
-    ],
+    ...(p.device
+      ? { content_attributes: { external_sender_name: "WhatsApp" } }
+      : { sender: { id: 5, name: "Ana", type: "user" } }),
+    attachments:
+      files === "both" ? [audio, pdf] : files === "none" ? [] : [audio],
     conversation: {
       id: p.convId,
       ...(p.sparse ? {} : { inbox_id: p.chatwootInboxId }),
-      status: "open",
+      status: p.botHolds ? "pending" : "open",
       contact_inbox: { id: 194_000 + p.convId },
       meta: {
-        assignee_type: "User",
-        assignee: { id: 5, name: "Ana" },
+        ...(p.botHolds
+          ? {}
+          : { assignee_type: "User", assignee: { id: 5, name: "Ana" } }),
         sender: { id: 600 + p.convId, name: "Cliente" },
       },
       channel: "Channel::Api",
@@ -419,12 +457,36 @@ async function deliverAttendantReply(p: {
     },
   });
   if (!n) throw new Error("unreachable: the fixture is a valid event");
+  const deps = {
+    makeClient: stubClient() as never,
+    makeModel: () =>
+      new FakeListChatModel({ responses: ["Recebido."] }) as never,
+    checkpointer: new MemorySaver(),
+    persistUsage: async () => {},
+    contactAuthFetch: authFetch,
+    sttFetch,
+    visionFetch,
+    sleep: async () => {},
+  };
+  const deliveryId = `amr-${process.pid}-${p.convId}-${seq}`;
+  if (p.ledger) {
+    await recordAndProcessChatwootDelivery({
+      tenantId,
+      instanceId,
+      deliveryId,
+      agentBotId: p.bot,
+      normalized: n,
+      base: p.base ?? appDb,
+      deps,
+    });
+    return messageId;
+  }
   const delivery = await suDb.chatwootWebhookDelivery.create({
     data: {
       tenantId,
       chatwootInstanceId: instanceId,
-      deliveryId: `amr-${process.pid}-${p.convId}-${seq}`,
-      event: "message_created",
+      deliveryId,
+      event,
       status: "PENDING",
     },
     select: { id: true },
@@ -435,17 +497,8 @@ async function deliverAttendantReply(p: {
     deliveryRowId: delivery.id,
     agentBotId: p.bot,
     normalized: n,
-    base: appDb,
-    deps: {
-      makeClient: stubClient() as never,
-      makeModel: () =>
-        new FakeListChatModel({ responses: ["Recebido."] }) as never,
-      checkpointer: new MemorySaver(),
-      persistUsage: async () => {},
-      contactAuthFetch: authFetch,
-      sttFetch,
-      visionFetch,
-    },
+    base: p.base ?? appDb,
+    deps,
   });
   return messageId;
 }
@@ -465,6 +518,33 @@ async function rememberedText(messageId: number): Promise<string[]> {
       (j) => (j.payload as { messageId?: number }).messageId === messageId,
     )
     .map((j) => decryptJson<string>(j.payloadSecret as string));
+}
+
+// What is queued for a reply: its own append (`reply`), and the voice note queued apart from it,
+// heard (`audio`) or not (`unread`).
+async function queuedFor(messageId: number): Promise<{
+  reply: string[];
+  audio: string[];
+  unread: string[];
+}> {
+  const jobs = await suDb.schedulerJob.findMany({
+    where: { tenantId, kind: "INGEST_MESSAGE" },
+    select: { dedupeKey: true, payload: true, payloadSecret: true },
+    orderBy: { id: "asc" },
+  });
+  const out = {
+    reply: [] as string[],
+    audio: [] as string[],
+    unread: [] as string[],
+  };
+  for (const j of jobs) {
+    if ((j.payload as { messageId?: number }).messageId !== messageId) continue;
+    const text = decryptJson<string>(j.payloadSecret as string);
+    if (j.dedupeKey.endsWith(":audio")) out.audio.push(text);
+    else if (j.dedupeKey.endsWith(":audio-unread")) out.unread.push(text);
+    else out.reply.push(text);
+  }
+  return out;
 }
 
 async function readingLines(conversationChatwootId: number) {
@@ -595,6 +675,16 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
         name: "Humanos",
       },
     });
+    await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: INBOX_UAZAPI,
+        name: "WhatsApp",
+        agentId: responder,
+        provider: "uazapi",
+      },
+    });
     const deafInbox = await suDb.inbox.create({
       data: {
         tenantId,
@@ -619,6 +709,7 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
     providers.stt = 0;
     providers.vision = 0;
     providers.auth = 0;
+    toggles = 0;
     clearMediaAnnotations();
     clearContactAuthState();
   });
@@ -758,6 +849,502 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
     expect(
       mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
     ).toBe(TRANSCRIPT);
+  });
+
+  // The UAZAPI inbox creates the message first and its media job attaches the file
+  // seconds later, so the first delivery that carries a voice note sent from the paired phone is a
+  // `message_updated`.
+  describe("a voice note attached after the message was created", () => {
+    test("is read on the update that carries it, and the memory keeps its words", async () => {
+      const convId = 21;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      expect(providers.stt).toBe(0);
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      expect(providers).toEqual({ stt: 1, vision: 0, auth: 0 });
+      expect((await queuedFor(messageId)).audio).toEqual([
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      ]);
+    });
+
+    test("beside a queued caption, the words are queued apart and the caption's own append is left as it was", async () => {
+      const convId = 22;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "segue o áudio",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "segue o áudio",
+      });
+      expect(providers.stt).toBe(1);
+      const queued = await queuedFor(messageId);
+      expect(queued.reply).toHaveLength(1);
+      expect(queued.reply[0]).toContain("segue o áudio");
+      expect(queued.reply[0]).not.toContain(TRANSCRIPT);
+      expect(queued.audio).toEqual([
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      ]);
+    });
+
+    test("an update before the words were written back leaves the file the creation read in the reply's append", async () => {
+      const convId = 33;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "both",
+        content: "o PDF e o áudio",
+      });
+      const reply = (await queuedFor(messageId)).reply;
+      expect(reply.at(-1)).toContain(DESCRIPTION);
+      // A status update that left the creation's reading behind: the fork serializes no vision meta, and
+      // the audio's words are not on the wire yet.
+      clearMediaAnnotations();
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "both",
+        content: "o PDF e o áudio",
+      });
+      const after = await queuedFor(messageId);
+      expect(after.reply).toEqual(reply);
+      expect(after.reply.at(-1)).toContain(DESCRIPTION);
+    });
+
+    test("the update does not run the human-reply takeover again", async () => {
+      const convId = 23;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "já te mando o áudio",
+        botHolds: true,
+      });
+      const afterCreation = toggles;
+      // The creation is a reply, and took the conversation over.
+      expect(afterCreation).toBeGreaterThan(0);
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "já te mando o áudio",
+        botHolds: true,
+      });
+      expect(providers.stt).toBe(1);
+      expect(toggles).toBe(afterCreation);
+    });
+
+    test("our own write-back, carrying the words, reads nothing again", async () => {
+      const convId = 24;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      clearMediaAnnotations();
+      providers.stt = 0;
+      // The update's append ran; what is left to see is whether the write-back arms another.
+      await suDb.schedulerJob.deleteMany({
+        where: {
+          tenantId,
+          kind: { in: ["INGEST_MESSAGE", "INGEST_FALLBACK"] },
+        },
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "transcribed-audio",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0, auth: 0 });
+      expect(await queuedFor(messageId)).toEqual({
+        reply: [],
+        audio: [],
+        unread: [],
+      });
+    });
+
+    test("an update of a reply with no file reads nothing", async () => {
+      const convId = 25;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "ok",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "none",
+        content: "ok",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0, auth: 0 });
+      const queued = await queuedFor(messageId);
+      expect(queued.audio).toEqual([]);
+      expect(queued.unread).toEqual([]);
+    });
+
+    test("typed on the phone paired to a UAZAPI number, it is read and remembered", async () => {
+      const convId = 27;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_UAZAPI,
+        bot: RESPONDER_BOT,
+        files: "none",
+        device: true,
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_UAZAPI,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        device: true,
+      });
+      expect(providers.stt).toBe(1);
+      expect((await queuedFor(messageId)).audio).toEqual([
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      ]);
+    });
+
+    test("the same sender-less row on an inbox whose provider does not reserve its ids is nobody's to read", async () => {
+      const convId = 28;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId: 92_028,
+        event: "message_updated",
+        files: "audio",
+        device: true,
+      });
+      expect(providers.stt).toBe(0);
+      expect(await rememberedText(messageId)).toEqual([]);
+    });
+
+    test("delivered before its creation, the words stay queued beside the caption's append", async () => {
+      const convId = 29;
+      const messageId = 92_029;
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "segue o áudio",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        files: "none",
+        content: "segue o áudio",
+      });
+      expect(providers.stt).toBe(1);
+      const queued = await queuedFor(messageId);
+      expect(queued.reply.at(-1)).toContain("segue o áudio");
+      expect(queued.audio).toEqual([
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      ]);
+    });
+
+    test("refused a reading, the held caption still gains the voice note's mark", async () => {
+      const convId = 31;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "olha o áudio",
+      });
+      // The conversation's media refusal mark covers the voice note.
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { mediaRefusedThroughMessageId: messageId + 10 },
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "olha o áudio",
+      });
+      expect(providers.stt).toBe(0);
+      const queued = await queuedFor(messageId);
+      expect(queued.audio).toEqual([]);
+      expect(queued.unread).toEqual([
+        "<atendente enviou um arquivo do tipo 'audio'>",
+      ]);
+    });
+
+    test("a later delivery that could not hear the note does not replace the queued words", async () => {
+      const convId = 32;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "ouve isso",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "ouve isso",
+      });
+      // From here on the conversation refuses its media: the next update reads nothing.
+      clearMediaAnnotations();
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { mediaRefusedThroughMessageId: messageId + 10 },
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "ouve isso",
+      });
+      expect(providers.stt).toBe(1);
+      const queued = await queuedFor(messageId);
+      expect(queued.audio).toEqual([
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      ]);
+      expect(queued.unread).toEqual([
+        "<atendente enviou um arquivo do tipo 'audio'>",
+      ]);
+    });
+
+    test("a file beside the late voice note is not read on the update", async () => {
+      const convId = 30;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "both",
+      });
+      expect(providers).toEqual({ stt: 1, vision: 0, auth: 0 });
+    });
+
+    test("the watcher beside a responder that remembers queues the words too, so they survive the responder's arm failing", async () => {
+      const convId = 34;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      // What the responder queued is gone, as when its enqueue failed after the reading.
+      await suDb.schedulerJob.deleteMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      expect(providers.stt).toBe(1);
+      expect((await queuedFor(messageId)).audio).toEqual([
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      ]);
+    });
+
+    test("the update names the reply in the ledger, so the sweep can go back for the note", async () => {
+      const convId = 35;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        ledger: true,
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        ledger: true,
+      });
+      // ...and our write-back, which owes nothing, names nothing.
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "transcribed-audio",
+        ledger: true,
+      });
+      const rows = await suDb.chatwootWebhookDelivery.findMany({
+        where: { tenantId, conversationId: convId },
+        select: {
+          event: true,
+          humanReplyShape: true,
+          humanReplyMessageId: true,
+        },
+        orderBy: { id: "asc" },
+      });
+      expect(rows).toEqual([
+        {
+          event: "message_created",
+          humanReplyShape: "composer",
+          humanReplyMessageId: messageId,
+        },
+        {
+          event: "message_updated",
+          humanReplyShape: "composer",
+          humanReplyMessageId: messageId,
+        },
+        {
+          event: "message_updated",
+          humanReplyShape: null,
+          humanReplyMessageId: null,
+        },
+      ]);
+    });
+
+    test("a note whose job cannot be queued leaves the delivery open for the sweep, and says so", async () => {
+      const convId = 36;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        ledger: true,
+      });
+      let arms = 0;
+      const noQueue = appDb.$extends({
+        query: {
+          schedulerJob: {
+            $allOperations({ args, query }) {
+              const shape = JSON.stringify(args, (_k, v) =>
+                typeof v === "bigint" ? String(v) : v,
+              );
+              if (shape.includes("INGEST_MESSAGE")) {
+                arms += 1;
+                throw new Error("injected: scheduler unavailable");
+              }
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await expect(
+        deliverAttendantReply({
+          convId,
+          chatwootInboxId: INBOX_ANSWERED,
+          bot: RESPONDER_BOT,
+          messageId,
+          event: "message_updated",
+          files: "audio",
+          ledger: true,
+          base: noQueue,
+        }),
+      ).rejects.toThrow("voice note could not be remembered");
+      expect(arms).toBeGreaterThan(1);
+      const last = await suDb.chatwootWebhookDelivery.findFirstOrThrow({
+        where: { tenantId, conversationId: convId, event: "message_updated" },
+        select: { status: true },
+      });
+      expect(last.status).toBe("PROCESSING");
+    });
+
+    test("on a watched inbox, the elected watcher reads it", async () => {
+      const convId = 26;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_WATCHED,
+        bot: SECOND_WATCHER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_WATCHED,
+        bot: SECOND_WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      expect(providers.stt).toBe(1);
+      expect(
+        mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
+      ).toBe(TRANSCRIPT);
+      for (const l of await readingLines(convId))
+        expect(l.agentId).toBe(agentOf.get(SECOND_WATCHER_BOT) as bigint);
+    });
   });
 
   test("the conversation's media refusal mark keeps an attendant's media unread too", async () => {

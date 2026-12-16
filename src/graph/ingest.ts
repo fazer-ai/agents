@@ -164,6 +164,11 @@ export interface IngestMessageParams {
   // Write only what completes a message the thread already names, never the message itself. Set
   // for a redelivery whose reply another turn claimed.
   completesOnly?: boolean;
+  // A person's reply whose voice note came after it: `text` is the note's block (its words, or the
+  // marker of an unread audio), written as the attendant's only while what the thread holds of the
+  // reply has no words of the note and not this block. It adds and claims nothing: no frontier, no
+  // dedup id, so the reply's own append still lands whenever it comes.
+  attendantAudio?: boolean;
 }
 
 export async function ingestMessageIntoThread(
@@ -226,7 +231,8 @@ export async function ingestMessageIntoThread(
       // only the channel can tell whether it completes the message.
       if (
         ingestVerdict(seenAlready, messageId) === "duplicate" &&
-        Object.keys(blocks).length === 0
+        Object.keys(blocks).length === 0 &&
+        params.attendantAudio !== true
       ) {
         return { outcome: "skipped" as const, closedConversationId: null };
       }
@@ -309,6 +315,32 @@ export async function ingestMessageIntoThread(
             })
           ).values as { messages?: BaseMessage[] } | undefined
         )?.messages ?? [];
+      if (params.attendantAudio === true) {
+        const naming = textNaming(channel, messageId);
+        if (
+          naming.includes("<mensagem-de-audio>") ||
+          naming.includes(params.text)
+        ) {
+          return { outcome: "skipped" as const, closedConversationId: null };
+        }
+        await graph.updateState(
+          { configurable: { thread_id: graphThreadId } },
+          {
+            messages: [
+              humanAgentMessage(
+                null,
+                params.text,
+                // NOTE: The completion's id shape, so `namesMessage` reads it as this reply's, keyed by
+                // the content so the words after an unread marker add to it instead of replacing it.
+                `ingest:${messageId}:audio:${Bun.hash(params.text).toString(36)}`,
+                params.sentAt,
+              ),
+            ],
+          },
+          THREAD_STATE_NODE,
+        );
+        return { outcome: "ingested" as const, closedConversationId: null };
+      }
       // A retry repairing its own half-done attempt must not rewrite the message: the append and
       // the row write are not atomic, and on attempt 2 the claim sees this conversation's stamp, so
       // `writeDivider` is false and the derived id would REPLACE the divider-bearing message with a

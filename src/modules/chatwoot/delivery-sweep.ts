@@ -842,6 +842,9 @@ export interface SweepCounts {
   // INSERT and the claim. Apart from `owed` (the takeover is armed on a guess) and from
   // `observerStrands` (the gap may not exist): only one of the two stories happened.
   roleUnstated: number;
+  // Terminal, no customer waiting: the update that brought a colleague's voice note after the reply,
+  // whose memory the recovery of that note is armed for. Apart from `owed`: no takeover was owed.
+  owedReplyAudio: number;
   // The row moved under the sweep (a redelivery claimed it) between the scan and the write.
   raced: number;
 }
@@ -1023,6 +1026,7 @@ export async function sweepStrandedDeliveries(
     conversationState: 0,
     owedTranscription: 0,
     roleUnstated: 0,
+    owedReplyAudio: 0,
     raced: 0,
   };
 
@@ -1084,6 +1088,7 @@ function emptyCounts(): SweepCounts {
     conversationState: 0,
     owedTranscription: 0,
     roleUnstated: 0,
+    owedReplyAudio: 0,
     raced: 0,
   };
 }
@@ -1697,7 +1702,8 @@ async function deadClaimPass(base: PrismaClient): Promise<void> {
       c.owed +
       c.observerStrands +
       c.owedTranscription +
-      c.roleUnstated;
+      c.roleUnstated +
+      c.owedReplyAudio;
     if (settled > 0) {
       logger.warn(
         "chatwoot: settled %d deliveries claimed by a process that is no longer running (%d to the recovery)",
@@ -1827,6 +1833,21 @@ async function record(
           : mirror.responderHasRoute === true
             ? "has a responder with a route (so that responder's own delivery of the same reply probably owns it)"
             : "has no responder with a route",
+      );
+      return;
+    }
+    if (verdict === "owed-reply-audio") {
+      counts.owedReplyAudio += 1;
+      const memoryArmed = await armReplyMemory(row, tenantId, base, label);
+      logger.warn(
+        "chatwoot delivery sweep: %s stranded on %s carrying a colleague's voice note that came after the reply (message %s) on conversation %s; nobody is owed a reply%s",
+        label,
+        row.status,
+        String(row.humanReplyMessageId),
+        String(row.conversationId),
+        memoryArmed === true
+          ? ", and the recovery of the note's memory is armed"
+          : ", and the recovery of the note's memory could not be armed",
       );
       return;
     }

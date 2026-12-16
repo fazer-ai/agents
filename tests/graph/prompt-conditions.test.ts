@@ -6,6 +6,7 @@ import {
   type ConditionValues,
   checkConditionalBlocks,
   conditionValuesFor,
+  diagnoseConditionalText,
   explainConditionalBlocks,
   findPastDateConditions,
   renderConditionalBlocks,
@@ -417,5 +418,122 @@ describe("findPastDateConditions", () => {
       { line: 3, date: "2026-12-13" },
       { line: 6, date: "2026-11-30" },
     ]);
+  });
+});
+
+describe("diagnoseConditionalText", () => {
+  // What the editor paints: every tag's place in the text, and the one the checker's issue is about.
+  const tags = (text: string, scope = {}, perLine = false) => {
+    const d = diagnoseConditionalText(text, scope, { perLine });
+    return {
+      issue: d.issue?.code ?? null,
+      all: d.tags.map((t) => text.slice(t.start, t.end)),
+      faulty: d.tags
+        .filter((t) => t.faulty)
+        .map((t) => text.slice(t.start, t.end)),
+    };
+  };
+
+  it("finds every tag, none faulty, in a valid text", () => {
+    const r = tags('A{% if contato.plano == "pro" %}B{% else %}C{% endif %}');
+    expect(r).toEqual({
+      issue: null,
+      all: ['{% if contato.plano == "pro" %}', "{% else %}", "{% endif %}"],
+      faulty: [],
+    });
+  });
+
+  it("returns nothing for a text without tags", () => {
+    expect(tags("Olá {{nome}}")).toEqual({ issue: null, all: [], faulty: [] });
+  });
+
+  it("marks the opener a block never closes", () => {
+    expect(tags("{% if hoje %}x{% endif %}\n{% if agora %}y").faulty).toEqual([
+      "{% if agora %}",
+    ]);
+  });
+
+  it("marks a closer without an opener", () => {
+    expect(tags("x\ny {% endif %}").faulty).toEqual(["{% endif %}"]);
+  });
+
+  it("marks the closer that does not match, not the opener on the same line", () => {
+    const r = tags("{% if hoje %}\n{% unless agora %}x{% endif %}");
+    expect(r.issue).toBe("syntax");
+    expect(r.faulty).toEqual(["{% endif %}"]);
+  });
+
+  it("marks an else outside any block", () => {
+    expect(tags("{% if hoje %}x{% endif %} {% else %}").faulty).toEqual([
+      "{% else %}",
+    ]);
+  });
+
+  it("marks an elsif outside any block, not the block before it", () => {
+    expect(tags("{% if hoje %}x{% endif %}{% elsif agora %}").faulty).toEqual([
+      "{% elsif agora %}",
+    ]);
+  });
+
+  it("marks the tag that reads an unknown name, not its neighbor on the line", () => {
+    const r = tags("{% if hoje %}a{% elsif plataforma %}b{% endif %}");
+    expect(r.issue).toBe("variable");
+    expect(r.faulty).toEqual(["{% elsif plataforma %}"]);
+  });
+
+  it("marks an attribute the agent does not select", () => {
+    const r = tags(
+      '{% if contato.plano %}a{% endif %}{% if contato.plataforma == "ios" %}b{% endif %}',
+      { attributes: { contact: ["plano"], conversation: [] } },
+    );
+    expect(r.issue).toBe("attribute");
+    expect(r.faulty).toEqual(['{% if contato.plataforma == "ios" %}']);
+  });
+
+  it("marks a name the surface cannot answer", () => {
+    const r = tags("{% if hoje %}a{% endif %}{% if canal %}b{% endif %}", {
+      vars: ["hoje", "agora"],
+      attributes: null,
+    });
+    expect(r.issue).toBe("unavailable");
+    expect(r.faulty).toEqual(["{% if canal %}"]);
+  });
+
+  it("marks a tag that is not allowed and a condition with a filter", () => {
+    expect(
+      tags("{% if hoje %}a{% endif %}{% for x in y %}{% endfor %}").faulty,
+    ).toEqual(["{% for x in y %}"]);
+    expect(
+      tags("{% if hoje %}a{% endif %}{% if contato.x | upcase %}b{% endif %}")
+        .faulty,
+    ).toEqual(["{% if contato.x | upcase %}"]);
+  });
+
+  it("marks an incomplete condition", () => {
+    expect(
+      tags("{% if hoje %}a{% endif %}{% if agora == %}b{% endif %}").faulty,
+    ).toEqual(["{% if agora == %}"]);
+  });
+
+  it("marks a tag left open up to the end of its line", () => {
+    const r = tags("{% if hoje %}a{% endif %} {% if agora\nfim");
+    expect(r.issue).toBe("syntax");
+    expect(r.faulty).toEqual(["{% if agora"]);
+  });
+
+  it("judges each line on its own when every line is its own text", () => {
+    // A template's params are one per line and each is checked alone, so a block split across two
+    // lines is two broken params, not one valid block.
+    const text = "{% if hoje %}a\nb{% endif %}\n{% if canal %}c{% endif %}";
+    const r = diagnoseConditionalText(
+      text,
+      { vars: ["hoje", "agora"], attributes: null },
+      { perLine: true },
+    );
+    expect(r.issue).toEqual({ code: "syntax", line: 1 });
+    expect(
+      r.tags.filter((t) => t.faulty).map((t) => text.slice(t.start, t.end)),
+    ).toEqual(["{% if hoje %}", "{% endif %}", "{% if canal %}"]);
+    expect(tags("{% if hoje %}a\nb{% endif %}", {}, false).issue).toBe(null);
   });
 });

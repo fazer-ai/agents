@@ -1,6 +1,12 @@
 import { forwardRef, type ReactNode, type Ref, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/client/lib/utils";
+import {
+  CONDITION_ATTRIBUTE_ROOTS,
+  CONDITION_VARS,
+  type ConditionTagSpan,
+} from "@/graph/prompt-conditions";
+import { mergeDescribedBy, useFormField } from "./FormFieldContext";
 
 // Generic template field with inline {{token}} highlighting, via the classic transparent-control-
 // over-colored-backdrop overlay: the editable control (on top) owns caret/selection with transparent
@@ -12,22 +18,23 @@ import { cn } from "@/client/lib/utils";
 // Splits text into plain runs and highlighted {{token}} spans (known → accent, unknown → warning
 // with a wavy underline so typos stand out). Returns React nodes (never innerHTML) — the content is
 // operator-controlled, so building elements keeps it XSS-safe by construction.
-function renderHighlighted(
+function renderTokens(
   text: string,
-  patternSource: string,
-  isKnown: (name: string) => boolean,
+  patternSource: string | undefined,
+  isKnown: ((name: string) => boolean) | undefined,
+  key: { n: number },
 ): ReactNode[] {
+  if (!patternSource || !isKnown) return text ? [text] : [];
   const re = new RegExp(patternSource, "g");
   const out: ReactNode[] = [];
   let last = 0;
-  let key = 0;
   for (const m of text.matchAll(re)) {
     const idx = m.index ?? 0;
     if (idx > last) out.push(text.slice(last, idx));
     const known = isKnown(m[1] ?? "");
     out.push(
       <span
-        key={key++}
+        key={key.n++}
         className={cn(
           known ? "text-accent" : "text-warning underline decoration-wavy",
         )}
@@ -38,6 +45,110 @@ function renderHighlighted(
     last = idx + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+const CONDITION_KEYWORDS = new Set([
+  "if",
+  "elsif",
+  "else",
+  "endif",
+  "unless",
+  "endunless",
+  "and",
+  "or",
+  "contains",
+]);
+const CONDITION_PART =
+  /("[^"]*"?|'[^']*'?)|([A-Za-z_][\w.]*)|(\s+)|([^\sA-Za-z_"']+)/g;
+
+// What a word inside a tag is: a keyword of the block, a name a condition reads, or neither (a typo
+// stays in the tag's own color; whether it is an error is the checker's call, drawn on the tag).
+function conditionWordKind(word: string): "keyword" | "name" | null {
+  if (CONDITION_KEYWORDS.has(word)) return "keyword";
+  const [root = "", ...rest] = word.split(".");
+  if (rest.length === 0) {
+    return (CONDITION_VARS as readonly string[]).includes(root) ? "name" : null;
+  }
+  return root in CONDITION_ATTRIBUTE_ROOTS && rest.length === 1 && rest[0]
+    ? "name"
+    : null;
+}
+
+const PART_CLASS = {
+  keyword: "text-purple",
+  name: "text-success",
+  string: "text-text-muted",
+} as const;
+
+// One `{% %}` tag: the delimiters and anything unclassified in the tag's own violet, keywords in full
+// violet, names and quoted text set apart. Only color and an underline change, never weight or size:
+// the backdrop has to keep every glyph where the transparent control above draws its caret.
+function renderConditionTag(
+  tag: string,
+  faulty: boolean,
+  key: { n: number },
+): ReactNode {
+  const parts: ReactNode[] = [];
+  const open = /^\{%-?/.exec(tag)?.[0] ?? "";
+  const close = /-?%\}$/.exec(tag)?.[0] ?? "";
+  const inner = tag.slice(open.length, tag.length - close.length);
+  parts.push(open);
+  for (const m of inner.matchAll(CONDITION_PART)) {
+    const kind = m[1] ? "string" : m[2] ? conditionWordKind(m[2]) : null;
+    parts.push(
+      kind ? (
+        <span key={key.n++} data-part={kind} className={PART_CLASS[kind]}>
+          {m[0]}
+        </span>
+      ) : (
+        m[0]
+      ),
+    );
+  }
+  if (close) parts.push(close);
+  return (
+    <span
+      key={key.n++}
+      data-condition-tag=""
+      data-faulty={faulty ? "" : undefined}
+      className={cn(
+        "bg-purple-soft text-purple/75 rounded-sm",
+        faulty && "decoration-error underline decoration-wavy",
+      )}
+    >
+      {parts}
+    </span>
+  );
+}
+
+function renderHighlighted(
+  text: string,
+  patternSource: string | undefined,
+  isKnown: ((name: string) => boolean) | undefined,
+  conditionTags: readonly ConditionTagSpan[] | undefined,
+): ReactNode[] {
+  const key = { n: 0 };
+  const out: ReactNode[] = [];
+  let last = 0;
+  // Tags first: a `{{` inside a condition is not a variable, and the spans never overlap.
+  const spans = [...(conditionTags ?? [])].sort((a, b) => a.start - b.start);
+  for (const span of spans) {
+    if (span.start < last || span.end > text.length) continue;
+    out.push(
+      ...renderTokens(
+        text.slice(last, span.start),
+        patternSource,
+        isKnown,
+        key,
+      ),
+    );
+    out.push(
+      renderConditionTag(text.slice(span.start, span.end), span.faulty, key),
+    );
+    last = span.end;
+  }
+  out.push(...renderTokens(text.slice(last), patternSource, isKnown, key));
   // A trailing newline renders an empty last line in the control but collapses in the backdrop div;
   // a trailing space keeps the two heights (and scroll) in sync.
   if (text.endsWith("\n")) out.push(" ");
@@ -60,8 +171,12 @@ export const HighlightedTemplateField = forwardRef<
   {
     value: string;
     onChange: (value: string) => void;
-    isKnownToken: (name: string) => boolean;
-    patternSource: string;
+    // Omitted: no {{token}} highlighting (a field whose placeholders the editor does not list).
+    isKnownToken?: (name: string) => boolean;
+    patternSource?: string;
+    // The field's `{% %}` tags, from `diagnoseConditionalText`, each painted as a tag and the one the
+    // checker blames underlined. Omitted on a field that takes no conditions, where `{%` is text.
+    conditionTags?: readonly ConditionTagSpan[];
     multiline?: boolean;
     rows?: number;
     placeholder?: string;
@@ -84,6 +199,9 @@ export const HighlightedTemplateField = forwardRef<
     // in the remaining room DOES fit when it replaces a selection.
     onSelect?: () => void;
     "aria-label"?: string;
+    // Merged after the surrounding FormField's own message: a caller's problem line goes here, since
+    // the backdrop that underlines the tag is hidden from assistive tech.
+    "aria-describedby"?: string;
   }
 >(
   (
@@ -102,10 +220,28 @@ export const HighlightedTemplateField = forwardRef<
       maxLength,
       onSelect,
       "aria-label": ariaLabel,
+      "aria-describedby": ariaDescribedBy,
+      conditionTags,
     },
     ref,
   ) => {
     const { t } = useTranslation();
+    // Inside a FormField the control carries the field's id, title and message, as Input/Textarea
+    // do, so swapping one of them for this field keeps the label. An explicit `aria-label` keeps
+    // naming the control, as it did before the field read the context.
+    const field = useFormField();
+    const a11y = {
+      id: field.controlId,
+      "aria-label": ariaLabel,
+      "aria-labelledby": ariaLabel ? undefined : field.labelledById,
+      "aria-describedby": mergeDescribedBy(
+        field.describedById,
+        ariaDescribedBy,
+      ),
+      "aria-invalid": invalid || field.invalid || undefined,
+      required: field.required,
+    };
+    const isInvalid = invalid || !!field.invalid;
     const backdropRef = useRef<HTMLDivElement>(null);
     const pad = "px-2.5";
     // The backdrop wraps like the textarea (multiline) or stays a single non-wrapping line that
@@ -158,7 +294,12 @@ export const HighlightedTemplateField = forwardRef<
               "text-text-primary pointer-events-none absolute inset-0 overflow-hidden border-transparent",
             )}
           >
-            {renderHighlighted(value, patternSource, isKnownToken)}
+            {renderHighlighted(
+              value,
+              patternSource,
+              isKnownToken,
+              conditionTags,
+            )}
           </div>
           {multiline ? (
             <textarea
@@ -170,13 +311,13 @@ export const HighlightedTemplateField = forwardRef<
               onSelect={onSelect}
               spellCheck={false}
               placeholder={placeholder}
-              aria-label={ariaLabel}
+              {...a11y}
               maxLength={maxLength}
               className={cn(
                 sharedText,
                 "placeholder-text-placeholder caret-text-primary relative bg-transparent text-transparent",
                 fill ? "h-full resize-none" : "resize-y",
-                invalid ? "border-error" : "border-border-hover",
+                isInvalid ? "border-error" : "border-border-hover",
               )}
             />
           ) : (
@@ -188,12 +329,12 @@ export const HighlightedTemplateField = forwardRef<
               onSelect={onSelect}
               spellCheck={false}
               placeholder={placeholder}
-              aria-label={ariaLabel}
+              {...a11y}
               maxLength={maxLength}
               className={cn(
                 sharedText,
                 "placeholder-text-placeholder caret-text-primary relative bg-transparent text-transparent",
-                invalid ? "border-error" : "border-border-hover",
+                isInvalid ? "border-error" : "border-border-hover",
               )}
             />
           )}

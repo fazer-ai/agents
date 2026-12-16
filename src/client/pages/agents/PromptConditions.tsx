@@ -1,10 +1,14 @@
 import { AlertTriangle, CalendarClock, Check, X } from "lucide-react";
+import { useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/client/components";
+import { HighlightedTemplateField } from "@/client/components/HighlightedTemplateField";
 import { cn } from "@/client/lib/utils";
-import type {
-  ConditionBlockReport,
-  ConditionIssue,
+import {
+  type ConditionBlockReport,
+  type ConditionIssue,
+  type ConditionScope,
+  diagnoseConditionalText,
 } from "@/graph/prompt-conditions";
 
 // The pieces of the prompt editor that speak about conditional blocks: the problem the save would
@@ -22,7 +26,15 @@ export interface ConditionSimulation {
   attributes: Record<string, string>;
 }
 
-export function ConditionIssueLine({ issue }: { issue: ConditionIssue }) {
+export function ConditionIssueLine({
+  issue,
+  id,
+}: {
+  issue: ConditionIssue;
+  // For the field to point `aria-describedby` at: the underline in the field is hidden from
+  // assistive tech, so this line is how the problem is heard.
+  id?: string;
+}) {
   const { t } = useTranslation();
   const name = issue.name ?? "";
   const line = issue.line ?? 1;
@@ -52,6 +64,12 @@ export function ConditionIssueLine({ issue }: { issue: ConditionIssue }) {
           "Line {{line}}: {{name}} is not selected in Data in context (Behavior tab), so it is always empty.",
           { line, name },
         );
+      case "unavailable":
+        return t(
+          "editor.conditionIssueUnavailable",
+          "Line {{line}}: {{name}} has no value in this text. A WhatsApp template only knows hoje and agora.",
+          { line, name },
+        );
       case "limit":
         return t(
           "editor.conditionIssueLimit",
@@ -67,6 +85,7 @@ export function ConditionIssueLine({ issue }: { issue: ConditionIssue }) {
   })();
   return (
     <span
+      id={id}
       className="text-error flex items-start gap-1 text-xs"
       data-testid="prompt-condition-issue"
     >
@@ -209,6 +228,53 @@ export function ConditionSimulator({
             </li>
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+// A text field that takes conditional blocks outside the prompt editor (the signature has its own
+// editor and the same two pieces): the tags painted in the field, the one at fault underlined, and
+// the save's refusal written under it. `scope` is what this text's surface can read, as the save
+// judges it. With `perLine` each line is a text of its own (a template's params, one per line).
+export function ConditionalTemplateField({
+  value,
+  onChange,
+  scope,
+  perLine = false,
+  multiline = false,
+  rows,
+  maxLength,
+  placeholder,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  scope: ConditionScope;
+  perLine?: boolean;
+  multiline?: boolean;
+  rows?: number;
+  maxLength?: number;
+  placeholder?: string;
+}) {
+  const diagnosis = useMemo(
+    () => diagnoseConditionalText(value, scope, { perLine }),
+    [value, scope, perLine],
+  );
+  const issueId = useId();
+  return (
+    <div className="flex flex-col gap-1">
+      <HighlightedTemplateField
+        value={value}
+        onChange={onChange}
+        multiline={multiline}
+        rows={rows}
+        maxLength={maxLength}
+        placeholder={placeholder}
+        conditionTags={diagnosis.tags}
+        aria-describedby={diagnosis.issue ? issueId : undefined}
+      />
+      {diagnosis.issue && (
+        <ConditionIssueLine id={issueId} issue={diagnosis.issue} />
       )}
     </div>
   );

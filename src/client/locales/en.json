@@ -1866,6 +1866,7 @@
     "conditionIssueLimit": "Too many conditional tags in this text.",
     "conditionIssueSyntax": "Line {{line}}: a conditional block is malformed or not closed. To write {% as text, put a space between the two characters.",
     "conditionIssueTag": "Line {{line}}: the tag {{name}} is not allowed. Use only if, elsif, else and unless, closed by endif or endunless. To write {% as text, put a space between the two characters.",
+    "conditionIssueUnavailable": "Line {{line}}: {{name}} has no value in this text. A WhatsApp template only knows hoje and agora.",
     "conditionIssueVariable": "Line {{line}}: {{name}} is not a name a condition can read. To write {% as text, put a space between the two characters.",
     "conditionPastDate": "Line {{line}}: this block depends on {{date}}, which has passed, so it no longer enters the prompt. Remove it or update the date.",
     "conditionSimulateDate": "Date (hoje)",

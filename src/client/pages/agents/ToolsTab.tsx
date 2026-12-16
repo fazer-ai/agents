@@ -18,6 +18,7 @@ import type { CrossInboxCaseState } from "./CrossInboxCaseFields";
 import type { ChoiceCheckState } from "./choiceCheckFormState";
 import { assembledToolNames, guardableToolsOf } from "./guardableTools";
 import type { AgentModelSource } from "./modelOverrideForm";
+import type { ConditionAttributes } from "./PromptConditions";
 import type { ResolveConversationState } from "./ResolveConversationFields";
 import { SectionNav } from "./SectionNav";
 import type { SendImageState } from "./SendImageFields";
@@ -56,6 +57,9 @@ interface ToolsTabProps {
   customAttributeInstructions: string;
   crossInboxCase: CrossInboxCaseState;
   setCrossInboxCase: React.Dispatch<React.SetStateAction<CrossInboxCaseState>>;
+  // The attributes this agent selects in Data in context: a condition in a case text that reads
+  // another is refused on save, so the editor marks it first.
+  conditionAttributes?: ConditionAttributes;
   sendImage: SendImageState;
   setSendImage: React.Dispatch<React.SetStateAction<SendImageState>>;
   conversationPriority: ConversationPriorityState;
@@ -121,6 +125,7 @@ interface ToolsTabProps {
 
 export function ToolsTab({
   agentId,
+  conditionAttributes,
   observing,
   voice,
   decides,
@@ -263,6 +268,7 @@ export function ToolsTab({
         <div className="flex min-w-0 grow flex-col gap-4">
           <ToolGrantsEditor
             agentId={agentId}
+            conditionAttributes={conditionAttributes}
             observing={observing}
             voice={voice}
             decides={decides}

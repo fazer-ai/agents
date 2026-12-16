@@ -1950,6 +1950,7 @@
     "conditionIssueLimit": "Este texto tem tags condicionais demais.",
     "conditionIssueSyntax": "Linha {{line}}: um bloco condicional está malformado ou sem fechamento. Para escrever {% como texto, ponha um espaço entre os dois caracteres.",
     "conditionIssueTag": "Linha {{line}}: a tag {{name}} não é permitida. Use só if, elsif, else e unless, fechados por endif ou endunless. Para escrever {% como texto, ponha um espaço entre os dois caracteres.",
+    "conditionIssueUnavailable": "Linha {{line}}: {{name}} não tem valor neste texto. Um modelo de WhatsApp só conhece hoje e agora.",
     "conditionIssueVariable": "Linha {{line}}: {{name}} não é um nome que uma condição possa ler. Para escrever {% como texto, ponha um espaço entre os dois caracteres.",
     "conditionPastDate": "Linha {{line}}: este bloco depende de {{date}}, que já passou, então não entra mais no prompt. Tire o bloco ou atualize a data.",
     "conditionSimulateDate": "Data (hoje)",

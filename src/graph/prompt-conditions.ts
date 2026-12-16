@@ -111,23 +111,27 @@ function lineAt(text: string, index: number): number {
 }
 
 // Liquid's own rule for where a tag ends (the first `%}`, quotes or not), so the scan and the parser
-// agree about every tag.
-function scanTags(text: string): ScannedTag[] | ConditionIssue {
-  const out: ScannedTag[] = [];
+// agree about every tag. Stops at the first `{%` that never closes, and says where it was.
+function scanTagsLoose(text: string): {
+  tags: ScannedTag[];
+  unclosedAt?: number;
+  overflow?: boolean;
+} {
+  const tags: ScannedTag[] = [];
   let from = 0;
   for (;;) {
     const start = text.indexOf("{%", from);
-    if (start < 0) return out;
+    if (start < 0) return { tags };
     const close = text.indexOf("%}", start + 2);
-    if (close < 0) return { code: "syntax", line: lineAt(text, start) };
-    if (out.length >= CONDITION_TAGS_MAX) return { code: "limit" };
+    if (close < 0) return { tags, unclosedAt: start };
+    if (tags.length >= CONDITION_TAGS_MAX) return { tags, overflow: true };
     let inner = text.slice(start + 2, close);
     if (inner.startsWith("-")) inner = inner.slice(1);
     if (inner.endsWith("-")) inner = inner.slice(0, -1);
     inner = inner.trim();
     const m = /^(#|[A-Za-z_]\w*)/.exec(inner);
     const name = m?.[1] ?? "";
-    out.push({
+    tags.push({
       name,
       args: inner.slice(name.length).trim(),
       inner,
@@ -137,6 +141,15 @@ function scanTags(text: string): ScannedTag[] | ConditionIssue {
     });
     from = close + 2;
   }
+}
+
+function scanTags(text: string): ScannedTag[] | ConditionIssue {
+  const scan = scanTagsLoose(text);
+  if (scan.unclosedAt !== undefined) {
+    return { code: "syntax", line: lineAt(text, scan.unclosedAt) };
+  }
+  if (scan.overflow) return { code: "limit" };
+  return scan.tags;
 }
 
 const CONDITION_TAGS = new Set(["if", "elsif", "unless"]);
@@ -178,6 +191,19 @@ function isCompleteCondition(args: string): boolean {
   }
 }
 
+// Filters, ranges and brackets: what a condition may not use. Quoted text is blanked first, so a `|`
+// inside a string compared against is not one.
+function hasForbiddenExpression(args: string): boolean {
+  const bare = args.replace(/"[^"]*"|'[^']*'/g, '""');
+  return /[|[\]()]|\.\./.test(bare);
+}
+
+// Whether a tag's condition names `name` (a variable, or a dotted attribute) as a whole word.
+function readsName(tag: ScannedTag, name: string): boolean {
+  const quoted = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^\\w.])${quoted}(?![\\w.])`).test(tag.args);
+}
+
 function lineOfError(e: unknown): number | undefined {
   const m = /line:(\d+)/.exec(e instanceof Error ? e.message : String(e));
   return m ? Number(m[1]) : undefined;
@@ -197,8 +223,7 @@ export function checkConditionalBlocks(
     if (!ALLOWED_TAGS.has(tag.name)) {
       return { code: "tag", name: tag.name, line: tag.line };
     }
-    const bare = tag.args.replace(/"[^"]*"|'[^']*'/g, '""');
-    if (/[|[\]()]|\.\./.test(bare)) {
+    if (hasForbiddenExpression(tag.args)) {
       return { code: "expression", name: tag.name, line: tag.line };
     }
     if (CONDITION_TAGS.has(tag.name) && !isCompleteCondition(tag.args)) {
@@ -219,11 +244,7 @@ export function checkConditionalBlocks(
   }
   const vars = scope.vars ?? CONDITION_VARS;
   // The variable walk carries no position: the first tag naming the variable is where it is.
-  const at = (name: string) => {
-    const quoted = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`(^|[^\\w.])${quoted}(?![\\w.])`);
-    return tags.find((t) => re.test(t.args))?.line;
-  };
+  const at = (name: string) => tags.find((t) => readsName(t, name))?.line;
   for (const path of segments) {
     if (!path.every((s) => typeof s === "string")) {
       return { code: "expression", line: at(String(path[0])) };
@@ -253,6 +274,141 @@ export function checkConditionalBlocks(
     return { code: "variable", name, line: at(name) };
   }
   return null;
+}
+
+// Where each tag of a text sits, for the editor to paint, and whether it is the one the checker's
+// issue is about. `start`/`end` index into the text the caller passed.
+export interface ConditionTagSpan {
+  start: number;
+  end: number;
+  faulty: boolean;
+}
+
+export interface ConditionDiagnosis {
+  issue: ConditionIssue | null;
+  tags: ConditionTagSpan[];
+}
+
+// The first tag that breaks the nesting: a closer or a branch with no block to belong to, a closer of
+// the other kind, or the innermost opener nobody closed. Only structure: what is inside a tag is the
+// checker's business, and the checker already said there is a problem on this line.
+function structuralFault(tags: ScannedTag[]): ScannedTag | undefined {
+  const open: ScannedTag[] = [];
+  for (const tag of tags) {
+    const top = open.at(-1);
+    switch (tag.name) {
+      case "if":
+      case "unless":
+        open.push(tag);
+        break;
+      case "elsif":
+      case "else":
+        if (!top) return tag;
+        break;
+      case "endif":
+      case "endunless":
+        if (top?.name !== (tag.name === "endif" ? "if" : "unless")) return tag;
+        open.pop();
+        break;
+    }
+  }
+  return open.at(-1);
+}
+
+// The tag `issue` is about. The checker reports a line and, for most codes, a name; a line can hold
+// several tags, so the name (or, for a syntax issue, the nesting and the condition) picks among them.
+function faultyTag(
+  tags: ScannedTag[],
+  issue: ConditionIssue,
+): ScannedTag | undefined {
+  const onLine = tags.filter(
+    (t) => issue.line === undefined || t.line === issue.line,
+  );
+  switch (issue.code) {
+    case "tag":
+      return onLine.find((t) => t.name === issue.name);
+    case "expression":
+      return (
+        onLine.find(
+          (t) => t.name === issue.name && hasForbiddenExpression(t.args),
+        ) ?? onLine.find((t) => hasForbiddenExpression(t.args))
+      );
+    case "variable":
+    case "attribute":
+    case "unavailable":
+      return issue.name
+        ? onLine.find((t) => readsName(t, issue.name as string))
+        : undefined;
+    case "syntax":
+      return (
+        onLine.find(
+          (t) =>
+            !t.name ||
+            (CONDITION_TAGS.has(t.name) && !isCompleteCondition(t.args)),
+        ) ??
+        [structuralFault(tags)].find(
+          (t) => t && (issue.line === undefined || t.line === issue.line),
+        ) ??
+        onLine[0]
+      );
+    default:
+      return undefined;
+  }
+}
+
+function diagnoseOne(
+  text: string,
+  scope: ConditionScope,
+  offset: number,
+): ConditionDiagnosis {
+  if (!hasConditionalBlocks(text)) return { issue: null, tags: [] };
+  const issue = checkConditionalBlocks(text, scope);
+  const scan = scanTagsLoose(text);
+  // A `{%` that never closes is the fault whenever there is one: the checker stops there.
+  const fault =
+    issue && scan.unclosedAt === undefined
+      ? faultyTag(scan.tags, issue)
+      : undefined;
+  const tags: ConditionTagSpan[] = scan.tags.map((t) => ({
+    start: offset + t.start,
+    end: offset + t.end,
+    faulty: t === fault,
+  }));
+  if (scan.unclosedAt !== undefined) {
+    const eol = text.indexOf("\n", scan.unclosedAt);
+    tags.push({
+      start: offset + scan.unclosedAt,
+      end: offset + (eol < 0 ? text.length : eol),
+      faulty: true,
+    });
+  }
+  return { issue, tags };
+}
+
+// The checker's verdict on a text plus where its tags are, for an editor that paints them. With
+// `perLine`, every line is a text of its own (a template's params, one per line, each checked alone),
+// so each line gets its own fault and the issue's line is the number of the line it came from.
+export function diagnoseConditionalText(
+  text: string,
+  scope: ConditionScope = {},
+  opts: { perLine?: boolean } = {},
+): ConditionDiagnosis {
+  if (!opts.perLine) return diagnoseOne(text, scope, 0);
+  let issue: ConditionIssue | null = null;
+  const tags: ConditionTagSpan[] = [];
+  let offset = 0;
+  text.split("\n").forEach((line, i) => {
+    const one = diagnoseOne(line, scope, offset);
+    if (!issue && one.issue) {
+      issue =
+        one.issue.line === undefined
+          ? one.issue
+          : { ...one.issue, line: i + 1 };
+    }
+    tags.push(...one.tags);
+    offset += line.length + 1;
+  });
+  return { issue, tags };
 }
 
 // The text with each block resolved. A text the checker refuses renders exactly as written: that is

@@ -5328,6 +5328,7 @@ function AgentEditor() {
               <CallFloorContext.Provider value={callFloor}>
                 <ToolsTab
                   agentId={id}
+                  conditionAttributes={conditionAttributes}
                   observing={watcher}
                   voice={voiceAgent}
                   decides={decides}

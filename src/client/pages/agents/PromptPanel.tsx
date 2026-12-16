@@ -1,5 +1,5 @@
 import { Lightbulb, Maximize2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { HelpPopover, Markdown } from "@/client/components";
 import {
@@ -23,8 +23,8 @@ import {
 } from "@/graph/prompt";
 import {
   CONDITION_VARS,
-  checkConditionalBlocks,
   conditionValuesFor,
+  diagnoseConditionalText,
   explainConditionalBlocks,
   findPastDateConditions,
   hasConditionalBlocks,
@@ -197,9 +197,12 @@ export function PromptPanel({
     };
   });
   const hasBlocks = hasConditionalBlocks(value);
-  const conditionIssue = hasBlocks
-    ? checkConditionalBlocks(value, { attributes: conditionAttributes })
-    : null;
+  // One diagnosis for the problem line below the field and the tag it underlines in the field.
+  const conditions = diagnoseConditionalText(value, {
+    attributes: conditionAttributes,
+  });
+  const conditionIssue = conditions.issue;
+  const conditionIssueId = useId();
   const pastDates = hasBlocks
     ? findPastDateConditions(
         value,
@@ -308,6 +311,8 @@ export function PromptPanel({
             rows={fill ? 24 : 12}
             fill={fill}
             aria-label={t("editor.systemPrompt", "Agent instructions")}
+            conditionTags={conditions.tags}
+            aria-describedby={conditionIssue ? conditionIssueId : undefined}
           />
           <div className="flex shrink-0 flex-col gap-1.5">
             <span className="text-text-muted flex items-center gap-1 text-xs">
@@ -383,7 +388,12 @@ export function PromptPanel({
                 </button>
               ))}
             </div>
-            {conditionIssue && <ConditionIssueLine issue={conditionIssue} />}
+            {conditionIssue && (
+              <ConditionIssueLine
+                id={conditionIssueId}
+                issue={conditionIssue}
+              />
+            )}
             <PastDateWarnings items={pastDates} />
             {exactUsages.length > 0 && (
               <div className="flex flex-col gap-1">

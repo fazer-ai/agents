@@ -1059,6 +1059,45 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
       );
     });
 
+    test("a later delivery that could not hear the note does not replace the queued words", async () => {
+      const convId = 32;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "ouve isso",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "ouve isso",
+      });
+      // From here on the conversation refuses its media: the next update reads nothing.
+      clearMediaAnnotations();
+      await suDb.conversation.updateMany({
+        where: { tenantId, chatwootConversationId: convId },
+        data: { mediaRefusedThroughMessageId: messageId + 10 },
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "ouve isso",
+      });
+      expect(providers.stt).toBe(1);
+      expect((await rememberedText(messageId)).at(-1)).toContain(
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      );
+    });
+
     test("a file beside the late voice note is not read on the update", async () => {
       const convId = 30;
       const messageId = await deliverAttendantReply({

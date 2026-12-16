@@ -186,8 +186,17 @@ async function withQueuedParts(
     decryptJson<string>(queued.payloadSecret),
   );
   if (theirs === undefined) return params;
+  // An attendant's unread voice note carries its marker as the audio block, which the waiting copy's
+  // words outrank: only the words say what the audio said.
+  const unheard = (block: string | undefined) =>
+    block !== undefined && !block.includes("<mensagem-de-audio>");
   const missing = LATE_PART_NAMES.filter(
-    (p) => mine.blocks[p] === undefined && theirs.blocks[p] !== undefined,
+    (p) =>
+      theirs.blocks[p] !== undefined &&
+      (mine.blocks[p] === undefined ||
+        (p === "audio" &&
+          unheard(mine.blocks[p]) &&
+          !unheard(theirs.blocks[p]))),
   );
   if (missing.length === 0) return params;
   const blocks = { ...mine.blocks };

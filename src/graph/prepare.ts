@@ -2442,9 +2442,9 @@ export function buildCallbacks(
 // when it is set and cannot (an unknown provider, no key where one is needed, its own key unresolved,
 // an unusable endpoint). Null holds the step: running it on the agent's model would send the agent's
 // key, or the conversation, where the operator moved the follow-ups away from.
-// Only the GENERATION moves. The secondary calls inside the turn (the choice judge, the grounding
-// reviewer) keep inheriting from the agent's model, and the agent's `modelFallback` still backs the
-// turn, since the operator chose it as the safety net for the agent's answers.
+// Only the GENERATION moves. The secondary calls inside the turn (the choice judge, the guardrails
+// judge) keep their own models, and the agent's `modelFallback` still backs the turn, since the
+// operator chose it as the safety net for the agent's answers.
 export function followUpTurnModel(
   cfg: AgentConfig,
 ): ResolvedModelConfig | null | undefined {

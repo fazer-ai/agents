@@ -1417,6 +1417,9 @@ function AgentEditor() {
       guardrails.enabled && guardrails.classifier === "decisions",
     guardrailsGroundingModelShown:
       guardrails.enabled && guardrails.factualGrounding.enabled,
+    followUpModelShown:
+      agentMode !== "monitoring" &&
+      (followUp.enabled || snoozedFollowUp.enabled),
     followUpEnabled: followUp.enabled,
     followUpSteps: followUp.steps.length,
     turnRules: guardrails.turnReview.rules.length,
@@ -1632,7 +1635,13 @@ function AgentEditor() {
       const now = refusalRef.current[owner];
       const held = now.field;
       const target = held
-        ? editorTargetFor(held, { guardrailsEnabled: guardrails.enabled })
+        ? editorTargetFor(held, {
+            guardrailsEnabled: guardrails.enabled,
+            ladders: {
+              followUpEnabled: followUp.enabled,
+              snoozedFollowUpEnabled: snoozedFollowUp.enabled,
+            },
+          })
         : null;
       if (
         settlesRefusal({
@@ -1674,10 +1683,22 @@ function AgentEditor() {
     // list, so there is no single box to put the sentence in).
     const target = held
       ? placed
-        ? editorTargetFor(held, { guardrailsEnabled: guardrails.enabled })
+        ? editorTargetFor(held, {
+            guardrailsEnabled: guardrails.enabled,
+            ladders: {
+              followUpEnabled: followUp.enabled,
+              snoozedFollowUpEnabled: snoozedFollowUp.enabled,
+            },
+          })
         : null
       : named
-        ? editorTargetFor(named, { guardrailsEnabled: guardrails.enabled })
+        ? editorTargetFor(named, {
+            guardrailsEnabled: guardrails.enabled,
+            ladders: {
+              followUpEnabled: followUp.enabled,
+              snoozedFollowUpEnabled: snoozedFollowUp.enabled,
+            },
+          })
         : null;
     return [
       {

@@ -2478,8 +2478,9 @@ export function followUpTurnModel(
     return null;
   }
   // Built from the resolution alone, never spread from the agent's config, like the sibling overrides.
-  // The temperature and the reasoning effort carry as the fallback's do: this answers the customer
-  // in the agent's place, in the register the operator tuned.
+  // The temperature carries as the fallback's does: this answers the customer in the agent's place,
+  // in the register the operator tuned. The reasoning effort carries only to the same model, since
+  // the efforts a model accepts are its own and an explicit one skips the effort-floor recovery.
   return {
     provider: r.provider as ModelConfig["provider"],
     model: r.model,
@@ -2491,7 +2492,9 @@ export function followUpTurnModel(
           : "",
     baseURL: r.baseURL ?? undefined,
     temperature: cfg.mc.temperature,
-    ...(r.provider === cfg.mc.provider && cfg.mc.reasoningEffort
+    ...(r.provider === cfg.mc.provider &&
+    r.model === cfg.mc.model &&
+    cfg.mc.reasoningEffort
       ? { reasoningEffort: cfg.mc.reasoningEffort }
       : {}),
   };

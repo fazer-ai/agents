@@ -143,6 +143,18 @@ describe("editorTargetFor", () => {
     ).toEqual({ tab: "guardrails", sectionId: "gr-policy" });
   });
 
+  test("the follow-up model's key lands on the section that draws its picker", () => {
+    const at = (followUpEnabled: boolean, snoozedFollowUpEnabled: boolean) =>
+      editorTargetFor("settings.followUpModel.credentialRef", {
+        ladders: { followUpEnabled, snoozedFollowUpEnabled },
+      })?.sectionId;
+    expect([at(true, false), at(true, true), at(false, true)]).toEqual([
+      "proactive",
+      "proactive",
+      "snoozedFollowUp",
+    ]);
+  });
+
   test("a grant id is not an input, and is not placed", () => {
     // NOTE: `bigOrThrow` names five id fields, and every one is filled by a picker from the catalog
     // (ToolGrantsEditor builds each grant from `inst.id`). Nothing in the console types one, so the
@@ -186,6 +198,7 @@ function view(over: Partial<EditorControlsShown> = {}): EditorControlsShown {
     turnRulesShown: true,
     snoozedFollowUpEnabled: true,
     snoozedFollowUpSteps: [1, 2],
+    followUpModelShown: true,
     ...over,
   };
 }
@@ -311,6 +324,7 @@ describe("editorRefusalFields", () => {
         { modelFallbackChosen: false },
         ["settings.modelFallback.credentialRef"],
       ],
+      [{ followUpModelShown: false }, ["settings.followUpModel.credentialRef"]],
       [
         { followUpEnabled: false },
         [followUpStepField(0), followUpStepField(1)],

@@ -47,6 +47,8 @@ const CONV_NO_KEY = 2033;
 const CONV_KEY_GONE = 2034;
 const CONV_UNSET = 2035;
 const CONV_BAD_ENDPOINT = 2036;
+const CONV_OTHER_MODEL_EFFORT = 2037;
+const CONV_SAME_MODEL_EFFORT = 2038;
 
 function stub() {
   const messages: Array<[number, string]> = [];
@@ -72,6 +74,7 @@ async function seedAgentOn(args: {
   settings: Record<string, unknown>;
   chatwootInboxId: number;
   convId: number;
+  reasoningEffort?: string;
 }) {
   const agent = await suDb.agent.create({
     data: {
@@ -82,6 +85,9 @@ async function seedAgentOn(args: {
         provider: "openai",
         model: "gpt-4o-mini",
         credentialRef: `vault:${args.agentKey}`,
+        ...(args.reasoningEffort
+          ? { reasoningEffort: args.reasoningEffort }
+          : {}),
       },
       settings: args.settings as never,
     },
@@ -197,6 +203,20 @@ describe.skipIf(!dbUp)("runAgentNudge: the follow-up turns' own model", () => {
       chatwootInboxId: 86,
       convId: CONV_BAD_ENDPOINT,
     });
+    // The agent's effort is tuned for its own model: another model of the same vendor may refuse it.
+    for (const [name, model, convId, inbox] of [
+      ["Esforço, outro modelo", "gpt-4.1-mini", CONV_OTHER_MODEL_EFFORT, 87],
+      ["Esforço, mesmo modelo", "gpt-4o-mini", CONV_SAME_MODEL_EFFORT, 88],
+    ] as const) {
+      await seedAgentOn({
+        name,
+        agentKey,
+        reasoningEffort: "none",
+        settings: { followUpModel: { provider: "openai", model } },
+        chatwootInboxId: inbox,
+        convId,
+      });
+    }
     await seedAgentOn({
       name: "Sem override",
       agentKey,
@@ -293,6 +313,21 @@ describe.skipIf(!dbUp)("runAgentNudge: the follow-up turns' own model", () => {
     expect(await run()).toBe("messaged");
     expect(built[0]?.provider).toBe("openai");
     expect(built[0]?.apiKey).toBe("sk-agent");
+  });
+
+  test("the agent's reasoning effort reaches only the agent's own model", async () => {
+    const effortOf = async (convId: number) => {
+      const { built, run } = nudge(convId, true);
+      expect(await run()).toBe("messaged");
+      return [built[0]?.model, built[0]?.reasoningEffort ?? null];
+    };
+    expect([
+      await effortOf(CONV_OTHER_MODEL_EFFORT),
+      await effortOf(CONV_SAME_MODEL_EFFORT),
+    ]).toEqual([
+      ["gpt-4.1-mini", null],
+      ["gpt-4o-mini", "none"],
+    ]);
   });
 
   test.each([

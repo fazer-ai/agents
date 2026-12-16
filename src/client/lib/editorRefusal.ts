@@ -1,5 +1,8 @@
 import { NATIVE_TOOL_NAMES } from "@/graph/tools/catalog";
-import { SETTINGS_CREDENTIAL_PATHS } from "@/modules/agents/credential-paths";
+import {
+  credentialSectionId,
+  SETTINGS_CREDENTIAL_PATHS,
+} from "@/modules/agents/credential-paths";
 
 // WHERE THE AGENT EDITOR DRAWS A VALUE THE SERVER CAN NAME, as one map. A config-health warning
 // wants a "Go to" for a value over its cap, and a refusal wants somewhere to put the sentence; one
@@ -182,9 +185,28 @@ const CREDENTIAL_TARGETS: Readonly<Record<string, EditorTarget>> =
 // switch that brings the rest back.
 export function editorTargetFor(
   field: string,
-  opts: { guardrailsEnabled?: boolean } = {},
+  opts: {
+    guardrailsEnabled?: boolean;
+    // The two ladders' switches, which decide the section that draws the follow-up model's picker.
+    ladders?: { followUpEnabled: boolean; snoozedFollowUpEnabled: boolean };
+  } = {},
 ): EditorTarget | null {
-  const column = COLUMN_TARGETS[field] ?? CREDENTIAL_TARGETS[field];
+  const credential = CREDENTIAL_TARGETS[field];
+  const column =
+    COLUMN_TARGETS[field] ??
+    (credential?.sectionId && opts.ladders
+      ? {
+          ...credential,
+          sectionId: credentialSectionId(
+            field.slice(SETTINGS_PREFIX.length).split("."),
+            credential.sectionId,
+            {
+              followUp: { enabled: opts.ladders.followUpEnabled },
+              snoozedFollowUp: { enabled: opts.ladders.snoozedFollowUpEnabled },
+            },
+          ),
+        }
+      : credential);
   const target =
     column ??
     (() => {
@@ -241,6 +263,8 @@ export interface EditorControlsShown {
   guardrailsClassifierShown: boolean;
   // The factual-grounding reviewer's own key, drawn whenever the check is on (as every own-model field).
   guardrailsGroundingModelShown: boolean;
+  // The follow-up model's picker, drawn while either ladder is on, on an agent that answers.
+  followUpModelShown: boolean;
   followUpEnabled: boolean;
   // How many follow-up steps the Proactive section is showing. The note of a step that does not
   // exist is a name nothing can render, so the list stops where the editor's does.
@@ -275,6 +299,7 @@ const CREDENTIAL_SWITCH: Readonly<Record<string, SwitchName>> = {
   "contactAuth.credentialRef": "contactAuthEndpointShown",
   "memory.compaction.credentialRef": "memoryCompactionEnabled",
   "modelFallback.credentialRef": "modelFallbackChosen",
+  "followUpModel.credentialRef": "followUpModelShown",
   "monitoring.decisions.credentialRef": "decisionsEngineShown",
   "guardrails.credentialRef": "guardrailsChatModelShown",
   "guardrails.decisions.credentialRef": "guardrailsClassifierShown",

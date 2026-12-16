@@ -362,8 +362,9 @@ export async function receiveOnRoute(
         outcome: "invalid",
       };
     }
-    // NOTE: a test reception does not fire one: the dispatch would reach a real customer's phone.
-    if (dry) {
+    // NOTE: a test reception does not fire one, dry run or not: the dispatch would reach a real
+    // customer's phone. Any probe is a test reception.
+    if (probe) {
       note({
         stage: "mapping",
         ok: false,
@@ -1209,14 +1210,17 @@ export async function processInboundDelivery(
     return await consultBack(params, base, plan);
   }
   if (plan.kind === "proactive") {
-    // Never throws, and ends the dispatch in a status of its own, so the row is PROCESSED
-    // whatever happened: a sweep's re-run would find the dispatch claimed and send nothing.
+    // The send ends in a status of its own, so the row is PROCESSED whatever the send came to: a
+    // sweep's re-run finds the dispatch claimed and sends nothing. A throw is the send record still
+    // owed to the agent's history after a send, and leaves the row to the sweep, whose re-run arms it.
+    // Bounded by the delivery's deadline, as the nudge is.
     const status = await runProactiveDispatch({
       tenantId: params.tenantId,
       dispatchId: plan.dispatchId,
       phone: plan.phone,
       data: plan.data,
       base,
+      signal: params.signal ?? AbortSignal.timeout(DISPATCH_DEADLINE_MS),
       ...(params.deps?.proactive ? { deps: params.deps.proactive } : {}),
     });
     params.stages?.push({

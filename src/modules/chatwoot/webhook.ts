@@ -5304,6 +5304,8 @@ async function processDelivery(
         tenantId: params.tenantId,
         chatwootInstanceId: params.instanceId,
         chatwootMessageId: n.message.id,
+        chatwootConversationId: n.conversationId,
+        content: n.message.content,
         status: n.message.deliveryStatus ?? null,
         externalError: n.message.externalError ?? null,
         base,

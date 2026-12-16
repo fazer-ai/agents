@@ -159,6 +159,45 @@ export function formFromDefinition(d: {
   };
 }
 
+// The form with no template picked: the picker's value and everything that came from the template
+// (its name, language and category, the variable mappings, the options), so nothing of a template
+// the picker no longer shows is saved.
+export function withoutTemplate(form: ProactiveForm): ProactiveForm {
+  return {
+    ...form,
+    templateKey: "",
+    templateName: "",
+    templateLanguage: "",
+    templateCategory: "",
+    bodyFields: [],
+    headerFields: [],
+    buttonFields: [],
+    options: [],
+  };
+}
+
+// Whether the form can be saved: a key, a name, an inbox that sends templates, and a template the
+// picker shows as chosen. An inbox that cannot send has no picker, and its warning says why.
+export function proactiveFormReady(
+  form: ProactiveForm,
+  inbox: Pick<ProactiveInboxView, "supportsTemplates"> | null,
+): boolean {
+  if (!form.key.trim() || !form.name.trim() || !form.inboxId) return false;
+  if (!inbox?.supportsTemplates) return false;
+  return form.templateKey !== "" && form.templateName !== "";
+}
+
+// The receptor address shown for the integration picked: only the one fetched FOR it, so a switch
+// never shows or copies the previous integration's address while the new one loads.
+export function receptorUrlFor(
+  fetched: { integrationId: string; url: string | null } | null,
+  integrationId: string,
+): string | null {
+  return fetched && fetched.integrationId === integrationId
+    ? fetched.url
+    : null;
+}
+
 export function proactiveFormBody(f: ProactiveForm) {
   return {
     key: f.key.trim(),

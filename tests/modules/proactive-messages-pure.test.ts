@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { ingestedMessages } from "@/graph/ingest";
 import {
+  conversationStamp,
   DATA_FENCE,
   isProactiveRecord,
+  proactiveRecordMessage,
   proactiveRecordOpen,
   stampedConversationId,
 } from "@/graph/markers";
+import { choiceTranscript } from "@/graph/tools/customer-choice";
+import { guardrailContext } from "@/modules/guardrails/context";
+import { groundingConversation } from "@/modules/guardrails/grounding";
+import { customerTurn } from "@/modules/guardrails/turn-review";
+import { renderTranscript } from "@/modules/memory/summarize";
 import { inboxSupportsTemplates } from "@/modules/proactive-messages/channel";
 import { chooseConversation } from "@/modules/proactive-messages/chatwoot-channel";
 import {
@@ -276,5 +284,95 @@ describe("what the agent reads about a send", () => {
     expect(PROACTIVE_PROMPT_SECTION).toContain(
       "Nunca diga que uma ação aconteceu",
     );
+  });
+});
+
+describe("a send record is the system's words to every reader of the thread", () => {
+  const until = new Date("2026-12-23T17:00:00.000Z");
+  const recordText = renderSendRecord({
+    name: "Lembrete de consulta",
+    key: "lembrete",
+    description: "Lembra o paciente da consulta.",
+    text: "Olá Ana, sua consulta é amanhã às 14:30. Confirma?",
+    data: { patient: "Ana", time: "14:30" },
+    options: [{ index: 0, text: "Confirmar", behavior: { type: "agent" } }],
+    answerUntil: until,
+    timezone: "America/Sao_Paulo",
+  });
+  const record = proactiveRecordMessage(
+    42,
+    recordText,
+    { dispatchId: "7", answerUntil: until },
+    "ingest:9001",
+  );
+  const reply = new HumanMessage({
+    id: "m2",
+    content: "Confirmar",
+    additional_kwargs: { ...conversationStamp(42) },
+  });
+
+  test("the choice judge reads it as the system's question, and the customer's answer after it", () => {
+    const t = choiceTranscript([record, reply]);
+    expect(t).not.toBeNull();
+    expect(t?.exchange.map((m) => m.role)).toEqual(["system", "customer"]);
+    expect(t?.exchange[0]?.text).toContain("Olá Ana, sua consulta");
+  });
+
+  test("an unmarked message carrying the fence still makes the choice judge refuse", () => {
+    const legacy = new HumanMessage({
+      content: `${DATA_FENCE}\nevento antigo\n${DATA_FENCE}`,
+      additional_kwargs: { ...conversationStamp(42) },
+    });
+    expect(choiceTranscript([legacy, reply])).toBeNull();
+  });
+
+  test("the summary remembers it as the system's, not dropped and not as the customer", () => {
+    const text = renderTranscript([record, reply]);
+    expect(text).toContain("sistema: (Registro do sistema");
+    expect(text).toContain("cliente: Confirmar");
+    expect(text).not.toContain("cliente: (Registro");
+  });
+
+  test("the reviewer of a reply reads it as a system line before the customer's answer", () => {
+    const answer = new AIMessage({ content: "Consulta confirmada." });
+    const seen = groundingConversation([record, reply, answer], 10);
+    expect(seen.map((c) => c.role)).toEqual(["system", "customer"]);
+    expect(seen[0]?.text).toContain("Olá Ana, sua consulta");
+  });
+
+  test("the turn review's customer messages and the guardrail context leave it out", () => {
+    expect(customerTurn([record, reply]).messages).toEqual([
+      { text: "Confirmar" },
+    ]);
+    expect(guardrailContext([record, reply], 10)).toEqual([
+      { role: "customer", text: "Confirmar" },
+    ]);
+  });
+});
+
+describe("a long send record keeps what the agent needs to read a reply", () => {
+  test("the options, the window and both fences of each block survive a long description and data", () => {
+    const data: Record<string, string> = {};
+    for (let i = 0; i < 30; i++) data[`campo_${i}`] = "x".repeat(300);
+    const text = renderSendRecord({
+      name: "Lembrete",
+      key: "lembrete",
+      description: "d".repeat(2000),
+      text: "Olá Ana, sua consulta é amanhã às 14:30.",
+      data,
+      options: [
+        { index: 0, text: "Confirmar", behavior: { type: "agent" } },
+        { index: 1, text: "Remarcar", behavior: { type: "agent" } },
+      ],
+      answerUntil: new Date("2026-12-23T17:00:00.000Z"),
+      timezone: "America/Sao_Paulo",
+    });
+    expect(text.length).toBeLessThanOrEqual(4000);
+    expect(text).toContain('"Remarcar": nenhuma ação automática');
+    expect(text).toContain("Uma resposta do cliente conta como resposta");
+    expect(text).toContain("| Olá Ana, sua consulta é amanhã às 14:30.");
+    // Two blocks, each opened and closed.
+    expect(text.split(DATA_FENCE).length - 1).toBe(4);
+    expect(text.trimEnd().endsWith("(America/Sao_Paulo).")).toBe(true);
   });
 });

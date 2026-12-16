@@ -834,8 +834,8 @@ model Inbox {
   createdAt           DateTime  @default(now()) @map("created_at")
   updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  tenant                 Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  instance               ChatwootInstance        @relation(fields: [chatwootInstanceId], references: [id], onDelete: Cascade)
+  tenant                 Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance               ChatwootInstance             @relation(fields: [chatwootInstanceId], references: [id], onDelete: Cascade)
   conversations          Conversation[]
   observers              InboxObserver[]
   occurrenceSweepCursors OccurrenceSweepCursor[]
@@ -1696,15 +1696,15 @@ model Agent {
   createdAt              DateTime  @default(now()) @map("created_at")
   updatedAt              DateTime  @updatedAt @map("updated_at")
 
-  tenant            Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  toolSelections    AgentToolSelection[]
-  chatwootBots      ChatwootAgentBot[]
-  contactAuthGrants ContactAuthGrant[]
-  observedInboxes   InboxObserver[]
-  detachedThreads   DetachedThread[]
-  clientApps        ClientApp[]
-  ruleStates        DecisionRuleState[]
-  ruleClaims        DecisionRuleClaim[]
+  tenant               Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  toolSelections       AgentToolSelection[]
+  chatwootBots         ChatwootAgentBot[]
+  contactAuthGrants    ContactAuthGrant[]
+  observedInboxes      InboxObserver[]
+  detachedThreads      DetachedThread[]
+  clientApps           ClientApp[]
+  ruleStates           DecisionRuleState[]
+  ruleClaims           DecisionRuleClaim[]
   proactiveDefinitions ProactiveMessageDefinition[]
 
   @@index([tenantId])
@@ -2520,6 +2520,13 @@ model ProactiveDispatch {
   conversationId         BigInt?   @map("conversation_id")
   answerUntil            DateTime? @map("answer_until")
   sentAt                 DateTime? @map("sent_at")
+  // A hash of the template's text, written before it goes to the channel: a failure the channel
+  // reports before the message id is known is matched to the dispatch by it.
+  contentHash            String?   @map("content_hash")
+  // The send record the agent's history still owes, encrypted (encryptJson), written with the `sent`
+  // status and cleared once its ingestion is armed (`recordArmedAt`).
+  recordSecret           String?   @map("record_secret")
+  recordArmedAt          DateTime? @map("record_armed_at")
   createdAt              DateTime  @default(now()) @map("created_at")
   updatedAt              DateTime  @updatedAt @map("updated_at")
 
@@ -2530,6 +2537,7 @@ model ProactiveDispatch {
   @@unique([tenantId, integrationInstanceId, eventId])
   @@index([definitionId, createdAt])
   @@index([chatwootInstanceId, chatwootMessageId])
+  @@index([chatwootInstanceId, chatwootConversationId, status])
   @@map("proactive_dispatches")
 }
 

@@ -5,7 +5,10 @@ import {
   formFromTemplate,
   type ProactiveTemplateDef,
   proactiveFormBody,
+  proactiveFormReady,
+  receptorUrlFor,
   templateVariables,
+  withoutTemplate,
 } from "@/client/pages/agents/proactiveMessagesForm";
 
 const named: ProactiveTemplateDef = {
@@ -84,5 +87,48 @@ describe("the proactive message form", () => {
       "link_2",
       "nome",
     ]);
+  });
+});
+
+describe("the picker never saves what it no longer shows", () => {
+  const picked = {
+    ...formFromTemplate(emptyProactiveForm([]), named),
+    key: "lembrete",
+    name: "Lembrete",
+    inboxId: "5",
+  };
+  const sends = { supportsTemplates: true };
+
+  test("clearing the template clears everything it brought, and the form cannot be saved", () => {
+    const cleared = withoutTemplate(picked);
+    expect(cleared).toMatchObject({
+      templateKey: "",
+      templateName: "",
+      templateLanguage: "",
+      templateCategory: "",
+      bodyFields: [],
+      options: [],
+    });
+    expect(proactiveFormBody(cleared).template.name).toBe("");
+    expect(proactiveFormReady(cleared, sends)).toBe(false);
+    expect(proactiveFormReady(picked, sends)).toBe(true);
+  });
+
+  test("an inbox that cannot send templates does not save", () => {
+    expect(
+      proactiveFormReady(
+        { ...withoutTemplate(picked), inboxId: "6" },
+        { supportsTemplates: false },
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("the receptor address follows the integration picked", () => {
+  test("the previous integration's address is not shown while the new one loads", () => {
+    const fetched = { integrationId: "1", url: "https://a.test/in/1" };
+    expect(receptorUrlFor(fetched, "1")).toBe("https://a.test/in/1");
+    expect(receptorUrlFor(fetched, "2")).toBeNull();
+    expect(receptorUrlFor(null, "2")).toBeNull();
   });
 });

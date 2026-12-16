@@ -5214,7 +5214,7 @@
     "copied": "Copiado.",
     "copy": "Copiar",
     "delete": "Excluir",
-    "deleteBody": "Excluir \"{{name}}\"? A partir daí seu sistema recebe \"unknown_key\" para \"{{messageKey}}\". Os disparos anteriores continuam listados.",
+    "deleteBody": "Excluir \"{{name}}\"? A partir daí seu sistema recebe \"unknown_key\" para \"{{messageKey}}\", e o histórico de disparos dela sai desta tela. Cada disparo anterior ainda pode ser consultado pelo event_id.",
     "deleteError": "Não foi possível excluir.",
     "deleteTitle": "Excluir mensagem ativa",
     "description": "O que é e como agir nas respostas",

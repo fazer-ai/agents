@@ -62,22 +62,29 @@ export const proactiveOptionSchema = z.object({
     .default({ type: "agent" }),
 });
 
-export const proactiveDefinitionWriteSchema = z.object({
+// The fields of a definition with no defaults. A patch is read from these alone: a default applied to a
+// field the patch left out would overwrite the stored value with it.
+const definitionFields = {
   key: z.string().regex(PROACTIVE_KEY_PATTERN),
   name: z.string().trim().min(1).max(PROACTIVE_NAME_MAX),
   inboxId: z.string().regex(/^\d+$/),
-  description: z.string().max(PROACTIVE_DESCRIPTION_MAX).default(""),
+  description: z.string().max(PROACTIVE_DESCRIPTION_MAX),
   template: proactiveTemplateSchema,
-  options: z
-    .array(proactiveOptionSchema)
-    .max(PROACTIVE_OPTIONS_MAX)
-    .default([]),
+  options: z.array(proactiveOptionSchema).max(PROACTIVE_OPTIONS_MAX),
   answerWindowHours: z
     .number()
     .int()
     .min(ANSWER_WINDOW_HOURS_MIN)
-    .max(ANSWER_WINDOW_HOURS_MAX)
-    .default(ANSWER_WINDOW_HOURS_DEFAULT),
+    .max(ANSWER_WINDOW_HOURS_MAX),
+};
+
+export const proactiveDefinitionWriteSchema = z.object({
+  ...definitionFields,
+  description: definitionFields.description.default(""),
+  options: definitionFields.options.default([]),
+  answerWindowHours: definitionFields.answerWindowHours.default(
+    ANSWER_WINDOW_HOURS_DEFAULT,
+  ),
 });
 export type ProactiveDefinitionWrite = z.input<
   typeof proactiveDefinitionWriteSchema
@@ -86,7 +93,8 @@ export type ProactiveDefinitionInput = z.output<
   typeof proactiveDefinitionWriteSchema
 >;
 
-export const proactiveDefinitionPatchSchema = proactiveDefinitionWriteSchema
+export const proactiveDefinitionPatchSchema = z
+  .object(definitionFields)
   .partial()
   .strict();
 export type ProactiveDefinitionPatch = z.input<

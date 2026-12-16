@@ -11,13 +11,6 @@ const RECORD_TEXT_MAX = 4000;
 const DATA_VALUE_MAX = 300;
 const DATA_FIELDS_MAX = 30;
 
-// The customer's text and the dispatch data came from outside (the template's text has the data in
-// it), so both ride between two fences, one line each quoted with `| `. The fence token is dropped from
-// inside, so the closing fence cannot be forged.
-function fenced(lines: string[]): string {
-  return [DATA_FENCE, ...lines.map((l) => `| ${l}`), DATA_FENCE].join("\n");
-}
-
 function inline(s: string, max: number): string {
   return clipText(
     s
@@ -64,6 +57,35 @@ function behaviorText(option: ProactiveOption): string {
   }
 }
 
+// The customer's text and the dispatch data came from outside (the template's text has the data in
+// it), so both ride between two fences, one line each quoted with `| `. The fence token is dropped from
+// inside, so the closing fence cannot be forged. The block fits `max` characters with both fences:
+// whole lines while they fit, the line that does not cut, the rest dropped. Null when not even the
+// fences fit.
+function fencedWithin(lines: string[], max: number): string | null {
+  const shell = DATA_FENCE.length * 2 + 2;
+  if (max < shell + 4) return null;
+  const kept: string[] = [];
+  let used = shell;
+  for (const l of lines) {
+    const quoted = `| ${l}`;
+    const cost = quoted.length + 1;
+    if (used + cost <= max) {
+      kept.push(quoted);
+      used += cost;
+      continue;
+    }
+    const room = max - used - 1;
+    if (room > 3) kept.push(clipText(quoted, room));
+    break;
+  }
+  return [DATA_FENCE, ...kept, DATA_FENCE].join("\n");
+}
+
+// The record within RECORD_TEXT_MAX, by section: the parts the agent needs to read a reply (what it
+// is, the options and the answer window) are always whole, and the variable sections (the text, the
+// data, the operator's description) share what is left, in that order, each cut on its own and its
+// fences kept.
 export function renderSendRecord(r: SendRecordInput): string {
   const dataLines = Object.entries(r.data)
     .slice(0, DATA_FIELDS_MAX)
@@ -79,27 +101,47 @@ export function renderSendRecord(r: SendRecordInput): string {
     r.timezone,
     "YYYY-MM-DD HH:mm",
   );
-  const parts = [
+  const head = [
     "(Registro do sistema: mensagem automática enviada a este cliente pelo sistema da empresa. Não foi escrita por você nem por um atendente.)",
     `Tipo: ${inline(r.name, 120)} (${inline(r.key, 64)})`,
   ];
-  const description = r.description.trim();
-  if (description)
-    parts.push(`O que é e como agir nas respostas: ${description}`);
-  parts.push("Texto que o cliente recebeu:", fenced(block(r.text)));
-  if (dataLines.length > 0) parts.push("Dados do envio:", fenced(dataLines));
+  const tail: string[] = [];
   if (r.options.length > 0) {
-    parts.push(
+    tail.push(
       "Opções que o cliente pode tocar:",
       r.options
         .map((o) => `- "${inline(o.text, 64)}": ${behaviorText(o)}`)
         .join("\n"),
     );
   }
-  parts.push(
+  tail.push(
     `Uma resposta do cliente conta como resposta a este envio até ${until} (${r.timezone}).`,
   );
-  return clipText(parts.join("\n"), RECORD_TEXT_MAX);
+  const size = (parts: string[]) => parts.reduce((n, p) => n + p.length + 1, 0);
+  let left = RECORD_TEXT_MAX - size(head) - size(tail);
+
+  const middle: string[] = [];
+  const TEXT_LABEL = "Texto que o cliente recebeu:";
+  const text = fencedWithin(block(r.text), left - TEXT_LABEL.length - 1);
+  if (text) {
+    middle.push(TEXT_LABEL, text);
+    left -= size([TEXT_LABEL, text]);
+  }
+  const DATA_LABEL = "Dados do envio:";
+  if (dataLines.length > 0) {
+    const data = fencedWithin(dataLines, left - DATA_LABEL.length - 1);
+    if (data) {
+      middle.push(DATA_LABEL, data);
+      left -= size([DATA_LABEL, data]);
+    }
+  }
+  const DESCRIPTION_LABEL = "O que é e como agir nas respostas: ";
+  const description = r.description.trim();
+  const room = left - DESCRIPTION_LABEL.length - 1;
+  // NOTE: the operator's description goes right after the type, and is the section that gives way.
+  if (description && room > 0)
+    head.push(`${DESCRIPTION_LABEL}${clipText(description, room)}`);
+  return [...head, ...middle, ...tail].join("\n");
 }
 
 // The fixed section of the system prompt of an agent with at least one definition. It states the

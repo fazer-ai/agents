@@ -163,12 +163,23 @@ export function chatwootProactiveChannel(p: {
       const pick = chooseConversation(ofInbox, lock);
       if (pick !== null) {
         if (!open) {
+          // Opens nothing. A conversation the mirror knows is usable as found, its pairing
+          // asked of Chatwoot when the mirror has none (the contact and the conversation exist).
           const mirror = await mirrorOf(inbox, pick);
+          const contactInboxId =
+            mirror === null
+              ? null
+              : (mirror.contactInboxId ??
+                (await client.ensureContactInbox({
+                  contactId,
+                  inboxId: inbox.chatwootInboxId,
+                  sourceId: phone.replace(/^\+/, ""),
+                })));
           return {
             chatwootInstanceId: inbox.chatwootInstanceId,
             chatwootConversationId: pick,
             conversationDbId: mirror?.id ?? null,
-            contactInboxId: mirror?.contactInboxId ?? null,
+            contactInboxId,
             testActivatedAt: mirror?.testActivatedAt ?? null,
             opened: false,
           };

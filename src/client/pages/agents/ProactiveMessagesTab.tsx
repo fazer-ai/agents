@@ -35,8 +35,11 @@ import {
   type ProactiveInboxView,
   type ProactiveTemplateDef,
   proactiveFormBody,
+  proactiveFormReady,
+  receptorUrlFor,
   templateKey,
   templateVariables,
+  withoutTemplate,
 } from "./proactiveMessagesForm";
 
 const ANSWER_WINDOW_RANGE = intRange(1, ANSWER_WINDOW_HOURS_MAX);
@@ -132,7 +135,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
       title: t("proactive.deleteTitle", "Delete proactive message"),
       message: t(
         "proactive.deleteBody",
-        'Delete "{{name}}"? Your system gets "unknown_key" for "{{messageKey}}" from then on. Past dispatches stay listed.',
+        'Delete "{{name}}"? Your system gets "unknown_key" for "{{messageKey}}" from then on, and its dispatch history leaves this screen. Each past dispatch can still be asked about by its event_id.',
         { name: d.name, messageKey: d.key },
       ),
       confirmLabel: t("proactive.delete", "Delete"),
@@ -298,15 +301,7 @@ function DefinitionForm({
         <Select
           value={form.inboxId}
           onChange={(e) =>
-            onChange({
-              ...form,
-              inboxId: e.target.value,
-              templateKey: "",
-              bodyFields: [],
-              headerFields: [],
-              buttonFields: [],
-              options: [],
-            })
+            onChange({ ...withoutTemplate(form), inboxId: e.target.value })
           }
         >
           <option value="">
@@ -348,9 +343,7 @@ function DefinitionForm({
               const tp = templates.find(
                 (x) => templateKey(x) === e.target.value,
               );
-              onChange(
-                tp ? formFromTemplate(form, tp) : { ...form, templateKey: "" },
-              );
+              onChange(tp ? formFromTemplate(form, tp) : withoutTemplate(form));
             }}
           >
             <option value="">
@@ -504,7 +497,12 @@ function DefinitionForm({
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={saving}>
           {t("proactive.cancel", "Cancel")}
         </Button>
-        <Button size="sm" onClick={onSave} loading={saving}>
+        <Button
+          size="sm"
+          onClick={onSave}
+          loading={saving}
+          disabled={!proactiveFormReady(form, inbox)}
+        >
           {t("proactive.save", "Save")}
         </Button>
       </div>
@@ -527,7 +525,13 @@ function DefinitionCard({
   const { showToast } = useToast();
   const [dispatches, setDispatches] = useState<Dispatch[] | null>(null);
   const [integrationId, setIntegrationId] = useState(integrations[0]?.id ?? "");
-  const [receptorUrl, setReceptorUrl] = useState<string | null>(null);
+  const [fetchedUrl, setFetchedUrl] = useState<{
+    integrationId: string;
+    url: string | null;
+  } | null>(null);
+  const receptorUrl = receptorUrlFor(fetchedUrl, integrationId);
+  const urlPending =
+    integrationId !== "" && fetchedUrl?.integrationId !== integrationId;
 
   useEffect(() => {
     let live = true;
@@ -542,16 +546,17 @@ function DefinitionCard({
   }, [d.id]);
 
   useEffect(() => {
-    if (!integrationId) {
-      setReceptorUrl(null);
-      return;
-    }
+    if (!integrationId) return;
     let live = true;
     void api.api.v1.integrations
       .instances({ id: integrationId })
       .get()
       .then((res) => {
-        if (live) setReceptorUrl(res.data?.integration.inboundUrl ?? null);
+        if (live)
+          setFetchedUrl({
+            integrationId,
+            url: res.data?.integration.inboundUrl ?? null,
+          });
       });
     return () => {
       live = false;
@@ -623,6 +628,7 @@ function DefinitionCard({
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={urlPending}
                 onClick={() => {
                   void navigator.clipboard?.writeText(
                     [
@@ -640,7 +646,12 @@ function DefinitionCard({
               </Button>
             </div>
           </div>
-          {receptorUrl ? (
+          {urlPending ? (
+            <div role="status">
+              <span className="sr-only">{t("common.loading", "Loading…")}</span>
+              <Skeleton className="h-4 w-full" />
+            </div>
+          ) : receptorUrl ? (
             <code className="text-text-secondary text-xs break-all">
               {`POST ${receptorUrl}`}
             </code>

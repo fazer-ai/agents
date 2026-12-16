@@ -13,6 +13,8 @@ import {
   isHumanHandback,
   isMemoryHead,
   isNudgeTurn,
+  isProactiveRecord,
+  isSystemMarker,
   isUndeliveredProactiveNote,
   isUndeliveredReplyNote,
   isUnranToolResult,
@@ -140,8 +142,18 @@ export function renderTranscript(
     // the operator's guidance; the agent's reply to it stays. DATA_FENCE catches nudges written before
     // the marker: renderNudge embeds it and sanitizeFreeText strips it from event data, so only a
     // customer typing it loses that one message from the summary.
-    if (isNudgeTurn(m) || (type === "human" && text.includes(DATA_FENCE)))
+    if (
+      isNudgeTurn(m) ||
+      (type === "human" && !isSystemMarker(m) && text.includes(DATA_FENCE))
+    )
       continue;
+    // NOTE: a proactive message's send record is what the business's system sent the customer, so it
+    // is remembered as the system's, never as the customer's words. A marked message: the fence it
+    // carries is not a sign of a nudge.
+    if (isProactiveRecord(m)) {
+      if (text) lines.push(`sistema: ${text}`);
+      continue;
+    }
     // NOTE: the hand-back note is not dialogue, so it is dropped: unmarked it would render as
     // `cliente:`, the system's words remembered as the contact's. A human agent's reply also rides as
     // a HumanMessage, so its branch is marker-gated (a chat cannot carry metadata) and only trims the

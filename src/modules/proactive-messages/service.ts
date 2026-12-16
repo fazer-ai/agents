@@ -366,7 +366,12 @@ export async function assertProactiveDefinitionUpdatable(
   next: ProactiveDefinitionInput;
 }> {
   const base = deps.base ?? basePrisma;
-  const data = parseInput(proactiveDefinitionPatchSchema, patch);
+  // Only the fields the patch names, and one it left out keeps the stored value.
+  const data = Object.fromEntries(
+    Object.entries(parseInput(proactiveDefinitionPatchSchema, patch)).filter(
+      ([, v]) => v !== undefined,
+    ),
+  );
   const current = await getProactiveDefinition(ctx, id, base);
   const merged = parseInput(proactiveDefinitionWriteSchema, {
     key: current.key,

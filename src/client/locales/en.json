@@ -5007,7 +5007,7 @@
     "copied": "Copied.",
     "copy": "Copy",
     "delete": "Delete",
-    "deleteBody": "Delete \"{{name}}\"? Your system gets \"unknown_key\" for \"{{messageKey}}\" from then on. Past dispatches stay listed.",
+    "deleteBody": "Delete \"{{name}}\"? Your system gets \"unknown_key\" for \"{{messageKey}}\" from then on, and its dispatch history leaves this screen. Each past dispatch can still be asked about by its event_id.",
     "deleteError": "Could not delete it.",
     "deleteTitle": "Delete proactive message",
     "description": "What it is and how to act on replies",

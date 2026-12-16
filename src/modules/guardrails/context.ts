@@ -10,6 +10,7 @@ import {
   isHumanAgentTurn,
   isHumanHandback,
   isNudgeTurn,
+  isProactiveRecord,
   isSystemMarker,
   lastStampedConversationId,
   stampedSentAt,
@@ -49,11 +50,14 @@ export function openAttendance(
 export const CONTEXT_MESSAGE_MAX = 1000;
 
 // A proactive nudge, or the playground's simulated follow-up. DATA_FENCE catches the ones written
-// before the marker, as the summarizer does: renderNudge always embeds it.
+// before the marker, as the summarizer does: renderNudge always embeds it. Only an UNMARKED message
+// is read that way: a marked one says what it is, and a send record carries the fence too.
 export function isNudge(m: BaseMessage): boolean {
   return (
     isNudgeTurn(m) ||
-    (m.getType() === "human" && contentToText(m.content).includes(DATA_FENCE))
+    (m.getType() === "human" &&
+      !isSystemMarker(m) &&
+      contentToText(m.content).includes(DATA_FENCE))
   );
 }
 
@@ -90,6 +94,9 @@ export interface ContextWindowOptions {
   // The hand-back as a `system` line, a fact the platform recorded and nobody's words, for a reader
   // that judges against a rule hanging on the transfer ("after a transfer, do not answer").
   handbacks?: boolean;
+  // A proactive message's send record as a `system` line, whole: what the business's system sent the
+  // customer, for a reader that must know what a short answer ("Confirmar") answers.
+  records?: boolean;
 }
 
 export const HANDBACK_FACT =
@@ -145,6 +152,11 @@ function contextWindow(
     }
     if (opts?.handbacks && isHumanHandback(m)) {
       out.push({ role: "system", text: HANDBACK_FACT, at: stampedSentAt(m) });
+      start = i;
+      continue;
+    }
+    if (opts?.records && isProactiveRecord(m)) {
+      if (text) out.push({ role: "system", text, at: stampedSentAt(m) });
       start = i;
       continue;
     }

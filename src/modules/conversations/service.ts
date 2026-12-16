@@ -1410,6 +1410,12 @@ export async function getConversationDetail(
       conv.lastRepliedAt,
       conv.silenceResetAt,
     );
+    // The activation fence's own axis, the last word without the silence reset, as the sweep reads it.
+    const armingFenceAt = silenceStartedAt(
+      conv.lastInboundAt,
+      conv.lastRepliedAt,
+      null,
+    );
     // A follow-up that died in THIS episode (its row went DEAD after the silence began): the
     // sweep leaves the conversation out until either side speaks again, so no step 1 is promised.
     // Same comparison as the sweep's SQL, dated by the row's episode when it carries one.
@@ -1448,8 +1454,8 @@ export async function getConversationDetail(
       job != null &&
       jobStepIndex === 0 &&
       (agent?.followUpArmedAt == null ||
-        fencedSilenceStart == null ||
-        fencedSilenceStart < agent.followUpArmedAt);
+        armingFenceAt == null ||
+        armingFenceAt < agent.followUpArmedAt);
     // A job whose step no longer exists is a sequence that is OVER (the handler returns `done`
     // on its first look), as when an operator shortens a sequence with a later step pending. Its own
     // arm ahead of the others: falling through would count down to step 1 of a sequence about to end.
@@ -1498,8 +1504,8 @@ export async function getConversationDetail(
       // NOTE: Activation fence (mirrors the sweep SQL): no estimate for an episode that began before
       // follow-up was armed — the sweep will never enqueue it, so the indicator must not promise it.
       agent?.followUpArmedAt != null &&
-      fencedSilenceStart != null &&
-      fencedSilenceStart >= agent.followUpArmedAt &&
+      armingFenceAt != null &&
+      armingFenceAt >= agent.followUpArmedAt &&
       !diedThisEpisode &&
       movedAt
     ) {

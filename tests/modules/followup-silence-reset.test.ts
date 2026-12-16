@@ -390,6 +390,64 @@ describe.skipIf(!dbUp)(
       );
     });
 
+    // A cerca de ativação lê a última PALAVRA, não a devolução: uma conversa cuja última palavra é de
+    // antes de o follow-up ser ligado continua fora, mesmo devolvida depois.
+    test("a cerca de ativação não se move com a devolução", async () => {
+      const spokeAt = new Date(Date.now() - 40 * DAY_MS);
+      const c = await suDb.conversation.create({
+        data: {
+          tenantId,
+          chatwootInstanceId: instanceId,
+          inboxId,
+          chatwootConversationId: 202_811,
+          status: "open",
+          assigneeType: "User",
+          assigneeId: 9,
+          threadId: threadOf(202_811),
+          lastEventAt: spokeAt,
+          lastInboundAt: spokeAt,
+          lastRepliedAt: spokeAt,
+          lastRepliedMessageId: 1,
+        },
+        select: { id: true },
+      });
+      await handBack(c.id);
+      await suDb.conversation.update({
+        where: { id: c.id },
+        data: { silenceResetAt: new Date(Date.now() - DAY_MS) },
+      });
+      await runSweep();
+      expect(await followUpRow(202_811)).toBeNull();
+      const d = await getConversationDetail(ctx(), c.id, appDb);
+      expect(d.followUp?.nextRunAt ?? null).toBeNull();
+      const jobId = await enqueueJob({
+        tenantId,
+        kind: "FOLLOWUP",
+        dedupeKey: `followup:${threadOf(202_811)}`,
+        runAt: new Date(),
+        payload: { threadId: threadOf(202_811) },
+        rearm: "new-work",
+        base: suDb,
+      });
+      const out = await followUpHandler(
+        {
+          id: jobId,
+          tenantId,
+          kind: "FOLLOWUP",
+          payload: { threadId: threadOf(202_811) },
+          attempts: 0,
+          claimSeq: 0,
+        },
+        appDb,
+        {
+          makeModel: () => {
+            throw new Error("o modelo não pode ser chamado");
+          },
+        },
+      );
+      expect(out.outcome).toBe("done");
+    });
+
     test("a estimativa do console conta o passo 1 a partir da volta", async () => {
       const c = await seedHeldByPerson(202_807);
       await handBack(c.id);

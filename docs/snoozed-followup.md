@@ -11,7 +11,7 @@ The ordinary ladder counts silence from the latest of three instants: the custom
 
 The reset moves a silence that exists and never opens one: with no customer message and no bot reply there is nothing to chase, and the reset alone does not change that. It also floors the step-0 cadence (`lastActivityAt`), because Chatwoot's own activity does not move on a hand-back, and without the floor step 0 would be overdue the moment the bot takes the conversation back. So a hand-back starts a new episode from step 1, counted from the hand-back, whatever steps ran before the person took over. The sweep's SQL, the handler's re-check and the console's estimate read the same expression (`silenceStartedAt`, `SILENCE_STARTED_AT_SQL`).
 
-What does not move it, on purpose: the follow-up's own messages and any proactive send (they move only the activity floor, `lastProactiveAt`), a private note, a label change. The activation fence (`followUpArmedAt`) compares against this same silence start.
+What does not move it, on purpose: the follow-up's own messages and any proactive send (they move only the activity floor, `lastProactiveAt`), a private note, a label change. The activation fence (`followUpArmedAt`) is unchanged: it compares against the last word (`GREATEST(lastInboundAt, lastRepliedAt)`), not the reset, so a conversation whose last word predates the arming stays out even when it is handed back after it.
 
 Off by default, configured per agent in the console (agent editor, Behavior tab, section "Snoozed follow-up"), or through MCP `agent_settings_set` or REST.
 

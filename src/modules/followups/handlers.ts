@@ -417,7 +417,9 @@ export function followUpSweepSelectionSql(args: {
         -- ladder cannot feed itself through this column: step 2 reads the same instant step 1 read,
         -- and only a real new word, the client's or ours, opens the next episode.
         AND a.follow_up_armed_at IS NOT NULL
-        AND ${silenceStart} >= a.follow_up_armed_at
+        -- The last WORD, not the silence reset: a hand-back is not a dialogue that happened after
+        -- arming, and the fence keeps the meaning it had.
+        AND GREATEST(c.last_inbound_at, c.last_replied_at) >= a.follow_up_armed_at
         -- NOTE: Pause re-engagement while the conversation holds a LIVE appointment, unless this
         -- agent is exempt (unfencedAgentIds above, issue #103).
         --
@@ -988,7 +990,7 @@ export async function followUpHandler(
     const fenceAt = silenceStartedAt(
       lastInboundAt,
       ctx.conv.lastRepliedAt,
-      ctx.conv.silenceResetAt,
+      null,
     );
     if (ctx.armedAt == null || fenceAt == null || fenceAt < ctx.armedAt) {
       return { outcome: "done" };

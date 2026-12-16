@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+// The prefix of a proactive dispatch's send id, the name its template carries in `content_attributes`.
+export const PROACTIVE_SEND_ID_PREFIX = "proactive:";
+
 // The shape of a proactive message definition (docs/proactive-messages.md), pure: what is stored, how
 // a write is read, and which data fields a dispatch must carry. No database, no channel.
 

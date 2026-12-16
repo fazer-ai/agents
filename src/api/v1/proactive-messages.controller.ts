@@ -5,9 +5,12 @@ import { requireDbId } from "@/lib/db-id";
 import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
-import type {
-  ProactiveDefinitionPatch,
-  ProactiveDefinitionWrite,
+import {
+  ANSWER_WINDOW_HOURS_MAX,
+  ANSWER_WINDOW_HOURS_MIN,
+  PROACTIVE_OPTIONS_MAX,
+  type ProactiveDefinitionPatch,
+  type ProactiveDefinitionWrite,
 } from "@/modules/proactive-messages/definition";
 import {
   createProactiveDefinition,
@@ -66,6 +69,7 @@ const templateSchema = t.Object({
 const optionSchema = t.Object({
   index: t.Integer({
     minimum: 0,
+    maximum: PROACTIVE_OPTIONS_MAX - 1,
     description: "The template button this option is, by position (0-based).",
   }),
   text: t.String({ description: "The button's text." }),
@@ -110,8 +114,8 @@ const writeBody = t.Object({
   ),
   answerWindowHours: t.Optional(
     t.Integer({
-      minimum: 1,
-      maximum: 720,
+      minimum: ANSWER_WINDOW_HOURS_MIN,
+      maximum: ANSWER_WINDOW_HOURS_MAX,
       description:
         "How long a reply still counts as an answer to a dispatch, in hours. Default 168 (7 days).",
     }),

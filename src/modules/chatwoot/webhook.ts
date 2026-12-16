@@ -192,10 +192,8 @@ import {
 } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
-import {
-  observeProactiveDelivery,
-  PROACTIVE_SEND_ID_PREFIX,
-} from "@/modules/proactive-messages/dispatch";
+import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
+import { observeProactiveDelivery } from "@/modules/proactive-messages/dispatch";
 import {
   announceErasedDeaths,
   cancelPendingJob,

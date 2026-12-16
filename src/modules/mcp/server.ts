@@ -243,6 +243,11 @@ import {
 } from "@/modules/pricing/overrides";
 import { FIXED_LIMIT_RANGE } from "@/modules/proactive-breaker/settings";
 import {
+  ANSWER_WINDOW_HOURS_MAX,
+  ANSWER_WINDOW_HOURS_MIN,
+  PROACTIVE_OPTIONS_MAX,
+} from "@/modules/proactive-messages/definition";
+import {
   knowledgeApprove,
   knowledgeCreate,
   knowledgeDelete,
@@ -3541,7 +3546,11 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       button_fields: z.array(z.string()).optional(),
     });
     const proactiveOptionArg = z.object({
-      index: z.number().int(),
+      index: z
+        .number()
+        .int()
+        .min(0)
+        .max(PROACTIVE_OPTIONS_MAX - 1),
       text: z.string(),
       behavior: z.literal("agent").optional(),
     });
@@ -3552,7 +3561,12 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       description: z.string().optional(),
       template: proactiveTemplateArg.optional(),
       options: z.array(proactiveOptionArg).optional(),
-      answer_window_hours: z.number().int().optional(),
+      answer_window_hours: z
+        .number()
+        .int()
+        .min(ANSWER_WINDOW_HOURS_MIN)
+        .max(ANSWER_WINDOW_HOURS_MAX)
+        .optional(),
       dry_run: z.boolean().optional(),
     };
 

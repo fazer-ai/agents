@@ -23,6 +23,7 @@ import { isTestSilenced } from "@/modules/agents/test-mode";
 import { channelErrorCode } from "@/modules/chatwoot/channel-failure";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
+import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import { sendProvenUnwritten } from "@/modules/split/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import type {
@@ -403,9 +404,6 @@ function standingRefusal(
   if (inbox && inbox.agentId !== agent.id) return "inbox_rebound";
   return null;
 }
-
-// The prefix of a dispatch's send id, the name its template carries in `content_attributes`.
-export const PROACTIVE_SEND_ID_PREFIX = "proactive:";
 
 function proactiveSendId(dispatchId: bigint): string {
   return `${PROACTIVE_SEND_ID_PREFIX}${dispatchId}:${randomUUID()}`;

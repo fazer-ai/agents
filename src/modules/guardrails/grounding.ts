@@ -265,7 +265,8 @@ function toolCallsIn(
 
 // The messages that came before the turn, as the reviewer reads them: who wrote each, whole up to the
 // wide bound above, across the attendance dividers, since the agent reads its whole thread. The turn's
-// own tool traffic travels in the tool block instead.
+// own tool traffic travels in the tool block instead. A proactive message's send record is a `system`
+// line, so a reply to a short answer ("Confirmar") is read against what was asked.
 export function groundingConversation(
   messages: readonly BaseMessage[],
   limit: number,
@@ -275,6 +276,7 @@ export function groundingConversation(
   return unclippedContext(beforeTurn(messages), limit, {
     acrossAttendances: true,
     handbacks: opts?.handbacks,
+    records: true,
   }).map((c) => ({
     ...c,
     text: clipData(c.text, GROUNDING_MESSAGE_MAX),

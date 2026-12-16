@@ -49,6 +49,11 @@ export function webhookEventLabel(ev: string, t: TFunction): string {
       );
     case "tenant.created":
       return t("webhooks.eventLabels.tenantCreated", "Workspace created");
+    case "proactive_message.failed":
+      return t(
+        "webhooks.eventLabels.proactiveMessageFailed",
+        "Proactive message failed",
+      );
     case "heartbeat":
       return t("webhooks.eventLabels.heartbeat", "Heartbeat (periodic signal)");
     default:
@@ -74,6 +79,8 @@ export function webhookFamilyLabel(
       return t("webhooks.families.llm", "Usage");
     case "tenant":
       return t("webhooks.families.tenant", "Workspace");
+    case "proactive_message":
+      return t("webhooks.families.proactiveMessage", "Proactive messages");
     case null:
       return t("webhooks.families.system", "System");
     default:
@@ -141,6 +148,11 @@ export function webhookEventDescription(
       return t(
         "webhooks.eventDescriptions.channelDisconnected",
         "A WhatsApp inbox's session goes offline (closed, reconnecting or waiting for a new QR). Inbox ids, provider, the new state and the previous one.",
+      );
+    case "proactive_message.failed":
+      return t(
+        "webhooks.eventDescriptions.proactiveMessageFailed",
+        "A proactive message your system fired was not delivered (refused by the channel, not a WhatsApp number, over the limit, or left unsent). The event_id, the message key and the reason.",
       );
     case "heartbeat":
       return t(

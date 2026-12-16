@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   ListChecks,
+  Megaphone,
   MessageSquare,
   Phone,
   RadioTower,
@@ -263,6 +264,7 @@ import {
 } from "./observationFormState";
 import { PlaygroundFab } from "./PlaygroundFab";
 import { PlaygroundTab } from "./PlaygroundTab";
+import { ProactiveMessagesTab } from "./ProactiveMessagesTab";
 import { playgroundModelMissing } from "./playgroundReadiness";
 import { promptCacheToStored } from "./promptCacheFormState";
 import {
@@ -388,6 +390,7 @@ type TabKey =
   | "behavior"
   | "guardrails"
   | "channelRedirect"
+  | "proactive"
   | "playground";
 
 // Ordered tab keys; also the source of truth for validating the URL `:tab` segment. Unknown segments
@@ -425,6 +428,7 @@ const TAB_KEYS: TabKey[] = [
   "behavior",
   "guardrails",
   "channelRedirect",
+  "proactive",
   "playground",
 ];
 
@@ -765,7 +769,8 @@ function channelRedirectSnapshot(f: ChannelRedirectFormState): string {
 }
 
 // Static keys so the skeleton tabs don't key off the array index (one per editor tab:
-// general / channels / tools / knowledge / behavior / guardrails / channelRedirect / playground).
+// general / channels / tools / knowledge / behavior / guardrails / channelRedirect / proactive /
+// playground).
 const EDITOR_TAB_KEYS = [
   "tab-0",
   "tab-1",
@@ -775,6 +780,7 @@ const EDITOR_TAB_KEYS = [
   "tab-5",
   "tab-6",
   "tab-7",
+  "tab-8",
 ];
 
 // Bespoke loading placeholder mirroring the editor chrome (header row + tab bar)
@@ -4887,6 +4893,11 @@ function AgentEditor() {
       dirty: dirty.knowledge,
     },
     {
+      key: "proactive",
+      label: t("editor.tab.proactive", "Proactive messages"),
+      icon: Megaphone,
+    },
+    {
       key: "playground",
       label: t("editor.tab.playground", "Playground"),
       icon: MessageSquare,
@@ -5354,6 +5365,10 @@ function AgentEditor() {
                   setServerSyncTick((n) => n + 1);
                 }}
               />
+            )}
+
+            {tab === "proactive" && !voiceAgent && !watcher && id && (
+              <ProactiveMessagesTab agentId={id} />
             )}
 
             {tab === "call" && voiceAgent && (

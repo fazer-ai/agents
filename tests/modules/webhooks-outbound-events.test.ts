@@ -35,6 +35,7 @@ describe("outbound events", () => {
       "document.approval_outcome",
       "channel.connected",
       "channel.disconnected",
+      "proactive_message.failed",
       "heartbeat",
     ]);
   });

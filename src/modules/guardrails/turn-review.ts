@@ -16,6 +16,7 @@ import {
   isHumanAgentTurn,
   isHumanHandback,
   isNudgeTurn,
+  isProactiveRecord,
   isUndeliveredProactiveNote,
   isUndeliveredReplyNote,
   TURN_RULE_NOTE_TAG,
@@ -666,6 +667,7 @@ export function customerTurn(turn: readonly BaseMessage[]): CustomerMessages {
       m.getType() !== "human" ||
       isHumanAgentTurn(m) ||
       isNudgeTurn(m) ||
+      isProactiveRecord(m) ||
       isHumanHandback(m) ||
       isUndeliveredReplyNote(m) ||
       isUndeliveredProactiveNote(m)

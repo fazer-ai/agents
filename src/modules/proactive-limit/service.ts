@@ -240,6 +240,8 @@ export function proactiveSourceLabel(
       return "channel redirect";
     case "channel-redirect-closing":
       return "channel redirect goodbye";
+    case "proactive-message":
+      return "proactive message";
     default:
       return `"${source}"`;
   }
@@ -395,6 +397,10 @@ export async function sendWithinProactiveLimit(p: {
   base?: PrismaClient;
   stillWanted?: () => Promise<boolean>;
   send: () => Promise<void>;
+  // Told which check refused the send, before the answer is `over`: a caller that records the
+  // refusal (a proactive message's dispatch) names the account's breaker apart from the conversation's
+  // own limit.
+  onOver?: (reason: "breaker" | "limit") => void;
 }): Promise<"sent" | "over" | "stood-down"> {
   const base = p.base ?? basePrisma;
   const wanted = async () => !p.stillWanted || (await p.stillWanted());
@@ -426,6 +432,7 @@ export async function sendWithinProactiveLimit(p: {
         source: proactiveSourceLabel(p.source, null),
         detail: { trigger: p.source },
       });
+    if (stillWanted) p.onOver?.("breaker");
     return stillWanted ? "over" : "stood-down";
   }
   if (verdict.over) {
@@ -453,6 +460,7 @@ export async function sendWithinProactiveLimit(p: {
       source: proactiveSourceLabel(p.source, null),
       detail: { trigger: p.source },
     });
+    p.onOver?.("limit");
     return "over";
   }
   const release = async () => {

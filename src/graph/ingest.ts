@@ -27,6 +27,7 @@ import {
   humanAgentMessage,
   type LatePart,
   pendingPartsStamp,
+  proactiveRecordMessage,
   sentAtStamp,
 } from "./markers";
 import { resetLandedAfter, threadResetBoundary } from "./reset-episode";
@@ -55,7 +56,21 @@ function sysCtx(tenantId: bigint): TenantContext {
   return { tenantId, userId: null, role: "TENANT_ADMIN" };
 }
 
-export type IngestRole = "customer" | "human_agent";
+// `proactive_record` is the send record of a proactive message (../modules/proactive-messages/
+// record.ts): our words about a template the business system had sent, keyed by the template's own
+// Chatwoot message id, which is an outgoing message, so it shares the agent direction's dedupe set.
+export type IngestRole = "customer" | "human_agent" | "proactive_record";
+
+// Which remembered-id set a role's message lives in: the agent direction holds every outgoing message.
+export function isAgentDirection(role: IngestRole): boolean {
+  return role !== "customer";
+}
+
+// The dispatch a send record answers for, and when a reply stops counting as an answer to it.
+export interface ProactiveRecordMeta {
+  dispatchId: string;
+  answerUntil: Date | null;
+}
 
 // What goes into the channel for one ingested message: two writers times two boundary outcomes,
 // pure for the same reason as ./attendance-boundary.ts (the wrong cell is a permanent memory with the
@@ -76,6 +91,8 @@ export function ingestedMessages(
   sentAt?: Date | null,
   // The late parts a customer message still lacks, stamped on the message that carries its text.
   pending: readonly LatePart[] = [],
+  // The dispatch of a `proactive_record`. Required for that role, ignored for the others.
+  record?: ProactiveRecordMeta,
 ): BaseMessage[] {
   // Ids derived from the Chatwoot message make a retry safe: the checkpointer append and our
   // row write are not atomic, and the reducer replaces a same-id message in place, so a retried job
@@ -85,6 +102,21 @@ export function ingestedMessages(
   // A divider names the attendance it opens, so it cannot be written by a message that is not
   // claiming one.
   const divides = writeDivider && conversationId !== null;
+  if (role === "proactive_record") {
+    const entry = proactiveRecordMessage(
+      conversationId,
+      text,
+      record ?? { dispatchId: "", answerUntil: null },
+      id,
+      sentAt,
+    );
+    return divides
+      ? [
+          conversationDividerMessage(conversationId, undefined, dividerId),
+          entry,
+        ]
+      : [entry];
+  }
   if (role === "human_agent") {
     const reply = humanAgentMessage(conversationId, text, id, sentAt);
     return divides
@@ -134,6 +166,8 @@ export interface IngestMessageParams {
   text: string;
   // Who said it. Decides attribution in the channel and, through it, in the permanent memory.
   role: IngestRole;
+  // The dispatch a `proactive_record` answers for.
+  record?: ProactiveRecordMeta;
   // When Chatwoot recorded the message, shown to the model in front of it. Absent leaves it undated,
   // never dated "now".
   sentAt?: Date | null;
@@ -213,10 +247,9 @@ export async function ingestMessageIntoThread(
           },
         }),
       );
-      const seenAlready =
-        params.role === "human_agent"
-          ? (preRow?.recentAgentMessageIds ?? [])
-          : (preRow?.recentSyncedMessageIds ?? []);
+      const seenAlready = isAgentDirection(params.role)
+        ? (preRow?.recentAgentMessageIds ?? [])
+        : (preRow?.recentSyncedMessageIds ?? []);
       // The late blocks this delivery carries, which may complete a message the window remembers.
       const blocks =
         params.role === "customer" ? (params.lateParts?.blocks ?? {}) : {};
@@ -297,10 +330,9 @@ export async function ingestMessageIntoThread(
 
       // The same question, now on the row this call is entitled to trust. Another append may
       // have folded this very id in while this one waited for the claim.
-      const recent =
-        params.role === "human_agent"
-          ? (row?.recentAgentMessageIds ?? [])
-          : (row?.recentSyncedMessageIds ?? []);
+      const recent = isAgentDirection(params.role)
+        ? (row?.recentAgentMessageIds ?? [])
+        : (row?.recentSyncedMessageIds ?? []);
       const channel =
         (
           (
@@ -503,6 +535,7 @@ export async function ingestMessageIntoThread(
               params.role === "customer"
                 ? (params.lateParts?.pending ?? [])
                 : [],
+              params.record,
             ),
           },
           THREAD_STATE_NODE,
@@ -534,12 +567,11 @@ export async function ingestMessageIntoThread(
                AND contact_inbox_id = ${contactInboxId}
              FOR UPDATE`
         )[0];
-        const fresh =
-          params.role === "human_agent"
-            ? locked?.recentAgentMessageIds
-            : locked?.recentSyncedMessageIds;
+        const fresh = isAgentDirection(params.role)
+          ? locked?.recentAgentMessageIds
+          : locked?.recentSyncedMessageIds;
         const freshMark =
-          (params.role === "human_agent"
+          (isAgentDirection(params.role)
             ? locked?.lastAgentMessageId
             : locked?.lastSyncedMessageId) ?? null;
         const mark =
@@ -547,10 +579,9 @@ export async function ingestMessageIntoThread(
         const remembered = (fresh ?? []).includes(messageId)
           ? (fresh ?? [])
           : rememberIngested(fresh ?? [], messageId);
-        const advance =
-          params.role === "human_agent"
-            ? { lastAgentMessageId: mark, recentAgentMessageIds: remembered }
-            : { lastSyncedMessageId: mark, recentSyncedMessageIds: remembered };
+        const advance = isAgentDirection(params.role)
+          ? { lastAgentMessageId: mark, recentAgentMessageIds: remembered }
+          : { lastSyncedMessageId: mark, recentSyncedMessageIds: remembered };
         await db.agentThread.upsert({
           where: key,
           create: {

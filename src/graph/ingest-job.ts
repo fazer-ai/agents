@@ -14,7 +14,11 @@ import {
 } from "@/modules/scheduler/service";
 import { type JobResult, registerJobHandler } from "@/modules/scheduler/worker";
 import { getCheckpointer } from "./checkpointer";
-import { type IngestRole, ingestMessageIntoThread } from "./ingest";
+import {
+  type IngestRole,
+  ingestMessageIntoThread,
+  type ProactiveRecordMeta,
+} from "./ingest";
 import { heldParts } from "./ingest-dedup";
 import type { LatePart } from "./markers";
 import { buildThreadStateGraph } from "./thread-state";
@@ -103,6 +107,8 @@ export interface ArmIngestParams {
   };
   // See `IngestMessageParams.completesOnly`.
   completesOnly?: boolean;
+  // The dispatch of a `proactive_record` (`IngestMessageParams.record`).
+  record?: ProactiveRecordMeta;
   base?: PrismaClient;
 }
 
@@ -236,6 +242,12 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
         }
       : {}),
     ...(params.completesOnly ? { completesOnly: true } : {}),
+    ...(params.record
+      ? {
+          recordDispatchId: params.record.dispatchId,
+          recordAnswerUntil: params.record.answerUntil?.toISOString() ?? null,
+        }
+      : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
     ...(fallback && params.routes !== undefined
       ? {
@@ -338,7 +350,9 @@ function parsePayload(
     instanceId === null ||
     agentId === null ||
     graphThreadId === null ||
-    (role !== "customer" && role !== "human_agent") ||
+    (role !== "customer" &&
+      role !== "human_agent" &&
+      role !== "proactive_record") ||
     conversationId === null ||
     contactInboxId === null ||
     messageId === null
@@ -360,7 +374,21 @@ function parsePayload(
     compactionEnabled: payload.compactionEnabled === true,
     lateParts: latePartsFrom(payload, text),
     completesOnly: payload.completesOnly === true,
+    ...(role === "proactive_record"
+      ? {
+          record: {
+            dispatchId: s("recordDispatchId") ?? "",
+            answerUntil: answerUntilOf(s("recordAnswerUntil")),
+          },
+        }
+      : {}),
   };
+}
+
+function answerUntilOf(raw: string | null): Date | null {
+  if (raw === null) return null;
+  const d = new Date(raw);
+  return Number.isFinite(d.getTime()) ? d : null;
 }
 
 export async function ingestHandler(
@@ -411,6 +439,7 @@ export async function ingestHandler(
     ...(p.lateParts ? { lateParts: p.lateParts } : {}),
     ...(p.completesOnly ? { completesOnly: true } : {}),
     role: p.role,
+    ...(p.record ? { record: p.record } : {}),
     sentAt: p.sentAt,
     base,
     ...(checkpointer ? { checkpointer } : {}),
@@ -440,6 +469,18 @@ export async function ingestHandler(
       runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
     };
   }
+  // A proactive message's send record is done with: the dispatch stops owing it, here and only here,
+  // so a job a worker of an earlier release dropped (it cannot read the role) leaves it owed and queued
+  // again (docs/proactive-messages.md).
+  const recordDispatch = p.record?.dispatchId ?? "";
+  if (/^\d+$/.test(recordDispatch))
+    await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.proactiveDispatch.updateMany({
+        // biome-ignore lint/plugin/no-bigint-cast: digits, checked above.
+        where: { id: BigInt(recordDispatch), recordIngestedAt: null },
+        data: { recordIngestedAt: new Date(), recordSecret: null },
+      }),
+    );
   // The message is in memory now, so a watcher's fallback still waiting for it has nothing left to
   // do. Left there, it would arm a second append ten minutes on, which a thread that moved past the
   // dedup window could no longer tell apart from a lost one. One already running arms an append the

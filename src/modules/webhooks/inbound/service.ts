@@ -8,6 +8,7 @@ import {
   runAgentNudge,
 } from "@/graph/nudge";
 import type { RuntimeDeps } from "@/graph/runtime";
+import { parseDbId } from "@/lib/db-id";
 import { AppError, UnauthorizedError } from "@/lib/errors";
 import { isUniqueViolation } from "@/lib/pg-error";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
@@ -36,6 +37,13 @@ import type {
   MapResult,
   NormalizedInboundEvent,
 } from "@/modules/integrations/types";
+import {
+  isProactiveKind,
+  PROACTIVE_MESSAGE_KIND,
+  type ProactiveDispatchDeps,
+  receiveProactive,
+  runProactiveDispatch,
+} from "@/modules/proactive-messages/dispatch";
 import { upsertJobRows } from "@/modules/scheduler/service";
 import { resolveVaultRefState } from "@/modules/vault/service";
 import {
@@ -169,7 +177,17 @@ export interface ReceiveResult {
     // A GENERIC event whose `conversation_ref` does not correlate on this instance. Said
     // to the sender NOW, because nothing will ever act on it and the sender is the only party that
     // can stop: a periodic job keeps firing at a dead handle otherwise. Nothing is persisted.
-    | "uncorrelated";
+    | "uncorrelated"
+    // A proactive message refused before anything was sent (../../proactive-messages/dispatch.ts).
+    | "refused"
+    // The answer to a proactive message's status question.
+    | "status";
+  // A proactive message's dispatch, answered to the sender: what it is called and where it stands.
+  proactive?: {
+    deliveryId: string | null;
+    status: string;
+    reason: string | null;
+  };
   // A lookup booked for the next window (persistNotice): the job at that window runs it, so the
   // receptor does not dispatch it now.
   deferred?: true;
@@ -315,6 +333,94 @@ export async function receiveOnRoute(
   } catch {
     note({ stage: "mapping", ok: false, reason: "invalid JSON body" });
     throw new AppError("invalid JSON body", 400);
+  }
+
+  // A proactive message, or the question about one, on a GENERIC instance. Acted on from the body
+  // like every GENERIC event, so the body has to be what the signature covers.
+  if (route.catalogType === "GENERIC" && isProactiveKind(parsed)) {
+    if (
+      route.inboundAuthStrategy === "HMAC_SHA256" &&
+      !signatureCoversBody(route.config.signature)
+    ) {
+      note({
+        stage: "mapping",
+        ok: false,
+        reason: "invalid",
+        detail: { issues: "body not covered by the signed message" },
+      });
+      const id = await recordFailed(
+        {
+          reason: "invalid",
+          issues: "body not covered by the signed message",
+        },
+        settingKey("uncovered-body", route),
+      );
+      return {
+        ack: true,
+        deliveryId: id,
+        tenantId: route.tenantId,
+        outcome: "invalid",
+      };
+    }
+    // NOTE: a test reception does not fire one, dry run or not: the dispatch would reach a real
+    // customer's phone. Any probe is a test reception.
+    if (probe) {
+      note({
+        stage: "mapping",
+        ok: false,
+        reason: "a proactive message is not sent by a test reception",
+      });
+      return { ack: true, outcome: "ignored" };
+    }
+    const receipt = await receiveProactive({
+      tenantId: route.tenantId,
+      integrationInstanceId: route.id,
+      body: parsed as Record<string, unknown>,
+      persistDelivery: (row) => persistRow(base, route, row),
+      base,
+    });
+    if (receipt.outcome === "invalid") {
+      logger.warn(
+        "inbound: proactive message refused on instance %s: %s",
+        String(route.id),
+        receipt.reason,
+      );
+      throw new AppError(receipt.reason, 400);
+    }
+    if (receipt.outcome === "status")
+      return {
+        ack: true,
+        tenantId: route.tenantId,
+        outcome: "status",
+        proactive: receipt.dispatch
+          ? {
+              deliveryId: receipt.dispatch.deliveryId,
+              status: receipt.dispatch.status,
+              reason: receipt.dispatch.reason,
+            }
+          : { deliveryId: null, status: "unknown", reason: null },
+      };
+    const proactive = {
+      deliveryId: receipt.dispatch.deliveryId,
+      status: receipt.dispatch.status,
+      reason: receipt.dispatch.reason,
+    };
+    if (receipt.outcome === "refused")
+      return {
+        ack: true,
+        tenantId: route.tenantId,
+        outcome: "refused",
+        proactive,
+      };
+    return {
+      ack: true,
+      ...(receipt.inboundDeliveryId !== null
+        ? { deliveryId: receipt.inboundDeliveryId }
+        : {}),
+      tenantId: route.tenantId,
+      outcome: receipt.outcome,
+      proactive,
+    };
   }
 
   // A GENERIC instance with a consult-back takes the gateway's own thin notification: it is stored
@@ -773,6 +879,8 @@ export interface ProcessDeps {
   // Injectable for tests; defaults to running the instance's HTTP tool.
   runFetchBack?: typeof runFetchBack;
   runtime?: RuntimeDeps;
+  // Injectable for tests: the channel, clock and ingestion a proactive message's dispatch uses.
+  proactive?: ProactiveDispatchDeps;
 }
 
 export interface ProcessParams {
@@ -829,6 +937,12 @@ function buildNudge(
 type ProcessPlan =
   | { kind: "skip" }
   | { kind: "done" }
+  | {
+      kind: "proactive";
+      dispatchId: bigint;
+      phone: string;
+      data: Record<string, unknown>;
+    }
   | {
       kind: "fetch";
       resourceId: string;
@@ -931,6 +1045,20 @@ export async function processInboundDelivery(
           where: { id: params.deliveryId },
           data: { status: "PROCESSED", processedAt: new Date() },
         });
+
+      if ((kind as string) === PROACTIVE_MESSAGE_KIND) {
+        const dispatchId = parseDbId(asString(payload.dispatchId));
+        const phone = asString(payload.phone);
+        const data =
+          payload.data && typeof payload.data === "object"
+            ? (payload.data as Record<string, unknown>)
+            : {};
+        if (dispatchId !== null && phone) {
+          return { kind: "proactive", dispatchId, phone, data };
+        }
+        await markProcessed();
+        return { kind: "done" };
+      }
 
       if ((kind as string) === FETCH_BACK_KIND) {
         const resourceId = asString(payload.resourceId);
@@ -1080,6 +1208,33 @@ export async function processInboundDelivery(
   if (plan.kind === "done") return "processed";
   if (plan.kind === "fetch") {
     return await consultBack(params, base, plan);
+  }
+  if (plan.kind === "proactive") {
+    // The send ends in a status of its own, so the row is PROCESSED whatever the send came to: a
+    // sweep's re-run finds the dispatch claimed and sends nothing. A throw is the send record still
+    // owed to the agent's history after a send, and leaves the row to the sweep, whose re-run arms it.
+    // Bounded by the delivery's deadline, as the nudge is.
+    const status = await runProactiveDispatch({
+      tenantId: params.tenantId,
+      dispatchId: plan.dispatchId,
+      phone: plan.phone,
+      data: plan.data,
+      base,
+      signal: params.signal ?? AbortSignal.timeout(DISPATCH_DEADLINE_MS),
+      ...(params.deps?.proactive ? { deps: params.deps.proactive } : {}),
+    });
+    params.stages?.push({
+      stage: "delivery",
+      ok: status === "sent",
+      detail: { status },
+    });
+    await runScopedOn(base, sysCtx(params.tenantId), (db) =>
+      db.inboundDelivery.update({
+        where: { id: params.deliveryId },
+        data: { status: "PROCESSED", processedAt: new Date() },
+      }),
+    );
+    return "processed";
   }
 
   // Phase B: agent_nudge network turn outside the tx, then mark PROCESSED. BEST-EFFORT: the

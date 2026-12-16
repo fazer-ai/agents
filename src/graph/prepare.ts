@@ -166,6 +166,8 @@ import {
   type OtherInboxesConfig,
   readOtherInboxesConfig,
 } from "@/modules/other-inboxes/settings";
+import { agentHasProactiveDefinitions } from "@/modules/proactive-messages/presence";
+import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
 import { readKnowledgeConfig } from "@/modules/rag/review-settings";
 import {
   readServiceWindowConfig,
@@ -1165,10 +1167,23 @@ export async function loadAgentConfig(
       );
     }
   }
+  // The fixed explanation of proactive messages, for an agent that has at least one: the records they
+  // leave in the history are read with it. Optional context, so a read error fails open.
+  let proactiveSection: string | null = null;
+  try {
+    if (await agentHasProactiveDefinitions(db, agent.id))
+      proactiveSection = PROACTIVE_PROMPT_SECTION;
+  } catch (e) {
+    logger.warn(
+      "proactive message definitions load failed: %s",
+      e instanceof Error ? e.message : String(e),
+    );
+  }
   const promptSections = [
     attributeSection,
     contactFieldsSection,
     appointmentSection,
+    proactiveSection,
   ].filter((s): s is string => s !== null);
   // The same prompt with every customer-authored value taken out, for the row the Logs page shows.
   // Built here, from the same parts, so the two can never describe different turns. The alternative
@@ -1193,6 +1208,12 @@ export async function loadAgentConfig(
   }
   if (appointmentSection) {
     auditedSections.push({ label: "agendamentos", text: appointmentSection });
+  }
+  if (proactiveSection) {
+    auditedSections.push({
+      label: "mensagens_automaticas",
+      text: proactiveSection,
+    });
   }
   const limits = readLimitsConfig(effSettings);
   return {

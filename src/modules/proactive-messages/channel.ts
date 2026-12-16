@@ -1,0 +1,73 @@
+import type {
+  TemplateDefinition,
+  TemplatePayload,
+} from "@/modules/service-window/service";
+
+// The three things a proactive message needs from the channel it goes out on, so the core (the
+// definitions, the dispatch row, the gates, the send record) never names Chatwoot. The Chatwoot
+// adapter is ./chatwoot-channel.ts.
+
+// The inbox as our mirror knows it.
+export interface ProactiveInbox {
+  id: bigint;
+  chatwootInstanceId: bigint;
+  chatwootInboxId: number;
+  channelType: string | null;
+  provider: string | null;
+}
+
+// Where a dispatch lands: the conversation the customer's reply will reach, and the identities the
+// agent's memory and the limit count are keyed by. `contactInboxId` is null when the channel did not
+// say which pairing the conversation belongs to; the send record then waits for the mirror to learn it.
+export interface LocatedConversation {
+  chatwootInstanceId: bigint;
+  chatwootConversationId: number;
+  conversationDbId: bigint | null;
+  contactInboxId: number | null;
+  // Activation of a test agent in this conversation (/teste), as the mirror holds it.
+  testActivatedAt: Date | null;
+  opened: boolean;
+}
+
+export interface ProactiveChannel {
+  // Whether this inbox can send an approved template. Asked with no network.
+  supportsTemplates(inbox: ProactiveInbox): boolean;
+  // The conversation a message to `phone` on this inbox goes to, by the rule the channel applies to
+  // the customer's next incoming message there, so a reply lands in it. With `open: false` nothing
+  // is created and null means there is no such conversation (or no such contact) yet.
+  locateConversation(p: {
+    inbox: ProactiveInbox;
+    phone: string;
+    open: boolean;
+  }): Promise<LocatedConversation | null>;
+  // The inbox's approved templates. Throws when the channel cannot be read.
+  templates(inbox: ProactiveInbox): Promise<TemplateDefinition[]>;
+  // Sends the template under the dispatch's send id, which the channel keeps on the message and
+  // returns with every report about it, and answers the id the channel gave the message (null when it
+  // named none).
+  sendTemplate(
+    conversation: LocatedConversation,
+    payload: TemplatePayload,
+    sendId: string,
+  ): Promise<{ messageId: number | null }>;
+  // Whether a send whose answer was lost landed: read back by its send id. `known: false` when the
+  // conversation could not be read far enough to tell.
+  findSent(
+    conversation: Pick<
+      LocatedConversation,
+      "chatwootInstanceId" | "chatwootConversationId"
+    >,
+    sendId: string,
+  ): Promise<{ known: true; id: number | null } | { known: false }>;
+}
+
+// The only provider with approved templates and buttons today: WhatsApp's official API.
+export function inboxSupportsTemplates(inbox: {
+  channelType: string | null;
+  provider: string | null;
+}): boolean {
+  return (
+    inbox.channelType === "Channel::Whatsapp" &&
+    inbox.provider === "whatsapp_cloud"
+  );
+}

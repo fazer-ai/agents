@@ -1,4 +1,8 @@
-import { type BaseMessage, RemoveMessage } from "@langchain/core/messages";
+import {
+  type BaseMessage,
+  HumanMessage,
+  RemoveMessage,
+} from "@langchain/core/messages";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import logger from "@/api/lib/logger";
@@ -9,7 +13,11 @@ import {
 } from "@/graph/checkpointer";
 import { owesHandbackNote } from "@/graph/handback";
 import { drainPendingIngest } from "@/graph/ingest-drain";
-import { memoryHeadMessage, stampedConversationId } from "@/graph/markers";
+import {
+  memoryHeadMessage,
+  proactiveRecordOpen,
+  stampedConversationId,
+} from "@/graph/markers";
 import { contentToText } from "@/graph/message-text";
 import { createChatModel } from "@/graph/models";
 import {
@@ -54,6 +62,10 @@ const GRACE_ON_RESOLVE_MS = 15 * 60_000;
 // being waited on is one generation finishing, and the deferred attempt costs a handful of reads: the
 // summary row is already durable by then, so nothing is generated twice.
 const DEFER_ON_TURN_MS = 60_000;
+
+// Marks a send record a rewrite kept under another message's id (the slot it took to stay in order).
+// That id can be the one the summary ends at, so the owed-rewrite check skips a message carrying it.
+export const RETAINED_SLOT_KEY = "proactive_record_retained";
 
 function deferForTurn(graphThreadId: string, where: string): JobResult {
   logger.info(
@@ -169,6 +181,8 @@ function parsePayload(raw: Record<string, unknown>): CompactPayload | null {
 export interface CompactionDeps {
   checkpointer?: BaseCheckpointSaver;
   makeModel?: typeof createChatModel;
+  // The clock a proactive message's answer window is read against.
+  now?: () => Date;
 }
 
 export async function runCompaction(
@@ -348,8 +362,14 @@ export async function runCompaction(
       select: { lastMessageId: true, conversationId: true },
     }),
   );
+  // A send record a rewrite kept took a slot's id, maybe the very id the summary ends at, and is never
+  // that summary's unapplied boundary.
   const owedIndex = owed
-    ? messages.findIndex((m) => m.id === owed.lastMessageId)
+    ? messages.findIndex(
+        (m) =>
+          m.id === owed.lastMessageId &&
+          m.additional_kwargs?.[RETAINED_SLOT_KEY] !== true,
+      )
     : -1;
   const headOffset = natural.head ? 1 : 0;
   const owedIsPending =
@@ -383,7 +403,19 @@ export async function runCompaction(
   // The last turn in the cut is the segment's identity: a reopened conversation's second cut
   // writes its OWN row, and a retry of the same cut costs nothing. Absent, it is guarantee 3 of 3
   // against compacting twice: an already compacted thread has an empty closed chunk and stops here.
-  const lastMessageId = cut.closed.at(-1)?.id;
+  // A proactive message's send record whose answer window is still open stays in the thread as it is,
+  // since the customer may answer it days from now, and it is summarized once, by the compaction that
+  // runs after its window closed.
+  const now = deps.now?.() ?? new Date();
+  const keptIds = new Set(
+    cut.closed
+      .filter((m) => m.id !== undefined && proactiveRecordOpen(m, now))
+      .map((m) => m.id as string),
+  );
+  const summarized = cut.closed.filter(
+    (m) => m.id === undefined || !keptIds.has(m.id),
+  );
+  const lastMessageId = summarized.at(-1)?.id;
   if (!lastMessageId) return { outcome: "done" };
   // Dated by the SEGMENT's conversation, not the job's clock (it can run months later) nor the
   // payload's conversation.
@@ -449,7 +481,7 @@ export async function runCompaction(
       () =>
         summarizeAttendance(
           model,
-          cut.closed,
+          summarized,
           buildCallbacks(cfg, {
             tenantId,
             threadId: graphThreadId,
@@ -510,13 +542,13 @@ export async function runCompaction(
             conversationId: segmentConversationId,
             lastMessageId,
             summary,
-            messageCount: cut.closed.length,
+            messageCount: summarized.length,
             attendanceAt: segmentAt,
             sensitive: stretchSensitive,
           },
           update: {
             summary,
-            messageCount: cut.closed.length,
+            messageCount: summarized.length,
             ...(stretchSensitive ? { sensitive: true } : {}),
           },
         });
@@ -594,35 +626,49 @@ export async function runCompaction(
       renderMemoryHead(rows, cfg.timezone) ??
       (owedHandback ? renderEmptyMemoryHead() : null);
     // Removes BY ID and never clears the channel: a graph TURN takes no lock and may append in
-    // this window. The head reuses the id of the FIRST message it replaces, which keeps it at the
-    // front (the reducer replaces same-id in place and appends unknown ids).
-    const survivorId = consumed[0]?.id;
-    const dropped = consumed.filter((m) => m.id !== survivorId);
+    // this window. What stays (the head, then the send records still open, in thread order) takes the
+    // ids of the FIRST messages it replaces, which keeps it at the front in that order (the reducer
+    // replaces same-id in place and appends unknown ids). The rest of the prefix is removed. With no
+    // head to keep (every summary came back empty) and nothing open, the whole prefix goes.
+    const slots = consumed.map((m) => m.id as string);
+    const kept = consumed.filter(
+      (m) => m.id !== undefined && keptIds.has(m.id),
+    );
+    const stays: BaseMessage[] = [];
+    if (head && slots[0] !== undefined)
+      stays.push(
+        headFor(
+          memoryHeadMessage(
+            contentToText(head.content),
+            slots[0],
+            // NOTE: asked of the consumed prefix: an older head carries its own stamp, so it
+            // propagates across repeated compactions.
+            owedHandback,
+          ),
+        ),
+      );
+    for (const m of kept) {
+      const slot = slots[stays.length];
+      if (slot === undefined) break;
+      stays.push(
+        slot === m.id
+          ? m
+          : new HumanMessage({
+              id: slot,
+              content: m.content,
+              additional_kwargs: {
+                ...m.additional_kwargs,
+                [RETAINED_SLOT_KEY]: true,
+              },
+            }),
+      );
+    }
     await graph.updateState(
       threadCfg,
       {
         messages: [
-          ...(head && survivorId
-            ? [
-                headFor(
-                  memoryHeadMessage(
-                    contentToText(head.content),
-                    survivorId,
-                    // NOTE: asked of the consumed prefix: an older head carries its own stamp, so it
-                    // propagates across repeated compactions.
-                    owedHandback,
-                  ),
-                ),
-              ]
-            : []),
-          ...dropped.map((m) => new RemoveMessage({ id: m.id as string })),
-          // NOTE: With no head to keep (every summary came back empty), the survivor has nothing
-          // to become, so it is removed like the rest.
-          ...(head
-            ? []
-            : survivorId
-              ? [new RemoveMessage({ id: survivorId })]
-              : []),
+          ...stays.filter((m, i) => !(kept.includes(m) && m.id === slots[i])),
+          ...slots.slice(stays.length).map((id) => new RemoveMessage({ id })),
         ],
       },
       THREAD_STATE_NODE,

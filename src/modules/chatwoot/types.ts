@@ -94,6 +94,9 @@ export interface NormalizedChatwootMessage {
   // the status becomes `failed` and clears it on every other transition, so its presence IS the
   // failure signal (`status` itself is not in the webhook payload). Null when absent or empty.
   externalError?: string | null;
+  // The message's delivery status (`sent`, `delivered`, `read`, `failed`) when the payload carries
+  // one. Null when it does not, which is the common case: the failure is read off `externalError`.
+  deliveryStatus?: string | null;
   // content_attributes.fazer_ai_reply_text: the whole reply an audio reply of ours was cut from, when
   // the speech left something out. Null everywhere else.
   replyText?: string | null;

@@ -234,6 +234,8 @@ model Tenant {
   occurrenceCanonicals          OccurrenceCanonical[]
   occurrenceAlias               OccurrenceAlias[]
   occurrenceSweepCursors        OccurrenceSweepCursor[]
+  proactiveDefinitions          ProactiveMessageDefinition[]
+  proactiveDispatches           ProactiveDispatch[]
   occurrenceFlagEpisodes        OccurrenceFlagEpisode[]
 
   @@map("tenants")
@@ -832,11 +834,12 @@ model Inbox {
   createdAt           DateTime  @default(now()) @map("created_at")
   updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  tenant                 Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  instance               ChatwootInstance        @relation(fields: [chatwootInstanceId], references: [id], onDelete: Cascade)
+  tenant                 Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  instance               ChatwootInstance             @relation(fields: [chatwootInstanceId], references: [id], onDelete: Cascade)
   conversations          Conversation[]
   observers              InboxObserver[]
   occurrenceSweepCursors OccurrenceSweepCursor[]
+  proactiveDefinitions   ProactiveMessageDefinition[]
 
   @@unique([tenantId, chatwootInstanceId, chatwootInboxId])
   @@map("inboxes")
@@ -1693,15 +1696,16 @@ model Agent {
   createdAt              DateTime  @default(now()) @map("created_at")
   updatedAt              DateTime  @updatedAt @map("updated_at")
 
-  tenant            Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  toolSelections    AgentToolSelection[]
-  chatwootBots      ChatwootAgentBot[]
-  contactAuthGrants ContactAuthGrant[]
-  observedInboxes   InboxObserver[]
-  detachedThreads   DetachedThread[]
-  clientApps        ClientApp[]
-  ruleStates        DecisionRuleState[]
-  ruleClaims        DecisionRuleClaim[]
+  tenant               Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  toolSelections       AgentToolSelection[]
+  chatwootBots         ChatwootAgentBot[]
+  contactAuthGrants    ContactAuthGrant[]
+  observedInboxes      InboxObserver[]
+  detachedThreads      DetachedThread[]
+  clientApps           ClientApp[]
+  ruleStates           DecisionRuleState[]
+  ruleClaims           DecisionRuleClaim[]
+  proactiveDefinitions ProactiveMessageDefinition[]
 
   @@index([tenantId])
   @@map("agents")
@@ -2373,6 +2377,7 @@ model IntegrationInstance {
   inboundDeliveries    InboundDelivery[]
   externalRefs         IntegrationExternalRef[]
   conversationRefTools ToolDefinition[]         @relation("ToolConversationRef")
+  proactiveDispatches  ProactiveDispatch[]
 
   @@unique([tenantId, catalogType, name])
   @@map("integration_instances")
@@ -2460,6 +2465,85 @@ model InboundDelivery {
 
   @@unique([tenantId, integrationInstanceId, dedupeKey])
   @@map("inbound_deliveries")
+}
+
+// A proactive message an external system fires by phone (docs/proactive-messages.md): the operator
+// registers it on an agent, and the system names it by `key` in an event to a GENERIC receptor of the
+// same account. `key` is unique across the account, since the receptor belongs to the account and
+// routes by the key alone. `template` is the approved template and the data field that fills each of
+// its variables; NULL is a definition without one (sent only inside the 24h window, not built yet).
+// `options` holds one entry per template button with the behavior a tap runs. `inboxId` goes NULL
+// when the inbox leaves the mirror, and a dispatch then refuses instead of guessing another inbox.
+model ProactiveMessageDefinition {
+  id                BigInt   @id @default(autoincrement())
+  tenantId          BigInt   @map("tenant_id")
+  agentId           BigInt   @map("agent_id")
+  key               String
+  name              String
+  inboxId           BigInt?  @map("inbox_id")
+  description       String   @default("")
+  template          Json?
+  options           Json     @default("[]")
+  answerWindowHours Int      @default(168) @map("answer_window_hours")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  agent      Agent               @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  inbox      Inbox?              @relation(fields: [inboxId], references: [id], onDelete: SetNull)
+  dispatches ProactiveDispatch[]
+
+  @@unique([tenantId, key])
+  @@index([agentId])
+  @@map("proactive_message_definitions")
+}
+
+// One event of a proactive message, keyed by the sender's `event_id` on the receptor that took it,
+// so a repeat finds this row and sends nothing. `status` is where the dispatch stands (`queued`,
+// `sending`, `sent`, `delivered`, `read`, `failed`, `refused`, `not_sent`) and `reason` why it stopped
+// there. The phone and the data live in the inbound delivery's payload, never here. `answerUntil` is
+// the end of the window in which a tap on its options still answers it, which the memory compaction
+// reads off the send record. `chatwootMessageId` ties a channel status back to this row.
+model ProactiveDispatch {
+  id                     BigInt    @id @default(autoincrement())
+  tenantId               BigInt    @map("tenant_id")
+  integrationInstanceId  BigInt    @map("integration_instance_id")
+  definitionId           BigInt?   @map("definition_id")
+  definitionKey          String    @map("definition_key")
+  eventId                String    @map("event_id")
+  inboundDeliveryId      BigInt?   @map("inbound_delivery_id")
+  status                 String
+  reason                 String?
+  chatwootInstanceId     BigInt?   @map("chatwoot_instance_id")
+  chatwootConversationId Int?      @map("chatwoot_conversation_id")
+  chatwootMessageId      Int?      @map("chatwoot_message_id")
+  conversationId         BigInt?   @map("conversation_id")
+  answerUntil            DateTime? @map("answer_until")
+  sentAt                 DateTime? @map("sent_at")
+  // The send's own name (`proactive:<dispatch id>:<uuid>`), written before the template goes to the
+  // channel and carried in the message's `content_attributes`: what the channel reports about the
+  // message, before or after its id is known, comes back under it.
+  sendId                 String?   @unique @map("send_id")
+  // The definition's `updatedAt` when the receptor accepted the event: the send goes out only on that
+  // same revision.
+  definitionRevision     DateTime? @map("definition_revision")
+  // The send record the agent's history owes, encrypted (encryptJson), written with the send's id
+  // before the template goes out, and cleared only by the ingestion that wrote it into the thread
+  // (`recordIngestedAt`). `recordArmedAt` is the last time its ingestion was queued.
+  recordSecret           String?   @map("record_secret")
+  recordArmedAt          DateTime? @map("record_armed_at")
+  recordIngestedAt       DateTime? @map("record_ingested_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  tenant              Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  integrationInstance IntegrationInstance         @relation(fields: [integrationInstanceId], references: [id], onDelete: Cascade)
+  definition          ProactiveMessageDefinition? @relation(fields: [definitionId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, integrationInstanceId, eventId])
+  @@index([definitionId, createdAt])
+  @@index([chatwootInstanceId, chatwootMessageId])
+  @@map("proactive_dispatches")
 }
 
 model ConversionEvent {

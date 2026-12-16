@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import type { NormalizedChatwootEvent } from "./types";
 
 // A `message_updated` of the business's own message whose payload repeats, field for field, the last
@@ -25,7 +26,8 @@ function store(): Map<string, string> {
 
 // Left out: only what carries nothing the mirror or the agent reads. The conversation's version and
 // activity stay in: they are the positions the mirror orders by, so a dropped update is an exact repeat
-// of a payload already applied, at the same positions. Delivery status and `source_id` are not normalized.
+// of a payload already applied, at the same positions. `source_id` is not normalized, and the message's
+// delivery status is left out: only a proactive template's report reads it, and that one is never dropped.
 function payloadDigest(n: NormalizedChatwootEvent): string {
   const {
     event: _event, // names the dispatch (created or updated), not the state
@@ -34,6 +36,8 @@ function payloadDigest(n: NormalizedChatwootEvent): string {
     createActivityAt: _createAt, // same
     ...meaningful
   } = n;
+  if (meaningful.message)
+    meaningful.message = { ...meaningful.message, deliveryStatus: null };
   return createHash("sha256")
     .update(
       JSON.stringify(meaningful, (_k, v) =>
@@ -71,6 +75,9 @@ export function isRepeatedMessageUpdate(
   if (n.event !== "message_updated") return false;
   const id = businessMessageId(n);
   if (id === null || n.message?.externalError) return false;
+  // A proactive template's report is what links its message id and queues the send record it owes,
+  // so it always reaches the receiver.
+  if (n.message?.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX)) return false;
   // A Chatwoot before 4.0.2 sends no version: equal payloads can be two transitions (open, resolved,
   // open again), and each is mirrored, as `mirrorOncePerEvent` does.
   if (n.conversationUpdatedAt == null) return false;

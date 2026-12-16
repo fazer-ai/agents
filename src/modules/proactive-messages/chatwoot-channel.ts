@@ -10,6 +10,7 @@ import {
   type LoadChatwootClientDeps,
   loadChatwootClient,
 } from "@/modules/chatwoot/instance";
+import { findLandedMessage } from "@/modules/split/service";
 import {
   inboxSupportsTemplates,
   type LocatedConversation,
@@ -240,6 +241,17 @@ export function chatwootProactiveChannel(p: {
       );
       const id = Number((res as { id?: unknown } | null)?.id);
       return { messageId: Number.isInteger(id) && id > 0 ? id : null };
+    },
+
+    async findSent(conversation, sendId) {
+      const client = await admin(conversation.chatwootInstanceId);
+      const v = await findLandedMessage(
+        client,
+        conversation.chatwootConversationId,
+        sendId,
+        null,
+      );
+      return v.known ? { known: true, id: v.id } : { known: false };
     },
   };
 }

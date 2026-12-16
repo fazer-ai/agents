@@ -23,6 +23,7 @@ import {
 // The error catalog this controller's routes answer with (`bun i18n:extract` reads these lines).
 // translate('errors.proactiveMessageNotFound', 'Proactive message not found.')
 // translate('errors.proactiveInboxNotAgents', 'The inbox is not one of this agent\'s inboxes.')
+// translate('errors.proactiveDefinitionChanged', 'This proactive message was changed by someone else since it was read. Load it again and repeat the change.')
 // translate('errors.proactiveKeyTaken', 'Another proactive message of this workspace already uses the key "{{key}}".')
 // translate('errors.proactiveOptionNoButton', 'Option {{index}} names no quick-reply button of template "{{name}}".')
 // translate('errors.proactiveOptionRepeated', 'Two options name button {{index}}.')

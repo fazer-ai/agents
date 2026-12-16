@@ -37,8 +37,10 @@ CREATE TABLE "proactive_dispatches" (
     "answer_until" TIMESTAMP(3),
     "sent_at" TIMESTAMP(3),
     "send_id" TEXT,
+    "definition_revision" TIMESTAMP(3),
     "record_secret" TEXT,
     "record_armed_at" TIMESTAMP(3),
+    "record_ingested_at" TIMESTAMP(3),
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 

@@ -192,7 +192,10 @@ import {
 } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
-import { observeProactiveDelivery } from "@/modules/proactive-messages/dispatch";
+import {
+  observeProactiveDelivery,
+  PROACTIVE_SEND_ID_PREFIX,
+} from "@/modules/proactive-messages/dispatch";
 import {
   announceErasedDeaths,
   cancelPendingJob,
@@ -5297,7 +5300,9 @@ async function processDelivery(
     n.event === "message_updated" &&
     n.message?.id != null &&
     n.message.messageType === "outgoing" &&
-    (n.message.externalError || n.message.deliveryStatus)
+    (n.message.externalError ||
+      n.message.deliveryStatus ||
+      n.message.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX))
   ) {
     try {
       proactiveTemplate = await observeProactiveDelivery({

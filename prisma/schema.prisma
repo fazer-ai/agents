@@ -2524,10 +2524,15 @@ model ProactiveDispatch {
   // channel and carried in the message's `content_attributes`: what the channel reports about the
   // message, before or after its id is known, comes back under it.
   sendId                 String?   @unique @map("send_id")
-  // The send record the agent's history still owes, encrypted (encryptJson), written with the `sent`
-  // status and cleared once its ingestion is armed (`recordArmedAt`).
+  // The definition's `updatedAt` when the receptor accepted the event: the send goes out only on that
+  // same revision.
+  definitionRevision     DateTime? @map("definition_revision")
+  // The send record the agent's history owes, encrypted (encryptJson), written with the send's id
+  // before the template goes out, and cleared only by the ingestion that wrote it into the thread
+  // (`recordIngestedAt`). `recordArmedAt` is the last time its ingestion was queued.
   recordSecret           String?   @map("record_secret")
   recordArmedAt          DateTime? @map("record_armed_at")
+  recordIngestedAt       DateTime? @map("record_ingested_at")
   createdAt              DateTime  @default(now()) @map("created_at")
   updatedAt              DateTime  @updatedAt @map("updated_at")
 

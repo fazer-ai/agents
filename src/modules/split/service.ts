@@ -559,7 +559,7 @@ const CHATWOOT_MESSAGES_PAGE = 20;
 
 // Three answers, not two: "read and not there" and "could not read" are opposite facts, and only the
 // first makes a resend safe. No rows is unknown, not zero.
-type LandedVerdict =
+export type LandedVerdict =
   // Chatwoot holds it. The id comes back because it is also the oldest point a later read-back on
   // this same reply needs to page to.
   | { known: true; id: number }
@@ -576,6 +576,15 @@ type LandedVerdict =
 // 429 are deliberately absent: a 500 fails at an unknown point, a 502 proxy may have forwarded, and a
 // 429 can come from a proxy after the write. Only what is definitively pre-create belongs here.
 const PRE_CREATE_STATUSES = new Set([400, 401, 403, 404, 405, 422]);
+
+// Whether a send that threw is proven never to have written a message: Chatwoot refused it before
+// writing, or there was no credential to send it with.
+export function sendProvenUnwritten(err: unknown): boolean {
+  return (
+    err instanceof ChatwootMissingTokenError ||
+    (err instanceof ChatwootApiError && isPreCreateStatus(err.status))
+  );
+}
 
 function isPreCreateStatus(status: number): boolean {
   return PRE_CREATE_STATUSES.has(status);
@@ -616,7 +625,7 @@ function isResendable(verdict: LandedVerdict): boolean {
   return verdict.known && verdict.id === null && verdict.refused !== true;
 }
 
-async function findLandedMessage(
+export async function findLandedMessage(
   client: ChatwootClient,
   conversationId: number,
   sendId: string,

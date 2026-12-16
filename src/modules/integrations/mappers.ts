@@ -37,6 +37,19 @@ const genericSchema = z.object({
   status: z.string().min(1).max(64).optional(),
 });
 
+// The receptor's dedupe key for an ordinary GENERIC event: the sender's `event_id`, except one that
+// starts with a reserved prefix, which takes `generic:` in front. A proactive message keys its own
+// delivery `proactive:<event_id>` on the same integration, so the two can never share a key. Injective:
+// an escaped key starts with `generic:` and nothing unescaped does. Only an id of an ordinary event that
+// already began with one of the prefixes changes key, and only a replay of it across the upgrade is
+// processed again.
+export const GENERIC_RESERVED_KEY_PREFIXES = ["proactive:", "generic:"];
+export function genericDedupeKey(eventId: string): string {
+  return GENERIC_RESERVED_KEY_PREFIXES.some((x) => eventId.startsWith(x))
+    ? `generic:${eventId}`
+    : eventId;
+}
+
 const genericMapper: InboundMapper = {
   catalogType: "GENERIC",
   map(raw: unknown): MapResult {
@@ -50,7 +63,7 @@ const genericMapper: InboundMapper = {
       event: {
         kind: "agent_nudge",
         externalId: conversation_ref,
-        dedupeKey: event_id,
+        dedupeKey: genericDedupeKey(event_id),
         text,
         ...(status ? { status } : {}),
       },

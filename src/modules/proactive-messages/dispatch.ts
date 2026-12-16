@@ -5,7 +5,14 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { contactInboxThreadId } from "@/graph/checkpointer";
 import { armIngest } from "@/graph/ingest-job";
-import { turnWaitDeadline, waitForTurnToClear } from "@/graph/thread-claim";
+import {
+  clearTurnOwning,
+  markTurnOwning,
+  type ThreadOwner,
+  type TurnHold,
+  turnWaitDeadline,
+  waitForTurnToClear,
+} from "@/graph/thread-claim";
 import { DEFAULT_TIMEZONE } from "@/graph/time";
 import { isUniqueViolation } from "@/lib/pg-error";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
@@ -13,8 +20,10 @@ import { clipText } from "@/lib/text";
 import { readLimitsConfig } from "@/modules/agents/limits";
 import { isMonitoring } from "@/modules/agents/mode";
 import { isTestSilenced } from "@/modules/agents/test-mode";
+import { channelErrorCode } from "@/modules/chatwoot/channel-failure";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { sendWithinProactiveLimit } from "@/modules/proactive-limit/service";
+import { sendProvenUnwritten } from "@/modules/split/service";
 import { emitOutbound } from "@/modules/webhooks/outbound/service";
 import type {
   LocatedConversation,
@@ -178,6 +187,7 @@ export async function receiveProactive(p: {
             id: true,
             key: true,
             template: true,
+            updatedAt: true,
             inbox: { select: { channelType: true, provider: true } },
           },
         }),
@@ -209,6 +219,7 @@ export async function receiveProactive(p: {
   const row = await createDispatch(base, p, {
     eventId,
     definitionId: definition?.id ?? null,
+    definitionRevision: definition?.updatedAt ?? null,
     definitionKey: clipText(definition?.key ?? key, KEY_ECHO_MAX),
     status: refusal === null ? "queued" : "refused",
     reason: refusal,
@@ -240,6 +251,7 @@ async function createDispatch(
   d: {
     eventId: string;
     definitionId: bigint | null;
+    definitionRevision: Date | null;
     definitionKey: string;
     status: string;
     reason: string | null;
@@ -355,20 +367,28 @@ export interface ProactiveDispatchDeps {
 // and ended it `interrupted`.
 export const PROACTIVE_TURN_WAIT_MAX_MS = 2 * 60_000;
 
-// What the send record still owed to the agent's history holds, encrypted on the dispatch with its
-// `sent` status (`recordSecret`), so a crash or an error after the send cannot lose it.
+// How long a queued ingestion of a send record may go unconfirmed before a later look at the dispatch
+// queues it again: a worker of an earlier release drops a `proactive_record` it cannot read.
+export const RECORD_REARM_AFTER_MS = 10 * 60_000;
+
+// The send record the agent's history owes, encrypted on the dispatch (`recordSecret`) with the send's
+// id, before the template goes out, so neither a lost answer nor a crash after the send can lose it.
+// The message id is the dispatch's own `chatwootMessageId`, known after the send or from the channel's
+// report on the send id.
 interface PendingRecord {
   instanceId: string;
   conversationId: number;
   contactInboxId: number;
   graphThreadId: string;
-  messageId: number;
   agentId: string;
   compactionEnabled: boolean;
   text: string;
   sentAt: string;
   answerUntil: string;
 }
+
+// The statuses of a dispatch whose template reached the channel.
+const SENT_STATUSES = ["sent", "delivered", "read"];
 
 // Why an agent may not send as the definition's agent on its inbox right now, or null when it may. Read
 // at the start of a dispatch and again right before the send, since a turn wait can be long: a
@@ -406,10 +426,15 @@ type DefinitionRead = NonNullable<
   Awaited<ReturnType<typeof readDispatchDefinition>>
 >;
 
+type MirrorRead = Awaited<ReturnType<typeof readMirror>>;
+
+// The conversation part reads what the mirror says, and what the dispatch located where the mirror
+// has nothing yet (a conversation the dispatch just opened, whose mirror a webhook may write during the
+// wait): the inbox, the contact-inbox pairing the thread is derived from, and the test activation.
 function sendSnapshot(
   def: DefinitionRead,
-  mirror: { inboxId: bigint | null; testActivatedAt: Date | null } | null,
-  conv: LocatedConversation | null,
+  mirror: MirrorRead,
+  conv: LocatedConversation,
 ): SendSnapshot {
   return {
     agent_changed: {
@@ -421,6 +446,7 @@ function sendSnapshot(
     mode_changed: def.agent.mode,
     binding_changed: def.inbox,
     definition_changed: {
+      updatedAt: def.updatedAt.toISOString(),
       name: def.name,
       key: def.key,
       description: def.description,
@@ -429,9 +455,10 @@ function sendSnapshot(
       answerWindowHours: def.answerWindowHours,
     },
     conversation_changed: {
-      instance: conv?.chatwootInstanceId ?? null,
-      conversation: conv?.chatwootConversationId ?? null,
-      inboxId: mirror?.inboxId ?? null,
+      instance: conv.chatwootInstanceId,
+      conversation: conv.chatwootConversationId,
+      inboxId: mirror?.inboxId ?? def.inbox?.id ?? null,
+      pairing: mirror?.contactInboxId ?? conv.contactInboxId,
       testActivatedAt: mirror?.testActivatedAt?.toISOString() ?? null,
     },
   };
@@ -446,11 +473,13 @@ function snapshotChange(a: SendSnapshot, b: SendSnapshot): string | null {
   return null;
 }
 
+// The dispatch's definition as it stands, with the revision the receptor accepted the event on.
 function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
   return db.proactiveDispatch
     .findUniqueOrThrow({
       where: { id: dispatchId },
       select: {
+        definitionRevision: true,
         definition: {
           select: {
             name: true,
@@ -459,6 +488,7 @@ function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
             template: true,
             options: true,
             answerWindowHours: true,
+            updatedAt: true,
             agent: {
               select: {
                 id: true,
@@ -482,7 +512,11 @@ function readDispatchDefinition(db: ScopedDb, dispatchId: bigint) {
         },
       },
     })
-    .then((r) => r.definition);
+    .then((r) =>
+      r.definition
+        ? { ...r.definition, acceptedRevision: r.definitionRevision }
+        : null,
+    );
 }
 
 function readMirror(db: ScopedDb, conv: LocatedConversation) {
@@ -491,16 +525,37 @@ function readMirror(db: ScopedDb, conv: LocatedConversation) {
       chatwootInstanceId: conv.chatwootInstanceId,
       chatwootConversationId: conv.chatwootConversationId,
     },
-    select: { inboxId: true, testActivatedAt: true },
+    select: { inboxId: true, contactInboxId: true, testActivatedAt: true },
   });
 }
 
+// The send record's ingestion failed after the template went out: the send stands, and the throw is
+// what leaves the inbound delivery to the sweep, whose re-run queues the record again.
+class RecordOwedError extends Error {
+  constructor(readonly owed: unknown) {
+    super("the send record's ingestion could not be queued");
+  }
+}
+
+function channelFor(
+  base: PrismaClient,
+  tenantId: bigint,
+  agentId: bigint,
+  deps?: ProactiveDispatchDeps,
+): ProactiveChannel {
+  return (
+    deps?.channel?.({ tenantId, agentId }) ??
+    chatwootProactiveChannel({ tenantId, agentId, deps: { base } })
+  );
+}
+
 // The send after the ack, run by the receptor's dispatch of the inbound row. At most once: the row
-// moves from `queued` to `sending` before anything reaches the channel, and a run that finds it
-// `sending` (an earlier run that died mid-way, picked up again by the sweep) ends it `failed` rather
-// than risk a second template on the customer's phone. Every way the SEND ends is a status. What can
-// throw is the send record's ingestion after a send: it is owed on the row, and the throw leaves the
-// inbound delivery to be run again, which finds the dispatch sent and arms the record it still owes.
+// moves from `queued` to `sending` before anything reaches the channel, and nothing posts the template
+// twice. A dispatch found `sending` (a run that died, or a send whose answer was lost) is settled by
+// reading the conversation back for its send id: found, it is sent; proven absent, failed; unreadable,
+// failed `send_unconfirmed`, which a later report of the channel under the send id still turns into
+// `sent`. What can throw is the send record's ingestion after a send, which leaves the inbound
+// delivery to be run again, and that run queues the record it still owes.
 export async function runProactiveDispatch(p: {
   tenantId: bigint;
   dispatchId: bigint;
@@ -529,41 +584,124 @@ export async function runProactiveDispatch(p: {
         select: { status: true },
       }),
     );
-    if (row?.status === "sending") {
-      await finish(base, p.tenantId, p.dispatchId, "failed", "interrupted");
-      return "failed";
-    }
+    if (row?.status === "sending")
+      return settleSending(base, p.tenantId, p.dispatchId, null, p.deps);
     await armPendingRecord(base, p.tenantId, p.dispatchId, p.deps?.arm);
     return (row?.status ?? "failed") as DispatchStatus;
   }
 
-  let status: DispatchStatus;
   try {
-    status = await dispatchClaimed(p, base, now);
+    return await dispatchClaimed(p, base, now);
   } catch (err) {
+    if (err instanceof RecordOwedError) throw err.owed;
     logger.error(
       { err, dispatchId: String(p.dispatchId) },
       "proactive message: the dispatch failed",
     );
-    await finish(
-      base,
-      p.tenantId,
-      p.dispatchId,
-      "failed",
-      clipText(
-        `channel_error: ${err instanceof Error ? err.message : String(err)}`,
-        500,
-      ),
-    );
-    return "failed";
+    return settleSending(base, p.tenantId, p.dispatchId, err, p.deps);
   }
-  await armPendingRecord(base, p.tenantId, p.dispatchId, p.deps?.arm);
-  return status;
 }
 
-// Arms the send record the dispatch still owes, once: a dispatch with none owed (never sent, sent
-// before the pairing was known, or already armed) does nothing. Throws when the arm fails, and the
-// record stays owed for the next run.
+// Ends a dispatch left `sending` by a throw (`err`) or by a run that died (`err` null). Nothing posted
+// the template unless the send id was written, so without one it failed. With one, the conversation
+// is read back for it, unless the channel proved it wrote nothing.
+async function settleSending(
+  base: PrismaClient,
+  tenantId: bigint,
+  dispatchId: bigint,
+  err: unknown,
+  deps?: ProactiveDispatchDeps,
+): Promise<DispatchStatus> {
+  const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.proactiveDispatch.findUnique({
+      where: { id: dispatchId },
+      select: {
+        status: true,
+        sendId: true,
+        recordSecret: true,
+        chatwootInstanceId: true,
+        chatwootConversationId: true,
+      },
+    }),
+  );
+  if (!row) return "failed";
+  if (row.status !== "sending") return row.status as DispatchStatus;
+  const reason =
+    err === null
+      ? "interrupted"
+      : clipText(
+          `channel_error: ${err instanceof Error ? err.message : String(err)}`,
+          500,
+        );
+  if (
+    row.sendId === null ||
+    row.recordSecret === null ||
+    row.chatwootInstanceId === null ||
+    row.chatwootConversationId === null ||
+    (err !== null && sendProvenUnwritten(err))
+  ) {
+    await finish(base, tenantId, dispatchId, "failed", reason);
+    return "failed";
+  }
+  const draft = decryptJson<PendingRecord>(row.recordSecret);
+  const found = await channelFor(
+    base,
+    tenantId,
+    // biome-ignore lint/plugin/no-bigint-cast: written from a bigint by this module.
+    BigInt(draft.agentId),
+    deps,
+  ).findSent(
+    {
+      chatwootInstanceId: row.chatwootInstanceId,
+      chatwootConversationId: row.chatwootConversationId,
+    },
+    row.sendId,
+  );
+  if (found.known && found.id !== null) {
+    await markSent(base, tenantId, dispatchId, found.id, draft, ["sending"]);
+    await armPendingRecord(base, tenantId, dispatchId, deps?.arm);
+    return currentStatus(base, tenantId, dispatchId);
+  }
+  if (found.known) {
+    await finish(base, tenantId, dispatchId, "failed", reason);
+    return "failed";
+  }
+  await finish(base, tenantId, dispatchId, "failed", "send_unconfirmed", {
+    keepRecord: true,
+  });
+  return "failed";
+}
+
+// The send landed: `sent`, from one of `from`, with the message id when it is known. The send record
+// was written with the send id, so nothing else is owed here but its ingestion.
+async function markSent(
+  base: PrismaClient,
+  tenantId: bigint,
+  dispatchId: bigint,
+  messageId: number | null,
+  draft: Pick<PendingRecord, "sentAt" | "answerUntil">,
+  from: string[],
+): Promise<boolean> {
+  const moved = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.proactiveDispatch.updateMany({
+      where: { id: dispatchId, status: { in: from } },
+      data: {
+        status: "sent",
+        reason: null,
+        sentAt: new Date(draft.sentAt),
+        answerUntil: new Date(draft.answerUntil),
+        ...(messageId !== null ? { chatwootMessageId: messageId } : {}),
+      },
+    }),
+  );
+  return moved.count > 0;
+}
+
+// Queues the send record the dispatch owes into the agent's thread. Nothing is owed by a dispatch that
+// did not send, whose record was already written (`recordIngestedAt`), or whose message id is not known
+// yet (the channel's report on the send id links it, and asks again). A record queued less than
+// RECORD_REARM_AFTER_MS ago is left to that job. Throws when the queueing fails, and the record stays
+// owed.
 async function armPendingRecord(
   base: PrismaClient,
   tenantId: bigint,
@@ -573,10 +711,23 @@ async function armPendingRecord(
   const row = await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.proactiveDispatch.findUnique({
       where: { id: dispatchId },
-      select: { recordSecret: true, recordArmedAt: true },
+      select: {
+        status: true,
+        recordSecret: true,
+        recordArmedAt: true,
+        recordIngestedAt: true,
+        chatwootMessageId: true,
+      },
     }),
   );
-  if (!row?.recordSecret || row.recordArmedAt) return;
+  if (!row?.recordSecret || row.recordIngestedAt) return;
+  if (!SENT_STATUSES.includes(row.status) || row.chatwootMessageId === null)
+    return;
+  if (
+    row.recordArmedAt &&
+    Date.now() - row.recordArmedAt.getTime() < RECORD_REARM_AFTER_MS
+  )
+    return;
   const r = decryptJson<PendingRecord>(row.recordSecret);
   const answerUntil = new Date(r.answerUntil);
   await arm({
@@ -586,7 +737,7 @@ async function armPendingRecord(
     conversationId: r.conversationId,
     contactInboxId: r.contactInboxId,
     graphThreadId: r.graphThreadId,
-    messageId: r.messageId,
+    messageId: row.chatwootMessageId,
     role: "proactive_record",
     record: { dispatchId: String(dispatchId), answerUntil },
     text: r.text,
@@ -598,8 +749,8 @@ async function armPendingRecord(
   });
   await runScopedOn(base, sysCtx(tenantId), (db) =>
     db.proactiveDispatch.updateMany({
-      where: { id: dispatchId, recordArmedAt: null },
-      data: { recordArmedAt: new Date(), recordSecret: null },
+      where: { id: dispatchId, recordIngestedAt: null },
+      data: { recordArmedAt: new Date() },
     }),
   );
 }
@@ -627,18 +778,19 @@ async function dispatchClaimed(
 
   const def = await readDefinition();
   if (!def) return end("not_sent", "definition_deleted");
+  // The message the receptor accepted is the one sent: an edit since then (a crash before this run, a
+  // sweep that ran it later) is a different message from the one the sender asked for.
+  if (
+    def.acceptedRevision !== null &&
+    def.acceptedRevision.getTime() !== def.updatedAt.getTime()
+  )
+    return end("not_sent", "definition_changed");
   const agent = def.agent;
   const refusal = standingRefusal(agent, def.inbox);
   if (refusal) return end("not_sent", refusal);
   const template = readProactiveTemplate(def.template);
   const inbox: ProactiveInbox | null = def.inbox;
-  const channel =
-    p.deps?.channel?.({ tenantId: p.tenantId, agentId: agent.id }) ??
-    chatwootProactiveChannel({
-      tenantId: p.tenantId,
-      agentId: agent.id,
-      deps: { base },
-    });
+  const channel = channelFor(base, p.tenantId, agent.id, p.deps);
   if (!template || !inbox || !channel.supportsTemplates(inbox))
     return end("failed", "unsupported_inbox");
 
@@ -674,6 +826,11 @@ async function dispatchClaimed(
   }
   if (!located) return end("failed", "conversation_unavailable");
   const conv = located;
+  // The thread the record goes to is the contact-inbox pairing's: a send with no pairing would reach
+  // the customer and leave the agent with no record of it, so it does not go out.
+  if (conv.contactInboxId === null)
+    return end("not_sent", "pairing_unavailable");
+  const contactInboxId = conv.contactInboxId;
   await scoped((db) =>
     db.proactiveDispatch.update({
       where: { id: p.dispatchId },
@@ -690,162 +847,166 @@ async function dispatchClaimed(
     await scoped((db) => readMirror(db, conv)),
     conv,
   );
-
-  const graphThreadId =
-    conv.contactInboxId === null
-      ? null
-      : contactInboxThreadId(
-          p.tenantId,
-          conv.chatwootInstanceId,
-          conv.contactInboxId,
-        );
-  // A turn in flight on the thread finishes first, so the template does not land in the middle of
-  // the agent's own reply, and the record is written after the turn saved. Bounded well inside the
-  // delivery's claim: a turn still running then is a send that stands down.
-  if (graphThreadId !== null && conv.contactInboxId !== null) {
-    const wait = p.deps?.waitForTurn ?? waitForTurnToClear;
-    const deadline = Math.min(
-      (p.deps?.turnDeadline ?? turnWaitDeadline)(),
-      Date.now() + PROACTIVE_TURN_WAIT_MAX_MS,
-    );
-    const clear = await wait(
-      {
-        tenantId: p.tenantId,
-        instanceId: conv.chatwootInstanceId,
-        contactInboxId: conv.contactInboxId,
-        graphThreadId,
-      },
-      base,
-      deadline,
-    );
-    if (!clear) return end("not_sent", "turn_in_flight");
-  }
-  if (p.signal?.aborted) return end("not_sent", "deadline");
-
-  // Right before the send, as the last await of `sendWithinProactiveLimit`: everything read before the
-  // wait reads the same (who sends, on which inbox, in which conversation, with which definition), the
-  // test gate still holds on that conversation, and this run still owns the dispatch. The ownership
-  // is a compare-and-set that also writes the send's id, so what the channel reports on the message
-  // finds its dispatch, before the id is known too.
-  const LOST = "lost";
-  const sendId = proactiveSendId(p.dispatchId);
-  let lateReason: string | null = null;
-  const stillWanted = async (): Promise<boolean> => {
-    lateReason = await lateRefusal();
-    return lateReason === null;
-  };
-  const lateRefusal = async (): Promise<string | null> => {
-    if (p.signal?.aborted) return "deadline";
-    const again = await readDefinition();
-    if (!again) return "definition_deleted";
-    const standing = standingRefusal(again.agent, again.inbox);
-    if (standing) return standing;
-    const mirror = await scoped((db) => readMirror(db, conv));
-    const changed = snapshotChange(snapshot, sendSnapshot(again, mirror, conv));
-    if (changed) return changed;
-    if (isTestSilenced(again.agent.mode, mirror?.testActivatedAt ?? null))
-      return "test_mode";
-    const owned = await scoped((db) =>
-      db.proactiveDispatch.updateMany({
-        where: { id: p.dispatchId, status: "sending" },
-        data: { sendId },
-      }),
-    );
-    return owned.count === 0 ? LOST : null;
-  };
-
-  const timezone = await scoped(async (db) => {
-    if (agent.businessHoursId === null) return DEFAULT_TIMEZONE;
-    const bh = await db.businessHours.findUnique({
-      where: { id: agent.businessHoursId },
-      select: { timezone: true },
-    });
-    return bh?.timezone || DEFAULT_TIMEZONE;
-  });
-
-  let over: "breaker" | "limit" | null = null;
-  let messageId: number | null = null;
-  const sentAt = { at: now() };
-  const verdict = await sendWithinProactiveLimit({
+  const graphThreadId = contactInboxThreadId(
+    p.tenantId,
+    conv.chatwootInstanceId,
+    contactInboxId,
+  );
+  const owner: ThreadOwner = {
     tenantId: p.tenantId,
     instanceId: conv.chatwootInstanceId,
-    chatwootConversationId: conv.chatwootConversationId,
-    agentId: agent.id,
-    limit: readLimitsConfig(agent.settings).maxProactivePerDay,
-    source: "proactive-message",
-    base,
-    stillWanted,
-    onOver: (reason) => {
-      over = reason;
-    },
-    send: async () => {
-      sentAt.at = now();
-      const sent = await channel.sendTemplate(conv, payload, sendId);
-      messageId = sent.messageId;
-    },
-  });
-  if (verdict === "over")
-    return end(
-      "not_sent",
-      over === "breaker" ? "proactive_breaker" : "proactive_limit",
-    );
-  if (verdict === "stood-down") {
-    const reason = lateReason as string | null;
-    if (reason === LOST) return currentStatus(base, p.tenantId, p.dispatchId);
-    return end("not_sent", reason ?? "stood_down");
-  }
+    contactInboxId,
+    graphThreadId,
+  };
 
-  const answerUntil = new Date(
-    sentAt.at.getTime() + def.answerWindowHours * 3_600_000,
+  // The send and the record's queueing happen with the thread taken, the claim the reactive turn waits
+  // for: a reply that arrives while the template is on its way waits for the record to be queued, and
+  // the turn's drain then writes the record before the reply. A turn in flight finishes first, so the
+  // template does not land in the middle of the agent's own reply. Bounded well inside the delivery's
+  // claim: a turn still running then is a send that stands down.
+  const wait = p.deps?.waitForTurn ?? waitForTurnToClear;
+  const deadline = Math.min(
+    (p.deps?.turnDeadline ?? turnWaitDeadline)(),
+    Date.now() + PROACTIVE_TURN_WAIT_MAX_MS,
   );
-  const sentId = messageId as number | null;
-  const record: PendingRecord | null =
-    graphThreadId === null || conv.contactInboxId === null || sentId === null
-      ? null
-      : {
-          instanceId: String(conv.chatwootInstanceId),
-          conversationId: conv.chatwootConversationId,
-          contactInboxId: conv.contactInboxId,
-          graphThreadId,
-          messageId: sentId,
-          agentId: String(agent.id),
-          compactionEnabled: readMemoryConfig(agent.settings).compaction
-            .enabled,
-          text: renderSendRecord({
-            name: def.name,
-            key: def.key,
-            description: def.description,
-            text: payload.content,
-            data: p.data,
-            options: readProactiveOptions(def.options),
-            answerUntil,
-            timezone,
-          }),
-          sentAt: sentAt.at.toISOString(),
-          answerUntil: answerUntil.toISOString(),
-        };
-  // Only from `sending`, and the record owed with it in the same write: a channel failure
-  // matched by the text's hash before this landed has already ended the row, and a failed send owes
-  // the history nothing.
-  const marked = await scoped((db) =>
-    db.proactiveDispatch.updateMany({
-      where: { id: p.dispatchId, status: "sending" },
-      data: {
-        status: "sent",
-        chatwootMessageId: sentId,
-        sentAt: sentAt.at,
-        answerUntil,
-        recordSecret: record ? encryptJson(record) : null,
+  let hold: TurnHold | null = null;
+  while (hold === null) {
+    if (!(await wait(owner, base, deadline)))
+      return end("not_sent", "turn_in_flight");
+    const taken = await markTurnOwning(owner, base);
+    if (!taken.heldBefore) {
+      hold = taken;
+      break;
+    }
+    await clearTurnOwning(owner, base, taken);
+    if (Date.now() >= deadline) return end("not_sent", "turn_in_flight");
+  }
+  const held: TurnHold = hold;
+  const sendHeld = async (): Promise<DispatchStatus> => {
+    if (p.signal?.aborted) return end("not_sent", "deadline");
+    const timezone = await scoped(async (db) => {
+      if (agent.businessHoursId === null) return DEFAULT_TIMEZONE;
+      const bh = await db.businessHours.findUnique({
+        where: { id: agent.businessHoursId },
+        select: { timezone: true },
+      });
+      return bh?.timezone || DEFAULT_TIMEZONE;
+    });
+
+    // Right before the send, as the last await of `sendWithinProactiveLimit`: everything read before
+    // the wait reads the same (who sends, on which inbox, in which conversation and thread, with which
+    // definition), the test gate still holds on that conversation, and this run still owns the
+    // dispatch. The ownership is a compare-and-set that also writes the send's id and the record it
+    // will owe, so what the channel reports on the message finds its dispatch, and a send whose answer
+    // is lost still has its record.
+    const LOST = "lost";
+    const sendId = proactiveSendId(p.dispatchId);
+    let draft: PendingRecord | null = null;
+    let lateReason: string | null = null;
+    const lateRefusal = async (): Promise<string | null> => {
+      if (p.signal?.aborted) return "deadline";
+      const again = await readDefinition();
+      if (!again) return "definition_deleted";
+      const standing = standingRefusal(again.agent, again.inbox);
+      if (standing) return standing;
+      const mirror = await scoped((db) => readMirror(db, conv));
+      const changed = snapshotChange(
+        snapshot,
+        sendSnapshot(again, mirror, conv),
+      );
+      if (changed) return changed;
+      if (isTestSilenced(again.agent.mode, mirror?.testActivatedAt ?? null))
+        return "test_mode";
+      const sentAt = now();
+      const answerUntil = new Date(
+        sentAt.getTime() + def.answerWindowHours * 3_600_000,
+      );
+      draft = {
+        instanceId: String(conv.chatwootInstanceId),
+        conversationId: conv.chatwootConversationId,
+        contactInboxId,
+        graphThreadId,
+        agentId: String(agent.id),
+        compactionEnabled: readMemoryConfig(agent.settings).compaction.enabled,
+        text: renderSendRecord({
+          name: def.name,
+          key: def.key,
+          description: def.description,
+          text: payload.content,
+          data: p.data,
+          options: readProactiveOptions(def.options),
+          answerUntil,
+          timezone,
+        }),
+        sentAt: sentAt.toISOString(),
+        answerUntil: answerUntil.toISOString(),
+      };
+      const owned = await scoped((db) =>
+        db.proactiveDispatch.updateMany({
+          where: { id: p.dispatchId, status: "sending" },
+          data: { sendId, recordSecret: encryptJson(draft) },
+        }),
+      );
+      return owned.count === 0 ? LOST : null;
+    };
+    const stillWanted = async (): Promise<boolean> => {
+      lateReason = await lateRefusal();
+      return lateReason === null;
+    };
+
+    let over: "breaker" | "limit" | null = null;
+    let messageId: number | null = null;
+    const verdict = await sendWithinProactiveLimit({
+      tenantId: p.tenantId,
+      instanceId: conv.chatwootInstanceId,
+      chatwootConversationId: conv.chatwootConversationId,
+      agentId: agent.id,
+      limit: readLimitsConfig(agent.settings).maxProactivePerDay,
+      source: "proactive-message",
+      base,
+      stillWanted,
+      onOver: (reason) => {
+        over = reason;
       },
-    }),
-  );
-  if (marked.count === 0) return currentStatus(base, p.tenantId, p.dispatchId);
-  if (!record)
-    logger.warn(
-      { dispatchId: String(p.dispatchId) },
-      "proactive message: sent, but the conversation's pairing or the message id is unknown, so the agent's history has no record of it",
+      send: async () => {
+        const sent = await channel.sendTemplate(conv, payload, sendId);
+        messageId = sent.messageId;
+      },
+    });
+    if (verdict === "over")
+      return end(
+        "not_sent",
+        over === "breaker" ? "proactive_breaker" : "proactive_limit",
+      );
+    if (verdict === "stood-down") {
+      const reason = lateReason as string | null;
+      if (reason === LOST) return currentStatus(base, p.tenantId, p.dispatchId);
+      return end("not_sent", reason ?? "stood_down");
+    }
+
+    // Only from `sending`: a channel failure matched by the send id before this landed has already
+    // ended the row. A write that fails here throws to the caller, which reads the conversation back.
+    const marked = await markSent(
+      base,
+      p.tenantId,
+      p.dispatchId,
+      messageId as number | null,
+      draft as unknown as PendingRecord,
+      ["sending"],
     );
-  return "sent";
+    if (!marked) return currentStatus(base, p.tenantId, p.dispatchId);
+    try {
+      await armPendingRecord(base, p.tenantId, p.dispatchId, p.deps?.arm);
+    } catch (err) {
+      throw new RecordOwedError(err);
+    }
+    return "sent";
+  };
+  try {
+    return await sendHeld();
+  } finally {
+    await clearTurnOwning(owner, base, held);
+  }
 }
 
 async function currentStatus(
@@ -862,19 +1023,30 @@ async function currentStatus(
   return (row?.status ?? "failed") as DispatchStatus;
 }
 
-// Ends a dispatch that did not reach the customer, and tells the subscribers: the external system
-// that fired it learns here what its fire-and-forget call came to.
+// Ends a dispatch that did not reach the customer, from `sending`, and tells the subscribers: the
+// external system that fired it learns here what its fire-and-forget call came to. A row another path
+// already ended is left as it is. The record it would have owed goes with it, except where the send may
+// still have landed (`keepRecord`).
 async function finish(
   base: PrismaClient,
   tenantId: bigint,
   dispatchId: bigint,
   status: "failed" | "not_sent",
   reason: string,
+  opts?: { keepRecord?: boolean },
 ): Promise<void> {
   await runScopedOn(base, sysCtx(tenantId), async (db) => {
-    const row = await db.proactiveDispatch.update({
+    const moved = await db.proactiveDispatch.updateMany({
+      where: { id: dispatchId, status: "sending" },
+      data: {
+        status,
+        reason,
+        ...(opts?.keepRecord ? {} : { recordSecret: null }),
+      },
+    });
+    if (moved.count === 0) return;
+    const row = await db.proactiveDispatch.findUniqueOrThrow({
       where: { id: dispatchId },
-      data: { status, reason },
       select: { eventId: true, definitionKey: true },
     });
     await emitProactiveFailed(db, tenantId, {
@@ -886,6 +1058,21 @@ async function finish(
   });
 }
 
+// What a subscriber reads as the reason: this module's own codes as they are, and the channel's sentence
+// reduced to its error code. The sentence can quote the customer's number, and an outbound event carries
+// no contact data (api-and-fleet.md); the whole of it stays on the dispatch, which the console and the
+// signed status question read.
+export function publicFailureReason(reason: string): string {
+  if (/^[a-z_]+$/.test(reason)) return reason;
+  if (reason.startsWith("missing_field: ")) return reason;
+  if (reason.startsWith("template_unusable")) return "template_unusable";
+  const sentence = reason.startsWith("channel_error: ")
+    ? reason.slice("channel_error: ".length)
+    : reason;
+  const code = channelErrorCode(sentence);
+  return code === null ? "channel_error" : `channel_error:${code}`;
+}
+
 async function emitProactiveFailed(
   db: ScopedDb,
   tenantId: bigint,
@@ -895,7 +1082,7 @@ async function emitProactiveFailed(
     event_id: d.eventId,
     key: d.key,
     status: d.status,
-    reason: d.reason,
+    reason: publicFailureReason(d.reason),
   });
 }
 
@@ -904,7 +1091,9 @@ async function emitProactiveFailed(
 // resent as text, which a template must never be). Statuses only move forward, and `failed` ends it.
 // The message is matched by its send id, the name the dispatch gave it before the send, so a report
 // that arrives before the send stored the message id finds its own dispatch and links the id there.
-// Without one, by instance and message id.
+// Without one, by instance and message id. A report that is no failure proves the message landed: a
+// dispatch whose send could not be confirmed is sent, and the record a dispatch owes is queued once its
+// message id is known.
 export async function observeProactiveDelivery(p: {
   tenantId: bigint;
   chatwootInstanceId: bigint;
@@ -914,67 +1103,99 @@ export async function observeProactiveDelivery(p: {
   status: string | null;
   externalError: string | null;
   base?: PrismaClient;
+  arm?: typeof armIngest;
 }): Promise<boolean> {
   const base = p.base ?? basePrisma;
   const select = {
     id: true,
     status: true,
+    reason: true,
     eventId: true,
     definitionKey: true,
+    recordSecret: true,
   } as const;
-  return runScopedOn(base, sysCtx(p.tenantId), async (db) => {
-    let row = null;
-    if (p.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX)) {
-      row = await db.proactiveDispatch.findUnique({
-        where: { sendId: p.sendId },
+  const matched = await runScopedOn(
+    base,
+    sysCtx(p.tenantId),
+    async (db): Promise<{ id: bigint } | null> => {
+      let row = null;
+      if (p.sendId?.startsWith(PROACTIVE_SEND_ID_PREFIX)) {
+        row = await db.proactiveDispatch.findUnique({
+          where: { sendId: p.sendId },
+          select,
+        });
+        if (row)
+          await db.proactiveDispatch.updateMany({
+            where: { id: row.id, chatwootMessageId: null },
+            data: {
+              chatwootInstanceId: p.chatwootInstanceId,
+              chatwootMessageId: p.chatwootMessageId,
+            },
+          });
+      }
+      row ??= await db.proactiveDispatch.findFirst({
+        where: {
+          chatwootInstanceId: p.chatwootInstanceId,
+          chatwootMessageId: p.chatwootMessageId,
+        },
         select,
       });
-      if (row)
+      if (!row) return null;
+      const failed = p.externalError !== null || p.status === "failed";
+      if (failed) {
+        if (row.status === "failed" && row.reason !== "send_unconfirmed")
+          return row;
+        const reason = clipText(p.externalError ?? "failed", 500);
+        const moved = await db.proactiveDispatch.updateMany({
+          where: { id: row.id, status: row.status },
+          data: { status: "failed", reason, recordSecret: null },
+        });
+        if (moved.count > 0 && row.status !== "failed")
+          await emitProactiveFailed(db, p.tenantId, {
+            eventId: row.eventId,
+            key: row.definitionKey,
+            status: "failed",
+            reason,
+          });
+        return row;
+      }
+      if (
+        row.status === "failed" &&
+        row.reason === "send_unconfirmed" &&
+        row.recordSecret !== null
+      ) {
+        const draft = decryptJson<PendingRecord>(row.recordSecret);
         await db.proactiveDispatch.updateMany({
-          where: { id: row.id, chatwootMessageId: null },
+          where: { id: row.id, status: "failed", reason: "send_unconfirmed" },
           data: {
-            chatwootInstanceId: p.chatwootInstanceId,
-            chatwootMessageId: p.chatwootMessageId,
+            status: "sent",
+            reason: null,
+            sentAt: new Date(draft.sentAt),
+            answerUntil: new Date(draft.answerUntil),
           },
         });
-    }
-    row ??= await db.proactiveDispatch.findFirst({
-      where: {
-        chatwootInstanceId: p.chatwootInstanceId,
-        chatwootMessageId: p.chatwootMessageId,
-      },
-      select,
-    });
-    if (!row) return false;
-    const failed = p.externalError !== null || p.status === "failed";
-    if (failed) {
-      if (row.status === "failed") return true;
-      const reason = clipText(p.externalError ?? "failed", 500);
-      const moved = await db.proactiveDispatch.updateMany({
-        where: { id: row.id, status: { not: "failed" } },
-        data: { status: "failed", reason, recordSecret: null },
-      });
-      if (moved.count > 0)
-        await emitProactiveFailed(db, p.tenantId, {
-          eventId: row.eventId,
-          key: row.definitionKey,
-          status: "failed",
-          reason,
+      }
+      const next = p.status === null ? undefined : DELIVERY_ORDER[p.status];
+      if (next !== undefined) {
+        // One compare-and-set over every status this one outranks, so two reports read at the same
+        // `sent` cannot leave the lower one standing: the higher one still finds the row below it.
+        const lower = Object.entries(DELIVERY_ORDER)
+          .filter(([, rank]) => rank < next)
+          .map(([status]) => status);
+        await db.proactiveDispatch.updateMany({
+          where: { id: row.id, status: { in: lower } },
+          data: { status: p.status as string },
         });
-      return true;
-    }
-    const next = p.status === null ? undefined : DELIVERY_ORDER[p.status];
-    if (next !== undefined) {
-      // One compare-and-set over every status this one outranks, so two reports read at the same
-      // `sent` cannot leave the lower one standing: the higher one still finds the row below it.
-      const lower = Object.entries(DELIVERY_ORDER)
-        .filter(([, rank]) => rank < next)
-        .map(([status]) => status);
-      await db.proactiveDispatch.updateMany({
-        where: { id: row.id, status: { in: lower } },
-        data: { status: p.status as string },
-      });
-    }
-    return true;
+      }
+      return row;
+    },
+  );
+  if (!matched) return false;
+  await armPendingRecord(base, p.tenantId, matched.id, p.arm).catch((err) => {
+    logger.warn(
+      { err, dispatchId: String(matched.id) },
+      "proactive message: the send record could not be queued on the channel's report; a later report queues it again",
+    );
   });
+  return true;
 }

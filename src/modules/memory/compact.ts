@@ -63,6 +63,10 @@ const GRACE_ON_RESOLVE_MS = 15 * 60_000;
 // summary row is already durable by then, so nothing is generated twice.
 const DEFER_ON_TURN_MS = 60_000;
 
+// Marks a send record a rewrite kept under another message's id (the slot it took to stay in order).
+// That id can be the one the summary ends at, so the owed-rewrite check skips a message carrying it.
+export const RETAINED_SLOT_KEY = "proactive_record_retained";
+
 function deferForTurn(graphThreadId: string, where: string): JobResult {
   logger.info(
     "memory: a turn is in flight (thread=%s, %s), deferring compaction",
@@ -358,8 +362,14 @@ export async function runCompaction(
       select: { lastMessageId: true, conversationId: true },
     }),
   );
+  // A send record a rewrite kept took a slot's id, maybe the very id the summary ends at, and is never
+  // that summary's unapplied boundary.
   const owedIndex = owed
-    ? messages.findIndex((m) => m.id === owed.lastMessageId)
+    ? messages.findIndex(
+        (m) =>
+          m.id === owed.lastMessageId &&
+          m.additional_kwargs?.[RETAINED_SLOT_KEY] !== true,
+      )
     : -1;
   const headOffset = natural.head ? 1 : 0;
   const owedIsPending =
@@ -646,7 +656,10 @@ export async function runCompaction(
           : new HumanMessage({
               id: slot,
               content: m.content,
-              additional_kwargs: m.additional_kwargs,
+              additional_kwargs: {
+                ...m.additional_kwargs,
+                [RETAINED_SLOT_KEY]: true,
+              },
             }),
       );
     }

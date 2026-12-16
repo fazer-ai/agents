@@ -50,6 +50,15 @@ export interface ProactiveChannel {
     payload: TemplatePayload,
     sendId: string,
   ): Promise<{ messageId: number | null }>;
+  // Whether a send whose answer was lost landed: read back by its send id. `known: false` when the
+  // conversation could not be read far enough to tell.
+  findSent(
+    conversation: Pick<
+      LocatedConversation,
+      "chatwootInstanceId" | "chatwootConversationId"
+    >,
+    sendId: string,
+  ): Promise<{ known: true; id: number | null } | { known: false }>;
 }
 
 // The only provider with approved templates and buttons today: WhatsApp's official API.

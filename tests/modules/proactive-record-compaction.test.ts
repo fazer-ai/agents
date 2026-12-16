@@ -192,6 +192,64 @@ describe.skipIf(!dbUp)("compaction and the send record", () => {
     expect(model.seen.join("\n")).toContain("obrigado, vou sim");
   });
 
+  test("a record kept under the id the summary ends at does not stop a later compaction", async () => {
+    // The first attendance is only the record and the customer's answer, so the record is kept under
+    // the answer's id, the very id the first summary ends at.
+    const { saver, threadId } = await seed(7103, [
+      proactiveRecordMessage(
+        708,
+        RECORD_TEXT,
+        {
+          dispatchId: "1",
+          answerUntil: new Date(NOW.getTime() + 3 * 86_400_000),
+        },
+        "ingest:9101",
+      ),
+      new HumanMessage({
+        id: "ingest:9102",
+        content: "obrigado, vou sim",
+        additional_kwargs: conversationStamp(708),
+      }),
+      conversationDividerMessage(709, "oi, voltei"),
+      new AIMessage({ id: "ai:9103", content: "Oi!" }),
+    ]);
+    const first = new SummarizerModel("Paciente confirmou presença.");
+    expect((await compact(7103, saver, first)).outcome).toBe("done");
+    const graph = buildThreadStateGraph(saver);
+    for (const m of [
+      new HumanMessage({
+        id: "ingest:9104",
+        content: "remarcar exame",
+        additional_kwargs: conversationStamp(709),
+      }),
+      new AIMessage({ id: "ai:9105", content: "Remarcado." }),
+      conversationDividerMessage(710, "bom dia"),
+    ])
+      await graph.updateState(
+        { configurable: { thread_id: threadId } },
+        { messages: [m] },
+        THREAD_STATE_NODE,
+      );
+    const second = new SummarizerModel("Paciente remarcou o exame.");
+    const r = await runCompaction(
+      tenantId,
+      {
+        instanceId,
+        contactInboxId: 7103,
+        conversationId: 709,
+        agentId,
+        reason: "new_attendance",
+      },
+      appDb,
+      { checkpointer: saver, makeModel: () => second, now: () => NOW },
+    );
+    expect(r.outcome).toBe("done");
+    expect(second.seen.join("\n")).toContain("remarcar exame");
+    const texts = (await read(saver, threadId)).map((m) => String(m.content));
+    expect(texts).not.toContain("remarcar exame");
+    expect(texts).toContain(RECORD_TEXT);
+  });
+
   test("a record whose window closed is summarized with the rest and leaves the thread", async () => {
     const { saver, threadId } = await seed(
       7102,

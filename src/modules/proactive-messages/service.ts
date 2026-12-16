@@ -249,6 +249,14 @@ function assertOptionsDistinct(options: ProactiveOption[]): void {
   }
 }
 
+function definitionChanged(): AppError {
+  return new AppError(
+    "this proactive message was changed by someone else since it was read; load it again and repeat the change",
+    409,
+    "errors.proactiveDefinitionChanged",
+  );
+}
+
 function keyTaken(key: string): AppError {
   return new AppError(
     `another proactive message of this workspace already uses the key "${key}"`,
@@ -417,8 +425,10 @@ export async function updateProactiveDefinition(
   );
   try {
     return await runScopedOn(base, ctx, async (db) => {
-      const row = await db.proactiveMessageDefinition.update({
-        where: { id },
+      // Written only over the revision that was read and validated, so two edits running together
+      // cannot silently put back each other's fields, and the audit's `before` is that revision.
+      const written = await db.proactiveMessageDefinition.updateMany({
+        where: { id, updatedAt: current.updatedAt },
         data: {
           key: next.key,
           name: next.name,
@@ -429,6 +439,10 @@ export async function updateProactiveDefinition(
           options: next.options as unknown as Prisma.InputJsonValue,
           answerWindowHours: next.answerWindowHours,
         },
+      });
+      if (written.count === 0) throw definitionChanged();
+      const row = await db.proactiveMessageDefinition.findUniqueOrThrow({
+        where: { id },
         select: SELECT,
       });
       const dto = toDto(row);

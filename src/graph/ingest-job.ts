@@ -469,6 +469,18 @@ export async function ingestHandler(
       runAt: new Date(Date.now() + DEFER_ON_TURN_MS),
     };
   }
+  // A proactive message's send record is done with: the dispatch stops owing it, here and only here,
+  // so a job a worker of an earlier release dropped (it cannot read the role) leaves it owed and queued
+  // again (docs/proactive-messages.md).
+  const recordDispatch = p.record?.dispatchId ?? "";
+  if (/^\d+$/.test(recordDispatch))
+    await runScopedOn(base, sysCtx(tenantId), (db) =>
+      db.proactiveDispatch.updateMany({
+        // biome-ignore lint/plugin/no-bigint-cast: digits, checked above.
+        where: { id: BigInt(recordDispatch), recordIngestedAt: null },
+        data: { recordIngestedAt: new Date(), recordSecret: null },
+      }),
+    );
   // The message is in memory now, so a watcher's fallback still waiting for it has nothing left to
   // do. Left there, it would arm a second append ten minutes on, which a thread that moved past the
   // dedup window could no longer tell apart from a lost one. One already running arms an append the

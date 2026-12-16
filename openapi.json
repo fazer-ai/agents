@@ -33368,6 +33368,7 @@
                       "properties": {
                         "index": {
                           "minimum": 0,
+                          "maximum": 9,
                           "description": "The template button this option is, by position (0-based).",
                           "anyOf": [
                             {
@@ -33377,6 +33378,7 @@
                             },
                             {
                               "minimum": 0,
+                              "maximum": 9,
                               "description": "The template button this option is, by position (0-based).",
                               "type": "integer"
                             }
@@ -33510,6 +33512,7 @@
                       "properties": {
                         "index": {
                           "minimum": 0,
+                          "maximum": 9,
                           "description": "The template button this option is, by position (0-based).",
                           "anyOf": [
                             {
@@ -33519,6 +33522,7 @@
                             },
                             {
                               "minimum": 0,
+                              "maximum": 9,
                               "description": "The template button this option is, by position (0-based).",
                               "type": "integer"
                             }
@@ -33652,6 +33656,7 @@
                       "properties": {
                         "index": {
                           "minimum": 0,
+                          "maximum": 9,
                           "description": "The template button this option is, by position (0-based).",
                           "anyOf": [
                             {
@@ -33661,6 +33666,7 @@
                             },
                             {
                               "minimum": 0,
+                              "maximum": 9,
                               "description": "The template button this option is, by position (0-based).",
                               "type": "integer"
                             }
@@ -34090,6 +34096,7 @@
                       "properties": {
                         "index": {
                           "minimum": 0,
+                          "maximum": 9,
                           "description": "The template button this option is, by position (0-based).",
                           "anyOf": [
                             {
@@ -34099,6 +34106,7 @@
                             },
                             {
                               "minimum": 0,
+                              "maximum": 9,
                               "description": "The template button this option is, by position (0-based).",
                               "type": "integer"
                             }
@@ -34221,6 +34229,7 @@
                       "properties": {
                         "index": {
                           "minimum": 0,
+                          "maximum": 9,
                           "description": "The template button this option is, by position (0-based).",
                           "anyOf": [
                             {
@@ -34230,6 +34239,7 @@
                             },
                             {
                               "minimum": 0,
+                              "maximum": 9,
                               "description": "The template button this option is, by position (0-based).",
                               "type": "integer"
                             }
@@ -34352,6 +34362,7 @@
                       "properties": {
                         "index": {
                           "minimum": 0,
+                          "maximum": 9,
                           "description": "The template button this option is, by position (0-based).",
                           "anyOf": [
                             {
@@ -34361,6 +34372,7 @@
                             },
                             {
                               "minimum": 0,
+                              "maximum": 9,
                               "description": "The template button this option is, by position (0-based).",
                               "type": "integer"
                             }

@@ -2967,7 +2967,7 @@
     "observationTranscriptDatesHelp": "Cada linha mostra quando foi enviada, no fuso do horário de atendimento do agente (America/Sao_Paulo quando ele não tem um).",
     "observationTranscriptHint": "O que cada linha de mensagem mostra além de quem escreveu e do texto. Com as três opções: {{example}}",
     "observationTranscriptIds": "Id da mensagem",
-    "observationTranscriptIdsHelp": "Cada linha começa com o id da mensagem no Chatwoot, como #m6847. Assim um argumento de ferramenta pode apontar a mensagem exata sobre a qual o agente agiu.",
+    "observationTranscriptIdsHelp": "Cada linha começa com o id da mensagem no Chatwoot, como #6847. Só o motor Modelo de linguagem passa o id para uma ferramenta, como argumento que aponta a mensagem exata sobre a qual o agente agiu. Em Perguntas e regras ele aparece na leitura, mas nenhuma regra preenche um argumento com ele.",
     "observationTranscriptSenderNames": "Nome de quem enviou",
     "observationTranscriptSenderNamesHelp": "A linha do cliente mostra o nome de quem enviou. Num grupo de WhatsApp é o participante que escreveu, e o agente sabe quem pediu o quê.",
     "observationWindow": "Mensagens lidas",

@@ -1716,7 +1716,7 @@ const monitoringShape = (decisions: z.ZodType<Record<string, unknown>>) => ({
       senderNames: z.boolean().optional(),
     })
     .optional()
-    .describe("line shows #m<id>, local time, sender name; default off"),
+    .describe("line shows #<id>, local time, sender name; default off"),
   debounce: z
     .looseObject({
       // A negative window is refused, not read as 0: 0 is the one value that changes what the agent

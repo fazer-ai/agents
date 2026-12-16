@@ -16,7 +16,7 @@ import {
 import { Section } from "./SectionNav";
 
 const TRANSCRIPT_EXAMPLE =
-  "[#m6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?";
+  "[#6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?";
 
 // The Behavior tab's Observation block: WHEN a monitoring agent looks and how much of the
 // conversation it reads. What decides (the engine, its classifier, its questions and rules) is on
@@ -242,7 +242,7 @@ export function ObservationSection({
               label={t("editor.observationTranscriptIds", "Message id")}
               help={t(
                 "editor.observationTranscriptIdsHelp",
-                "Each line starts with the Chatwoot message id, as #m6847. A tool argument can then name the exact message the agent acted on.",
+                "Each line starts with the Chatwoot message id, as #6847. Only the Language model engine passes it to a tool, as an argument naming the exact message the agent acted on. Under Questions and rules it is read, but no rule fills an argument with it.",
               )}
             />
             <SwitchField

@@ -155,9 +155,9 @@ describe("the rendered lines", () => {
         senderNames: true,
       }).split("\n"),
     ).toEqual([
-      "[#m6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?",
-      "[#m6848 · 15/12/2026 14:33] Cliente (João Lima): eu também preciso do meu",
-      "[#m6849 · 15/12/2026 14:35] Atendente (pessoa): mando já",
+      "[#6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?",
+      "[#6848 · 15/12/2026 14:33] Cliente (João Lima): eu também preciso do meu",
+      "[#6849 · 15/12/2026 14:35] Atendente (pessoa): mando já",
     ]);
   });
 
@@ -165,7 +165,7 @@ describe("the rendered lines", () => {
     const lines = linesOf(groupPage.slice(0, 1));
     expect(
       renderTranscript(lines, undefined, undefined, { messageIds: true }),
-    ).toBe("[#m6847] Cliente: pode mandar o boleto?");
+    ).toBe("[#6847] Cliente: pode mandar o boleto?");
     expect(renderTranscript(lines, undefined, "America/Sao_Paulo")).toBe(
       "[15/12/2026 14:32] Cliente: pode mandar o boleto?",
     );
@@ -241,7 +241,7 @@ describe("the view the watcher renders with", () => {
       ),
     );
     expect(input).toContain(
-      "[#m6847 · 15/12/2026 13:32] Cliente (Maria Souza): pode mandar o boleto?",
+      "[#6847 · 15/12/2026 13:32] Cliente (Maria Souza): pode mandar o boleto?",
     );
   });
 });
@@ -423,7 +423,7 @@ describe.skipIf(!dbUp)("the watcher's prompt, against a database", () => {
   test("an agent that never set it reads the lines as before", async () => {
     const prompt = await promptFor(undefined);
     expect(prompt).toContain("Cliente: pode mandar o boleto?");
-    expect(prompt).not.toContain("#m6847");
+    expect(prompt).not.toContain("#6847");
     expect(prompt).not.toContain("Maria Souza");
     expect(prompt).not.toContain("15/12/2026");
   });
@@ -435,13 +435,13 @@ describe.skipIf(!dbUp)("the watcher's prompt, against a database", () => {
       senderNames: true,
     });
     expect(prompt).toContain(
-      "[#m6847 · 15/12/2026 13:32] Cliente (Maria Souza): pode mandar o boleto?",
+      "[#6847 · 15/12/2026 13:32] Cliente (Maria Souza): pode mandar o boleto?",
     );
     expect(prompt).toContain(
-      "[#m6848 · 15/12/2026 13:33] Cliente (João Lima): eu também preciso do meu",
+      "[#6848 · 15/12/2026 13:33] Cliente (João Lima): eu também preciso do meu",
     );
     expect(prompt).toContain(
-      "[#m6849 · 15/12/2026 13:35] Atendente (pessoa): mando já",
+      "[#6849 · 15/12/2026 13:35] Atendente (pessoa): mando já",
     );
   });
 });

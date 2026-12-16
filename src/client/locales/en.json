@@ -2855,7 +2855,7 @@
     "observationTranscriptDatesHelp": "Each line shows when it was sent, in the timezone of the agent's business hours (America/Sao_Paulo when it has none).",
     "observationTranscriptHint": "What each message line shows besides who wrote it and the text. With all three, the line the agent reads, always in Portuguese: {{example}}",
     "observationTranscriptIds": "Message id",
-    "observationTranscriptIdsHelp": "Each line starts with the Chatwoot message id, as #m6847. A tool argument can then name the exact message the agent acted on.",
+    "observationTranscriptIdsHelp": "Each line starts with the Chatwoot message id, as #6847. Only the Language model engine passes it to a tool, as an argument naming the exact message the agent acted on. Under Questions and rules it is read, but no rule fills an argument with it.",
     "observationTranscriptSenderNames": "Name of who sent it",
     "observationTranscriptSenderNamesHelp": "A customer line shows the sender's name. In a WhatsApp group that is the participant who wrote it, so the agent knows who asked for what.",
     "observationWindow": "Messages read",

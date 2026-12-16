@@ -64,7 +64,7 @@ export interface MonitoringConfig {
   // How much of the conversation the model reads, in messages, newest first.
   window: { messages: number };
   // WHAT EACH TRANSCRIPT LINE SHOWS beyond its role and text, every one off by default so a watcher
-  // configured before the key existed reads what it read. `messageIds` prefixes `#m<id>`, so a tool
+  // configured before the key existed reads what it read. `messageIds` prefixes `#<id>`, so a tool
   // argument can name the message the watcher acts on. `dates` its local date and time, in the
   // agent's timezone. `senderNames` the name of who sent a customer line, which in a WhatsApp group
   // is the participant and not the group (docs/chatwoot.md, "What the transcript shows").

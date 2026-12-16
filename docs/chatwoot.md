@@ -392,11 +392,11 @@ The watcher's memory keeps receiving every message regardless (continuous ingest
 
 By default a transcript line is the role and the text (`Cliente: ...`, `Atendente (pessoa): ...`), which leaves a watcher unable to say which participant of a WhatsApp group asked for something, or which message it is acting on. `settings.monitoring.transcript` adds three things to each line, every one off by default so a watcher configured before the key existed reads what it read:
 
-- `messageIds`: the Chatwoot message id, as `#m6847`. A tool argument can then name the message (HTTP and code tools take free arguments, so no placeholder is needed).
+- `messageIds`: the Chatwoot message id, as `#6847`. Under the `llm` engine a tool argument can then name the message (HTTP and code tools take free arguments, so no placeholder is needed). The `decisions` engine reads the id but no rule fills an argument from it.
 - `dates`: the local date and time the message was sent, `DD/MM/YYYY HH:mm`, in the agent's timezone (its business hours', the same one `{{hora_atual}}` reads, `America/Sao_Paulo` without one).
 - `senderNames`: on a customer line, the name Chatwoot reports as the message's sender (`sender.name`). In a group conversation every participant is a contact of their own, so this is the participant and not the group. Whitespace is collapsed and the name is bounded, so it cannot open a line of its own. A message with no named sender reads `Cliente:`. Attendant lines are unchanged.
 
-With all three: `[#m6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?`. The rows are always read with the id, the date and the name (`readObserveEvidence`), and the view is applied where the transcript renders (`observeTranscriptView`), so the `llm` and `decisions` engines read the same lines. The console edits the block under Observation, "Transcript"; REST and `agent_settings_set` take it in `monitoring.transcript`. Private notes are a separate block and are not affected.
+With all three: `[#6847 · 15/12/2026 14:32] Cliente (Maria Souza): pode mandar o boleto?`. The rows are always read with the id, the date and the name (`readObserveEvidence`), and the view is applied where the transcript renders (`observeTranscriptView`), so the `llm` and `decisions` engines read the same lines. The console edits the block under Observation, "Transcript"; REST and `agent_settings_set` take it in `monitoring.transcript`. Private notes are a separate block and are not affected.
 
 ## A person answering the customer ends the attendance (`takeover.onHumanReply`, issue #430)
 

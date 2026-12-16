@@ -151,7 +151,7 @@ export interface TranscriptLine {
 // turns each on (`monitoring.transcript`, docs/chatwoot.md): a watcher whose tools record work about
 // one message needs to name it, and one reading a group needs to know which participant spoke.
 export interface TranscriptView {
-  // `#m<id>`, the Chatwoot message id, at the start of the line.
+  // `#<id>`, the Chatwoot message id, at the start of the line.
   messageIds?: boolean;
   // The name of who sent a customer line, after the role: `Cliente (Maria):`.
   senderNames?: boolean;
@@ -276,7 +276,7 @@ export function renderTranscript(
     const sep = kept.length > 0 ? 1 : 0;
     const stamp: string[] = [];
     if (view.messageIds && l.messageId !== undefined)
-      stamp.push(`#m${l.messageId}`);
+      stamp.push(`#${l.messageId}`);
     if (timezone && l.at)
       stamp.push(
         formatParts(partsInTimezone(l.at, timezone), "DD/MM/YYYY HH:mm"),

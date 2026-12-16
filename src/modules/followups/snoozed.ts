@@ -743,6 +743,8 @@ export async function snoozedFollowUpHandler(
       resolve: isLast && step.resolve === true,
     },
     postActionsOnly: closesWithoutModel(step, isLast),
+    // The follow-up turns' own model, when the agent sets one (settings.followUpModel).
+    followUpModel: true,
     requireLiveBotOwnership: true,
     holder: "snoozed-human",
     signature: ctx.cfg.signature,

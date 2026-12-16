@@ -155,6 +155,7 @@ import {
   contactAuthRuleInvalid,
 } from "./contactAuthRuleForm";
 import { watcherSectionUsed } from "./editorTabs";
+import type { FollowUpModelState } from "./followUpModelFormState";
 import { HighlightedPromptEditor } from "./HighlightedPromptEditor";
 import { type InboxLabelOption, LabelPicker } from "./LabelPicker";
 import { ModelOverrideFields } from "./ModelOverrideFields";
@@ -556,6 +557,10 @@ interface BehaviorTabProps {
   setSnoozedFollowUp: React.Dispatch<
     React.SetStateAction<SnoozedFollowUpState>
   >;
+  // The follow-up turns' own model, one value for both ladders, and the endpoint its credential carries.
+  followUpModel: FollowUpModelState;
+  setFollowUpModel: React.Dispatch<React.SetStateAction<FollowUpModelState>>;
+  followUpModelCredBaseUrl: string | null;
   onScheduleSaved: (savedId: string, setter: (v: string) => void) => void;
   dirty: boolean;
   saving: boolean;
@@ -1834,6 +1839,9 @@ export function BehaviorTab({
   redirectSuppressesFollowUp,
   snoozedFollowUp,
   setSnoozedFollowUp,
+  followUpModel,
+  setFollowUpModel,
+  followUpModelCredBaseUrl,
   onScheduleSaved,
   dirty,
   saving,
@@ -2144,6 +2152,22 @@ export function BehaviorTab({
     snoozedFollowUp,
     mode,
   );
+  // The follow-up model's endpoint checks, asked while a ladder that draws its fields is on.
+  const followUpModelShown =
+    mode !== "monitoring" && (followUp.enabled || snoozedFollowUp.enabled);
+  const followUpModelBlocksSave =
+    overrideBaseUrlInvalid(
+      followUpModel,
+      agentModel,
+      followUpModelCredBaseUrl,
+      followUpModelShown,
+    ) ||
+    overrideBaseUrlUnsupported(
+      followUpModel,
+      agentModel,
+      followUpModelCredBaseUrl,
+      followUpModelShown,
+    );
   const fallbackSource = overridePickerSource(
     fallbackOverride,
     agentModel,
@@ -2315,6 +2339,33 @@ export function BehaviorTab({
   // The follow-up's schedule (`followUpHoursId`, else the agent's main one) holds BOTH ladders, so it
   // is drawn under each one that is on: an operator with only the snoozed ladder on would otherwise
   // have no way to see or change when its reminders fire.
+  // The follow-up turns' own model, drawn in both ladders' sections like the schedule above it: one
+  // value, edited from either.
+  const followUpModelField = (description: string) => (
+    <FormField
+      group
+      label={t("editor.followUpModel", "Follow-up model")}
+      description={description}
+    >
+      <ModelOverrideFields
+        value={followUpModel}
+        onChange={setFollowUpModel}
+        parent={agentModel}
+        credBaseUrl={followUpModelCredBaseUrl}
+        credentialError={refusals.followUpModelCredential ?? undefined}
+        sameAsLabel={t("editor.followUpModelSameAsAgent", "Same as the agent")}
+        credentialHint={t(
+          "editor.followUpModelCredentialHint",
+          "Required when the follow-ups use another provider; without its own key, no follow-up is sent.",
+        )}
+        baseURLHint={t(
+          "editor.followUpModelBaseURLHint",
+          "Required for OpenAI-compatible endpoints, unless the credential already carries one.",
+        )}
+      />
+    </FormField>
+  );
+
   const followUpScheduleField = (description: string) => (
     <FormField
       label={t("editor.followUpWindowField", "Allowed schedule")}
@@ -5050,6 +5101,12 @@ export function BehaviorTab({
                       "Applies to the whole sequence. Steps only fire inside this schedule.",
                     ),
                   )}
+                  {followUpModelField(
+                    t(
+                      "editor.followUpModelHint",
+                      "The model that writes the follow-ups. By default it is the agent's own model. If the model set here cannot run, no follow-up is sent.",
+                    ),
+                  )}
                   <FollowUpStepsEditor
                     stepRefusals={refusals.followUpSteps}
                     agentId={agentId}
@@ -5153,6 +5210,13 @@ export function BehaviorTab({
                   "Shared with the follow-up above. Reminders only fire inside this schedule.",
                 ),
               )}
+            {snoozedFollowUp.enabled &&
+              followUpModelField(
+                t(
+                  "editor.snoozedFollowUpModelHint",
+                  "The same model as the follow-up above. It writes the reminders, and if it cannot run, no reminder is sent.",
+                ),
+              )}
             <SnoozedFollowUpEditor
               agentId={agentId}
               snoozedFollowUp={snoozedFollowUp}
@@ -5185,6 +5249,7 @@ export function BehaviorTab({
               fallbackModelMissing)) ||
           // NOTE: Asked only where the section is drawn and switched on (see its declaration).
           snoozedFollowUpInvalid ||
+          followUpModelBlocksSave ||
           otherInboxesBlocksSave(otherInboxes, mode) ||
           // NOTE: A watcher draws the gate's conditions and its endpoint's fields, so a rule or a url
           // it cannot use is said there.

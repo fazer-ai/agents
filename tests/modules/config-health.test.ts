@@ -2297,3 +2297,68 @@ describe("the choice judge's own model (settings.choiceCheck)", () => {
     ).toEqual([]);
   });
 });
+
+describe("the follow-up turns' own model (settings.followUpModel)", () => {
+  const ISSUE = {
+    key: "followUpModel",
+    tab: "behavior",
+    sectionId: "proactive",
+  } as const;
+  const ladders = (
+    followUpModel: Record<string, unknown>,
+    on: { followUp?: boolean; snoozed?: boolean } = { followUp: true },
+    agentMonitoring = false,
+  ) => ({
+    ...base,
+    agentMonitoring,
+    settings: {
+      followUpModel,
+      followUp: { enabled: on.followUp === true },
+      snoozedFollowUp: { enabled: on.snoozed === true },
+    },
+  });
+
+  test("another vendor with no key of its own is flagged on either ladder", () => {
+    const own = { provider: "anthropic", model: "x" };
+    expect(computeConfigIssues(ladders(own))).toEqual([ISSUE]);
+    expect(computeConfigIssues(ladders(own, { snoozed: true }))).toEqual([
+      ISSUE,
+    ]);
+  });
+
+  test("its own key, referenced and not filled in, is pending", () => {
+    expect(
+      computeConfigIssues({
+        ...ladders({
+          provider: "anthropic",
+          model: "x",
+          credentialRef: "vault:9",
+        }),
+        pendingRefs: new Set(["vault:9"]),
+      }),
+    ).toEqual([{ ...ISSUE, pending: true, vaultId: "9" }]);
+  });
+
+  test("the agent's vendor on its key, or another with its own key, is fine", () => {
+    expect(
+      computeConfigIssues(ladders({ provider: "openai", model: "gpt-5.4" })),
+    ).toEqual([]);
+    expect(
+      computeConfigIssues(
+        ladders({
+          provider: "anthropic",
+          model: "x",
+          credentialRef: "vault:3",
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("with both ladders off, or on a monitoring agent, nothing runs it", () => {
+    const own = { provider: "anthropic", model: "x" };
+    expect(computeConfigIssues(ladders(own, {}))).toEqual([]);
+    expect(computeConfigIssues(ladders(own, { followUp: true }, true))).toEqual(
+      [],
+    );
+  });
+});

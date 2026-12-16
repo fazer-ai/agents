@@ -31,6 +31,7 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   memoryModel: true,
   suggestionReviewModel: true,
   choiceCheckModel: true,
+  followUpModel: true,
   modelFallback: true,
   vision: true,
   decisions: true,

@@ -33,6 +33,7 @@ Off by default, configured per agent in the console (agent editor, Behavior tab,
 }
 ```
 
+- **The model** is the one both ladders share, `settings.followUpModel` (the agent's own model while unset), described in [`graph.md`](graph.md), The follow-up turns' model.
 - **Steps** are the `followUp.steps` shape, read by the same reader (`readFollowUpStep`), so a step means the same thing in both ladders: delay, instructions, `assignLabels`, and `resolve` honored on the last step only. A step with no instructions that labels or resolves closes without a model call.
 - **Cadences** pick the pace per conversation: the first cadence, in list order, whose `label` the conversation carries; otherwise the one with `label: null`; with neither, the conversation is not chased. Labels compare ignoring case. The intended use is a Chatwoot macro that snoozes and adds the label in one click ("Snooze, fast" / "Snooze, slow"). The default is optional (without it only labeled conversations are chased) and does not count against the labeled ones: the list holds the default plus up to 10 labeled cadences (`SNOOZED_FOLLOW_UP_MAX_LABELED_CADENCES`), and the reader reads its first 11 entries. One cadence per label (a duplicate could never be picked and is dropped), and a cadence with no steps is dropped.
 - **Signature** is off by default: the reminder speaks for the person who asked, so the bot's sign-off is usually wrong there.

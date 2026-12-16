@@ -507,6 +507,42 @@ describe.skipIf(!dbUp)("followUpHandler — watermark guard", () => {
   // nosso lado nunca falou, pode estar PENDING no banco. A varredura não o re-enfileira, mas também não
   // o apaga; quem o encontra é o handler, que é o que o re-check dele existe para pegar ("um job
   // enfileirado ANTES de a configuração mudar por baixo dele").
+  test("the step is written on the follow-up turns' own model, when the agent sets one", async () => {
+    const before = await suDb.agent.findUniqueOrThrow({
+      where: { id: agentId },
+      select: { settings: true },
+    });
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: {
+        settings: {
+          ...(before.settings as Record<string, unknown>),
+          followUpModel: { provider: "openai", model: "gpt-followup" },
+        } as never,
+      },
+    });
+    await seedConversation(1931, {
+      lastInboundAt: new Date(Date.now() - 5 * 60_000),
+    });
+    const s = stubClient();
+    const built: string[] = [];
+    await followUpHandler(jobFor(1931, 0), appDb, {
+      makeModel: (cfg: { model: string }) => {
+        built.push(cfg.model);
+        return fakeModel();
+      },
+      makeClient: s.makeClient,
+      checkpointer: new MemorySaver(),
+      persistUsage: async () => {},
+    });
+    await suDb.agent.update({
+      where: { id: agentId },
+      data: { settings: before.settings as never },
+    });
+    expect(s.sent.length).toBeGreaterThan(0);
+    expect(built).toEqual(["gpt-followup"]);
+  });
+
   test("(b2) um follow-up já armado antes do conserto é DESCARTADO se ninguém nunca falou ali", async () => {
     await seedConversation(1060, {
       lastInboundAt: new Date(Date.now() - 5 * 60_000),

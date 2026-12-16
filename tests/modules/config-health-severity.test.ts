@@ -34,6 +34,7 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   memoryModel: "degraded",
   suggestionReviewModel: "degraded",
   choiceCheckModel: "degraded",
+  followUpModel: "degraded",
   modelFallback: "degraded",
   vision: "degraded",
   // A decisions observer without its classifier key decides nothing at all: the same as a language

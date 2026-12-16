@@ -22,6 +22,12 @@ import {
   type Schedule,
   scheduleCanClose,
 } from "@/modules/business-hours/hours";
+import {
+  followUpModelOverridden,
+  readFollowUpModelConfig,
+} from "@/modules/followups/model-settings";
+import { readFollowUpConfig } from "@/modules/followups/settings";
+import { readSnoozedFollowUpConfig } from "@/modules/followups/snoozed-settings";
 import { readMemoryConfig } from "@/modules/memory/settings";
 import { readMonitoringConfig } from "@/modules/observe/settings";
 import { readOtherInboxesConfig } from "@/modules/other-inboxes/settings";
@@ -73,6 +79,8 @@ export type ConfigIssueKey =
   | "suggestionReviewModel"
   // The customer_choice judge's own model is set and cannot run: every choice-guarded call is refused.
   | "choiceCheckModel"
+  // The follow-up turns' own model is set and cannot run: no step of either ladder is sent.
+  | "followUpModel"
   | "modelFallback"
   | "vision"
   | "decisions"
@@ -232,6 +240,8 @@ export interface ConfigHealthInput {
   savedSuggestionReviewCredentialBaseURL?: string | null;
   // The same, for the saved choice judge credential.
   savedChoiceCheckCredentialBaseURL?: string | null;
+  // The same, for the saved follow-up model credential.
+  savedFollowUpModelCredentialBaseURL?: string | null;
   savedModelFallbackCredentialBaseURL?: string | null;
   sttEnabled: boolean;
   sttCredentialRef: string;
@@ -770,6 +780,66 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
       credIssue(
         choiceResolution !== null && Boolean(choice.credentialRef),
         choice.credentialRef ?? "",
+        "apiKey",
+        vault,
+      ),
+    );
+  }
+  // The follow-up turns' own model, judged like the choice judge, and only while a ladder that runs
+  // it is on: with both off (or on a monitoring agent, which never speaks), nothing calls it.
+  const followUpModel = readFollowUpModelConfig(input.settings);
+  const followUpLadderOn =
+    !input.agentMonitoring &&
+    (readFollowUpConfig(input.settings).enabled ||
+      readSnoozedFollowUpConfig(input.settings).enabled);
+  const followUpModelResolution =
+    followUpLadderOn && followUpModelOverridden(followUpModel)
+      ? resolveModelOverride(
+          followUpModel,
+          {
+            provider: input.savedModelProvider,
+            model: "",
+            baseURL: input.savedModelBaseURL ?? null,
+          },
+          {
+            ownCredentialBaseURL:
+              input.savedFollowUpModelCredentialBaseURL ?? null,
+            isUsableBaseURL: isValidHttpUrl,
+          },
+        )
+      : null;
+  const followUpModelIssue: ConfigIssue = {
+    key: "followUpModel",
+    tab: "behavior",
+    sectionId: "proactive",
+  };
+  const followUpModelEndpointOwed = endpointCouldStillArrive(
+    endpointsKnown,
+    {
+      provider: followUpModel.provider,
+      credentialRef: followUpModel.credentialRef,
+    },
+    {
+      provider: input.savedModelProvider,
+      credentialRef: input.savedModelCredentialRef,
+    },
+  );
+  if (
+    followUpModelResolution !== null &&
+    !followUpModelResolution.runnable &&
+    !(
+      followUpModelEndpointOwed &&
+      followUpModelResolution.reason === "endpoint_unusable"
+    )
+  ) {
+    issues.push(followUpModelIssue);
+  } else {
+    push(
+      followUpModelIssue,
+      credIssue(
+        followUpModelResolution !== null &&
+          Boolean(followUpModel.credentialRef),
+        followUpModel.credentialRef ?? "",
         "apiKey",
         vault,
       ),

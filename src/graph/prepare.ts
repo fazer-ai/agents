@@ -114,6 +114,10 @@ import {
   withFlowStage,
 } from "@/modules/flowlog/service";
 import { readObservabilityConfig } from "@/modules/flowlog/settings";
+import {
+  followUpModelOverridden,
+  readFollowUpModelConfig,
+} from "@/modules/followups/model-settings";
 import type { DatedContextMessage } from "@/modules/guardrails/context";
 import {
   type GroundingReference,
@@ -482,6 +486,11 @@ export interface AgentConfig {
   choiceCheckOverride: ModelOverride;
   choiceCheckApiKey: string;
   choiceCheckCredentialBaseUrl: string | null;
+  // The follow-up turns' own model (agent.settings.followUpModel), with the credential it names. Read
+  // only by the two follow-up ladders' nudges (`followUpTurnModel`); every other turn ignores it.
+  followUpModelOverride: ModelOverride;
+  followUpModelApiKey: string;
+  followUpModelCredentialBaseUrl: string | null;
   // Whether this agent's tool lines log the VALUES the model sent instead of their shape
   // (agent.settings.observability.logToolValues; off by default — see src/modules/flowlog/shape.ts).
   logToolValues: boolean;
@@ -854,6 +863,27 @@ export async function loadAgentConfig(
         "agent %s: choice check credentialRef %s did not resolve to an API key, so every choice-guarded call is refused",
         String(args.agentId),
         choiceCheckCfg.credentialRef,
+      );
+    }
+  }
+  // The follow-up turns' own credential: an unresolvable ref leaves the key empty, and every
+  // follow-up step is then held (`followUpTurnModel` answers null) rather than run on the agent's key.
+  const followUpModelCfg = readFollowUpModelConfig(effSettings);
+  let followUpModelApiKey = "";
+  let followUpModelCredentialBaseUrl: string | null = null;
+  if (followUpModelCfg.credentialRef) {
+    const fuEntry = await tryResolveApiKeyEntry(
+      db,
+      followUpModelCfg.credentialRef,
+    );
+    if (fuEntry.state === "ok") {
+      followUpModelApiKey = fuEntry.secret;
+      followUpModelCredentialBaseUrl = fuEntry.baseUrl;
+    } else {
+      logger.warn(
+        "agent %s: follow-up model credentialRef %s did not resolve to an API key, so no follow-up step is sent",
+        String(args.agentId),
+        followUpModelCfg.credentialRef,
       );
     }
   }
@@ -1276,6 +1306,9 @@ export async function loadAgentConfig(
     choiceCheckOverride: choiceCheckCfg,
     choiceCheckApiKey,
     choiceCheckCredentialBaseUrl,
+    followUpModelOverride: followUpModelCfg,
+    followUpModelApiKey,
+    followUpModelCredentialBaseUrl,
     logToolValues: obs.logToolValues,
     fullDetail: obs.fullDetail,
     fullDetailRetentionDays: obs.fullDetailRetentionDays,
@@ -2403,6 +2436,62 @@ export function buildCallbacks(
   return langfuse ? [usage, langfuse] : [usage];
 }
 
+// What a follow-up turn (either ladder) generates on: `undefined` while `settings.followUpModel` is
+// unset (the agent's own model, as before), the resolved model when it is set and can run, and null
+// when it is set and cannot (an unknown provider, no key where one is needed, its own key unresolved,
+// an unusable endpoint). Null holds the step: running it on the agent's model would send the agent's
+// key, or the conversation, where the operator moved the follow-ups away from.
+// Only the GENERATION moves. The secondary calls inside the turn (the choice judge, the grounding
+// reviewer) keep inheriting from the agent's model, and the agent's `modelFallback` still backs the
+// turn, since the operator chose it as the safety net for the agent's answers.
+export function followUpTurnModel(
+  cfg: AgentConfig,
+): ResolvedModelConfig | null | undefined {
+  const o = cfg.followUpModelOverride ?? {};
+  if (!followUpModelOverridden(o)) return undefined;
+  const r = resolveModelOverride(
+    o,
+    {
+      provider: cfg.mc.provider,
+      model: cfg.mc.model,
+      baseURL: cfg.credentialBaseUrl ?? cfg.mc.baseURL,
+    },
+    { ownCredentialBaseURL: cfg.followUpModelCredentialBaseUrl },
+  );
+  if (!r.runnable) {
+    logger.warn(
+      { agentId: String(cfg.agentId), reason: r.reason },
+      "follow-up: the follow-up turns' own model cannot run, so the step is held",
+    );
+    return null;
+  }
+  if (r.credential === "own" && !cfg.followUpModelApiKey) {
+    logger.warn(
+      { agentId: String(cfg.agentId) },
+      "follow-up: the follow-up turns' own credential did not resolve, so the step is held",
+    );
+    return null;
+  }
+  // Built from the resolution alone, never spread from the agent's config, like the sibling overrides.
+  // The temperature and the reasoning effort carry as the fallback's do: this answers the customer
+  // in the agent's place, in the register the operator tuned.
+  return {
+    provider: r.provider as ModelConfig["provider"],
+    model: r.model,
+    apiKey:
+      r.credential === "own"
+        ? cfg.followUpModelApiKey
+        : r.credential === "agent"
+          ? cfg.apiKey
+          : "",
+    baseURL: r.baseURL ?? undefined,
+    temperature: cfg.mc.temperature,
+    ...(r.provider === cfg.mc.provider && cfg.mc.reasoningEffort
+      ? { reasoningEffort: cfg.mc.reasoningEffort }
+      : {}),
+  };
+}
+
 // The `customer_choice` judge runs on the agent's OWN model and key, so the condition needs no
 // configuration of its own, and is billed under its own ledger node inside the turn that called the
 // tool. Pinned like the speech rewrite: temperature 0 and no reasoning effort, since the answer is a
@@ -2642,6 +2731,9 @@ export function buildSpeechNormalizer(
 }
 
 export interface GraphBuildDeps {
+  // The model the turn generates on in place of the agent's (a follow-up turn's own model, see
+  // `followUpTurnModel`). Absent: the agent's model.
+  primaryModel?: ResolvedModelConfig;
   makeModel?: (cfg: ResolvedModelConfig) => BaseChatModel;
   checkpointer?: BaseCheckpointSaver;
   // Fired when the hard tool-call limit forces a no-tools answer (runtime emits a flow warn).
@@ -2864,10 +2956,15 @@ export async function buildModelAndGraph(
   // six retries, and the whole call, retries included, runs under `config.agent.modelCallTimeoutMs`:
   // a per-attempt ceiling alone does not bound it, because the SDK retries a timeout and the Google
   // adapter drops it.
-  const model = makeModel({
+  // NOTE: a follow-up turn may generate on a model of its own (`followUpTurnModel`); the fallback
+  // above is still the agent's, built from the agent's config.
+  const primary: ResolvedModelConfig = deps.primaryModel ?? {
     ...cfg.mc,
     apiKey: cfg.apiKey,
     baseURL: effectiveBaseUrl,
+  };
+  const model = makeModel({
+    ...primary,
     ...(fallback
       ? {
           maxRetries: PRIMARY_MAX_RETRIES,
@@ -2885,7 +2982,7 @@ export async function buildModelAndGraph(
   const systemPrompt = [
     cfg.systemPrompt,
     mcpContext,
-    cfg.mc.provider === "anthropic" ? LAST_MESSAGE_RULE : null,
+    primary.provider === "anthropic" ? LAST_MESSAGE_RULE : null,
   ]
     .filter((s): s is string => Boolean(s))
     .join("\n\n");
@@ -2895,7 +2992,7 @@ export async function buildModelAndGraph(
     checkpointer,
     tools,
     maxToolCalls: cfg.maxToolCalls,
-    primary: { provider: cfg.mc.provider, model: cfg.mc.model },
+    primary: { provider: primary.provider, model: primary.model },
     fallback,
     onToolLimit: deps.onToolLimit,
     onModelRetry: deps.onModelRetry,

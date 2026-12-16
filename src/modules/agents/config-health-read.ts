@@ -29,6 +29,7 @@ import { readSchedule } from "@/modules/business-hours/service";
 import { readChannelRedirectConfig } from "@/modules/channel-redirect/service";
 import { readOutOfOfficeInboxes } from "@/modules/chatwoot/management";
 import { readContactAuthConfig } from "@/modules/contact-auth/settings";
+import { readFollowUpModelConfig } from "@/modules/followups/model-settings";
 import {
   GUARDRAIL_HEALTH_WINDOW_HOURS,
   guardrailHealthWindowStart,
@@ -267,6 +268,9 @@ export async function readAgentConfigHealth(
     ),
     savedChoiceCheckCredentialBaseURL: vaultBaseUrl(
       readChoiceCheckConfig(settings).credentialRef,
+    ),
+    savedFollowUpModelCredentialBaseURL: vaultBaseUrl(
+      readFollowUpModelConfig(settings).credentialRef,
     ),
     sttEnabled: stt.enabled,
     sttCredentialRef: stt.credentialRef ?? "",

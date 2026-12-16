@@ -131,6 +131,7 @@
               "decisions",
               "decisionsRuleNotGranted",
               "embedding",
+              "followUpModel",
               "groundingKey",
               "guardrails",
               "guardrailsBadEndpoint",

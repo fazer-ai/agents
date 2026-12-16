@@ -942,6 +942,25 @@ describe.skipIf(!dbUp)("snoozed ladder: the handler", () => {
     expect(st.snoozedFollowUpStep).toBe(1);
   });
 
+  test("the reminder is written on the follow-up turns' own model, when the agent sets one", async () => {
+    await setSettings({
+      ...LADDER,
+      followUpModel: { provider: "openai", model: "gpt-followup" },
+    });
+    await seed(2931);
+    const built: string[] = [];
+    const s = stub({
+      messages: [personAsked(2931, 3)],
+      model: (cfg) => {
+        built.push(cfg.model);
+        return new FakeListChatModel({ responses: [REPLY] });
+      },
+    });
+    await snoozedFollowUpHandler(jobFor(2931), appDb, s.deps);
+    expect(s.sent).toEqual([REPLY]);
+    expect(built).toEqual(["gpt-followup"]);
+  });
+
   test("the flow line records the snoozed origin, so the console badges it apart", async () => {
     await setSettings(LADDER);
     await seed(2043);

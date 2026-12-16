@@ -1318,6 +1318,8 @@ export async function followUpHandler(
       resolve: isLast && step.resolve === true,
     },
     postActionsOnly: closesWithoutModel(step, isLast),
+    // The follow-up turns' own model, when the agent sets one (settings.followUpModel).
+    followUpModel: true,
     // NOTE: An inactivity follow-up must verify the LIVE conversation state before posting: the mirror can
     // be stale forever (a lost resolve webhook has no reconciliation), and following up a resolved
     // conversation was the community-reported incident this gate exists for.

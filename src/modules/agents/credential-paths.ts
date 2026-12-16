@@ -96,6 +96,14 @@ export const SETTINGS_CREDENTIAL_PATHS = [
     sectionId: "tools-preconditions",
     use: "apiKey",
   },
+  // The follow-up turns' own model, both ladders. Drawn in the follow-up and snoozed follow-up
+  // sections; the refusal lands on the first.
+  {
+    path: ["followUpModel", "credentialRef"],
+    tab: "behavior",
+    sectionId: "proactive",
+    use: "apiKey",
+  },
   {
     path: ["modelFallback", "credentialRef"],
     tab: "behavior",

@@ -1191,6 +1191,12 @@ model Conversation {
   // key (`GREATEST(last_inbound_at, last_replied_at)`): a follow-up step that moved it would open a
   // new episode and restart its own ladder. NULL on rows that predate it.
   lastProactiveAt                 DateTime? @map("last_proactive_at")
+  // When our side last moved the follow-up's silence without a reply of the bot (issue #2028): the
+  // conversation coming into the bot's hands (status `pending` with no person assigned, written by the
+  // trigger `conversations_silence_reset_on_bot_hold`, whoever made the move) or a person's public
+  // reply to the customer (the webhook). It moves the start of a silence that already exists and never
+  // opens one: a conversation nobody spoke in stays unchased. NULL on rows that predate it.
+  silenceResetAt                  DateTime? @map("silence_reset_at")
   // When the per-agent turn limit last handed this conversation to a person
   // (src/modules/turn-limit). The window counts only deliveries after it, so a conversation handed
   // back to the bot starts from zero instead of tripping again on its first reply. NULL = never.

@@ -21,6 +21,7 @@ import {
   ingestFallbackKeyPrefix,
   ingestKeyPrefix,
 } from "@/graph/ingest-job";
+import type { LatePart } from "@/graph/markers";
 import { loadAgentConfig } from "@/graph/prepare";
 import { type RuntimeDeps, runAgentTurn } from "@/graph/runtime";
 import { threadBusyForResetOn, turnOwnsThread } from "@/graph/thread-claim";
@@ -254,6 +255,8 @@ import {
   foreignBotMessageOf,
   type HumanReplyShape,
   heldByAnotherParty,
+  humanReplyRoute,
+  humanReplyShape,
   inboundTranscriptionOnUpdate,
   incomingRenderable,
   isIncomingMessage,
@@ -1822,6 +1825,21 @@ export function hasPendingInboundMediaUpdate(
   );
 }
 
+// The same question for a person's voice note: the UAZAPI inbox attaches a phone
+// reply's file in a job, after the message, so the first delivery carrying the audio is an update.
+// The update is read and remembered, never a new reply: the takeover and everything else keyed on
+// `newHumanReplyRoute` stay on `message_created`. Audio only, for the same reason as above.
+export function hasPendingAttendantAudioUpdate(
+  n: NormalizedChatwootEvent,
+): boolean {
+  if (n.event !== "message_updated" || humanReplyShape(n) === null)
+    return false;
+  const audio = firstAudioAttachment(n);
+  return Boolean(
+    audio && !audio.transcribedText && !n.message?.transcribedText,
+  );
+}
+
 // The EPISODE's /teste stamp, for the resolve-triggered closing gate: the liveness predicate takes the
 // stamp itself, and the gate protects a message to the WhatsApp SIBLING (`closeChat: false`), whose
 // activation the widget row does not hold.
@@ -2481,6 +2499,24 @@ async function inboxHasWatcher(
   );
 }
 
+// The late part a person's voice note brings to a reply the thread may already hold: its words, in
+// the block `renderAttendantMessage` writes them in, so the block is a substring of the rendering.
+// Nothing pending: a reply's later deliveries are not waited on.
+function attendantLateAudioPart(n: NormalizedChatwootEvent): {
+  pending: LatePart[];
+  blocks: Partial<Record<LatePart, string>>;
+} {
+  const words = cleanTranscription(
+    attendantRenderable(n).transcribedText ?? "",
+  );
+  return {
+    pending: [],
+    blocks: words
+      ? { audio: `<mensagem-de-audio>${words}</mensagem-de-audio>` }
+      : {},
+  };
+}
+
 async function ingestUnhandledMessage(args: {
   tenantId: bigint;
   instanceId: bigint;
@@ -2508,6 +2544,9 @@ async function ingestUnhandledMessage(args: {
   // Arm the append to write only what completes a message the thread already names
   // (`IngestMessageParams.completesOnly`).
   completesOnly?: boolean;
+  // A person's voice note whose file came on this update (`hasPendingAttendantAudioUpdate`), read
+  // by now: remembered as a late part of the reply, which its creation may already have folded in.
+  lateAttendantAudio?: boolean;
   // Armed as the memory owner's fallback (`armIngest`), for a watcher that left the append to it.
   fallbackAfterMs?: number;
   // The Chatwoot bot routes of the owner and of this watcher, so the fallback weighs the owner's
@@ -2584,7 +2623,7 @@ async function ingestUnhandledMessage(args: {
     ? "customer"
     : isNewHumanReplyToCustomer(n, {
           whatsappProvider: args.whatsappProvider,
-        })
+        }) || args.lateAttendantAudio === true
       ? "human_agent"
       : null;
   if (role === null) return "nothing";
@@ -2626,7 +2665,9 @@ async function ingestUnhandledMessage(args: {
               lateParts: lateParts(incomingRenderable(n)),
               ...(args.completesOnly ? { completesOnly: true } : {}),
             }
-          : {}),
+          : args.lateAttendantAudio === true
+            ? { lateParts: attendantLateAudioPart(n) }
+            : {}),
         agentId: args.agentId,
         compactionEnabled: args.compactionEnabled,
         ...(args.fallbackAfterMs === undefined
@@ -4910,6 +4951,8 @@ async function processDelivery(
   // carry an audio attachment that was absent at creation time; it is eligible for STT only.
   const isNewIncoming = isNewIncomingMessage(n);
   const hasLateMedia = hasPendingInboundMediaUpdate(n);
+  // Asked of the wire, before the reading below stashes the words on the event.
+  const attendantLateAudio = hasPendingAttendantAudioUpdate(n);
 
   // A human agent's reply is folded into memory too and ends the agent's attendance (the
   // takeover below), both decided by the inbox's agent; both routes a person answers by, see
@@ -4925,7 +4968,11 @@ async function processDelivery(
   // (thread, message). The wire's answer is right here; later readers re-ask (`carriesTranscription`).
   const transcriptionOnTheWire = inboundTranscriptionOnUpdate(n) !== null;
   const wantsRuntime =
-    isNewIncoming || hasLateMedia || mayBeHumanReply || transcriptionOnTheWire;
+    isNewIncoming ||
+    hasLateMedia ||
+    mayBeHumanReply ||
+    attendantLateAudio ||
+    transcriptionOnTheWire;
   // RETRIED, because this pair runs BEFORE the claim: a transient error rejects with the row
   // PENDING and its role unsaid, after Chatwoot's retry was spent on the ack, and the recovery refuses
   // an unstated role on a non-responder route. Same attempts, backoff and injected sleep as the ingest arm.
@@ -7126,7 +7173,16 @@ async function processDelivery(
 
   // A colleague's reply, or a template a person sent, is read before anything renders it: the memory
   // append below, the monitoring transcript and occurrence analysis all read the same reading.
-  if ((humanReplyBy !== null && rt !== null) || isNewPersonTemplate(n)) {
+  // ...and a person's voice note whose file came on an update, by the same route test as the reply.
+  const lateAttendantAudio =
+    attendantLateAudio &&
+    rt !== null &&
+    humanReplyRoute(n, { whatsappProvider: rt.whatsappProvider }) !== null;
+  if (
+    (humanReplyBy !== null && rt !== null) ||
+    isNewPersonTemplate(n) ||
+    lateAttendantAudio
+  ) {
     await readAttendantMedia({
       tenantId: params.tenantId,
       instanceId: params.instanceId,
@@ -7335,6 +7391,7 @@ async function processDelivery(
         readerConsumed ||
         foldRedeliveryIn,
       completesOnly: foldRedeliveryIn && foldOnlyCompletes,
+      lateAttendantAudio,
       sleep: params.deps?.sleep,
       base,
     });

@@ -333,6 +333,8 @@ let tenantId = 0n;
 let instanceId = 0n;
 const agentOf = new Map<number, bigint>();
 const providers = { stt: 0, vision: 0, auth: 0 };
+// Conversation status toggles, which is what the human-reply takeover does.
+let toggles = 0;
 
 const sttFetch = (async () => {
   providers.stt += 1;
@@ -363,10 +365,20 @@ function stubClient() {
     updateAttachmentMeta: async () => ({}),
     sendMessage: async () => ({}),
     sendPrivateNote: async () => ({}),
-    toggleStatus: async () => ({}),
+    toggleStatus: async () => {
+      toggles += 1;
+      return {};
+    },
     assignTeam: async () => ({}),
     toggleTyping: async () => ({}),
     getMessages: async () => ({ payload: [] }),
+    // The takeover's live read: the conversation as the bot holds it.
+    getConversation: async (id: number) => ({
+      id,
+      status: "pending",
+      inbox_id: INBOX_ANSWERED,
+      meta: {},
+    }),
   } as unknown as ChatwootClient;
   return async () => client;
 }
@@ -382,36 +394,49 @@ async function deliverAttendantReply(p: {
   messageType?: "outgoing" | "template";
   // A payload that names no inbox: only the mirrored conversation knows it.
   sparse?: boolean;
+  // A transport that creates the message first and attaches the file later (the UAZAPI inbox's
+  // media job) delivers the file on a `message_updated`.
+  event?: "message_created" | "message_updated";
+  content?: string;
+  // What the message carries: the default voice note and PDF, a voice note alone (with the words
+  // our write-back stores on it, when `transcribed`), or no file at all.
+  files?: "both" | "audio" | "transcribed-audio" | "none";
+  // A conversation the bot holds (pending, nobody assigned), which a person's reply takes over.
+  botHolds?: boolean;
 }): Promise<number> {
   seq += 1;
   const messageId = p.messageId ?? 70_000 + seq;
+  const event = p.event ?? "message_created";
+  const files = p.files ?? "both";
+  const audio = {
+    id: messageId * 10 + 1,
+    file_type: "audio",
+    data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
+    ...(files === "transcribed-audio" ? { transcribed_text: TRANSCRIPT } : {}),
+  };
+  const pdf = {
+    id: messageId * 10 + 2,
+    file_type: "file",
+    data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
+  };
   const n = normalizeChatwootEvent({
-    event: "message_created",
+    event,
     id: messageId,
-    content: "",
+    content: p.content ?? "",
     message_type: p.messageType ?? "outgoing",
     private: false,
     sender: { id: 5, name: "Ana", type: "user" },
-    attachments: [
-      {
-        id: messageId * 10 + 1,
-        file_type: "audio",
-        data_url: `${CW_BASE}/rails/active_storage/blobs/a${messageId}.ogg`,
-      },
-      {
-        id: messageId * 10 + 2,
-        file_type: "file",
-        data_url: `${CW_BASE}/rails/active_storage/blobs/q${messageId}.pdf`,
-      },
-    ],
+    attachments:
+      files === "both" ? [audio, pdf] : files === "none" ? [] : [audio],
     conversation: {
       id: p.convId,
       ...(p.sparse ? {} : { inbox_id: p.chatwootInboxId }),
-      status: "open",
+      status: p.botHolds ? "pending" : "open",
       contact_inbox: { id: 194_000 + p.convId },
       meta: {
-        assignee_type: "User",
-        assignee: { id: 5, name: "Ana" },
+        ...(p.botHolds
+          ? {}
+          : { assignee_type: "User", assignee: { id: 5, name: "Ana" } }),
         sender: { id: 600 + p.convId, name: "Cliente" },
       },
       channel: "Channel::Api",
@@ -424,7 +449,7 @@ async function deliverAttendantReply(p: {
       tenantId,
       chatwootInstanceId: instanceId,
       deliveryId: `amr-${process.pid}-${p.convId}-${seq}`,
-      event: "message_created",
+      event,
       status: "PENDING",
     },
     select: { id: true },
@@ -619,6 +644,7 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
     providers.stt = 0;
     providers.vision = 0;
     providers.auth = 0;
+    toggles = 0;
     clearMediaAnnotations();
     clearContactAuthState();
   });
@@ -758,6 +784,182 @@ describe.skipIf(!dbUp)("an attendant's media, read on arrival", () => {
     expect(
       mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
     ).toBe(TRANSCRIPT);
+  });
+
+  // The UAZAPI inbox creates the message first and its media job attaches the file
+  // seconds later, so the first delivery that carries a voice note sent from the paired phone is a
+  // `message_updated`.
+  describe("a voice note attached after the message was created", () => {
+    test("is read on the update that carries it, and the memory keeps its words", async () => {
+      const convId = 21;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      expect(providers.stt).toBe(0);
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      expect(providers).toEqual({ stt: 1, vision: 0, auth: 0 });
+      const remembered = await rememberedText(messageId);
+      expect(remembered.length).toBeGreaterThan(0);
+      expect(remembered.at(-1)).toContain(
+        `<mensagem-de-audio>${TRANSCRIPT}</mensagem-de-audio>`,
+      );
+    });
+
+    test("beside a caption the memory already holds, the words are armed as a late part of the reply", async () => {
+      const convId = 22;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "segue o áudio",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "segue o áudio",
+      });
+      expect(providers.stt).toBe(1);
+      const jobs = await suDb.schedulerJob.findMany({
+        where: { tenantId, kind: "INGEST_MESSAGE" },
+        select: { payload: true, payloadSecret: true },
+        orderBy: { id: "asc" },
+      });
+      const late = jobs
+        .filter(
+          (j) =>
+            (j.payload as { messageId?: number }).messageId === messageId &&
+            decryptJson<string>(j.payloadSecret as string).includes(TRANSCRIPT),
+        )
+        .map((j) => j.payload as Record<string, unknown>);
+      expect(late).toHaveLength(1);
+      expect(late[0]?.role).toBe("human_agent");
+      // The block the ingestion completes the held reply with.
+      expect(late[0]?.lateRanges).toHaveProperty("audio");
+    });
+
+    test("the update does not run the human-reply takeover again", async () => {
+      const convId = 23;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "já te mando o áudio",
+        botHolds: true,
+      });
+      const afterCreation = toggles;
+      // The creation is a reply, and took the conversation over.
+      expect(afterCreation).toBeGreaterThan(0);
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+        content: "já te mando o áudio",
+        botHolds: true,
+      });
+      expect(providers.stt).toBe(1);
+      expect(toggles).toBe(afterCreation);
+    });
+
+    test("our own write-back, carrying the words, reads nothing again", async () => {
+      const convId = 24;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      clearMediaAnnotations();
+      providers.stt = 0;
+      // The update's append ran; what is left to see is whether the write-back arms another.
+      await suDb.schedulerJob.deleteMany({
+        where: {
+          tenantId,
+          kind: { in: ["INGEST_MESSAGE", "INGEST_FALLBACK"] },
+        },
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "transcribed-audio",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0, auth: 0 });
+      expect(await rememberedText(messageId)).toEqual([]);
+    });
+
+    test("an update of a reply with no file reads nothing", async () => {
+      const convId = 25;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        files: "none",
+        content: "ok",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_ANSWERED,
+        bot: RESPONDER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "none",
+        content: "ok",
+      });
+      expect(providers).toEqual({ stt: 0, vision: 0, auth: 0 });
+    });
+
+    test("on a watched inbox, the elected watcher reads it", async () => {
+      const convId = 26;
+      const messageId = await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_WATCHED,
+        bot: SECOND_WATCHER_BOT,
+        files: "none",
+      });
+      await deliverAttendantReply({
+        convId,
+        chatwootInboxId: INBOX_WATCHED,
+        bot: SECOND_WATCHER_BOT,
+        messageId,
+        event: "message_updated",
+        files: "audio",
+      });
+      expect(providers.stt).toBe(1);
+      expect(
+        mediaAnnotationFor(tenantId, instanceId, messageId)?.transcribedText,
+      ).toBe(TRANSCRIPT);
+      for (const l of await readingLines(convId))
+        expect(l.agentId).toBe(agentOf.get(SECOND_WATCHER_BOT) as bigint);
+    });
   });
 
   test("the conversation's media refusal mark keeps an attendant's media unread too", async () => {

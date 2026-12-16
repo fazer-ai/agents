@@ -217,9 +217,9 @@ export async function ingestMessageIntoThread(
         params.role === "human_agent"
           ? (preRow?.recentAgentMessageIds ?? [])
           : (preRow?.recentSyncedMessageIds ?? []);
-      // The late blocks this delivery carries, which may complete a message the window remembers.
-      const blocks =
-        params.role === "customer" ? (params.lateParts?.blocks ?? {}) : {};
+      // The late blocks this delivery carries, which may complete a message the window remembers: a
+      // customer's, or a person's voice note whose file came after the reply.
+      const blocks = params.lateParts?.blocks ?? {};
       // NOTE: `duplicate` ONLY; `ancient` falls through to the claim. A duplicate is work already done,
       // while an `ancient` is an append that will NOT land and must be reported, from the answer taken
       // under the claim, since this read can be stale. A delivery carrying a late block goes on, since
@@ -323,7 +323,7 @@ export async function ingestMessageIntoThread(
       // carries, are written, as a completion of their own. A message held whole, or held in part with
       // nothing new here, is not written again, unless it is this append's own retry.
       const held =
-        params.role === "customer"
+        params.role === "customer" || blocks.audio !== undefined
           ? heldParts(channel, messageId)
           : { mentioned: false, pending: [] as LatePart[] };
       const stillPending = params.lateParts?.pending ?? [];
@@ -337,7 +337,22 @@ export async function ingestMessageIntoThread(
           ? filesNotYetHeld(blocks.files, textNaming(channel, messageId))
           : null;
       if (newFiles !== null) additions.files = newFiles;
-      const completes = held.pending.filter((p) => additions[p] !== undefined);
+      // A reply is never stamped pending (its file may not exist yet at creation), so a person's late
+      // words complete it whenever the text naming it lacks them.
+      const attendantWords =
+        params.role === "human_agent" &&
+        held.mentioned &&
+        blocks.audio !== undefined &&
+        !textNaming(channel, messageId).includes(blocks.audio)
+          ? blocks.audio
+          : null;
+      if (attendantWords !== null) additions.audio = attendantWords;
+      const completes: LatePart[] =
+        params.role === "human_agent"
+          ? attendantWords !== null
+            ? ["audio"]
+            : []
+          : held.pending.filter((p) => additions[p] !== undefined);
       const completion = completes.length > 0;
       const completionText = completes.map((p) => additions[p]).join("\n");
       if (
@@ -464,7 +479,23 @@ export async function ingestMessageIntoThread(
       // NOTE: every message carries the conversation it belongs to, which the compaction cut reads.
       // Markers go through their factories because nothing else can make a message COUNT as one: the
       // text alone never does, or a customer could type it (src/graph/markers.ts).
-      if (completion)
+      if (completion && params.role === "human_agent")
+        await graph.updateState(
+          { configurable: { thread_id: graphThreadId } },
+          {
+            messages: [
+              humanAgentMessage(
+                null,
+                completionText,
+                // NOTE: The customer completion's id shape, so `namesMessage` reads it as this reply's.
+                `ingest:${messageId}:${completes.join("+")}:${Bun.hash(completionText).toString(36)}`,
+                params.sentAt,
+              ),
+            ],
+          },
+          THREAD_STATE_NODE,
+        );
+      else if (completion)
         await graph.updateState(
           { configurable: { thread_id: graphThreadId } },
           {

@@ -233,7 +233,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     contactInboxId: params.contactInboxId,
     graphThreadId: params.graphThreadId,
     messageId: params.messageId,
-    role: params.role,
+    role: jobRole(params.role, params.record),
     ...(params.sentAt && Number.isFinite(params.sentAt.getTime())
       ? { sentAt: params.sentAt.toISOString() }
       : {}),
@@ -250,7 +250,9 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
       ? {
           recordDispatchId: params.record.dispatchId,
           recordAnswerUntil: params.record.answerUntil?.toISOString() ?? null,
-          ...(params.record.tap === true ? { recordTap: true } : {}),
+          ...(params.record.sensitive === true
+            ? { recordSensitive: true }
+            : {}),
         }
       : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
@@ -345,7 +347,9 @@ function parsePayload(
     throw new Error("ingest: the job carries no message body");
   }
   const text = decryptJson<string>(payloadSecret);
-  const role = s("role");
+  const jobRoleRaw = s("role");
+  const tap = jobRoleRaw === TAP_RECORD_JOB_ROLE;
+  const role = tap ? "proactive_record" : jobRoleRaw;
   const conversationId = n("conversationId");
   const contactInboxId = n("contactInboxId");
   const messageId = n("messageId");
@@ -384,11 +388,26 @@ function parsePayload(
           record: {
             dispatchId: s("recordDispatchId") ?? "",
             answerUntil: answerUntilOf(s("recordAnswerUntil")),
-            ...(payload.recordTap === true ? { tap: true } : {}),
+            ...(tap ? { tap: true } : {}),
+            ...(payload.recordSensitive === true ? { sensitive: true } : {}),
           },
         }
       : {}),
   };
+}
+
+// The job role of a tap's record (../modules/proactive-messages/tap.ts). Its own role and not
+// `proactive_record` with a flag: a worker of the release before taps reads the three roles it knows
+// and finishes any other job without effect, while it would read a flagged `proactive_record` as the
+// send record of the tapped message's id (written as `ingest:<id>`, which every reader takes for the
+// customer's message, and acknowledged on the dispatch as the send record). Read back here as a
+// `proactive_record` with `tap`.
+const TAP_RECORD_JOB_ROLE = "proactive_tap_record";
+
+function jobRole(role: IngestRole, record?: ProactiveRecordMeta): string {
+  return role === "proactive_record" && record?.tap === true
+    ? TAP_RECORD_JOB_ROLE
+    : role;
 }
 
 function answerUntilOf(raw: string | null): Date | null {

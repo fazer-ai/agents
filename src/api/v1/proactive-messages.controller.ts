@@ -32,6 +32,8 @@ import {
 // translate('errors.proactiveOptionNoButton', 'Option {{index}} names no quick-reply button of template "{{name}}".')
 // translate('errors.proactiveOptionRepeated', 'Two options name button {{index}}.')
 // translate('errors.proactiveOptionToolMissing', 'Option {{index}} runs a tool that does not exist in this workspace.')
+// translate('errors.proactiveOptionTextMismatch', 'Option {{index}} reads "{{text}}", but that button of the template reads "{{button}}".')
+// translate('errors.proactiveOptionTextRepeated', 'Two options read "{{text}}".')
 
 // Proactive message definitions (docs/proactive-messages.md): what an external system fires by key
 // through the GENERIC receptor, per agent. TENANT_ADMIN.

@@ -2569,6 +2569,9 @@ model ProactiveTap {
   toolName           String?   @map("tool_name")
   detail             String?
   replyText          String?   @map("reply_text")
+  // The tool's `sensitive` switch at the run: the console and the API leave out `detail` and
+  // `replyText` of such a tap, and a later tap's record carries the sensitive mark.
+  sensitive          Boolean   @default(false)
   createdAt          DateTime  @default(now()) @map("created_at")
   finishedAt         DateTime? @map("finished_at")
 

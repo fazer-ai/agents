@@ -531,6 +531,52 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
   });
 
+  test("an option's text is the approved button's at its index, and no two options share one", async () => {
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({
+          key: "trocados",
+          options: [
+            { index: 0, text: "Remarcar", behavior: { type: "agent" } },
+            { index: 1, text: "Confirmar", behavior: { type: "agent" } },
+          ],
+        }),
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionTextMismatch",
+    });
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({
+          key: "repetidos",
+          options: [
+            { index: 0, text: "Confirmar", behavior: { type: "agent" } },
+            { index: 1, text: " Confirmar ", behavior: { type: "agent" } },
+          ],
+        }),
+        // A channel that cannot read templates now: the uniqueness still holds.
+        {
+          ...serviceDeps(),
+          channel: (a: bigint) => ({
+            ...channelFor({ tenantId, agentId: a }),
+            templates: async () => {
+              throw new Error("down");
+            },
+          }),
+        },
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionTextRepeated",
+    });
+  });
+
   test("another agent's inbox is refused, and a template the inbox does not have is refused", async () => {
     await expect(
       createProactiveDefinition(

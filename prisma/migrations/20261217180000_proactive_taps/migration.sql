@@ -17,6 +17,7 @@ CREATE TABLE "proactive_taps" (
     "tool_name" TEXT,
     "detail" TEXT,
     "reply_text" TEXT,
+    "sensitive" BOOLEAN NOT NULL DEFAULT false,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "finished_at" TIMESTAMP(3),
 

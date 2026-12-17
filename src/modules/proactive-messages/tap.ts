@@ -25,6 +25,7 @@ import type {
 import { chatwootConversationActions } from "./chatwoot-channel";
 import {
   optionForTap,
+  optionKey,
   type ProactiveActionBehavior,
   readProactiveOptions,
   renderActionArgs,
@@ -58,6 +59,10 @@ export interface TapDeps {
   runTool?: ActionToolRunner;
   arm?: typeof armIngest;
   sleep?: (ms: number) => Promise<void>;
+  // Takes the tapped message out of any reply (the debounce's dispensal), called the moment the tap is
+  // known to be a fixed action and before anything external runs: a flush that re-reads the open
+  // messages meanwhile must not hand it to a model turn.
+  dispense?: () => Promise<void>;
 }
 
 function sysCtx(tenantId: bigint): TenantContext {
@@ -74,6 +79,9 @@ export async function handleProactiveTap(p: {
   tenantId: bigint;
   conversation: TapConversation;
   tap: ProactiveTapSignal;
+  // The delivery itself says a person holds the conversation (its `meta.assignee_type`). The mirror
+  // may not know it yet: an existing row does not take an incoming message's assignee snapshot.
+  heldByPerson?: boolean;
   base?: PrismaClient;
   deps?: TapDeps;
 }): Promise<TapVerdict> {
@@ -100,6 +108,7 @@ export async function handleProactiveTap(p: {
             name: true,
             key: true,
             options: true,
+            inboxId: true,
             agent: {
               select: {
                 id: true,
@@ -129,7 +138,9 @@ export async function handleProactiveTap(p: {
   if (!option) return "none";
   const agent = def.agent;
   if (!agent.enabled || isMonitoring(agent.mode)) return "none";
-  if (def.inbox && def.inbox.agentId !== agent.id) return "none";
+  // The definition's inbox, still this agent's: a definition moved off it, or an inbox rebound to
+  // another agent, no longer answers for taps there.
+  if (def.inboxId === null || def.inbox?.agentId !== agent.id) return "none";
 
   const conv = await scoped((db) =>
     db.conversation.findUnique({
@@ -141,6 +152,7 @@ export async function handleProactiveTap(p: {
         },
       },
       select: {
+        inboxId: true,
         contactInboxId: true,
         testActivatedAt: true,
         assigneeType: true,
@@ -148,6 +160,8 @@ export async function handleProactiveTap(p: {
     }),
   );
   if (!conv) return "none";
+  // The conversation is on the inbox the definition sends from.
+  if (conv.inboxId !== def.inboxId) return "none";
   // The same gate the rest of a test agent answers by: a conversation not under test is not served.
   if (isTestSilenced(agent.mode, conv.testActivatedAt)) return "none";
 
@@ -175,6 +189,7 @@ export async function handleProactiveTap(p: {
   });
 
   const behavior = option.behavior.type;
+  if (behavior === "action") await p.deps?.dispense?.();
   let tapId: bigint;
   try {
     tapId = (
@@ -201,6 +216,9 @@ export async function handleProactiveTap(p: {
     return behavior === "agent" ? "agent" : "consumed";
   }
 
+  // Whether the record carries a sensitive tool's run: set once the run says so (or, for a repeated
+  // tap, once the first run's row does).
+  let sensitive = false;
   const record = (outcome: TapRecordInput["outcome"]) =>
     armTapRecord({
       base,
@@ -212,6 +230,7 @@ export async function handleProactiveTap(p: {
       answerUntil: dispatch.answerUntil as Date,
       messageId: p.tap.messageId,
       at: now(),
+      sensitive,
       text: renderTapRecord({
         name: def.name,
         key: def.key,
@@ -234,7 +253,8 @@ export async function handleProactiveTap(p: {
     tenantId: p.tenantId,
     agentId: agent.id,
   });
-  const runKey = `${dispatch.id}:${option.index}`;
+  // The button, not its position: a template edited after the send can give the index to another one.
+  const runKey = `${dispatch.id}:${optionKey(option.text)}`;
   let owner = true;
   try {
     await scoped((db) =>
@@ -255,6 +275,9 @@ export async function handleProactiveTap(p: {
       actions,
       sleep: p.deps?.sleep,
       record,
+      markSensitive: () => {
+        sensitive = true;
+      },
     });
     return "consumed";
   }
@@ -266,10 +289,16 @@ export async function handleProactiveTap(p: {
     timezone,
     base,
   });
+  sensitive = run.sensitive;
   const replyText = actionReplyText(action.reply, run);
   const sent = await sendReply(actions, p.conversation, replyText, tapId);
   const effects = run.ok
-    ? await afterSuccess(actions, p.conversation, action, conv.assigneeType)
+    ? await afterSuccess(
+        actions,
+        p.conversation,
+        action,
+        p.heldByPerson === true || conv.assigneeType === "User",
+      )
     : [];
   const detail = tapDetail(run, sent);
   await scoped((db) =>
@@ -278,6 +307,7 @@ export async function handleProactiveTap(p: {
       data: {
         outcome: run.ok ? "succeeded" : "failed",
         toolName: run.toolName,
+        sensitive: run.sensitive,
         detail,
         replyText: sent ? replyText : null,
         finishedAt: now(),
@@ -304,7 +334,13 @@ function defaultActions(base: PrismaClient) {
 function tapDetail(run: ActionRun, sent: boolean): string | null {
   const parts: string[] = [];
   if (run.detail) parts.push(run.detail);
-  else if (run.ok && run.response !== null && run.response !== "")
+  // A sensitive tool's answer is never kept: it can hold the customer's own data.
+  else if (
+    run.ok &&
+    !run.sensitive &&
+    run.response !== null &&
+    run.response !== ""
+  )
     parts.push(
       clipText(
         typeof run.response === "string"
@@ -341,12 +377,15 @@ async function sendReply(
 
 // What a successful action does next, each step best-effort, in the order a person reads them: the
 // labels, the hand-over and the closing. A hand-over is skipped while a person holds the conversation:
-// assigning a team would take it from them. Answers what happened, in the words of the record.
+// assigning a team would take it from them. `heldByPerson` is what the delivery and the mirror said,
+// and the conversation is asked again right before the assignment, since a person may have taken it
+// while the tool ran. A read that fails counts as held. Answers what happened, in the words of the
+// record.
 async function afterSuccess(
   actions: ProactiveConversationActions,
   conversation: TapConversation,
   action: ProactiveActionBehavior,
-  assigneeType: string | null,
+  heldByPerson: boolean,
 ): Promise<string[]> {
   const done: string[] = [];
   const attempt = async (what: string, fn: () => Promise<void>) => {
@@ -365,10 +404,25 @@ async function afterSuccess(
     await attempt(`Etiquetas aplicadas: ${action.labels.join(", ")}`, () =>
       actions.addLabels(conversation, action.labels),
     );
-  if (action.handoffTeamId !== null && assigneeType !== "User")
-    await attempt("Conversa transferida para um time da equipe", () =>
-      actions.handOff(conversation, action.handoffTeamId as number),
-    );
+  if (action.handoffTeamId !== null) {
+    const held =
+      heldByPerson ||
+      (await actions.heldByPerson(conversation).catch((err) => {
+        logger.warn(
+          { err, conversation: conversation.chatwootConversationId },
+          "proactive message: who holds the conversation could not be read; the hand-over is skipped",
+        );
+        return true;
+      }));
+    if (held)
+      done.push(
+        "Transferência para o time não feita: uma pessoa está com a conversa",
+      );
+    else
+      await attempt("Conversa transferida para um time da equipe", () =>
+        actions.handOff(conversation, action.handoffTeamId as number),
+      );
+  }
   if (action.resolve)
     await attempt("Conversa encerrada", () => actions.resolve(conversation));
   return done;
@@ -386,6 +440,7 @@ async function repeatTap(p: {
   actions: ProactiveConversationActions;
   sleep?: (ms: number) => Promise<void>;
   record: (outcome: TapRecordInput["outcome"]) => Promise<void>;
+  markSensitive: () => void;
 }): Promise<void> {
   const sleep =
     p.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
@@ -393,7 +448,12 @@ async function repeatTap(p: {
     runScopedOn(p.base, sysCtx(p.tenantId), (db) =>
       db.proactiveTap.findUnique({
         where: { runKey: p.runKey },
-        select: { outcome: true, toolName: true, replyText: true },
+        select: {
+          outcome: true,
+          toolName: true,
+          replyText: true,
+          sensitive: true,
+        },
       }),
     );
   let first = await readFirst();
@@ -406,6 +466,7 @@ async function repeatTap(p: {
     first = await readFirst();
   }
   const done = first !== null && first.outcome !== "running";
+  if (first?.sensitive) p.markSensitive();
   const text = done ? first?.replyText : null;
   const sent = text
     ? await sendReply(p.actions, p.conversation, text, p.tapId)
@@ -416,6 +477,7 @@ async function repeatTap(p: {
       data: {
         outcome: "repeated",
         toolName: first?.toolName ?? null,
+        sensitive: first?.sensitive ?? false,
         replyText: sent ? text : null,
         detail: done ? null : "the first tap's action was still running",
         finishedAt: new Date(),
@@ -445,6 +507,7 @@ async function armTapRecord(p: {
   messageId: number;
   at: Date;
   text: string;
+  sensitive: boolean;
   arm?: typeof armIngest;
 }): Promise<void> {
   if (p.contactInboxId === null) {
@@ -471,6 +534,7 @@ async function armTapRecord(p: {
         dispatchId: String(p.dispatchId),
         answerUntil: p.answerUntil,
         tap: true,
+        ...(p.sensitive ? { sensitive: true } : {}),
       },
       text: p.text,
       sentAt: p.at,

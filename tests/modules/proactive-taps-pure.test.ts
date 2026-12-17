@@ -322,3 +322,17 @@ describe("what the agent reads about a tap", () => {
     expect(m && isProactiveRecord(m)).toBe(true);
   });
 });
+
+describe("a tap whose text names more than one option", () => {
+  test("names none: the agent gets it as an ordinary message", () => {
+    expect(
+      optionForTap(
+        [
+          { index: 0, text: "Sim", behavior: { type: "agent" } },
+          { index: 1, text: " Sim", behavior: { type: "agent" } },
+        ],
+        "Sim",
+      ),
+    ).toBeNull();
+  });
+});

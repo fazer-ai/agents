@@ -7,8 +7,10 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
 import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { withConversationLabels } from "@/modules/chatwoot/labels";
 import { normalizeChatwootEvent } from "@/modules/chatwoot/normalize";
 import { processChatwootDelivery } from "@/modules/chatwoot/webhook";
+import { chatwootConversationActions } from "@/modules/proactive-messages/chatwoot-channel";
 import type { TapDeps } from "@/modules/proactive-messages/tap";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -70,7 +72,8 @@ class RecordingModel extends BaseChatModel {
 }
 
 // The Chatwoot account as the customer and the team see it.
-function fakeChatwoot() {
+// The conversation as Chatwoot answers it live: who holds it now.
+function fakeChatwoot(live: { heldByPerson?: boolean } = {}) {
   const state = {
     sent: [] as string[],
     teams: [] as number[],
@@ -100,6 +103,13 @@ function fakeChatwoot() {
       state.statuses.push(status);
       return {};
     },
+    getConversation: async (conv: number) => ({
+      id: conv,
+      status: "open",
+      meta: live.heldByPerson
+        ? { assignee_type: "User", assignee: { id: 12, name: "Bia" } }
+        : { assignee_type: null, assignee: null },
+    }),
   };
   return {
     state,
@@ -183,6 +193,10 @@ async function customerSends(p: {
   text: string;
   tapOn?: number;
   heldByPerson?: boolean;
+  // A recovery's pass, as the ledger hands it back.
+  owesMemoryOnly?: boolean;
+  tapDeps?: Partial<TapDeps>;
+  runTool?: TapDeps["runTool"];
 }) {
   const id = 450_000 + ++seq;
   const n = normalizeChatwootEvent({
@@ -235,13 +249,20 @@ async function customerSends(p: {
     },
     select: { id: true },
   });
-  const chatwoot = fakeChatwoot();
+  const chatwoot = fakeChatwoot({ heldByPerson: p.heldByPerson });
   const model = new RecordingModel({});
   let modelsAsked = 0;
   const toolCalls: Array<Record<string, unknown>> = [];
   const runTool: TapDeps["runTool"] = async (a) => {
     toolCalls.push(a.args);
-    return { ok: true, toolName: "Confirmar", response: {}, detail: null };
+    if (p.runTool) return p.runTool(a);
+    return {
+      ok: true,
+      toolName: "Confirmar",
+      response: {},
+      detail: null,
+      sensitive: false,
+    };
   };
   await processChatwootDelivery({
     tenantId,
@@ -250,7 +271,10 @@ async function customerSends(p: {
     agentBotId: OUR_BOT,
     normalized: n,
     base: appDb,
-    tapDeps: { runTool },
+    tapDeps: { ...p.tapDeps, runTool },
+    ...(p.owesMemoryOnly !== undefined
+      ? { owesMemoryOnly: p.owesMemoryOnly }
+      : {}),
     deps: {
       makeClient: chatwoot.makeClient,
       makeModel: () => {
@@ -263,7 +287,14 @@ async function customerSends(p: {
     // NOTE: a turn may stop at a gate of its own after the model; what is measured is whether one was
     // asked and what it read.
   });
-  return { chatwoot: chatwoot.state, modelsAsked, model, toolCalls };
+  return {
+    chatwoot: chatwoot.state,
+    modelsAsked,
+    model,
+    toolCalls,
+    deliveryRowId: delivery.id,
+    messageId: id,
+  };
 }
 
 describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
@@ -430,5 +461,124 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     expect(prompt.indexOf("Nenhuma ação automática")).toBeLessThan(
       prompt.lastIndexOf("Remarcar"),
     );
+  });
+  test("a mirror that does not know yet that a person took the conversation: the webhook's word is enough to skip the hand-over", async () => {
+    const d = await seedDispatch(open());
+    // The mirror from before the person took it: no assignee.
+    await suDb.conversation.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: d.convId,
+        inboxId: inboxDbId,
+        contactInboxId: 46_000 + d.convId,
+        status: "pending",
+        threadId: `${tenantId}:${instanceId}:${d.convId}`,
+      },
+    });
+    const r = await customerSends({
+      convId: d.convId,
+      text: "Confirmar",
+      tapOn: d.templateMessageId,
+      heldByPerson: true,
+    });
+    expect(r.toolCalls).toHaveLength(1);
+    expect(r.chatwoot.sent).toEqual([SUCCESS]);
+    expect(r.chatwoot.teams).toEqual([]);
+  });
+
+  test("the tapped message is out of any reply before the tool runs", async () => {
+    const d = await seedDispatch(open());
+    let dispensedAtRun: number | null = null;
+    const r = await customerSends({
+      convId: d.convId,
+      text: "Confirmar",
+      tapOn: d.templateMessageId,
+      runTool: async () => {
+        const conv = await suDb.conversation.findFirstOrThrow({
+          where: { tenantId, chatwootConversationId: d.convId },
+          select: { id: true },
+        });
+        dispensedAtRun = await suDb.messageReplyClaim.count({
+          where: { tenantId, reason: "DISPENSED", conversationId: conv.id },
+        });
+        return {
+          ok: true,
+          toolName: "Confirmar",
+          response: {},
+          detail: null,
+          sensitive: false,
+        };
+      },
+    });
+    expect(r.toolCalls).toHaveLength(1);
+    expect(dispensedAtRun as number | null).toBe(1);
+  });
+
+  test("a pass that stopped before the tap was decided, while a person held it, does not leave the delivery owing memory only", async () => {
+    const d = await seedDispatch(open());
+    const r = await customerSends({
+      convId: d.convId,
+      text: "Confirmar",
+      tapOn: d.templateMessageId,
+      heldByPerson: true,
+      tapDeps: {
+        now: () => {
+          throw new Error("the process stopped");
+        },
+      },
+    });
+    expect(r.toolCalls).toEqual([]);
+    const row = await suDb.chatwootWebhookDelivery.findUniqueOrThrow({
+      where: { id: r.deliveryRowId },
+      select: { owesMemoryOnly: true },
+    });
+    expect(row.owesMemoryOnly).not.toBe(true);
+  });
+
+  test("a recovery that owes memory only still runs a tap nobody ran", async () => {
+    const d = await seedDispatch(open());
+    const r = await customerSends({
+      convId: d.convId,
+      text: "Confirmar",
+      tapOn: d.templateMessageId,
+      heldByPerson: true,
+      owesMemoryOnly: true,
+    });
+    expect(r.toolCalls).toHaveLength(1);
+    expect(r.chatwoot.sent).toEqual([SUCCESS]);
+    expect(r.modelsAsked).toBe(0);
+  });
+
+  test("labels added by a tap and by another writer at the same time both stay", async () => {
+    let labels: string[] = [];
+    const client = {
+      getConversationLabels: async () => {
+        const seen = [...labels];
+        await new Promise((r) => setTimeout(r, 20));
+        return seen;
+      },
+      setConversationLabels: async (_c: number, next: string[]) => {
+        labels = next;
+        return {};
+      },
+    };
+    const actions = chatwootConversationActions({
+      tenantId,
+      agentId,
+      deps: {
+        base: appDb,
+        makeClient: (async () => client as unknown as ChatwootClient) as never,
+      },
+    });
+    const conv = { chatwootInstanceId: instanceId, chatwootConversationId: 1 };
+    await Promise.all([
+      actions.addLabels(conv, ["confirmado"]),
+      withConversationLabels(tenantId, 1, async () => {
+        const seen = await client.getConversationLabels();
+        await client.setConversationLabels(1, [...seen, "vip"]);
+      }),
+    ]);
+    expect([...labels].sort()).toEqual(["confirmado", "vip"]);
   });
 });

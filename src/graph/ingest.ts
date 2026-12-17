@@ -38,6 +38,7 @@ import {
   turnOwnsThread,
 } from "./thread-claim";
 import { buildThreadStateGraph, THREAD_STATE_NODE } from "./thread-state";
+import { markedSensitive } from "./tools/sensitive";
 
 // Continuous ingestion: fold a message into the agent's graph memory thread WITHOUT running a model,
 // through graph.updateState and the reducer the real turn uses, so the agent keeps context for the
@@ -74,6 +75,9 @@ export interface ProactiveRecordMeta {
   dispatchId: string;
   answerUntil: Date | null;
   tap?: boolean;
+  // The record tells a sensitive tool's run: it carries the sensitive mark (SENSITIVE_KWARG), as the
+  // answer to a sensitive call does, so tracing and logs treat every turn replaying it alike.
+  sensitive?: boolean;
 }
 
 // The id an ingested message takes in the thread. Derived from the Chatwoot message, so a retry
@@ -125,13 +129,14 @@ export function ingestedMessages(
   // claiming one.
   const divides = writeDivider && conversationId !== null;
   if (role === "proactive_record") {
-    const entry = proactiveRecordMessage(
+    const made = proactiveRecordMessage(
       conversationId,
       text,
       record ?? { dispatchId: "", answerUntil: null },
       id,
       sentAt,
     );
+    const entry = record?.sensitive === true ? markedSensitive(made) : made;
     return divides
       ? [
           conversationDividerMessage(conversationId, undefined, dividerId),

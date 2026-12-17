@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
+import { sensitiveFailureCause } from "@/graph/tools/sensitive";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { runCodeToolTest } from "@/modules/code-tools/test-run";
@@ -24,7 +25,11 @@ export interface ActionRun {
   // What the tool answered: parsed JSON when it is JSON, the text otherwise. Null on a failure.
   response: unknown;
   // A short line about the run: the status a failure answered with and why. Null on a plain success.
+  // For a sensitive tool, only what `sensitiveFailureCause` keeps (a status line, an error class).
   detail: string | null;
+  // The tool's `sensitive` switch (docs/logs.md, "Sensitive tools win over the switch"): its answer
+  // reaches the customer's reply and nothing else, never a stored row, a listing or an unmarked record.
+  sensitive: boolean;
 }
 
 export type ActionToolRunner = (p: {
@@ -68,19 +73,21 @@ export const runActionTool: ActionToolRunner = async (p) => {
           inputSchema: true,
           code: true,
           enabled: true,
+          sensitive: true,
         },
       }),
     );
-    if (!tool)
+    if (!tool) return gone(ref);
+    const toolName = tool.label || tool.name;
+    const sensitive = tool.sensitive;
+    if (!tool.enabled)
       return {
         ok: false,
-        toolName: ref,
+        toolName,
         response: null,
-        detail: "the tool no longer exists",
+        detail: "the tool is off",
+        sensitive,
       };
-    const toolName = tool.label || tool.name;
-    if (!tool.enabled)
-      return { ok: false, toolName, response: null, detail: "the tool is off" };
     try {
       const run = await runCodeToolTest({
         definition: {
@@ -96,16 +103,20 @@ export const runActionTool: ActionToolRunner = async (p) => {
           ok: false,
           toolName,
           response: null,
-          detail: clipText(run.text, DETAIL_MAX),
+          detail: sensitive
+            ? sensitiveFailureCause(run.text)
+            : clipText(run.text, DETAIL_MAX),
+          sensitive,
         };
       return {
         ok: true,
         toolName,
         response: parsed(run.outcome.value),
         detail: null,
+        sensitive,
       };
     } catch (err) {
-      return { ok: false, toolName, response: null, detail: errText(err) };
+      return failed(toolName, err, sensitive);
     }
   }
   const tool = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
@@ -115,6 +126,7 @@ export const runActionTool: ActionToolRunner = async (p) => {
         name: true,
         label: true,
         enabled: true,
+        sensitive: true,
         method: true,
         urlTemplate: true,
         allowedHosts: true,
@@ -129,16 +141,17 @@ export const runActionTool: ActionToolRunner = async (p) => {
       },
     }),
   );
-  if (!tool)
+  if (!tool) return gone(ref);
+  const toolName = tool.label || tool.name;
+  const sensitive = tool.sensitive;
+  if (!tool.enabled)
     return {
       ok: false,
-      toolName: ref,
+      toolName,
       response: null,
-      detail: "the tool no longer exists",
+      detail: "the tool is off",
+      sensitive,
     };
-  const toolName = tool.label || tool.name;
-  if (!tool.enabled)
-    return { ok: false, toolName, response: null, detail: "the tool is off" };
   try {
     const result = await runToolTest(
       sysCtx(p.tenantId),
@@ -171,21 +184,47 @@ export const runActionTool: ActionToolRunner = async (p) => {
         ok: false,
         toolName,
         response: null,
-        detail: clipText(
-          `HTTP ${result.status}: ${result.raw.trim() || result.modelText}`,
-          DETAIL_MAX,
-        ),
+        detail: sensitive
+          ? result.status > 0
+            ? `HTTP ${result.status}`
+            : sensitiveFailureCause(result.modelText)
+          : clipText(
+              `HTTP ${result.status}: ${result.raw.trim() || result.modelText}`,
+              DETAIL_MAX,
+            ),
+        sensitive,
       };
     return {
       ok: true,
       toolName,
       response: parsed(result.raw),
       detail: null,
+      sensitive,
     };
   } catch (err) {
-    return { ok: false, toolName, response: null, detail: errText(err) };
+    return failed(toolName, err, sensitive);
   }
 };
+
+function gone(ref: string): ActionRun {
+  return {
+    ok: false,
+    toolName: ref,
+    response: null,
+    detail: "the tool no longer exists",
+    sensitive: false,
+  };
+}
+
+function failed(toolName: string, err: unknown, sensitive: boolean): ActionRun {
+  return {
+    ok: false,
+    toolName,
+    response: null,
+    detail: sensitive ? sensitiveFailureCause(err) : errText(err),
+    sensitive,
+  };
+}
 
 // The text a fixed action answers the customer with: the failure text when the tool failed, the
 // named field of its answer when it holds a value that reads as text, the success text otherwise.

@@ -9378,6 +9378,9 @@
               }
             ]
           },
+          "sensitive": {
+            "type": "boolean"
+          },
           "toolName": {
             "anyOf": [
               {
@@ -9397,6 +9400,7 @@
           "optionText",
           "outcome",
           "replyText",
+          "sensitive",
           "toolName"
         ],
         "type": "object"

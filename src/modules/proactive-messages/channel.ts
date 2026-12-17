@@ -91,6 +91,9 @@ export interface ProactiveConversationActions {
   // Adds labels, keeping the ones the conversation has.
   addLabels(conversation: TapConversation, labels: string[]): Promise<void>;
   resolve(conversation: TapConversation): Promise<void>;
+  // Whether a person holds the conversation right now, as the channel answers live. Throws when it
+  // cannot be read.
+  heldByPerson(conversation: TapConversation): Promise<boolean>;
 }
 
 // The only provider with approved templates and buttons today: WhatsApp's official API.

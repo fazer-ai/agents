@@ -15,6 +15,7 @@ import {
 } from "./channel";
 import { chatwootProactiveChannel } from "./chatwoot-channel";
 import {
+  optionKey,
   type ProactiveDefinitionInput,
   type ProactiveDefinitionPatch,
   type ProactiveDefinitionWrite,
@@ -55,8 +56,11 @@ export interface ProactiveTapDto {
   // `running`, `succeeded`, `failed`, `repeated` or `agent`.
   outcome: string;
   toolName: string | null;
+  // For a sensitive tool, only a status line or an error class (action.ts).
   detail: string | null;
+  // Null for a sensitive tool's tap: the text can be a field of its answer.
   replyText: string | null;
+  sensitive: boolean;
   createdAt: Date;
 }
 
@@ -246,11 +250,22 @@ async function assertTemplateUsable(
         { index: o.index + 1, name: template.name },
         "options",
       );
+    // A tap names its option by the button's text, so an option whose text is another button's would
+    // run that other button's action.
+    if (button && optionKey(button.text) !== optionKey(o.text))
+      throw new AppError(
+        `option ${o.index + 1} is "${o.text}" but that button of template "${template.name}" reads "${button.text}"`,
+        400,
+        "errors.proactiveOptionTextMismatch",
+        { index: o.index + 1, text: o.text, button: button.text },
+        "options",
+      );
   }
 }
 
 function assertOptionsDistinct(options: ProactiveOption[]): void {
   const seen = new Set<number>();
+  const texts = new Set<string>();
   for (const o of options) {
     if (seen.has(o.index))
       throw new AppError(
@@ -261,6 +276,18 @@ function assertOptionsDistinct(options: ProactiveOption[]): void {
         "options",
       );
     seen.add(o.index);
+    // Checked whether or not the template can be read now: a tap on a text two options share names
+    // neither.
+    const key = optionKey(o.text);
+    if (texts.has(key))
+      throw new AppError(
+        `two options read "${o.text}"`,
+        400,
+        "errors.proactiveOptionTextRepeated",
+        { text: o.text },
+        "options",
+      );
+    texts.add(key);
   }
 }
 
@@ -579,6 +606,7 @@ export function dispatchDto(r: {
     toolName: string | null;
     detail: string | null;
     replyText: string | null;
+    sensitive: boolean;
     createdAt: Date;
   }>;
 }): ProactiveDispatchDto {
@@ -601,7 +629,8 @@ export function dispatchDto(r: {
       outcome: t.outcome,
       toolName: t.toolName,
       detail: t.detail,
-      replyText: t.replyText,
+      replyText: t.sensitive ? null : t.replyText,
+      sensitive: t.sensitive,
       createdAt: t.createdAt,
     })),
   };

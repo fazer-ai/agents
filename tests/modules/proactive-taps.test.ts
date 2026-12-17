@@ -8,7 +8,10 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { armIngest, ingestHandler } from "@/graph/ingest-job";
 import { isProactiveRecord } from "@/graph/markers";
 import { buildThreadStateGraph } from "@/graph/thread-state";
-import type { ActionRun } from "@/modules/proactive-messages/action";
+import {
+  type ActionRun,
+  runActionTool,
+} from "@/modules/proactive-messages/action";
 import type { ProactiveConversationActions } from "@/modules/proactive-messages/channel";
 import type { ProactiveOption } from "@/modules/proactive-messages/definition";
 import { listProactiveDispatches } from "@/modules/proactive-messages/service";
@@ -93,6 +96,9 @@ async function seedDispatch(p: {
   assigneeId?: number | null;
   mode?: string;
   testActivatedAt?: Date | null;
+  // The inbox the definition names (null: none), and the one the conversation is on.
+  definitionInboxId?: bigint | null;
+  conversationInboxId?: bigint;
 }) {
   const n = ++seq;
   const convId = 7000 + n;
@@ -109,7 +115,8 @@ async function seedDispatch(p: {
       agentId,
       key: `lembrete-${process.pid}-${n}`,
       name: "Lembrete de consulta",
-      inboxId: inboxDbId,
+      inboxId:
+        p.definitionInboxId === undefined ? inboxDbId : p.definitionInboxId,
       template: {
         name: "lembrete",
         language: "pt_BR",
@@ -139,7 +146,7 @@ async function seedDispatch(p: {
       tenantId,
       chatwootInstanceId: instanceId,
       chatwootConversationId: convId,
-      inboxId: inboxDbId,
+      inboxId: p.conversationInboxId ?? inboxDbId,
       contactInboxId,
       status: "open",
       threadId: `${tenantId}:${instanceId}:${convId}`,
@@ -176,7 +183,7 @@ async function seedDispatch(p: {
 }
 
 // The channel as the customer and the team see it: what was posted, labelled, handed over, closed.
-function fakeConversation() {
+function fakeConversation(live: { heldByPerson?: boolean } = {}) {
   const state = {
     replies: [] as string[],
     handOffs: [] as number[],
@@ -184,6 +191,7 @@ function fakeConversation() {
     resolved: 0,
   };
   const actions: ProactiveConversationActions = {
+    heldByPerson: async () => live.heldByPerson === true,
     reply: async (_c, text) => {
       state.replies.push(text);
       return { messageId: 1 };
@@ -211,11 +219,12 @@ function fakeTool(answer: (args: Record<string, unknown>) => ActionRun) {
   return { calls, runTool };
 }
 
-const succeeds = () => ({
+const succeeds = (): ActionRun => ({
   ok: true,
   toolName: "Confirmar consulta",
   response: { ok: true },
   detail: null,
+  sensitive: false,
 });
 
 let tapSeq = 0;
@@ -387,6 +396,7 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
       toolName: "Confirmar consulta",
       response: null,
       detail: "HTTP 503: indisponível",
+      sensitive: false,
     }));
     expect(
       await handleProactiveTap({
@@ -664,5 +674,257 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
         data: { mode: "production" },
       });
     }
+  });
+  test("a sensitive tool's answer and failure text are not kept on the tap, nor returned, and its record carries the sensitive mark", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const runTool: TapDeps["runTool"] = async () => ({
+      ok: true,
+      sensitive: true,
+      toolName: "Confirmar consulta",
+      response: { cpf: "123.456.789-00" },
+      detail: null,
+    });
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: { now: () => NOW, actions: () => conv.actions, runTool },
+    });
+    const row = await suDb.proactiveTap.findFirstOrThrow({
+      where: { dispatchId: d.dispatchId },
+    });
+    expect([row.detail, row.replyText, row.toolName].join(" ")).not.toContain(
+      "123.456",
+    );
+    const mine = (
+      await listProactiveDispatches(
+        { tenantId, userId: null, role: "TENANT_ADMIN" },
+        d.definitionId,
+        50,
+        appDb,
+      )
+    ).find((x) => x.id === String(d.dispatchId));
+    expect(JSON.stringify(mine?.taps)).not.toContain("123.456");
+    const [record] = (await threadRecords(d.contactInboxId)).filter(
+      isProactiveRecord,
+    );
+    expect(record?.additional_kwargs?.fazerSensitive).toBe(true);
+    expect(String(record?.content)).not.toContain("123.456");
+  });
+
+  test("a sensitive code tool's failure keeps no text of its own", async () => {
+    const tool = await suDb.codeToolDefinition.create({
+      data: {
+        tenantId,
+        name: `sensivel_${process.pid}`,
+        label: "Sensível",
+        description: "x",
+        inputSchema: {},
+        code: 'throw new Error("cpf 123.456.789-00 recusado");',
+        sensitive: true,
+      },
+    });
+    const run = await runActionTool({
+      tenantId,
+      tool: { kind: "code", id: String(tool.id) },
+      args: {},
+      timezone: "America/Sao_Paulo",
+      base: appDb,
+    });
+    expect(run.ok).toBe(false);
+    expect(run.sensitive).toBe(true);
+    expect(run.detail ?? "").not.toContain("123.456");
+  });
+
+  test("the once-per-option guarantee follows the button, not its position: options swapped after a send", async () => {
+    const cancel = {
+      ...actionOption(),
+      index: 1,
+      text: "Cancelar",
+    } as ProactiveOption;
+    const d = await seedDispatch({ options: [actionOption(), cancel] });
+    const conv = fakeConversation();
+    const tool = fakeTool(succeeds);
+    const deps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d, "Confirmar"),
+      base: appDb,
+      deps,
+    });
+    // The operator swaps the two buttons of the template.
+    await suDb.proactiveMessageDefinition.update({
+      where: { id: d.definitionId },
+      data: {
+        options: [
+          { ...cancel, index: 0 },
+          { ...actionOption(), index: 1 },
+        ] as never,
+      },
+    });
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d, "Confirmar"),
+      base: appDb,
+      deps,
+    });
+    expect(tool.calls).toHaveLength(1);
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d, "Cancelar"),
+      base: appDb,
+      deps,
+    });
+    expect(tool.calls).toHaveLength(2);
+  });
+
+  test("a tap on a conversation of another inbox, or of a definition with no inbox, is an ordinary message", async () => {
+    const other = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: instanceId,
+        chatwootInboxId: 900 + seq,
+        name: "Outra",
+        channelType: "Channel::Whatsapp",
+        provider: "whatsapp_cloud",
+      },
+    });
+    const elsewhere = await seedDispatch({ conversationInboxId: other.id });
+    const noInbox = await seedDispatch({ definitionInboxId: null });
+    const conv = fakeConversation();
+    const tool = fakeTool(succeeds);
+    const deps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    expect(
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(elsewhere),
+        base: appDb,
+        deps,
+      }),
+    ).toBe("none");
+    expect(
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(noInbox),
+        base: appDb,
+        deps,
+      }),
+    ).toBe("none");
+    expect(tool.calls).toEqual([]);
+  });
+
+  test("the webhook says a person holds it, or a person took it during the run: no hand-over to the team", async () => {
+    const said = await seedDispatch({});
+    const took = await seedDispatch({});
+    const tool = fakeTool(succeeds);
+    const a = fakeConversation();
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(said),
+      heldByPerson: true,
+      base: appDb,
+      deps: { now: () => NOW, actions: () => a.actions, runTool: tool.runTool },
+    });
+    expect(a.state.replies).toEqual([SUCCESS]);
+    expect(a.state.handOffs).toEqual([]);
+    const b = fakeConversation({ heldByPerson: true });
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(took),
+      base: appDb,
+      deps: { now: () => NOW, actions: () => b.actions, runTool: tool.runTool },
+    });
+    expect(b.state.replies).toEqual([SUCCESS]);
+    expect(b.state.handOffs).toEqual([]);
+  });
+
+  test("a fixed action is taken out of any reply before its tool runs", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const order: string[] = [];
+    const runTool: TapDeps["runTool"] = async () => {
+      order.push("tool");
+      return succeeds();
+    };
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: () => NOW,
+        actions: () => conv.actions,
+        runTool,
+        dispense: async () => {
+          order.push("dispense");
+        },
+      },
+    });
+    expect(order).toEqual(["dispense", "tool"]);
+  });
+
+  test("two options with the same button text: a tap on it names neither", async () => {
+    const twin = { ...actionOption(), index: 1 } as ProactiveOption;
+    const d = await seedDispatch({ options: [actionOption(), twin] });
+    const conv = fakeConversation();
+    const tool = fakeTool(succeeds);
+    expect(
+      await handleProactiveTap({
+        tenantId,
+        ...tapOn(d),
+        base: appDb,
+        deps: {
+          now: () => NOW,
+          actions: () => conv.actions,
+          runTool: tool.runTool,
+        },
+      }),
+    ).toBe("none");
+    expect(tool.calls).toEqual([]);
+  });
+
+  test("a tap record is queued under a role a worker of the earlier release does not read", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const tool = fakeTool(succeeds);
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: () => NOW,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      d.contactInboxId,
+    );
+    const jobs = await suDb.schedulerJob.findMany({
+      where: { tenantId, kind: "INGEST_MESSAGE" },
+      select: { payload: true },
+    });
+    const mine = jobs
+      .map((j) => j.payload as { graphThreadId?: string; role?: string })
+      .filter((x) => x.graphThreadId === graphThreadId);
+    expect(mine).toHaveLength(1);
+    expect(["customer", "human_agent", "proactive_record"]).not.toContain(
+      mine[0]?.role,
+    );
+    // And this release reads it back as the tap's record.
+    const [record] = (await threadRecords(d.contactInboxId)).filter(
+      isProactiveRecord,
+    );
+    expect(String(record?.content)).toContain('Opção tocada: "Confirmar"');
   });
 });

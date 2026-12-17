@@ -259,14 +259,22 @@ export function renderActionArgs(
   return out;
 }
 
-// What a tap on a template button carries to name the option: the button's payload, which is its
-// title, since a send sets no payload on a quick-reply button and WhatsApp then answers with the
-// title. Null when no option of the definition is that button.
+// The identity of an option across edits: its button's text, normalized, which is the payload
+// WhatsApp answers a tap with (a send sets no payload of its own on a quick-reply button). A tap is
+// matched by it and a fixed action runs at most once per dispatch and per it, never by the option's
+// index, which a later template can give to another button.
+export function optionKey(text: string): string {
+  return text.normalize("NFC").trim();
+}
+
+// The option a tap names, by its button's payload. Null when no option is that button, and when more
+// than one is: an ambiguous tap is an ordinary message for the agent, never a guess at an action.
 export function optionForTap(
   options: readonly ProactiveOption[],
   buttonId: string,
 ): ProactiveOption | null {
-  const id = buttonId.trim();
+  const id = optionKey(buttonId);
   if (id === "") return null;
-  return options.find((o) => o.text.trim() === id) ?? null;
+  const named = options.filter((o) => optionKey(o.text) === id);
+  return named.length === 1 ? (named[0] as ProactiveOption) : null;
 }

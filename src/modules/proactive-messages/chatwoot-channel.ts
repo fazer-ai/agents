@@ -10,6 +10,8 @@ import {
   type LoadChatwootClientDeps,
   loadChatwootClient,
 } from "@/modules/chatwoot/instance";
+import { withConversationLabels } from "@/modules/chatwoot/labels";
+import { parseLiveConversation } from "@/modules/chatwoot/normalize";
 import type { NormalizedChatwootMessage } from "@/modules/chatwoot/types";
 import { findLandedMessage } from "@/modules/split/service";
 import {
@@ -323,12 +325,32 @@ export function chatwootConversationActions(p: {
     },
     async addLabels(conversation, labels) {
       const c = await client(conversation.chatwootInstanceId);
-      const current = await c.getConversationLabels(
+      // The whole read, merge and write in the conversation's label queue: Chatwoot replaces the set
+      // on every write, so a writer outside it erases what another one added meanwhile.
+      await withConversationLabels(
+        p.tenantId,
         conversation.chatwootConversationId,
+        async () => {
+          const current = await c.getConversationLabels(
+            conversation.chatwootConversationId,
+          );
+          const next = [...new Set([...current, ...labels])];
+          if (next.length === current.length) return;
+          await c.setConversationLabels(
+            conversation.chatwootConversationId,
+            next,
+          );
+        },
       );
-      const next = [...new Set([...current, ...labels])];
-      if (next.length === current.length) return;
-      await c.setConversationLabels(conversation.chatwootConversationId, next);
+    },
+    async heldByPerson(conversation) {
+      const c = await client(conversation.chatwootInstanceId);
+      const live = parseLiveConversation(
+        await c.getConversation(conversation.chatwootConversationId),
+      );
+      if (live === null)
+        throw new Error("the conversation could not be read from Chatwoot");
+      return live.assigneeType === "User";
     },
     async resolve(conversation) {
       const c = await client(conversation.chatwootInstanceId);

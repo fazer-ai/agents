@@ -112,7 +112,7 @@ import {
   lockToolNames,
   resolveByModelName,
 } from "@/modules/tool-definitions/namespace";
-import { requireVaultRefFor } from "@/modules/vault/service";
+import { readableVaultRef, requireVaultRefFor } from "@/modules/vault/service";
 import { syncVoiceAgentInboxes } from "@/modules/voice-call/inboxes";
 import {
   keepCallsSystemFields,
@@ -3723,7 +3723,7 @@ async function buildToolSelectionView(
         enabled: m.enabled,
         slug: mcpServerSlug(m.name),
         // The vault ref, never a secret: config-health judges whether its entry can be read.
-        credentialRef: m.credentialRef,
+        credentialRef: readableVaultRef(m.credentialRef),
       })),
       // NOTE: A WEBHOOK entry (GENERIC) has no tools to grant: offering it here would list a
       // selectable integration that gives the agent nothing.

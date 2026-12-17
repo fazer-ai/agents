@@ -1212,10 +1212,12 @@ export function CredentialForm({
                       "vault.operatorFieldsRetype",
                       "The field names changed, so type every value again.",
                     )
-                  : t(
-                      "vault.valueHintUpdate",
-                      "Leave blank to keep the current value.",
-                    )
+                  : mustProvideValue
+                    ? t("vault.valueHintRequired", "Type the value to save it.")
+                    : t(
+                        "vault.valueHintUpdate",
+                        "Leave blank to keep the current value.",
+                      )
                 : t(
                     "vault.valueHint",
                     "Stored encrypted and never shown again.",
@@ -1241,15 +1243,17 @@ export function CredentialForm({
                   t(`vault.field.${f.key}`, f.key)
                 }
                 description={
-                  isUpdate
-                    ? t(
-                        "vault.valueHintUpdate",
-                        "Leave blank to keep the current value.",
-                      )
-                    : t(
-                        "vault.valueHint",
-                        "Stored encrypted and never shown again.",
-                      )
+                  mustProvideValue
+                    ? t("vault.valueHintRequired", "Type the value to save it.")
+                    : isUpdate
+                      ? t(
+                          "vault.valueHintUpdate",
+                          "Leave blank to keep the current value.",
+                        )
+                      : t(
+                          "vault.valueHint",
+                          "Stored encrypted and never shown again.",
+                        )
                 }
                 error={refusal.at(f.key, fieldValues[f.key] ?? "")}
               >
@@ -1297,15 +1301,17 @@ export function CredentialForm({
           <FormField
             label={t("vault.value", "Value")}
             description={
-              isUpdate
-                ? t(
-                    "vault.valueHintUpdate",
-                    "Leave blank to keep the current value.",
-                  )
-                : t(
-                    "vault.valueHint",
-                    "Stored encrypted and never shown again.",
-                  )
+              mustProvideValue
+                ? t("vault.valueHintRequired", "Type the value to save it.")
+                : isUpdate
+                  ? t(
+                      "vault.valueHintUpdate",
+                      "Leave blank to keep the current value.",
+                    )
+                  : t(
+                      "vault.valueHint",
+                      "Stored encrypted and never shown again.",
+                    )
             }
             error={refusal.at("value", value)}
           >

@@ -5874,6 +5874,7 @@
     "usageTitle": "Where this secret is used",
     "value": "Value",
     "valueHint": "Stored encrypted and never shown again.",
+    "valueHintRequired": "Type the value to save it.",
     "valueHintUpdate": "Leave blank to keep the current value."
   },
   "webhooks": {

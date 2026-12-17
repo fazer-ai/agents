@@ -2,7 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson } from "@/api/lib/crypto";
 import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
-import { AppError } from "@/lib/errors";
+import { AppError, ForbiddenError, NotFoundError } from "@/lib/errors";
 import { fetchBounded } from "@/lib/outbound";
 import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
@@ -11,7 +11,11 @@ import {
   encryptOAuthState,
   newNonce,
 } from "./oauth-core";
-import { persistRefreshedOAuthSecret, vaultRefWhere } from "./service";
+import {
+  dialableBaseUrl,
+  persistRefreshedOAuthSecret,
+  vaultRefWhere,
+} from "./service";
 
 // Generic OAuth 2.1 client mechanics for the `mcp_oauth` vault kind: discovery (RFC 8414 / 9728),
 // Dynamic Client Registration (RFC 7591), Authorization Code + PKCE (RFC 7636), RFC 8707 `resource`
@@ -593,4 +597,61 @@ export function projectMcpStatus(cred: McpOAuthCredential): McpOAuthStatus {
         ? new Date(cred.expiresAt).toISOString()
         : undefined,
   };
+}
+
+async function readMcpCredentialRow(
+  ctx: TenantContext,
+  id: bigint,
+  base: PrismaClient,
+): Promise<{ secret: string; baseUrl: string | null }> {
+  return runScopedOn(base, ctx, async (db) => {
+    const entry = await db.vaultEntry.findFirst({
+      where: { id },
+      select: { secret: true, kind: true, baseUrl: true },
+    });
+    if (!entry) throw new NotFoundError(`vault entry ${id} not found`);
+    if (entry.kind !== "mcp_oauth") {
+      throw new ForbiddenError(
+        "not an mcp_oauth credential",
+        "errors.mcpOAuthWrongKind",
+      );
+    }
+    return {
+      secret: entry.secret,
+      baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
+    };
+  });
+}
+
+// Loads and decrypts an mcp_oauth credential (with its baseUrl) within the tenant scope. Throws if
+// it is missing, of another kind, or sealed under another key.
+export async function loadMcpCredential(
+  ctx: TenantContext,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<{ cred: McpOAuthCredential; baseUrl: string | null }> {
+  const row = await readMcpCredentialRow(ctx, id, base);
+  return {
+    cred: decryptJson<McpOAuthCredential>(row.secret),
+    baseUrl: row.baseUrl,
+  };
+}
+
+// The read behind Connect and the status: a blob the current ENCRYPTION_KEY cannot decrypt reads as
+// a credential never connected. Everything it held (discovery, the registered client, the tokens)
+// comes back from a new consent, so Connect repairs the entry and the status reads "not connected".
+// Disconnect keeps `loadMcpCredential`, since it only rewrites what is stored.
+export async function loadMcpCredentialForConnect(
+  ctx: TenantContext,
+  id: bigint,
+  base: PrismaClient = basePrisma,
+): Promise<{ cred: McpOAuthCredential; baseUrl: string | null }> {
+  const row = await readMcpCredentialRow(ctx, id, base);
+  let cred: McpOAuthCredential;
+  try {
+    cred = decryptJson<McpOAuthCredential>(row.secret);
+  } catch {
+    cred = {};
+  }
+  return { cred, baseUrl: row.baseUrl };
 }

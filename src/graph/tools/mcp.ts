@@ -17,6 +17,7 @@ import { z } from "zod";
 import logger from "@/api/lib/logger";
 import config from "@/config";
 import { normalizeTupleItems } from "@/graph/gemini-tools";
+import { markEffectFree } from "@/graph/tools/effect-free";
 import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { fenceReporterOf } from "@/graph/tools/fence-report";
 import {
@@ -290,7 +291,7 @@ export function unavailableMcpTools(
       mcpServer: server,
       mcpTool: bare,
     };
-    return markRead(stub) as unknown as StructuredToolInterface;
+    return markEffectFree(markRead(stub)) as unknown as StructuredToolInterface;
   });
 }
 

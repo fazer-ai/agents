@@ -4,18 +4,12 @@ import { authPlugin } from "@/api/lib/auth";
 import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import { doc, errors, htmlResponse } from "@/api/lib/openapi";
-import basePrisma from "@/api/lib/prisma";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import { parseDbId, requireDbId } from "@/lib/db-id";
 import { ForbiddenError, NotFoundError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
-import {
-  asSuperAdmin,
-  roleAtLeast,
-  runScopedOn,
-  type TenantContext,
-} from "@/lib/tenancy";
+import { asSuperAdmin, roleAtLeast, type TenantContext } from "@/lib/tenancy";
 import { roleInTenant } from "@/lib/tenancy/membership";
 import {
   buildMcpAuthorizeUrl,
@@ -25,6 +19,8 @@ import {
   discoverOAuthServer,
   encryptOAuthState,
   exchangeMcpCode,
+  loadMcpCredential,
+  loadMcpCredentialForConnect,
   type McpOAuthCredential,
   projectMcpStatus,
   registerClient,
@@ -34,11 +30,7 @@ import {
   computeCodeChallenge,
   generateCodeVerifier,
 } from "@/modules/vault/oauth-core";
-import {
-  dialableBaseUrl,
-  replaceVaultSecret,
-  vaultRefWhere,
-} from "@/modules/vault/service";
+import { replaceVaultSecret, vaultRefWhere } from "@/modules/vault/service";
 
 // Generic MCP OAuth 2.1 *consumer* flow for the `mcp_oauth` vault kind (this app acting as an OAuth
 // client of an external MCP server — distinct from the PROVIDER-side mcpOAuthController under
@@ -96,31 +88,6 @@ function dcrClientName(): string {
   return `fazer.ai agents (${host})`;
 }
 
-// Loads + decrypts an mcp_oauth credential (with its baseUrl) within the tenant scope. Throws if
-// missing or the wrong kind.
-async function loadMcpCredential(
-  ctx: TenantContext,
-  id: bigint,
-): Promise<{ cred: McpOAuthCredential; baseUrl: string | null }> {
-  return runScopedOn(basePrisma, ctx, async (db) => {
-    const entry = await db.vaultEntry.findFirst({
-      where: { id },
-      select: { secret: true, kind: true, baseUrl: true },
-    });
-    if (!entry) throw new NotFoundError(`vault entry ${id} not found`);
-    if (entry.kind !== "mcp_oauth") {
-      throw new ForbiddenError(
-        "not an mcp_oauth credential",
-        "errors.mcpOAuthWrongKind",
-      );
-    }
-    return {
-      cred: decryptJson<McpOAuthCredential>(entry.secret),
-      baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
-    };
-  });
-}
-
 export const oauthMcpVaultController = new Elysia({
   prefix: "/v1/vault",
   tags: ["Resources"],
@@ -133,7 +100,7 @@ export const oauthMcpVaultController = new Elysia({
     async ({ tenantContext, params }) => {
       const ctx = ctxOrThrow(tenantContext);
       const id = requireDbId(params.id);
-      const { cred, baseUrl } = await loadMcpCredential(ctx, id);
+      const { cred, baseUrl } = await loadMcpCredentialForConnect(ctx, id);
       if (!baseUrl) {
         throw new NotFoundError(
           "mcp_oauth credential has no MCP server URL (baseUrl)",
@@ -224,7 +191,10 @@ export const oauthMcpVaultController = new Elysia({
     "/:id/oauth/mcp/status",
     async ({ tenantContext, params }) => {
       const ctx = ctxOrThrow(tenantContext);
-      const { cred } = await loadMcpCredential(ctx, requireDbId(params.id));
+      const { cred } = await loadMcpCredentialForConnect(
+        ctx,
+        requireDbId(params.id),
+      );
       return { instance: instanceIdentity, ...projectMcpStatus(cred) };
     },
     {

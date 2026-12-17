@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
+import { isEffectFreeTool } from "@/graph/tools/effect-free";
 import {
   AMBIGUOUS_MCP_NAME,
   buildConnConfig,
@@ -513,6 +514,8 @@ describe("loadMcpToolsForAgent — a credential the current key cannot decrypt",
       (stub as { metadata?: { mcpTool?: string } } | undefined)?.metadata
         ?.mcpTool,
     ).toBe("lookup");
+    // NOTE: It reaches no server, so an observer may run it again once the credential is repaired.
+    expect(stub && isEffectFreeTool(stub)).toBe(true);
   });
 });
 

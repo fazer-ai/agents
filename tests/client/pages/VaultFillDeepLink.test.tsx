@@ -143,4 +143,30 @@ describe("vault fill deeplink", () => {
     );
     expect(values).toContain("OpenAI");
   });
+
+  test("an entry the current key cannot read opens to be entered again, and asks for the value", async () => {
+    entriesPayload = [
+      {
+        id: "5",
+        name: "OpenAI",
+        kind: "openai",
+        isSet: true,
+        readable: false,
+        references: 1,
+      },
+    ];
+    renderPanel("?fill=5");
+    await waitFor(() => {
+      expect(seenSearch).toBe("");
+    });
+    const dialog = screen.queryByRole("dialog", {
+      name: "Enter the credential again",
+    });
+    const text = dialog?.textContent ?? "";
+    expect({
+      open: dialog !== null,
+      asks: text.includes("Type the value to save it."),
+      keeps: text.includes("Leave blank to keep the current value."),
+    }).toEqual({ open: true, asks: true, keeps: false });
+  });
 });

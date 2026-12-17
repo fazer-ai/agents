@@ -10,7 +10,10 @@ import {
   configHealthAfterWrite,
   readAgentConfigHealth,
 } from "@/modules/agents/config-health-read";
-import { listKnowledgeBasesNeedingIndex } from "@/modules/agents/service";
+import {
+  getAgentToolSelections,
+  listKnowledgeBasesNeedingIndex,
+} from "@/modules/agents/service";
 import {
   AGENT_EXPORT_KIND,
   AGENT_EXPORT_VERSION,
@@ -1215,6 +1218,52 @@ describe.skipIf(!dbUp)(
         noTool: false,
         restored: true,
       });
+    });
+
+    test("a voice agent still names the MCP credential its calls use", async () => {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { kind: "voice" },
+      });
+      try {
+        const h = await readAgentConfigHealth(ctx(tid), agentId, {
+          base: appDb,
+          live: false,
+        });
+        expect(undecryptable(h.issues)).toEqual([
+          { key: "mcpCredential", vaultId: idOf(staleMcp), mcp: "crm" },
+        ]);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { kind: "text" },
+        });
+      }
+    });
+
+    test("the tool catalog carries a connection's vault ref, never a literal one", async () => {
+      const legacy = await suDb.mcpServerConnection.create({
+        data: {
+          tenantId: tid,
+          name: "legacy",
+          transport: "streamableHttp",
+          url: "https://mcp.example.com/mcp",
+          credentialRef: "sk-literal-secret-from-before-refs",
+        },
+      });
+      try {
+        const view = await getAgentToolSelections(ctx(tid), agentId, appDb);
+        const refs = Object.fromEntries(
+          view.catalog.mcpConnections.map((c) => [c.name, c.credentialRef]),
+        );
+        expect(refs).toEqual({
+          crm: staleMcp,
+          unused: ungrantedMcp,
+          legacy: null,
+        });
+      } finally {
+        await suDb.mcpServerConnection.delete({ where: { id: legacy.id } });
+      }
     });
 
     test("tracing off is not judged", async () => {

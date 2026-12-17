@@ -392,7 +392,8 @@ export async function selectionsFromRows(
       }
       case "MCP": {
         const conn = row.mcpServerConnection;
-        if (!conn?.enabled) break;
+        // NOTE: A grant with no tool picked offers nothing, so its credential is not read either.
+        if (!conn?.enabled || row.enabledTools.length === 0) break;
         let secret: string | null = null;
         let credentialBaseUrl: string | null = null;
         let credentialKind: string | null = null;

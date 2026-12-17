@@ -667,4 +667,39 @@ describe("prepare — a credential the current key cannot decrypt", () => {
       ]);
     },
   );
+
+  test.skipIf(!dbUp)(
+    "a grant with no tool picked reads no credential and logs nothing",
+    async () => {
+      const agentId = await agentWith(await mainModel(), {});
+      const conn = await suDb.mcpServerConnection.create({
+        data: {
+          tenantId: obsTenantId,
+          name: `crm-${crypto.randomUUID().slice(0, 8)}`,
+          transport: "streamableHttp",
+          url: "https://mcp.example.com/mcp",
+          credentialRef: await staleEntry(
+            "bearer_token",
+            "tok-before-rotation",
+          ),
+        },
+      });
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId: obsTenantId,
+          agentId,
+          source: "MCP",
+          mcpServerConnectionId: conn.id,
+          knowledgeBaseIds: [],
+          enabledTools: [],
+        },
+      });
+      const warn = spyOn(logger, "warn");
+      const cfg = await load(agentId);
+      const calls = [...warn.mock.calls];
+      warn.mockRestore();
+      expect(calls.filter((c) => String(c[0]).startsWith("mcp:"))).toEqual([]);
+      expect(cfg?.mcpSelections).toEqual([]);
+    },
+  );
 });

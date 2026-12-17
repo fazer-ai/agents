@@ -107,7 +107,7 @@ describe("nothing reads a base URL past the gate", () => {
   // that a NEW reader has to be looked at rather than silently join either side.
   const SELECTS = /baseUrl:\s*true/g;
   const LEDGER: Record<string, "gated" | "raw by design"> = {
-    "src/api/v1/oauth-mcp.controller.ts": "gated",
+    "src/modules/vault/mcp-oauth.ts": "gated",
     "src/graph/tools/assemble.ts": "gated",
     "src/modules/tool-definitions/test-run.ts": "gated",
     // The four resolvers, the audit projection (the row as it was), `listVaultInfos` (the row as the

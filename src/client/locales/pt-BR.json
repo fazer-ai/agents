@@ -6099,6 +6099,7 @@
     "usageTitle": "Onde este segredo é usado",
     "value": "Valor",
     "valueHint": "Armazenado criptografado e nunca mais exibido.",
+    "valueHintRequired": "Digite o valor para salvar.",
     "valueHintUpdate": "Deixe em branco para manter o valor atual."
   },
   "webhooks": {

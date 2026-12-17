@@ -12,6 +12,8 @@ import {
   encryptOAuthState,
   ensureFreshMcpAccessToken,
   exchangeMcpCode,
+  loadMcpCredential,
+  loadMcpCredentialForConnect,
   type McpOAuthCredential,
   type OAuthNetOpts,
   projectMcpStatus,
@@ -19,6 +21,7 @@ import {
 } from "@/modules/vault/mcp-oauth";
 import { createVaultEntry } from "@/modules/vault/service";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { encryptedUnderAnotherKey } from "@/tests/utils/foreign-key-blob";
 
 const OPTS: OAuthNetOpts = { allowPrivate: true, allowHttp: true };
 
@@ -431,6 +434,31 @@ describe.skipIf(!dbUp)("mcp-oauth: DB-backed", () => {
   test("ensureFreshMcpAccessToken: throws when never connected", async () => {
     const id = await seedConnected(base());
     await expect(ensureFreshMcpAccessToken(ctx(), id, appDb)).rejects.toThrow();
+  });
+
+  test("a credential sealed under another key reads as never connected for Connect, and still refuses elsewhere", async () => {
+    const row = await suDb.vaultEntry.create({
+      data: {
+        tenantId,
+        name: `m-rotated-${Math.random().toString(36).slice(2)}`,
+        kind: "mcp_oauth",
+        baseUrl: "http://hub.test/api/mcp",
+        secret: encryptedUnderAnotherKey(base()),
+      },
+      select: { id: true },
+    });
+    const forConnect = await loadMcpCredentialForConnect(ctx(), row.id, appDb);
+    expect(forConnect).toEqual({
+      cred: {},
+      baseUrl: "http://hub.test/api/mcp",
+    });
+    expect(projectMcpStatus(forConnect.cred).connected).toBe(false);
+    await expect(loadMcpCredential(ctx(), row.id, appDb)).rejects.toThrow();
+    // A readable credential reads the same through both.
+    const ok = await seedConnected(base());
+    expect((await loadMcpCredentialForConnect(ctx(), ok, appDb)).cred).toEqual(
+      (await loadMcpCredential(ctx(), ok, appDb)).cred,
+    );
   });
 
   test("single-flight: two concurrent refreshes spend the rotating token exactly once", async () => {

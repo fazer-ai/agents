@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { z } from "zod";
+import { PLAYGROUND_NATIVES } from "@/graph/tools/channel-natives";
 import {
+  buildChannelNativeTools,
   buildNativeTools,
   buildSimulatedNativeTools,
   NATIVE_TOOL_NAMES,
@@ -218,7 +220,9 @@ describe("handoff_to_human", () => {
     test(`${mode}: says what happens, when to use it, and the customerMessage rule once`, () => {
       const t = byName(buildNativeTools(fullCtx(over)), "handoff_to_human");
       const text = seen(t);
-      expect(t.description).toMatch(/you do not answer it again/);
+      expect(t.description).toMatch(
+        /stop answering it until the team hands it back to you/,
+      );
       expect(t.description).toMatch(/asks for a person/);
       expect(t.description).toContain("private_note");
       expect(text.split("automated platform notification").length - 1).toBe(1);
@@ -257,23 +261,30 @@ describe("handoff_to_human", () => {
 
   test("loose shape: undeclared fields of the wrong type do not break the transfer, and a muted turn sends no line", async () => {
     const { client, calls } = recordingClient(true);
-    const t = byName(
-      buildNativeTools({
-        client,
-        conversationId: 7,
-        transferWithSummary: false,
-        handoff: { mode: "agent_choice" } as ToolCtx["handoff"],
-      }),
-      "handoff_to_human",
-    );
     for (const args of [
       { reason: 42, assignTo: 7 },
       { customerMessage: 42 },
       { customerMessage: "LINHA-muda-33" },
     ]) {
+      const handoffState: NonNullable<ToolCtx["handoffState"]> = {
+        customerMessage: null,
+        completed: false,
+      };
+      const t = byName(
+        buildNativeTools({
+          client,
+          conversationId: 7,
+          transferWithSummary: false,
+          handoff: { mode: "agent_choice" } as ToolCtx["handoff"],
+          handoffState,
+        }),
+        "handoff_to_human",
+      );
       const out = String(await t.invoke(args as never));
       expect(out).toMatch(/^Handed off to a human/);
       expect(out).not.toContain("LINHA-muda-33");
+      // NOTE: A muted turn sends nothing, so a line passed anyway is not recorded for delivery.
+      expect(handoffState.customerMessage ?? null).toBeNull();
     }
     expect(
       calls.some(([n, a]) => n === "toggleStatus" && a[1] === "open"),
@@ -308,7 +319,68 @@ describe("handoff_to_human", () => {
   });
 });
 
+describe("a description names another tool only when the turn offers it", () => {
+  const seenOf = (
+    allowed: string[],
+    name: string,
+    over: Partial<ToolCtx> = {},
+  ) => seen(byName(buildNativeTools(fullCtx(over), allowed), name));
+
+  test("each pointer is there when both tools are granted", () => {
+    const all = [...NATIVE_TOOL_NAMES];
+    expect(seenOf(all, "handoff_to_human")).toContain("private_note");
+    expect(seenOf(all, "private_note")).toContain("handoff_to_human");
+    expect(seenOf(all, "update_kanban_task")).toContain("kanban_move_card");
+    expect(seenOf(all, "update_kanban_task")).toContain("private_note");
+  });
+
+  test("and gone when the other one is not granted", () => {
+    expect(seenOf(["handoff_to_human"], "handoff_to_human")).not.toContain(
+      "private_note",
+    );
+    expect(seenOf(["private_note"], "private_note")).not.toContain(
+      "handoff_to_human",
+    );
+    const update = seenOf(["update_kanban_task"], "update_kanban_task");
+    expect(update).not.toContain("kanban_move_card");
+    expect(update).not.toContain("private_note");
+  });
+
+  test("and gone on a note turn, which never hands off", () => {
+    const d = seenOf([...NATIVE_TOOL_NAMES], "private_note", {
+      client: recordingClient(true).client,
+      noteTurn: true,
+    });
+    expect(d).not.toContain("handoff_to_human");
+    // A channel that passes its own map (the playground, a detached turn) still runs a note turn.
+    const own = seen(
+      byName(
+        buildChannelNativeTools(
+          fullCtx({ client: recordingClient(true).client, noteTurn: true }),
+          [...NATIVE_TOOL_NAMES],
+          PLAYGROUND_NATIVES,
+        ),
+        "private_note",
+      ),
+    );
+    expect(own).not.toContain("handoff_to_human");
+  });
+});
+
 describe("kanban tools", () => {
+  test("a card whose steps could not be listed promises no steps", () => {
+    const t = byName(
+      buildNativeTools(
+        fullCtx({
+          kanban: { ...kanban, steps: [] } as ToolCtx["kanban"],
+        }),
+      ),
+      "kanban_move_card",
+    );
+    expect(seen(t)).not.toContain("<available_steps>");
+    expect(t.description).toMatch(/no step to move it to/);
+  });
+
   // NOTE: With a card, the description keeps its argument-first text: telling the model not to use it
   // to check the step made it move the card more under an operator prompt that asks for moves.
   test("move: every step carries its name in the attribute", () => {
@@ -388,7 +460,11 @@ describe("the other tools", () => {
     expect(t.description).toMatch(/with no call/);
     expect(t.description).toMatch(/when this turn started/);
     expect(t.description).toMatch(/result if you saved one in this turn/);
-    expect(t.description).toMatch(/only when this agent is set to follow it/);
+    expect(t.description).toMatch(/only when this agent is set to follow/);
+    expect(t.description).toMatch(
+      /confirm to the customer only what the result says/,
+    );
+    expect(t.description).not.toMatch(/always saved/);
     expect(t.description).toContain(
       "<current_preference>audio</current_preference>",
     );
@@ -402,6 +478,17 @@ describe("the other tools", () => {
     expect(props(t).key?.description).toBeTruthy();
     expect(props(t).value?.description).toBeTruthy();
     expect(t.description).not.toContain("the conversation, the contact.");
+  });
+
+  test("set_custom_attribute: a card attribute is seen on the card, listed or not", () => {
+    const listed = byName(buildNativeTools(fullCtx()), "set_custom_attribute");
+    expect(listed.description).toMatch(/on the card in the kanban board/);
+    const bare = byName(
+      buildNativeTools(fullCtx({ contactFields: undefined })),
+      "set_custom_attribute",
+    );
+    expect(bare.description).toContain("scope='task'");
+    expect(bare.description).toMatch(/on the card in the kanban board/);
   });
 
   test("set_custom_attribute: no `<known_attributes>` promised when none is rendered", () => {
@@ -429,6 +516,21 @@ describe("the other tools", () => {
     expect(t.description).toContain("the conversation or the contact");
     expect(t.description).toMatch(/when this turn started/);
     expect(t.description).toMatch(/this tool's result has the new labels/);
+  });
+
+  test("set_labels: a list cut at the ceiling is marked, and the model is told", () => {
+    const many = Array.from({ length: 40 }, (_, i) => `l${i}`);
+    const cut = byName(
+      buildNativeTools(fullCtx({ shownLabels: { conversation: many } })),
+      "set_labels",
+    ).description;
+    expect(cut).toContain('<conversation truncated="true">');
+    expect(cut).toMatch(/a label missing from it may still be set/);
+    const whole = byName(
+      buildNativeTools(fullCtx({ shownLabels: { conversation: ["a"] } })),
+      "set_labels",
+    ).description;
+    expect(whole).not.toContain("truncated");
   });
 
   test("skip_reply on a muted turn does not promise a handoff for `detail`", () => {

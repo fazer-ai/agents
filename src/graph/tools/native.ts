@@ -807,7 +807,7 @@ function handoffDestinationsXml(destinations: HandoffDestination[]): string {
 const nativeTool = outcomeTool;
 const nativeFailable = failableTool;
 
-function handoffTool(ctx: ToolCtx) {
+function handoffTool(ctx: ToolCtx, offers: Offers = everyTool) {
   const mode = ctx.handoff?.mode ?? "route";
   const agentChoice = mode === "agent_choice";
   // Live target names, surfaced as an XML block at the end of the description so the model routes to a
@@ -850,8 +850,10 @@ function handoffTool(ctx: ToolCtx) {
   // answered. The observation still carries a `handoffState` (so `resolve_conversation` sees the
   // transfer), but nothing reads the line back out; the argument goes with the sentence.
   const baseDescription = [
-    "Hand this conversation over to the human team. After this call the conversation leaves you and waits for a person, and you do not answer it again.",
-    "Use it when the customer asks for a person, or needs something you cannot resolve with your other tools. To leave a record for the team while you keep answering, use private_note instead.",
+    "Hand this conversation over to the human team. After this call the conversation leaves you and waits for a person, and you stop answering it until the team hands it back to you.",
+    "Use it when the customer asks for a person, or needs something you cannot resolve with your other tools.",
+    offers("private_note") &&
+      "To leave a record for the team while you keep answering, use private_note instead.",
     routing,
     posted &&
       "`reason` is posted as an internal note before the transfer; its description says what goes in it.",
@@ -1173,7 +1175,7 @@ function handoffTool(ctx: ToolCtx) {
   );
 }
 
-function privateNoteTool(ctx: ToolCtx) {
+function privateNoteTool(ctx: ToolCtx, offers: Offers = everyTool) {
   return nativeTool(
     async ({ content }: { content: string }, config?: ToolRunnableConfig) => {
       await ctx.client.sendPrivateNote(
@@ -1189,7 +1191,7 @@ function privateNoteTool(ctx: ToolCtx) {
     {
       name: "private_note",
       description: withOperatorNote(
-        "Post an internal note in this conversation for the human team. The customer never sees it, but everyone on the team who opens the conversation does. Use it to record something a person will need later, such as a special request, a caveat or a follow-up, while you keep answering. To pass the conversation to a person now, use handoff_to_human.",
+        `Post an internal note in this conversation for the human team. The customer never sees it, but everyone on the team who opens the conversation does. Use it to record something a person will need later, such as a special request, a caveat or a follow-up, while you keep answering.${offers("handoff_to_human") ? " To pass the conversation to a person now, use handoff_to_human." : ""}`,
         ctx,
         "private_note",
       ),
@@ -1434,8 +1436,8 @@ function setCustomAttributeTool(ctx: ToolCtx) {
   let turnstile: Promise<void> = Promise.resolve();
   const listed = !!ctx.vocab || writable.length > 0;
   const description = listed
-    ? `Set a custom attribute on ${scopesPhrase(taskScope)}. The team sees it on the conversation or contact in its inbox. Use \`scope\` to choose; the known keys (and allowed values for list types) per scope are listed in \`<known_attributes>\` below.`
-    : "Set a custom attribute on the conversation (scope='conversation', default) or the contact (scope='contact'). The team sees it on the conversation or contact in its inbox.";
+    ? `Set a custom attribute on ${scopesPhrase(taskScope)}. The team sees it where it was written: on the conversation or the contact in its inbox${taskScope ? ", or on the card in the kanban board" : ""}. Use \`scope\` to choose; the known keys (and allowed values for list types) per scope are listed in \`<known_attributes>\` below.`
+    : `Set a custom attribute on the conversation (scope='conversation', default), the contact (scope='contact')${taskScope ? " or this conversation's kanban card (scope='task')" : ""}. The team sees it where it was written: on the conversation or the contact in its inbox${taskScope ? ", or on the card in the kanban board" : ""}.`;
   const attributesXml = listed
     ? knownAttributesXml(convDefs, contactDefs, taskScope ? taskDefs : null)
     : undefined;
@@ -1666,6 +1668,10 @@ function setCustomAttributeTool(ctx: ToolCtx) {
 
 // The scopes a label or attribute write reaches, as one phrase: the card only when the conversation
 // has one.
+// Whether this turn offers a native tool, for a description that sends the model to another one.
+type Offers = (name: NativeToolName) => boolean;
+const everyTool: Offers = () => true;
+
 function scopesPhrase(taskScope: boolean): string {
   return taskScope
     ? "the conversation, the contact, or this conversation's kanban card"
@@ -1859,7 +1865,7 @@ function currentLabelsXml(shown: ToolCtx["shownLabels"]): string {
     els.push(
       list.length === 0
         ? `  <${scope} empty="true"/>`
-        : `  <${scope}>${list.map((l) => xmlEscape(l)).join(", ")}</${scope}>`,
+        : `  <${scope}${list.length >= SHOWN_LABELS_MAX ? ' truncated="true"' : ""}>${list.map((l) => xmlEscape(l)).join(", ")}</${scope}>`,
     );
   }
   if (els.length === 0) return "";
@@ -2010,6 +2016,8 @@ function setLabelsTool(ctx: ToolCtx) {
     "To swap a value, name the old one in `remove` and the new one in `add` in the same call.",
     currentXml &&
       "What was set when this turn started is in `<current_labels>` below (a scope not listed there could not be read): to answer which labels are set, read it there, with no call. After a change in this turn, this tool's result has the new labels.",
+    currentXml.includes('truncated="true"') &&
+      'A scope marked truncated="true" shows only its first labels, so a label missing from it may still be set.',
     labelsXml &&
       !(allowedList.length && allowedMode === "refuse") &&
       "Prefer an EXISTING label from `<existing_labels>` below; a label that is not listed is created.",
@@ -2758,7 +2766,9 @@ function kanbanMoveTool(ctx: ToolCtx) {
   // Move grounds on the funnel position (current step + available steps), surfaced in the XML block;
   // it deliberately does NOT re-list the card's editable fields — update_kanban_task owns those.
   const baseDescription = k
-    ? "Move this conversation's kanban card to another funnel step. Pass the target step's name as `targetStep`, picking one from `<available_steps>` below (the card's board and current step are shown there too)."
+    ? k.steps.length
+      ? "Move this conversation's kanban card to another funnel step. Pass the target step's name as `targetStep`, picking one from `<available_steps>` below (the card's board and current step are shown there too)."
+      : "Move this conversation's kanban card to another funnel step. This card's steps could not be listed, so there is no step to move it to."
     : "Move this conversation's kanban card to another funnel step. This conversation has no kanban card, so this tool does nothing, and there is no step you can read. If the customer asks about the status of an order or a card, this tool cannot answer it: use another tool that can, or tell them you cannot see it from here.";
   const contextXml = k ? kanbanMoveContextXml(k) : undefined;
   return nativeFailable(
@@ -2850,7 +2860,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
           .string()
           .min(1)
           .describe(
-            k
+            k?.steps.length
               ? "The step to move the card to, by its `name` in `<available_steps>`."
               : "The step to move the card to, by name.",
           ),
@@ -2865,10 +2875,10 @@ function kanbanMoveTool(ctx: ToolCtx) {
 // what changed. Field set CONFIRMED against the Pro fork chatwoot-pro-main (tasks#update task_params +
 // Task::PRIORITIES). Moving steps, labels, attributes and the monetary `value` have their own tools, so
 // they are deliberately out of scope here. No linked card ⇒ the tool says so and does nothing.
-function updateKanbanTaskTool(ctx: ToolCtx) {
+function updateKanbanTaskTool(ctx: ToolCtx, offers: Offers = everyTool) {
   const k = ctx.kanban;
   const baseDescription = k
-    ? "Change fields of this conversation's kanban card: title, description, priority, start date, due date. The team sees the change on the kanban board. Pass only the fields that change: each one replaces the current value, shown in `<current_card>` below. To move the card to another step use kanban_move_card. Labels and custom attributes have their own tools."
+    ? `Change fields of this conversation's kanban card: title, description, priority, start date, due date. The team sees the change on the kanban board. Pass only the fields that change: each one replaces the current value, shown in \`<current_card>\` below.${offers("kanban_move_card") ? " To move the card to another step use kanban_move_card." : " This tool does not move the card to another step."} Labels and custom attributes have their own tools.`
     : "Change fields of this conversation's kanban card. This conversation has no kanban card, so this tool does nothing.";
   const contextXml = k ? kanbanCardFieldsXml(k) : undefined;
   return nativeTool(
@@ -2930,7 +2940,7 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
           .optional()
           .describe(
             k
-              ? "Replaces the whole card description. The one in `<current_card>` may be cut short, so do not rewrite it from that excerpt to add a line: leave a private_note instead."
+              ? `Replaces the whole card description. The one in \`<current_card>\` may be cut short, so do not rewrite it from that excerpt to add a line${offers("private_note") ? ": leave a private_note instead." : "."}`
               : "Replaces the whole card description.",
           ),
         priority: z
@@ -3217,7 +3227,7 @@ function setVoicePreferenceTool(ctx: ToolCtx) {
     {
       name: "set_voice_preference",
       description: withOperatorNote(
-        "Save how THIS customer wants replies: audio (voice notes), text, or default (mirror the customer: audio gets audio, text gets text). Call it when the customer states a preference, e.g. 'me manda áudio', 'prefiro texto', or 'tanto faz' for default. The preference is always saved, but it changes replies only when this agent is set to follow it. The value saved when this turn started is in `<current_preference>` below (\"not set\" means replies mirror the customer): to answer what it is, read it there, with no call, or from this tool's result if you saved one in this turn.",
+        "Save how THIS customer wants replies: audio (voice notes), text, or default (mirror the customer: audio gets audio, text gets text). Call it when the customer states a preference, e.g. 'me manda áudio', 'prefiro texto', or 'tanto faz' for default. Saving it changes replies only when this agent is set to follow the preference, and whether it was saved is in this tool's result: confirm to the customer only what the result says. The value saved when this turn started is in `<current_preference>` below (\"not set\" means none was saved): to answer what it is, read it there, with no call, or from this tool's result if you saved one in this turn.",
         ctx,
         "set_voice_preference",
         `<current_preference>${
@@ -4497,15 +4507,30 @@ export function buildChannelNativeTools(
   allowed: Iterable<string> | undefined,
   natives: NativeHandlers,
 ): StructuredToolInterface[] {
+  // MATERIALIZED ONCE, before anything reads it. `allowed` is an `Iterable<string>`, and a
+  // one-shot one (a generator, a `Set.values()`) is CONSUMED by the first reader: every tool
+  // after it would then be tested against an empty set and the agent would come up with no tools.
+  const allowSet = allowed ? new Set(allowed) : null;
+  // A description that points at another native names it only when this turn offers it: the same
+  // tests the filter below applies, so a tool never sends the model to one it does not have.
+  const muted = ctx.client?.muted === true;
+  const offers: Offers = (name) => {
+    if (allowSet && !allowSet.has(name)) return false;
+    if (isUnsupported(natives[name])) return false;
+    if (muted && isUnsupported(OBSERVER_NATIVES[name])) return false;
+    if (ctx.noteTurn === true && isUnsupported(NOTE_TURN_NATIVES[name]))
+      return false;
+    return true;
+  };
   const all: StructuredToolInterface[] = [
-    handoffTool(ctx),
-    privateNoteTool(ctx),
+    handoffTool(ctx, offers),
+    privateNoteTool(ctx, offers),
     setCustomAttributeTool(ctx),
     setLabelsTool(ctx),
     setConversationPriorityTool(ctx),
     resolveConversationTool(ctx),
     kanbanMoveTool(ctx),
-    updateKanbanTaskTool(ctx),
+    updateKanbanTaskTool(ctx, offers),
     setVoicePreferenceTool(ctx),
     reactToMessageTool(ctx),
     quoteMessageTool(ctx),
@@ -4515,11 +4540,6 @@ export function buildChannelNativeTools(
     calculatorTool(ctx),
     getCurrentTimeTool(ctx),
   ];
-  // MATERIALIZED ONCE, before the filter runs. `allowed` is an `Iterable<string>`, and a
-  // one-shot one (a generator, a `Set.values()`) is CONSUMED by the first candidate: every tool
-  // after it would then be tested against an empty set and the agent would come up with no tools.
-  // Cheaper too: one Set instead of one per candidate.
-  const allowSet = allowed ? new Set(allowed) : null;
   const granted = allowSet ? all.filter((t) => allowSet.has(t.name)) : all;
   // update_contact is outside the allowlist: the operator grants it by marking a field
   // writable, so an empty `writable` is the fail-closed state and there is no second switch.
@@ -4527,7 +4547,6 @@ export function buildChannelNativeTools(
   if (writable.length > 0) granted.push(updateContactTool(ctx, writable));
   // A muted client is an observer whatever the channel (the playground estimates an observer's floor
   // on its own map): what only delivers to the customer is not offered to it.
-  const muted = ctx.client?.muted === true;
   return granted.flatMap((t) => {
     const support = natives[t.name as NativeToolName];
     if (isUnsupported(support)) return [];

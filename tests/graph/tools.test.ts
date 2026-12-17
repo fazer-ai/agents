@@ -745,9 +745,9 @@ describe("native tools", () => {
     expect(desc).toContain(
       "Operator guidance: Nunca renomeie o card sem confirmação.",
     );
-    expect(desc.indexOf("Update this conversation")).toBeLessThan(
-      desc.indexOf("Operator guidance:"),
-    );
+    const capability = desc.indexOf("Change fields of this conversation");
+    expect(capability).toBeGreaterThanOrEqual(0);
+    expect(capability).toBeLessThan(desc.indexOf("Operator guidance:"));
   });
 
   test("set_custom_attribute task scope adds to the linked card's attributes", async () => {

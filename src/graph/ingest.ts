@@ -66,10 +66,26 @@ export function isAgentDirection(role: IngestRole): boolean {
   return role !== "customer";
 }
 
-// The dispatch a send record answers for, and when a reply stops counting as an answer to it.
+// The dispatch a send record answers for, and when a reply stops counting as an answer to it. `tap`
+// marks the record of a customer's tap on one of its options (../modules/proactive-messages/tap.ts),
+// keyed by the tapped message's id: that id also names the customer's own message, so the record takes
+// a thread id of its own (`ingestThreadMessageId`) and a queue key of its own.
 export interface ProactiveRecordMeta {
   dispatchId: string;
   answerUntil: Date | null;
+  tap?: boolean;
+}
+
+// The id an ingested message takes in the thread. Derived from the Chatwoot message, so a retry
+// replaces it in place. A tap record is never `ingest:<id>`, which every reader takes for the
+// customer's message of that id.
+export function ingestThreadMessageId(
+  messageId: number,
+  record?: ProactiveRecordMeta,
+): string {
+  return record?.tap === true
+    ? `proactive-tap:${messageId}`
+    : `ingest:${messageId}`;
 }
 
 // What goes into the channel for one ingested message: two writers times two boundary outcomes,
@@ -97,7 +113,13 @@ export function ingestedMessages(
   // Ids derived from the Chatwoot message make a retry safe: the checkpointer append and our
   // row write are not atomic, and the reducer replaces a same-id message in place, so a retried job
   // rewrites instead of appending again. The divider written with its message needs its own id.
-  const id = messageId === undefined ? undefined : `ingest:${messageId}`;
+  const id =
+    messageId === undefined
+      ? undefined
+      : ingestThreadMessageId(
+          messageId,
+          role === "proactive_record" ? record : undefined,
+        );
   const dividerId = id === undefined ? undefined : `${id}:divider`;
   // A divider names the attendance it opens, so it cannot be written by a message that is not
   // claiming one.
@@ -348,7 +370,12 @@ export async function ingestMessageIntoThread(
       // of the CHANNEL, not the scheduler's attempt count: a duplicate delivery re-arming a CLAIMED row
       // leaves attempts at zero on a run that is in fact repairing.
       const alreadyAppended = channel.some(
-        (m) => m.id === `ingest:${messageId}`,
+        (m) =>
+          m.id ===
+          ingestThreadMessageId(
+            messageId,
+            params.role === "proactive_record" ? params.record : undefined,
+          ),
       );
       // What the thread already holds of a customer message, from every thread message naming it (a
       // turn's input or an append): only the late parts it still lacks, and that this delivery

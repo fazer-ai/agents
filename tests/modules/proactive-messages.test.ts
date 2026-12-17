@@ -33,6 +33,7 @@ import {
 import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
 import {
   createProactiveDefinition,
+  deleteProactiveDefinition,
   listProactiveDispatches,
   updateProactiveDefinition,
 } from "@/modules/proactive-messages/service";
@@ -477,6 +478,57 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       statusCode: 409,
       translationKey: "errors.proactiveKeyTaken",
     });
+  });
+
+  test("a fixed action on a tool the workspace does not have is refused, and one on a tool it has is saved", async () => {
+    const action = (toolId: string) => ({
+      type: "action" as const,
+      tool: { kind: "http" as const, id: toolId },
+      args: { appointment: "{{data.patient}}" },
+      handoffTeamId: null,
+      labels: [],
+      resolve: false,
+      reply: { success: "Confirmada!", failure: "Não deu.", field: null },
+    });
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({
+          key: "acao-sem-ferramenta",
+          options: [
+            { index: 0, text: "Confirmar", behavior: action("999999") },
+          ],
+        }),
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionToolMissing",
+    });
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "confirmar",
+        label: "Confirmar consulta",
+        method: "POST",
+        urlTemplate: "https://agenda.example/confirm",
+        allowedHosts: ["agenda.example"],
+      },
+    });
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "acao-com-ferramenta",
+        options: [
+          { index: 0, text: "Confirmar", behavior: action(String(tool.id)) },
+        ],
+      }),
+      serviceDeps(),
+    );
+    expect(def.options[0]?.behavior).toEqual(action(String(tool.id)));
+    await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
   });
 
   test("another agent's inbox is refused, and a template the inbox does not have is refused", async () => {

@@ -51,10 +51,58 @@ export interface ProactiveTemplateArg {
   button_fields?: string[];
 }
 
+export interface ProactiveActionArg {
+  tool_kind: "http" | "code";
+  tool_id: string;
+  // Values are texts. Anything else is written as its JSON, and the definition's own schema judges it.
+  args?: Record<string, unknown>;
+  handoff_team_id?: number | null;
+  labels?: string[];
+  resolve?: boolean;
+  reply_success: string;
+  reply_failure: string;
+  reply_field?: string | null;
+}
+
 export interface ProactiveOptionArg {
   index: number;
   text: string;
-  behavior?: "agent";
+  behavior?: "agent" | "action";
+  action?: ProactiveActionArg;
+}
+
+// An option as the core reads it. `behavior: "action"` with no `action` reaches the schema as an
+// action without its settings, which the save refuses naming the missing fields.
+function toOption(o: ProactiveOptionArg) {
+  if (o.behavior !== "action")
+    return {
+      index: o.index,
+      text: o.text,
+      behavior: { type: "agent" as const },
+    };
+  const a = o.action;
+  return {
+    index: o.index,
+    text: o.text,
+    behavior: {
+      type: "action" as const,
+      tool: { kind: a?.tool_kind ?? "http", id: a?.tool_id ?? "" },
+      args: Object.fromEntries(
+        Object.entries(a?.args ?? {}).map(([k, v]) => [
+          k,
+          typeof v === "string" ? v : JSON.stringify(v),
+        ]),
+      ),
+      handoffTeamId: a?.handoff_team_id ?? null,
+      labels: a?.labels ?? [],
+      resolve: a?.resolve ?? false,
+      reply: {
+        success: a?.reply_success ?? "",
+        failure: a?.reply_failure ?? "",
+        field: a?.reply_field ?? null,
+      },
+    },
+  };
 }
 
 export interface ProactiveWriteArgs {
@@ -82,12 +130,7 @@ function toWrite(a: ProactiveWriteArgs): ProactiveDefinitionPatch {
       headerFields: a.template.header_fields ?? [],
       buttonFields: a.template.button_fields ?? [],
     };
-  if (a.options !== undefined)
-    out.options = a.options.map((o) => ({
-      index: o.index,
-      text: o.text,
-      behavior: { type: o.behavior ?? "agent" },
-    }));
+  if (a.options !== undefined) out.options = a.options.map(toOption);
   if (a.answer_window_hours !== undefined)
     out.answerWindowHours = a.answer_window_hours;
   return out;

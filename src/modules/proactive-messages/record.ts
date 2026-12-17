@@ -54,6 +54,8 @@ function behaviorText(option: ProactiveOption): string {
   switch (option.behavior.type) {
     case "agent":
       return "nenhuma ação automática. O toque chega a você como resposta do cliente, e você decide como seguir";
+    case "action":
+      return "ação fixa no sistema da empresa, executada sem passar por você. O resultado e o texto que o cliente recebeu aparecem no histórico como um registro do sistema";
   }
 }
 
@@ -144,6 +146,101 @@ export function renderSendRecord(r: SendRecordInput): string {
   return [...head, ...middle, ...tail].join("\n");
 }
 
+export interface TapRecordInput {
+  name: string;
+  key: string;
+  optionText: string;
+  // When the tapped message went out, in the agent's timezone.
+  sentAt: Date | null;
+  timezone: string;
+  // The dispatch data: the record of an option left to the agent carries it, since the agent answers
+  // the tap. A fixed action's record names what ran and what the customer got instead.
+  data: Record<string, unknown>;
+  outcome:
+    | { kind: "agent" }
+    | {
+        kind: "action";
+        toolName: string;
+        // `running`: a second tap while the first one's action had not finished.
+        result: "succeeded" | "failed" | "repeated" | "running";
+        // What the tool answered, or why it failed. From the operator's system, so fenced.
+        detail: string | null;
+        // The text the customer received for this tap, null when none was sent.
+        replyText: string | null;
+      };
+}
+
+// The record of a customer's tap on an option, written into the agent's thread (as the send record
+// is) whether or not a turn follows. Within RECORD_TEXT_MAX: the fixed lines whole, the fenced
+// sections cut on their own.
+export function renderTapRecord(r: TapRecordInput): string {
+  const sent = r.sentAt
+    ? ` enviada em ${formatWithPattern(r.sentAt, r.timezone, "YYYY-MM-DD HH:mm")} (${r.timezone})`
+    : "";
+  const head: string[] = [];
+  const parts: Array<[string, string[]]> = [];
+  const o = r.outcome;
+  if (o.kind === "agent") {
+    head.push(
+      "(Registro do sistema: o cliente tocou numa opção de uma mensagem automática. Nenhuma ação automática foi executada: o toque é a próxima mensagem do cliente, e cabe a você responder.)",
+    );
+  } else if (o.result === "repeated" || o.result === "running") {
+    head.push(
+      "(Registro do sistema: o cliente tocou de novo numa opção cuja ação fixa já tinha sido executada por este envio. A ação não rodou outra vez.)",
+    );
+  } else {
+    head.push(
+      "(Registro do sistema: o cliente tocou numa opção de uma mensagem automática, e o sistema da empresa executou a ação fixa dessa opção, sem passar por você.)",
+    );
+  }
+  head.push(
+    `Mensagem: ${inline(r.name, 120)} (${inline(r.key, 64)})${sent}`,
+    `Opção tocada: "${inline(r.optionText, 64)}"`,
+  );
+  if (o.kind === "agent") {
+    const dataLines = Object.entries(r.data)
+      .slice(0, DATA_FIELDS_MAX)
+      .map(([k, v]) => {
+        const value =
+          typeof v === "string" ||
+          typeof v === "number" ||
+          typeof v === "boolean"
+            ? String(v)
+            : JSON.stringify(v);
+        return `${inline(k, 64)}: ${inline(value ?? "", DATA_VALUE_MAX)}`;
+      });
+    if (dataLines.length > 0) parts.push(["Dados do envio:", dataLines]);
+  } else {
+    head.push(`Ação executada: ${inline(o.toolName, 120)}`);
+    head.push(
+      o.result === "succeeded"
+        ? "Resultado: concluída com sucesso."
+        : o.result === "failed"
+          ? "Resultado: falhou. Não diga ao cliente que a ação deu certo."
+          : o.result === "repeated"
+            ? "Resultado: o mesmo do primeiro toque, e o cliente recebeu de novo o mesmo texto."
+            : "Resultado: a ação do primeiro toque ainda estava em andamento, e nenhum texto foi enviado por este toque.",
+    );
+    if (o.detail?.trim())
+      parts.push(["Resposta do sistema da empresa:", block(o.detail)]);
+    if (o.replyText?.trim())
+      parts.push([
+        "Texto que o cliente recebeu (não repita):",
+        block(o.replyText),
+      ]);
+  }
+  const size = (xs: string[]) => xs.reduce((n, p) => n + p.length + 1, 0);
+  let left = RECORD_TEXT_MAX - size(head);
+  const out = [...head];
+  for (const [label, lines] of parts) {
+    const fenced = fencedWithin(lines, left - label.length - 1);
+    if (!fenced) continue;
+    out.push(label, fenced);
+    left -= size([label, fenced]);
+  }
+  return out.join("\n");
+}
+
 // The fixed section of the system prompt of an agent with at least one definition. It states the
 // mechanism and one rule, and names no definition: the records carry what each message was.
 export const PROACTIVE_PROMPT_SECTION = [
@@ -151,6 +248,8 @@ export const PROACTIVE_PROMPT_SECTION = [
   "O sistema da empresa pode enviar a um cliente mensagens automáticas, como lembretes e avisos, sem passar por você. Cada envio aparece no histórico como um registro do sistema, com o texto que o cliente recebeu, os dados do envio e as opções que ele pode tocar.",
   "- Use o registro para entender a que o cliente está respondendo e para responder perguntas sobre o que foi enviado (horário, data, valores).",
   "- Uma opção pode disparar uma ação fixa no sistema da empresa, que você não executa. Nunca diga que uma ação aconteceu (confirmação, cancelamento, remarcação) se nenhum registro no histórico disser que ela aconteceu.",
+  "- Quando o cliente toca numa opção, o histórico ganha um registro do toque. Se a opção tem ação fixa, o registro diz o que foi executado, se deu certo e o texto que o cliente já recebeu: trate o resultado como fato, não repita esse texto e, se a ação falhou, não diga que deu certo.",
+  "- Se a opção ficou para você, o registro diz que nenhuma ação automática aconteceu e vem antes do toque, que chega como mensagem do cliente: responda a ela como a resposta dele ao envio.",
   "- Você não escreveu essas mensagens. Não peça desculpas por elas nem as repita como se fossem suas.",
   "</mensagens-automaticas>",
 ].join("\n");

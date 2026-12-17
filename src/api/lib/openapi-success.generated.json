@@ -8821,6 +8821,96 @@
       ],
       "type": "object"
     },
+    "ProactiveActionBehavior": {
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "handoffTeamId": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reply": {
+          "properties": {
+            "failure": {
+              "type": "string"
+            },
+            "field": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "success": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "failure",
+            "field",
+            "success"
+          ],
+          "type": "object"
+        },
+        "resolve": {
+          "type": "boolean"
+        },
+        "tool": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "code",
+                "http"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind"
+          ],
+          "type": "object"
+        },
+        "type": {
+          "enum": [
+            "action"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "args",
+        "handoffTeamId",
+        "labels",
+        "reply",
+        "resolve",
+        "tool",
+        "type"
+      ],
+      "type": "object"
+    },
     "ProactiveBreakerStatus": {
       "properties": {
         "auto": {
@@ -9110,6 +9200,12 @@
         "status": {
           "type": "string"
         },
+        "taps": {
+          "items": {
+            "$ref": "#/components/schemas/ProactiveTapDto"
+          },
+          "type": "array"
+        },
         "updatedAt": {
           "format": "date-time",
           "type": "string"
@@ -9126,6 +9222,7 @@
         "reason",
         "sentAt",
         "status",
+        "taps",
         "updatedAt"
       ],
       "type": "object"
@@ -9170,18 +9267,7 @@
     "ProactiveOption": {
       "properties": {
         "behavior": {
-          "properties": {
-            "type": {
-              "enum": [
-                "agent"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
+          "$ref": "#/components/schemas/ProactiveOptionBehavior"
         },
         "index": {
           "type": "number"
@@ -9194,6 +9280,88 @@
         "behavior",
         "index",
         "text"
+      ],
+      "type": "object"
+    },
+    "ProactiveOptionBehavior": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProactiveActionBehavior"
+        },
+        {
+          "properties": {
+            "type": {
+              "enum": [
+                "agent"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProactiveTapDto": {
+      "properties": {
+        "behavior": {
+          "type": "string"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "optionIndex": {
+          "type": "number"
+        },
+        "optionText": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "replyText": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toolName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "behavior",
+        "createdAt",
+        "detail",
+        "optionIndex",
+        "optionText",
+        "outcome",
+        "replyText",
+        "toolName"
       ],
       "type": "object"
     },

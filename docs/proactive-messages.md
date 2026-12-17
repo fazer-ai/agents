@@ -13,7 +13,7 @@ One row per message, owned by an agent:
 - `name`, `description`: the description is what the agent reads in the record of each send (what the message is and how to act on replies).
 - `inboxId`: one of the agent's own inboxes. Another agent's inbox is refused (`errors.proactiveInboxNotAgents`).
 - `template`: `{ name, language, category, bodyFields, headerFields, buttonFields }`. Each variable of the template, in reading order, maps to a field of the dispatch `data`. `buttonFields` has one entry per button: the field that ends a dynamic URL button, empty otherwise. When the inbox can send templates and Chatwoot answers, the template is checked against the inbox's approved templates on every write.
-- `options`: one per quick-reply button, `{ index, text, behavior: { type: "agent" } }`. `index` is the button's position in the template, and an option naming a button that is not a quick reply is refused (`errors.proactiveOptionNoButton`), as is a repeated one. The only behavior today is `agent`: the tap reaches the agent as the customer's answer and the agent decides. The shape is the one a fixed action per option will extend.
+- `options`: one per quick-reply button, `{ index, text, behavior }`. `index` is the button's position in the template, and an option naming a button that is not a quick reply is refused (`errors.proactiveOptionNoButton`), as is a repeated one. `behavior` is what a tap on it does (see "A tap on an option" below): `{ type: "agent" }`, the tap reaches the agent as the customer's answer and the agent decides, or `{ type: "action", ... }`, a fixed action that runs without the model. An option stored without a behavior reads as `agent` (`readProactiveOptions`). A fixed action names a tool of the workspace that does not exist (or was deleted) and the write is refused with `errors.proactiveOptionToolMissing`.
 - `answerWindowHours` (1 to 720, default 168): how long a reply still counts as an answer to a send. The record says until when.
 
 Only an official WhatsApp API inbox (`Channel::Whatsapp` with provider `whatsapp_cloud`, `inboxSupportsTemplates`) can send a template. A definition on any other inbox can be saved, the console and the definition DTO (`inboxSupportsTemplates`) say it cannot send, and every dispatch to it is refused with `unsupported_inbox`.
@@ -82,6 +82,46 @@ Every other reader of the thread reads the record as the system's words, never a
 
 Compaction keeps every record whose window is still open: they are left out of the summary and kept as messages after it, so an answer that arrives after a compaction still finds its record (`src/modules/memory/compact.ts`). A kept record takes the id of a consumed message to stay in order, which can be the id the summary ends at, so it carries `proactive_record_retained` and is never read as that summary's unapplied boundary.
 
+## A tap on an option
+
+### The fixed action's settings
+
+`{ type: "action", tool, args, handoffTeamId, labels, resolve, reply }` (`ProactiveActionBehavior` in `definition.ts`):
+
+- `tool`: `{ kind: "http" | "code", id }`, an HTTP tool (`ToolDefinition`) or a code tool of the workspace. It does not have to be granted to the agent: the action is the operator's, not the model's.
+- `args`: one value per argument of the tool, each a fixed text or a template with `{{data.<field>}}` placeholders over the dispatch's data (`renderActionArgs`). A value that is a single placeholder keeps the field's type (a number stays a number), and a placeholder whose field the data lacks leaves the argument out, so the tool's own required check refuses it. Inline placeholders are replaced as text. Up to `ACTION_ARGS_MAX` arguments of up to `ACTION_ARG_VALUE_MAX` characters.
+- `handoffTeamId`, `labels`, `resolve`: what happens to the conversation after the tool succeeded, in that order (labels, hand-over to the team, resolve). Each is best effort: a failure is logged and noted in the record, and never changes the text the customer got. None of them runs after a failed tool.
+- `reply`: `{ success, failure, field }`. The customer gets `failure` when the tool failed (a runtime refusal, a thrown error, a timeout or a status outside 2xx), otherwise the value at `field` in the tool's response (a dotted path, `walkPath`) when it is a non-blank scalar, otherwise `success` (`actionReplyText`).
+
+The action runs through the same runtime as the tool test of the console (`runToolTest` in `src/modules/tool-definitions/test-run.ts`, `runCodeToolTest` in `src/modules/code-tools/test-run.ts`, both through `runActionTool` in `action.ts`): the same host pinning, credential resolution, timeout and sandbox, and no new HTTP path. A disabled or missing tool is a failure. The contact's context placeholders of an HTTP tool (`{{contact_name}}` and the like) are not filled for an action: the data is the dispatch's.
+
+### Recognizing a tap
+
+The Agent Bot webhook asks `handleProactiveTap` (`tap.ts`) about every new incoming message before the turn, in the same place `/reset` and `/teste` are handled, and before the gates that would keep the bot silent. The channel layer reads the Chatwoot event (`chatwootTapOf` in `chatwoot-channel.ts`): a tap is an incoming, non-private message with `content_attributes.button_reply` (normalized as `message.buttonReply`) and `content_attributes.in_reply_to`. Only the official WhatsApp API inbox carries that marker in v1. It is a tap on an option when all of these hold, and an ordinary message otherwise:
+
+- `in_reply_to` is the Chatwoot message id of a dispatch of this instance, sent (`sent`, `delivered` or `read`), on the same conversation.
+- The answer window is still open (`answerUntil`).
+- The button's payload names an option of the definition (`optionForTap`). A template's quick-reply buttons are sent without a payload of their own, so Meta reports the button's title as its payload and the match is on the option's text. The options are the definition's current ones.
+- The definition's agent is enabled, not monitoring, and still bound to the definition's inbox.
+- The conversation is in the mirror, and a test agent answers only where the test gate lets it (`isTestSilenced`), the same gate the rest of the webhook uses.
+
+A customer who types the button's title, or quotes the template and writes something, sends no `button_reply` and reaches the agent as usual.
+
+An option left to the agent queues the tap's record (below) and the turn goes on as for any message. A fixed action consumes the message: no turn runs and no model is called, whoever holds the conversation. With a person holding it the action and the text are the same, the assignee does not change, the person sees the text in the conversation, and the hand-over to a team is skipped (it would take the conversation from them).
+
+### A repeated tap
+
+Each option runs at most once per dispatch. `ProactiveTap` (`proactive_taps`) keeps one row per tapped message, unique on the instance and Chatwoot message id, so a second delivery of the same message (Chatwoot delivers one per bot route) answers nothing again. A fixed action's row then claims `runKey` (`<dispatch id>:<option index>`, unique), and only the row that holds it runs the tool. Another tap on the same option finds the key taken, waits up to `REPEAT_WAIT_MS` for the first one to finish, and resends the text the first one sent, without running the tool, with outcome `repeated`. If the first one is still running at the end of the wait, it sends nothing (the first one answers when it ends). A tap on a different option of the same dispatch runs that option's own action. The row stores the option, the outcome (`running`, `succeeded`, `failed`, `repeated`, `agent`), the tool's name, a short detail on failure and the text sent, and the dispatch list returns it (`taps`).
+
+### The tap's record
+
+Every tap the module answers for is recorded in the agent's thread, also in test mode and when a person holds the conversation, through the same queue as the send record (`armIngest`, role `proactive_record`). The record carries `tap: true`, so it takes the thread id `proactive-tap:<message id>` and the queue key `<thread>:<message id>:tap`, which never collide with the customer's own message (`ingest:<message id>`). The text (`renderTapRecord`, pt-BR) names the message and when it was sent and the option tapped, and then:
+
+- for a fixed action: the tool that ran, whether it succeeded or failed (a failed one says not to tell the customer it worked), the response or the failure detail inside a fence, and the text the customer got, which the agent must not repeat. A repeated tap says the action was not run again.
+- for an option left to the agent: that no automatic action ran, the dispatch's data inside a fence, and that the tap arrives as the customer's message. The record is queued before the turn, so the drain puts it before the customer's message in the thread.
+
+`PROACTIVE_PROMPT_SECTION` tells the agent how to read both kinds.
+
 ## Delivery and failure
 
 Chatwoot's `message_updated` for the outgoing template is matched to its dispatch by instance and message id (`observeProactiveDelivery`, called from the Agent Bot webhook). The template carries the dispatch's `sendId` in `content_attributes.fazer_ai_send_id` (`ChatwootClient.sendTemplate`), which the fork keeps on the message and returns on every `message_updated`, so a report is matched by that id first: one that arrives before the send stored the message id finds its own dispatch, links the id there, and is never taken for an agent reply to resend. Two dispatches of the same text to the same conversation never trade reports. A delivery status moves `sent` to `delivered` to `read`, never back, by one compare-and-set over every lower status. An `external_error` or a `failed` status ends the dispatch `failed` with the channel's error as `reason` (a number without WhatsApp, for example), and the usual channel-failure resend does not run for it.
@@ -90,13 +130,16 @@ Every dispatch that ends `failed` or `not_sent` emits the outbound webhook event
 
 ## Configuration surfaces
 
-- Console: the agent editor's "Proactive messages" tab (hidden for voice and monitoring agents). It lists the definitions, edits one with the inbox picker and its capability warning, the template picker, the variable to field mapping, the options read off the quick-reply buttons and the answer window, shows a copyable example payload with the receptor URL of a `GENERIC` integration, and lists each definition's recent dispatches with status and reason.
-- REST, `/v1/proactive-messages`: `GET /?agentId=`, `GET /inboxes?agentId=` (each inbox's capability and templates), `GET /:id`, `POST /` (with `agentId` in the body), `PATCH /:id` (only the fields it names change, the rest keep their stored values), `DELETE /:id`, `GET /:id/dispatches?limit=` (newest first, up to 100). Writes are audited as `proactive_message.create`, `.update` and `.delete`.
-- MCP: `proactive_message_list`, `proactive_message_inboxes`, `proactive_message_dispatches` (read scope), `proactive_message_create`, `proactive_message_update`, `proactive_message_delete` (dry run first).
+- Console: the agent editor's "Proactive messages" tab (hidden for voice and monitoring agents). It lists the definitions, edits one with the inbox picker and its capability warning, the template picker, the variable to field mapping, the options read off the quick-reply buttons (each with its behavior: "Left to the agent" or "Fixed action", which picks one of the workspace's HTTP or code tools, maps each of its arguments to a fixed value or `{{data.<field>}}`, and sets the team hand-over, labels, resolve and the three reply choices) and the answer window, shows a copyable example payload with the receptor URL of a `GENERIC` integration, and lists each definition's recent dispatches with status and reason, and each tap with its option and outcome.
+- REST, `/v1/proactive-messages`: `GET /?agentId=`, `GET /inboxes?agentId=` (each inbox's capability and templates), `GET /:id`, `POST /` (with `agentId` in the body), `PATCH /:id` (only the fields it names change, the rest keep their stored values), `DELETE /:id`, `GET /:id/dispatches?limit=` (newest first, up to 100, each with its taps). Writes are audited as `proactive_message.create`, `.update` and `.delete`.
+- MCP: `proactive_message_list`, `proactive_message_inboxes`, `proactive_message_dispatches` (read scope), `proactive_message_create`, `proactive_message_update`, `proactive_message_delete` (dry run first). An option's `behavior` is `agent` or `action`, with the action's settings in `action`.
 
 ## Limits of v1
 
 - Only the official WhatsApp API sends. A session (Baileys, Z-API) inbox cannot send a template and is refused.
-- An option's behavior is always `agent`. A fixed action per option (a tap that confirms in the operator's system without a turn) is the next step and the stored shape is ready for it.
+- A tap is recognized only on the official WhatsApp API inbox, through Chatwoot's `button_reply` and `in_reply_to`.
+- The options a tap is matched against are the definition's current ones: an option renamed after a send no longer matches that send's button.
+- A fixed action does not pass the contact-authentication or business-hours gates, and fills no contact placeholder of an HTTP tool.
+- A fixed action whose process died mid-run leaves its row `running`: a later tap on that option waits and then sends nothing, and the option does not run again for that dispatch.
 - Deleting a definition keeps its dispatches (the reference is cleared), but they leave the console: each one's status is still answered by `event_id` on the receptor. A later dispatch with that key is refused `unknown_key`.
 - The Agent Bot webhook carries no top-level message `status` (chatwoot.md), so `delivered` and `read` do not arrive on the supported path, and a dispatch rests at `sent`. A failure does arrive, as `external_error`.

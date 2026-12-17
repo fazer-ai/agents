@@ -324,6 +324,7 @@
     "proactiveMessageNotFound": "Proactive message not found.",
     "proactiveOptionNoButton": "Option {{index}} names no quick-reply button of template \"{{name}}\".",
     "proactiveOptionRepeated": "Two options name button {{index}}.",
+    "proactiveOptionToolMissing": "Option {{index}} runs a tool that does not exist in this workspace.",
     "proEdition": "This feature requires the Pro edition",
     "promptConditionAttribute": "{{field}}, line {{line}}: {{name}} is not selected in Data in context. Select the attribute there, or remove it from the condition.",
     "promptConditionExpression": "{{field}}, line {{line}}: a condition cannot use filters (|), ranges or brackets. Compare a name with a value, as in contato.plano == \"pro\". To write {% as text, put a space between the two characters.",

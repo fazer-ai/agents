@@ -27,16 +27,45 @@ export interface ProactiveTemplate {
   buttonFields: string[];
 }
 
-// What a tap on an option runs. Only `agent` exists now: the tap reaches the agent as the customer's
-// answer, and the agent decides. The field is an object so a fixed action can carry its own settings.
-export const OPTION_BEHAVIORS = ["agent"] as const;
+// What a tap on an option runs. `agent`: the tap reaches the agent as the customer's answer, and the
+// agent decides. `action`: one of the account's tools runs with arguments filled from the dispatch
+// data, with no model turn, and the customer gets a fixed text back.
+export const OPTION_BEHAVIORS = ["agent", "action"] as const;
 export type OptionBehaviorType = (typeof OPTION_BEHAVIORS)[number];
+
+export const ACTION_TOOL_KINDS = ["http", "code"] as const;
+export type ActionToolKind = (typeof ACTION_TOOL_KINDS)[number];
+export const ACTION_ARGS_MAX = 30;
+export const ACTION_ARG_VALUE_MAX = 1000;
+export const ACTION_LABELS_MAX = 10;
+export const ACTION_REPLY_MAX = 1000;
+
+// A fixed action: the tool, the value of each of its arguments (text that may carry
+// `{{data.<field>}}`), what else happens after a success, and the text the customer gets back.
+export interface ProactiveActionBehavior {
+  type: "action";
+  tool: { kind: ActionToolKind; id: string };
+  args: Record<string, string>;
+  handoffTeamId: number | null;
+  labels: string[];
+  resolve: boolean;
+  reply: {
+    success: string;
+    failure: string;
+    // A path into the tool's answer whose value is sent instead of the success text, when present.
+    field: string | null;
+  };
+}
+
+export type ProactiveOptionBehavior =
+  | { type: "agent" }
+  | ProactiveActionBehavior;
 
 // One option per template button, by the button's position in the template.
 export interface ProactiveOption {
   index: number;
   text: string;
-  behavior: { type: OptionBehaviorType };
+  behavior: ProactiveOptionBehavior;
 }
 
 const fieldName = z.string().regex(PROACTIVE_FIELD_PATTERN);
@@ -53,6 +82,40 @@ export const proactiveTemplateSchema = z.object({
     .default([]),
 });
 
+const ARG_NAME = /^[A-Za-z0-9_]{1,64}$/;
+const FIELD_PATH = /^[A-Za-z0-9_$-]+(\.[A-Za-z0-9_$-]+)*$/;
+
+const actionBehaviorSchema = z.object({
+  type: z.literal("action"),
+  tool: z.object({
+    kind: z.enum(ACTION_TOOL_KINDS),
+    id: z.string().regex(/^\d{1,18}$/),
+  }),
+  args: z
+    .record(z.string().regex(ARG_NAME), z.string().max(ACTION_ARG_VALUE_MAX))
+    .refine((a) => Object.keys(a).length <= ACTION_ARGS_MAX, {
+      message: `at most ${ACTION_ARGS_MAX} arguments`,
+    })
+    .default({}),
+  handoffTeamId: z.number().int().positive().nullable().default(null),
+  labels: z
+    .array(z.string().trim().min(1).max(255))
+    .max(ACTION_LABELS_MAX)
+    .default([]),
+  resolve: z.boolean().default(false),
+  reply: z.object({
+    success: z.string().trim().min(1).max(ACTION_REPLY_MAX),
+    failure: z.string().trim().min(1).max(ACTION_REPLY_MAX),
+    field: z
+      .string()
+      .trim()
+      .max(200)
+      .regex(FIELD_PATH)
+      .nullable()
+      .default(null),
+  }),
+});
+
 export const proactiveOptionSchema = z.object({
   index: z
     .number()
@@ -61,7 +124,10 @@ export const proactiveOptionSchema = z.object({
     .max(PROACTIVE_OPTIONS_MAX - 1),
   text: z.string().trim().min(1).max(64),
   behavior: z
-    .object({ type: z.enum(OPTION_BEHAVIORS) })
+    .discriminatedUnion("type", [
+      z.object({ type: z.literal("agent") }),
+      actionBehaviorSchema,
+    ])
     .default({ type: "agent" }),
 });
 
@@ -158,4 +224,49 @@ export function normalizePhone(raw: string): string | null {
   const digits = stripped.startsWith("+") ? stripped.slice(1) : stripped;
   if (!/^[1-9]\d{7,14}$/.test(digits)) return null;
   return `+${digits}`;
+}
+
+const DATA_PLACEHOLDER = /\{\{\s*data\.([A-Za-z0-9_.-]{1,64})\s*\}\}/g;
+const WHOLE_PLACEHOLDER = /^\{\{\s*data\.([A-Za-z0-9_.-]{1,64})\s*\}\}$/;
+
+// The arguments a fixed action hands its tool, from the dispatch data. A value that is a single
+// placeholder takes the field as the data holds it (a number stays a number), so a tool's integer
+// argument can be filled. Otherwise each placeholder is replaced by the field as text. An argument whose
+// only placeholder names a field the data lacks is left out, so the tool's own schema says what is
+// missing, instead of receiving an empty value it would take as an answer.
+export function renderActionArgs(
+  args: Record<string, string>,
+  data: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, template] of Object.entries(args)) {
+    const whole = WHOLE_PLACEHOLDER.exec(template.trim());
+    if (whole) {
+      const v = data[whole[1] as string];
+      if (
+        typeof v === "string" ||
+        typeof v === "boolean" ||
+        (typeof v === "number" && Number.isFinite(v))
+      )
+        out[name] = v;
+      continue;
+    }
+    out[name] = template.replace(
+      DATA_PLACEHOLDER,
+      (_m, field: string) => dataFieldText(data, field) ?? "",
+    );
+  }
+  return out;
+}
+
+// What a tap on a template button carries to name the option: the button's payload, which is its
+// title, since a send sets no payload on a quick-reply button and WhatsApp then answers with the
+// title. Null when no option of the definition is that button.
+export function optionForTap(
+  options: readonly ProactiveOption[],
+  buttonId: string,
+): ProactiveOption | null {
+  const id = buttonId.trim();
+  if (id === "") return null;
+  return options.find((o) => o.text.trim() === id) ?? null;
 }

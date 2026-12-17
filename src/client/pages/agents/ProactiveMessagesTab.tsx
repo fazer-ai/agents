@@ -26,6 +26,11 @@ import {
   PROACTIVE_NAME_MAX,
 } from "@/modules/proactive-messages/definition";
 import {
+  ProactiveOptionEditor,
+  TapOutcomeBadge,
+  useActionChoices,
+} from "./ProactiveOptionEditor";
+import {
   dispatchStatusVariant,
   emptyProactiveForm,
   examplePayload,
@@ -54,6 +59,12 @@ type Dispatch = {
   status: string;
   reason: string | null;
   createdAt: string | Date;
+  taps?: Array<{
+    optionText: string;
+    outcome: string;
+    detail: string | null;
+    createdAt: string | Date;
+  }>;
 };
 type GenericIntegration = { id: string; name: string };
 
@@ -198,6 +209,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
 
       {editing && (
         <DefinitionForm
+          agentId={agentId}
           form={editing.form}
           inboxes={inboxes}
           isNew={editing.id === null}
@@ -240,6 +252,7 @@ export function ProactiveMessagesTab({ agentId }: { agentId: string }) {
 }
 
 function DefinitionForm({
+  agentId,
   form,
   inboxes,
   isNew,
@@ -249,6 +262,7 @@ function DefinitionForm({
   onCancel,
   onSave,
 }: {
+  agentId: string;
   form: ProactiveForm;
   inboxes: ProactiveInboxView[];
   isNew: boolean;
@@ -264,6 +278,7 @@ function DefinitionForm({
   const chosen =
     templates.find((tp) => templateKey(tp) === form.templateKey) ?? null;
   const variables = chosen ? templateVariables(chosen) : null;
+  const choices = useActionChoices(agentId);
 
   return (
     <Card className="flex flex-col gap-4 p-4">
@@ -438,20 +453,25 @@ function DefinitionForm({
               label={t("proactive.options", "Options")}
               hint={t(
                 "proactive.optionsHint",
-                "One per button. A tap reaches the agent as the customer's answer, and the agent decides what to do.",
+                "One per button. Each is left to the agent or runs a fixed action. Typing the button's text instead of tapping it always reaches the agent.",
               )}
             >
-              <ul className="flex flex-col gap-1.5">
+              <ul className="flex flex-col gap-2">
                 {form.options.map((o) => (
-                  <li
+                  <ProactiveOptionEditor
                     key={o.index}
-                    className="border-border flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
-                  >
-                    <span className="text-text-primary">{o.text}</span>
-                    <Badge>
-                      {t("proactive.behaviorAgent", "Left to the agent")}
-                    </Badge>
-                  </li>
+                    agentId={agentId}
+                    option={o}
+                    choices={choices}
+                    onChange={(next) =>
+                      onChange({
+                        ...form,
+                        options: form.options.map((x) =>
+                          x.index === next.index ? next : x,
+                        ),
+                      })
+                    }
+                  />
                 ))}
               </ul>
             </FormField>
@@ -699,6 +719,20 @@ function DefinitionCard({
                   {new Date(x.createdAt).toLocaleString()}
                 </span>
                 {x.reason && <span className="text-error">{x.reason}</span>}
+                {(x.taps ?? []).map((tap) => (
+                  <span
+                    key={`${tap.optionText}:${String(tap.createdAt)}`}
+                    className="text-text-secondary flex basis-full flex-wrap items-center gap-1.5 pl-2"
+                  >
+                    {t("proactive.tapOn", 'Tapped "{{option}}"', {
+                      option: tap.optionText,
+                    })}
+                    <TapOutcomeBadge outcome={tap.outcome} />
+                    {tap.outcome === "failed" && tap.detail && (
+                      <span className="text-error">{tap.detail}</span>
+                    )}
+                  </span>
+                ))}
               </li>
             ))}
           </ul>

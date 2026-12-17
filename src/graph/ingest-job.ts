@@ -46,8 +46,12 @@ const DEFER_ON_TURN_MS = 60_000;
 export function ingestDedupeKey(
   graphThreadId: string,
   messageId: number,
+  record?: ProactiveRecordMeta,
 ): string {
-  return `${ingestKeyPrefix(graphThreadId)}${messageId}`;
+  const key = `${ingestKeyPrefix(graphThreadId)}${messageId}`;
+  // NOTE: a tap record shares its message id with the customer's own message, whose append would
+  // otherwise replace it in the queue.
+  return record?.tap === true ? `${key}:tap` : key;
 }
 
 // The fallback's own key, one per message like the append's.
@@ -220,7 +224,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
     fallback
       ? ingestFallbackKey(armed.graphThreadId, armed.messageId)
-      : ingestDedupeKey(armed.graphThreadId, armed.messageId),
+      : ingestDedupeKey(armed.graphThreadId, armed.messageId, armed.record),
   );
   const payloadSecret = encryptJson(params.text);
   const payload = {
@@ -246,6 +250,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
       ? {
           recordDispatchId: params.record.dispatchId,
           recordAnswerUntil: params.record.answerUntil?.toISOString() ?? null,
+          ...(params.record.tap === true ? { recordTap: true } : {}),
         }
       : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
@@ -263,7 +268,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     kind: fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
     dedupeKey: fallback
       ? ingestFallbackKey(params.graphThreadId, params.messageId)
-      : ingestDedupeKey(params.graphThreadId, params.messageId),
+      : ingestDedupeKey(params.graphThreadId, params.messageId, params.record),
     // NOTE: The key names ONE message, so a re-arm is that same append being armed again, never a
     // second one. The row is also deleted on DONE (JOB_DELETE_ON_DONE), so a completed ingest
     // leaves nothing for a later arm to inherit in the first place.
@@ -379,6 +384,7 @@ function parsePayload(
           record: {
             dispatchId: s("recordDispatchId") ?? "",
             answerUntil: answerUntilOf(s("recordAnswerUntil")),
+            ...(payload.recordTap === true ? { tap: true } : {}),
           },
         }
       : {}),
@@ -472,7 +478,8 @@ export async function ingestHandler(
   // A proactive message's send record is done with: the dispatch stops owing it, here and only here,
   // so a job a worker of an earlier release dropped (it cannot read the role) leaves it owed and queued
   // again (docs/proactive-messages.md).
-  const recordDispatch = p.record?.dispatchId ?? "";
+  const recordDispatch =
+    p.record?.tap === true ? "" : (p.record?.dispatchId ?? "");
   if (/^\d+$/.test(recordDispatch))
     await runScopedOn(base, sysCtx(tenantId), (db) =>
       db.proactiveDispatch.updateMany({

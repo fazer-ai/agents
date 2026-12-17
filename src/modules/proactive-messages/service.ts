@@ -47,6 +47,19 @@ export interface ProactiveDefinitionDto {
   updatedAt: Date;
 }
 
+// A customer's tap on one of the dispatch's options, and what came of it.
+export interface ProactiveTapDto {
+  optionIndex: number;
+  optionText: string;
+  behavior: string;
+  // `running`, `succeeded`, `failed`, `repeated` or `agent`.
+  outcome: string;
+  toolName: string | null;
+  detail: string | null;
+  replyText: string | null;
+  createdAt: Date;
+}
+
 export interface ProactiveDispatchDto {
   id: string;
   eventId: string;
@@ -59,6 +72,8 @@ export interface ProactiveDispatchDto {
   sentAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  // Oldest first. Empty on a dispatch nobody answered with a tap.
+  taps: ProactiveTapDto[];
 }
 
 const SELECT = {
@@ -249,6 +264,35 @@ function assertOptionsDistinct(options: ProactiveOption[]): void {
   }
 }
 
+// A fixed action names one of the workspace's own tools: a reference to a tool that does not exist
+// is refused at the save, not discovered at the customer's tap.
+async function assertActionToolsExist(
+  db: ScopedDb,
+  options: ProactiveOption[],
+): Promise<void> {
+  for (const o of options) {
+    if (o.behavior.type !== "action") continue;
+    const { kind, id } = o.behavior.tool;
+    // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
+    const where = { id: BigInt(id) };
+    const found =
+      kind === "code"
+        ? await db.codeToolDefinition.findUnique({
+            where,
+            select: { id: true },
+          })
+        : await db.toolDefinition.findUnique({ where, select: { id: true } });
+    if (!found)
+      throw new AppError(
+        `option ${o.index + 1} runs a tool that does not exist in this workspace`,
+        400,
+        "errors.proactiveOptionToolMissing",
+        { index: o.index + 1 },
+        "options",
+      );
+  }
+}
+
 function definitionChanged(): AppError {
   return new AppError(
     "this proactive message was changed by someone else since it was read; load it again and repeat the change",
@@ -312,6 +356,7 @@ export async function assertProactiveDefinitionCreatable(
       select: { id: true },
     });
     if (taken) throw keyTaken(data.key);
+    await assertActionToolsExist(db, data.options);
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
     return requireAgentInbox(db, agentId, BigInt(data.inboxId));
   });
@@ -402,6 +447,7 @@ export async function assertProactiveDefinitionUpdatable(
       });
       if (taken) throw keyTaken(merged.key);
     }
+    await assertActionToolsExist(db, merged.options);
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
     return requireAgentInbox(db, agentId, BigInt(merged.inboxId));
   });
@@ -481,6 +527,7 @@ export async function deleteProactiveDefinition(
 }
 
 export const DISPATCH_LIST_MAX = 100;
+const TAPS_PER_DISPATCH_MAX = 20;
 
 // The definition's recent dispatches, newest first: what the console lists with each one's state and
 // the reason it stopped.
@@ -501,6 +548,12 @@ export async function listProactiveDispatches(
       where: { definitionId },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take,
+      include: {
+        taps: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          take: TAPS_PER_DISPATCH_MAX,
+        },
+      },
     });
     return rows.map(dispatchDto);
   });
@@ -518,6 +571,16 @@ export function dispatchDto(r: {
   sentAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  taps?: Array<{
+    optionIndex: number;
+    optionText: string;
+    behavior: string;
+    outcome: string;
+    toolName: string | null;
+    detail: string | null;
+    replyText: string | null;
+    createdAt: Date;
+  }>;
 }): ProactiveDispatchDto {
   return {
     id: String(r.id),
@@ -531,6 +594,16 @@ export function dispatchDto(r: {
     sentAt: r.sentAt,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
+    taps: (r.taps ?? []).map((t) => ({
+      optionIndex: t.optionIndex,
+      optionText: t.optionText,
+      behavior: t.behavior,
+      outcome: t.outcome,
+      toolName: t.toolName,
+      detail: t.detail,
+      replyText: t.replyText,
+      createdAt: t.createdAt,
+    })),
   };
 }
 

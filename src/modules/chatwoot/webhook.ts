@@ -192,8 +192,16 @@ import {
 } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
+import {
+  chatwootConversationActions,
+  chatwootTapOf,
+} from "@/modules/proactive-messages/chatwoot-channel";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import { observeProactiveDelivery } from "@/modules/proactive-messages/dispatch";
+import {
+  handleProactiveTap,
+  type TapDeps,
+} from "@/modules/proactive-messages/tap";
 import {
   announceErasedDeaths,
   cancelPendingJob,
@@ -1744,6 +1752,8 @@ export interface ProcessChatwootParams {
   deliveryRowId: bigint;
   agentBotId: number | null;
   normalized: NormalizedChatwootEvent;
+  // A proactive message tap's seams (tests): the tool runner and the clock.
+  tapDeps?: Pick<TapDeps, "runTool" | "now" | "sleep">;
   // Which state the opening CAS claims from. Omitted = "PENDING", a delivery arriving. "DEAD" is a
   // recovery taking back a row the sweep gave up on; see the CAS for why it is one statement.
   claimFrom?: "PENDING" | "DEAD";
@@ -6331,12 +6341,56 @@ async function processDelivery(
   // A verdict from the gate is final; without one the pass asks for itself.
   const admissionFromGate = (): EagerMediaOwner["admission"] =>
     gate.verdict ?? "unverified";
+  // A tap on an option of a proactive message of ours, asked before any model and whoever holds the
+  // conversation (docs/proactive-messages.md): a fixed action answers it here and consumes it, and an
+  // option left to the agent queues its record and lets the message on. Not on an observer's route
+  // nor on a replay that owes memory only, which never speak.
+  const tap =
+    isNewIncoming &&
+    !observing &&
+    command === null &&
+    rt !== null &&
+    params.owesMemoryOnly !== true &&
+    n.conversationId !== null
+      ? chatwootTapOf(n.message ?? null)
+      : null;
+  if (tap !== null && n.conversationId !== null) {
+    const verdict = await handleProactiveTap({
+      tenantId: params.tenantId,
+      conversation: {
+        chatwootInstanceId: params.instanceId,
+        chatwootConversationId: n.conversationId,
+      },
+      tap,
+      base,
+      deps: {
+        ...params.tapDeps,
+        actions: (a) =>
+          chatwootConversationActions({
+            ...a,
+            deps: {
+              base,
+              ...(params.deps?.makeClient
+                ? { makeClient: params.deps.makeClient }
+                : {}),
+            },
+          }),
+      },
+    });
+    if (verdict === "consumed") {
+      consumed = true;
+      await dispenseConsumed();
+      if (!owesMemoryOnlyRecorded) await recordOwesMemoryOnly();
+    }
+  }
+
   // NOTE: `act || commandActive`: a control command is the OPERATOR driving the tooling, so bot
   // ownership is not its business, and a human-held conversation is exactly where /reset must work
   // (with a `User` assignee, `act` alone refuses both commands). The fence stays `commandActive`: for
   // any other agent these are customer text.
 
   if (
+    !consumed &&
     (act || commandActive) &&
     isNewIncoming &&
     !observing &&

@@ -1694,7 +1694,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "proactive_message_dispatches",
       {
         description:
-          "A proactive message's recent dispatches, newest first, with status and the reason one stopped.",
+          "A proactive message's recent dispatches, newest first, with status, the reason one stopped and the taps on its options with their outcome.",
         inputSchema: {
           proactive_message_id: z.string(),
           limit: z.number().int().min(1).max(100).optional(),
@@ -3552,7 +3552,23 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
         .min(0)
         .max(PROACTIVE_OPTIONS_MAX - 1),
       text: z.string(),
-      behavior: z.literal("agent").optional(),
+      behavior: z.enum(["agent", "action"]).optional(),
+      action: z
+        .object({
+          tool_kind: z.enum(["http", "code"]),
+          tool_id: z.string(),
+          args: z.record(z.string(), z.unknown()).optional(),
+          handoff_team_id: z.number().int().nullable().optional(),
+          labels: z.array(z.string()).optional(),
+          resolve: z.boolean().optional(),
+          reply_success: z.string(),
+          reply_failure: z.string(),
+          reply_field: z.string().nullable().optional(),
+        })
+        .optional()
+        .describe(
+          "For behavior action: runs once per dispatch, args may use {{data.<field>}}, then handoff, labels, resolve. The customer gets reply_failure on error, else the reply_field path of the answer or reply_success.",
+        ),
     });
     const proactiveWriteArgs = {
       key: z.string().optional(),
@@ -3576,7 +3592,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "proactive_message_create",
       {
         description:
-          "Register a proactive message on an agent. key (unique in the workspace) is what the external system sends as `message`. template names an approved template of inbox_id. body_fields/header_fields map each variable, in order, to a dispatch data field, button_fields one per button (the field ending a dynamic URL, else empty). options: one per quick-reply button. Creates NOTHING unless dry_run is false.",
+          "Register a proactive message on an agent. key (unique in the workspace) is what the external system sends as `message`. template names an approved template of inbox_id. body_fields/header_fields map each variable, in order, to a dispatch data field, button_fields one per button (the field ending a dynamic URL, else empty). options: one per quick-reply button, behavior `agent` (default) or `action` (a fixed tool run, no model). Creates NOTHING unless dry_run is false.",
         inputSchema: { agent_id: z.string(), ...proactiveWriteArgs },
       },
       async (

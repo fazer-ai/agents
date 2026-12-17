@@ -6,6 +6,7 @@ import { ForbiddenError, TenantTargetRequiredError } from "@/lib/errors";
 import { instanceIdentity } from "@/lib/instance";
 import type { TenantContext } from "@/lib/tenancy";
 import {
+  ACTION_LABELS_MAX,
   ANSWER_WINDOW_HOURS_MAX,
   ANSWER_WINDOW_HOURS_MIN,
   PROACTIVE_OPTIONS_MAX,
@@ -30,6 +31,7 @@ import {
 // translate('errors.proactiveKeyTaken', 'Another proactive message of this workspace already uses the key "{{key}}".')
 // translate('errors.proactiveOptionNoButton', 'Option {{index}} names no quick-reply button of template "{{name}}".')
 // translate('errors.proactiveOptionRepeated', 'Two options name button {{index}}.')
+// translate('errors.proactiveOptionToolMissing', 'Option {{index}} runs a tool that does not exist in this workspace.')
 
 // Proactive message definitions (docs/proactive-messages.md): what an external system fires by key
 // through the GENERIC receptor, per agent. TENANT_ADMIN.
@@ -66,6 +68,77 @@ const templateSchema = t.Object({
   ),
 });
 
+const agentBehavior = t.Object(
+  {
+    type: t.Literal("agent", {
+      description:
+        "No fixed action: the tap reaches the agent as the customer's answer, with a record of it.",
+    }),
+  },
+  { description: "Left to the agent." },
+);
+
+const actionBehavior = t.Object(
+  {
+    type: t.Literal("action", {
+      description:
+        "A fixed action: the tool runs with no model turn and the customer gets a fixed text back.",
+    }),
+    tool: t.Object(
+      {
+        kind: t.Union([t.Literal("http"), t.Literal("code")], {
+          description: "An HTTP tool or a code tool of this workspace.",
+        }),
+        id: t.String({ description: "The tool's id (BigInt string)." }),
+      },
+      { description: "The tool the tap runs." },
+    ),
+    args: t.Optional(
+      t.Record(t.String(), t.String(), {
+        description:
+          "The value of each argument of the tool. `{{data.<field>}}` is replaced by that field of the dispatch data, and a value that is only that placeholder keeps the field's type.",
+      }),
+    ),
+    handoffTeamId: t.Optional(
+      t.Union([t.Integer({ minimum: 1 }), t.Null()], {
+        description:
+          "A Chatwoot team to hand the conversation to after a success. Skipped while a person holds the conversation.",
+      }),
+    ),
+    labels: t.Optional(
+      t.Array(t.String(), {
+        maxItems: ACTION_LABELS_MAX,
+        description:
+          "Labels added to the conversation after a success, keeping the ones it has.",
+      }),
+    ),
+    resolve: t.Optional(
+      t.Boolean({
+        description: "Resolve the conversation after a success.",
+      }),
+    ),
+    reply: t.Object(
+      {
+        success: t.String({
+          description: "The text the customer gets when the tool succeeds.",
+        }),
+        failure: t.String({
+          description:
+            "The text the customer gets when the tool fails (an error, or an HTTP status outside 2xx).",
+        }),
+        field: t.Optional(
+          t.Union([t.String(), t.Null()], {
+            description:
+              "A path into the tool's answer (`a.b.0.c`) whose value is sent instead of the success text. The success text when the field is missing.",
+          }),
+        ),
+      },
+      { description: "What the customer receives." },
+    ),
+  },
+  { description: "A fixed action." },
+);
+
 const optionSchema = t.Object({
   index: t.Integer({
     minimum: 0,
@@ -74,15 +147,10 @@ const optionSchema = t.Object({
   }),
   text: t.String({ description: "The button's text." }),
   behavior: t.Optional(
-    t.Object(
-      {
-        type: t.Literal("agent", {
-          description:
-            "What a tap runs. `agent`: no fixed action, the tap reaches the agent as the customer's answer.",
-        }),
-      },
-      { description: "What a tap on this option runs." },
-    ),
+    t.Union([agentBehavior, actionBehavior], {
+      description:
+        "What a tap on this option runs. Default `agent`. Each option runs its action at most once per dispatch.",
+    }),
   ),
 });
 
@@ -279,7 +347,7 @@ export const proactiveMessagesController = new Elysia({
       requireRole: "TENANT_ADMIN",
       detail: doc(
         "List proactive message dispatches",
-        "The definition's recent dispatches, newest first, with status and the reason one stopped.",
+        "The definition's recent dispatches, newest first, with status, the reason one stopped and each tap on its options with its outcome.",
       ),
       params: idParams,
       query: t.Object({

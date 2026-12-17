@@ -58,6 +58,7 @@ const TENANT_SCOPED_MODELS = new Set<string>([
   "InboundDelivery",
   "ProactiveMessageDefinition",
   "ProactiveDispatch",
+  "ProactiveTap",
   "ConversionEvent",
   "WebhookSubscription",
   "OutboundWebhookDelivery",

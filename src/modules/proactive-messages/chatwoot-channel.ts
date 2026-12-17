@@ -348,7 +348,8 @@ export function chatwootConversationActions(p: {
       const live = parseLiveConversation(
         await c.getConversation(conversation.chatwootConversationId),
       );
-      if (live === null)
+      // An answer without `meta` says nothing of who holds it, which is no read at all.
+      if (live === null || !live.assigneeStated)
         throw new Error("the conversation could not be read from Chatwoot");
       return live.assigneeType === "User";
     },

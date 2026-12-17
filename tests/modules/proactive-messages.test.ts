@@ -1930,4 +1930,35 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       expect((await dispatchOf(`ev-race-status-${i}`)).status).toBe("read");
     }
   });
+  test("options saved unchecked while the templates could not be read are checked again before a send, and a swapped pair is not sent", async () => {
+    cw = fakeChatwoot();
+    const unreadable = {
+      ...serviceDeps(),
+      channel: (a: bigint) => ({
+        ...channelFor({ tenantId, agentId: a }),
+        templates: async () => {
+          throw new Error("down");
+        },
+      }),
+    };
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "trocado-sem-checagem",
+        options: [
+          { index: 0, text: "Remarcar", behavior: { type: "agent" } },
+          { index: 1, text: "Confirmar", behavior: { type: "agent" } },
+        ],
+      }),
+      unreadable,
+    );
+    const before = cw.state.sent.length;
+    await fire(event("ev-trocado", { message: "trocado-sem-checagem" }));
+    const row = await dispatchOf("ev-trocado");
+    expect(row.status).toBe("failed");
+    expect(row.reason ?? "").toContain("template_unusable");
+    expect(cw.state.sent.length).toBe(before);
+    await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
+  });
 });

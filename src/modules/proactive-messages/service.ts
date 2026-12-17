@@ -26,7 +26,7 @@ import {
   readProactiveOptions,
   readProactiveTemplate,
 } from "./definition";
-import { proactiveTemplateProblem } from "./template";
+import { proactiveOptionsProblem, proactiveTemplateProblem } from "./template";
 
 // The definitions an operator registers on an agent (docs/proactive-messages.md), and the dispatch
 // history the console lists under each. One core for the three transports: the REST routes, the MCP
@@ -235,32 +235,16 @@ async function assertTemplateUsable(
       problem.params,
       "template",
     );
-  const def = defs.find(
-    (d) =>
-      d.name === template.name &&
-      d.language.toLowerCase() === template.language.toLowerCase(),
-  );
-  for (const o of options) {
-    const button = def?.buttons[o.index];
-    if (def && button?.type !== "QUICK_REPLY")
-      throw new AppError(
-        `option ${o.index + 1} names no quick-reply button of template "${template.name}"`,
-        400,
-        "errors.proactiveOptionNoButton",
-        { index: o.index + 1, name: template.name },
-        "options",
-      );
-    // A tap names its option by the button's text, so an option whose text is another button's would
-    // run that other button's action.
-    if (button && optionKey(button.text) !== optionKey(o.text))
-      throw new AppError(
-        `option ${o.index + 1} is "${o.text}" but that button of template "${template.name}" reads "${button.text}"`,
-        400,
-        "errors.proactiveOptionTextMismatch",
-        { index: o.index + 1, text: o.text, button: button.text },
-        "options",
-      );
-  }
+  // The same check the dispatch asks again before a send (template.ts).
+  const optionsProblem = proactiveOptionsProblem(template, options, defs);
+  if (optionsProblem)
+    throw new AppError(
+      optionsProblem.message,
+      400,
+      `errors.${optionsProblem.key}`,
+      optionsProblem.params,
+      "options",
+    );
 }
 
 function assertOptionsDistinct(options: ProactiveOption[]): void {

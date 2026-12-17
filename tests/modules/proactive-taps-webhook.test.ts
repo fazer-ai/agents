@@ -581,4 +581,24 @@ describe.skipIf(!dbUp)("a tap through the Agent Bot webhook", () => {
     ]);
     expect([...labels].sort()).toEqual(["confirmado", "vip"]);
   });
+  test("a live read that does not say who holds the conversation is no read: the hand-over is skipped", async () => {
+    const client = {
+      // An answer with an id and a status, and no `meta`.
+      getConversation: async (conv: number) => ({ id: conv, status: "open" }),
+    };
+    const actions = chatwootConversationActions({
+      tenantId,
+      agentId,
+      deps: {
+        base: appDb,
+        makeClient: (async () => client as unknown as ChatwootClient) as never,
+      },
+    });
+    await expect(
+      actions.heldByPerson({
+        chatwootInstanceId: instanceId,
+        chatwootConversationId: 1,
+      }),
+    ).rejects.toThrow();
+  });
 });

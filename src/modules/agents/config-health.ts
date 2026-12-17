@@ -47,6 +47,9 @@ export interface VaultRefFacts {
   // Whether the stored value is the shape `kind` declares (secretValueFitsKind, computed server-side
   // so no secret crosses the wire). True for a pending entry, which has no value yet.
   valueFitsKind: boolean;
+  // False when the current ENCRYPTION_KEY cannot decrypt the stored value: the runtime treats the
+  // entry as absent until its secret is entered again. Absent reads as readable.
+  readable?: boolean;
 }
 
 // Live configuration-health checks for the agent editor (item 1): detect features that are turned on
@@ -113,7 +116,12 @@ export type ConfigIssueKey =
   // agent, which reads a schedule Chatwoot cannot see, serves the customer through it.
   | "outOfHoursBoth"
   | "outOfHoursChatwoot"
-  | "textCap";
+  | "textCap"
+  // The tenant's Langfuse credential, and the credential of an MCP connection granted to this agent,
+  // when the current ENCRYPTION_KEY cannot decrypt them. Raised for that state only: tracing is
+  // optional, and an MCP connection's other states are its own editor's to report.
+  | "langfuse"
+  | "mcpCredential";
 
 export interface ConfigIssue {
   key: ConfigIssueKey;
@@ -146,6 +154,12 @@ export interface ConfigIssue {
   // travels outbound. The fix is a different credential, not filling this one in, so it deep-links to
   // the field like a missing credential does rather than to the vault fill modal.
   wrongKind?: boolean;
+  // When true, the credential exists and is filled, and the current ENCRYPTION_KEY cannot decrypt it
+  // (a key rotation that skipped it). The fix is to enter its secret again, so like `pending` it
+  // carries `vaultId` and deep-links to that entry's form rather than to the field.
+  undecryptable?: boolean;
+  // For "mcpCredential": the connection whose credential cannot be read, by its name.
+  mcpConnectionName?: string;
   // For "knowledge" issues: the base that has imported-but-unindexed documents (and its name), so the
   // editor can open that base's documents modal.
   knowledgeBaseId?: string;
@@ -335,6 +349,12 @@ export interface ConfigHealthInput {
   // Indexing a knowledge base needs it; when it is missing or pending, the KB "needs indexing" prompts
   // roll up into one "embedding" issue that points at the real fix.
   embeddingCredentialRef?: string;
+  // The tenant's Langfuse credential ref while tracing is on, "" or absent otherwise. Judged for one
+  // state only, a value the current key cannot decrypt (the `langfuse` issue).
+  langfuseCredentialRef?: string;
+  // The MCP connections this agent is granted tools of, enabled, with their credential refs ("" for
+  // none). Judged like the Langfuse ref: only an undecryptable credential raises `mcpCredential`.
+  mcpConnections?: { name: string; credentialRef: string }[];
   // WhatsApp→web-chat redirect: enabled but missing one of the two required inboxes → it cannot run.
   redirectEnabled?: boolean;
   redirectEntryInboxId?: string;
@@ -357,7 +377,8 @@ type CredVerdict =
   | { kind: "missing" }
   | { kind: "pending"; vaultId: string }
   | { kind: "unresolved" }
-  | { kind: "wrongKind" };
+  | { kind: "wrongKind" }
+  | { kind: "undecryptable"; vaultId: string };
 
 // What the vault has answered so far, as the three questions this module asks of a ref. Grouped
 // because they travel together and are read together: a ref is judged against all three or none, and
@@ -409,8 +430,30 @@ function credIssue(
     if (facts !== undefined && !credentialServes(facts, use)) {
       return { kind: "wrongKind" };
     }
+    // NOTE: A type that serves the field, and a value nobody can read: entering it again is the fix, which
+    // re-picking would also be, but the entry the operator chose is the one to point at.
+    if (facts?.readable === false) {
+      return {
+        kind: "undecryptable",
+        vaultId: canonical.slice(VAULT_REF_PREFIX.length),
+      };
+    }
   }
   return null;
+}
+
+// The vault id of an entry the current ENCRYPTION_KEY cannot decrypt, or null for any other ref
+// (unset, unknown, readable, or the vault not answered yet). A pending entry holds no value, so the
+// vault reports it readable.
+function undecryptableVaultId(
+  ref: string | undefined,
+  vault: VaultView,
+): string | null {
+  const canonical = canonicalVaultRef(ref ?? "");
+  if (canonical === null) return null;
+  return vault.facts?.get(canonical)?.readable === false
+    ? canonical.slice(VAULT_REF_PREFIX.length)
+    : null;
 }
 
 // Whether an endpoint the vault has not answered for yet could still arrive for this model override,
@@ -429,12 +472,13 @@ function endpointCouldStillArrive(
 }
 
 // The warnings that still apply to a voice agent: it has no chat model and answers no
-// message, so only what its knowledge bases need and the prompt's size. Its ElevenLabs key is checked
+// message, so only what its knowledge bases and its MCP connections need and the prompt's size. Its ElevenLabs key is checked
 // with ElevenLabs on the editor's Voice card, where the answer can say what the key lacks.
 export const VOICE_AGENT_ISSUES: ReadonlySet<string> = new Set([
   "knowledge",
   "embedding",
   "textCap",
+  "mcpCredential",
 ]);
 
 export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
@@ -452,6 +496,8 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
       issues.push({ ...base, unresolved: true });
     } else if (res.kind === "wrongKind") {
       issues.push({ ...base, wrongKind: true });
+    } else if (res.kind === "undecryptable") {
+      issues.push({ ...base, undecryptable: true, vaultId: res.vaultId });
     } else {
       issues.push(base);
     }
@@ -1128,6 +1174,31 @@ export function computeConfigIssues(input: ConfigHealthInput): ConfigIssue[] {
           knowledgeBaseName: kb.name,
         });
       }
+    }
+  }
+  // Two credentials read on every turn that are not the agent's own fields: the tenant's tracing and
+  // each MCP connection the agent calls. The turn runs without them (tracing off, the connection's
+  // tools answering unavailable), so the panel is where the operator learns which entry to re-enter.
+  const langfuseVaultId = undecryptableVaultId(
+    input.langfuseCredentialRef,
+    vault,
+  );
+  if (langfuseVaultId !== null) {
+    issues.push({
+      key: "langfuse",
+      undecryptable: true,
+      vaultId: langfuseVaultId,
+    });
+  }
+  for (const conn of input.mcpConnections ?? []) {
+    const vaultId = undecryptableVaultId(conn.credentialRef, vault);
+    if (vaultId !== null) {
+      issues.push({
+        key: "mcpCredential",
+        undecryptable: true,
+        vaultId,
+        mcpConnectionName: conn.name,
+      });
     }
   }
   // Redirect is on but one of its two required inboxes is unset → the funnel is inert. Deep-link to the

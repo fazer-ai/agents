@@ -28,6 +28,9 @@ import { withoutComments } from "@/tests/utils/source-text";
 // token). Everything else is listed here with the reason it reads the entry directly.
 
 const RAW_READER = "tryResolveVaultEntry";
+// The same raw read for a feature that runs on every turn, answering `undecryptable` instead of
+// throwing: it hands back the same `secret: unknown`, so it is fenced the same way.
+const RAW_READERS = [RAW_READER, "resolveVaultEntryForTurn"];
 
 // path → why this module reads the entry directly instead of through a use-aware resolver.
 const ALLOWED: Record<string, string> = {
@@ -58,7 +61,7 @@ async function rawReaders(root = "."): Promise<string[]> {
   const out: string[] = [];
   for await (const rel of new Glob("src/**/*.{ts,tsx}").scan(root)) {
     const code = withoutComments(await Bun.file(join(root, rel)).text());
-    if (code.includes(RAW_READER)) out.push(rel);
+    if (RAW_READERS.some((name) => code.includes(name))) out.push(rel);
   }
   return out.sort();
 }

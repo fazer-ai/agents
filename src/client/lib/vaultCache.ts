@@ -168,6 +168,9 @@ export function useVaultRefs(): {
   // for the same reason: an empty map would read as "nothing fits".
   facts: Map<string, VaultRefFacts> | null;
   pendingEntries: VaultEntry[];
+  // Filled entries the current ENCRYPTION_KEY cannot decrypt: the warning's action re-opens one of
+  // these to take its secret again.
+  unreadableEntries: VaultEntry[];
 } {
   const [entries, setEntries] = useState<VaultEntry[] | null>(null);
   const load = useCallback(async () => {
@@ -197,6 +200,10 @@ export function useVaultRefs(): {
     () => (entries ?? []).filter((e) => e.status === "pending"),
     [entries],
   );
+  const unreadableEntries = useMemo(
+    () => (entries ?? []).filter((e) => !e.readable),
+    [entries],
+  );
   return {
     known: useMemo(
       () =>
@@ -213,12 +220,17 @@ export function useVaultRefs(): {
           ? new Map(
               entries.map((e) => [
                 formatVaultRef(e.id),
-                { kind: e.kind, valueFitsKind: e.valueFitsKind },
+                {
+                  kind: e.kind,
+                  valueFitsKind: e.valueFitsKind,
+                  readable: e.readable,
+                },
               ]),
             )
           : null,
       [entries],
     ),
     pendingEntries,
+    unreadableEntries,
   };
 }

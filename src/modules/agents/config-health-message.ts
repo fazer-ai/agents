@@ -41,7 +41,13 @@ function watcherModelMessage(
       "The model credential is a type that cannot be used as an API key, so this agent cannot analyze the conversations it observes. Pick a credential that holds a single key.",
     );
   }
-  if (issue.pending) return null;
+  if (issue.key === "model" && issue.undecryptable) {
+    return t(
+      "editor.configIssueWatcherModelUndecryptable",
+      "The model credential cannot be read with the current encryption key, so this agent cannot analyze the conversations it observes. Enter its secret again.",
+    );
+  }
+  if (issue.pending || issue.undecryptable) return null;
   switch (issue.key) {
     case "model":
       return t(
@@ -156,6 +162,15 @@ export function configIssueMessage(
   if (deps.watcher) {
     const said = watcherModelMessage(issue, t);
     if (said !== null) return said;
+  }
+  // NOTE: Filled, and saved under an encryption key this server no longer holds: the fix is to enter
+  // the same entry's secret again, which is what the issue's action opens.
+  if (issue.undecryptable) {
+    return t(
+      `editor.configIssueUndecryptable.${issue.key}`,
+      "This credential cannot be read with the current encryption key. Enter its secret again.",
+      { name: issue.mcpConnectionName ?? "" },
+    );
   }
   if (issue.pending) {
     return t(

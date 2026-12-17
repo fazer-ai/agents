@@ -10,7 +10,10 @@ import {
   configHealthAfterWrite,
   readAgentConfigHealth,
 } from "@/modules/agents/config-health-read";
-import { listKnowledgeBasesNeedingIndex } from "@/modules/agents/service";
+import {
+  getAgentToolSelections,
+  listKnowledgeBasesNeedingIndex,
+} from "@/modules/agents/service";
 import {
   AGENT_EXPORT_KIND,
   AGENT_EXPORT_VERSION,
@@ -27,6 +30,7 @@ import {
   agentUpdate,
 } from "@/modules/mcp/write-agents";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { encryptedUnderAnotherKey } from "@/tests/utils/foreign-key-blob";
 
 // The same warnings the console's editor panel computes, asked for by something that is not a
 // browser. The state under test is the one an onboarding driven through MCP produces: a credential
@@ -975,3 +979,318 @@ describe.skipIf(!dbUp)("agent configuration health", () => {
     });
   });
 });
+
+// The same reading on an install whose ENCRYPTION_KEY was rotated past some entries: each field,
+// the tenant's tracing and each MCP connection the agent dials names the entry to enter again, and
+// the console's REST reading and the MCP tool give the same list.
+describe.skipIf(!dbUp)(
+  "config-health — a credential the current key cannot decrypt",
+  () => {
+    let tid = 0n;
+    let agentId = 0n;
+    let modelRef = "";
+    let staleFollowUp = "";
+    let staleLangfuse = "";
+    let staleMcp = "";
+    let ungrantedMcp = "";
+
+    beforeAll(async () => {
+      tid = (
+        await suDb.tenant.create({
+          data: { name: "CHU", slug: `ch-undecryptable-${process.pid}` },
+        })
+      ).id;
+      const entry = async (name: string, kind: string, secret: string) =>
+        formatVaultRef(
+          String(
+            (
+              await suDb.vaultEntry.create({
+                data: { tenantId: tid, name, kind, secret },
+              })
+            ).id,
+          ),
+        );
+      modelRef = await entry("model", "openai", encryptJson("sk-live"));
+      staleFollowUp = await entry(
+        "follow-up",
+        "openai",
+        encryptedUnderAnotherKey("sk-old"),
+      );
+      staleLangfuse = await entry(
+        "langfuse",
+        "langfuse",
+        encryptedUnderAnotherKey({ publicKey: "pk", secretKey: "sk" }),
+      );
+      staleMcp = await entry(
+        "crm-token",
+        "bearer_token",
+        encryptedUnderAnotherKey("tok"),
+      );
+      ungrantedMcp = await entry(
+        "unused-token",
+        "bearer_token",
+        encryptedUnderAnotherKey("tok"),
+      );
+      await suDb.tenant.update({
+        where: { id: tid },
+        data: {
+          settings: {
+            langfuse: { enabled: true, credentialRef: staleLangfuse },
+          },
+        },
+      });
+      agentId = (
+        await suDb.agent.create({
+          data: {
+            tenantId: tid,
+            name: "Rotated",
+            systemPrompt: "p",
+            modelConfig: {
+              provider: "openai",
+              model: "gpt-4o-mini",
+              credentialRef: modelRef,
+            },
+            settings: {
+              followUp: { enabled: true },
+              followUpModel: {
+                provider: "openai",
+                model: "gpt-4o-mini",
+                credentialRef: staleFollowUp,
+              },
+            },
+          },
+        })
+      ).id;
+      const conn = async (name: string, credentialRef: string) =>
+        suDb.mcpServerConnection.create({
+          data: {
+            tenantId: tid,
+            name,
+            transport: "streamableHttp",
+            url: "https://mcp.example.com/mcp",
+            credentialRef,
+          },
+        });
+      const crm = await conn("crm", staleMcp);
+      await conn("unused", ungrantedMcp);
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId: tid,
+          agentId,
+          source: "MCP",
+          mcpServerConnectionId: crm.id,
+          knowledgeBaseIds: [],
+          enabledTools: ["lookup_order"],
+        },
+      });
+    });
+
+    afterAll(async () => {
+      if (tid) await suDb.tenant.delete({ where: { id: tid } });
+    });
+
+    const undecryptable = (
+      issues: {
+        key: string;
+        undecryptable?: boolean;
+        vaultId?: string;
+        mcpConnectionName?: string;
+      }[],
+    ) =>
+      issues
+        .filter((i) => i.undecryptable)
+        .map((i) => ({
+          key: i.key,
+          vaultId: i.vaultId,
+          ...(i.mcpConnectionName ? { mcp: i.mcpConnectionName } : {}),
+        }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+    const idOf = (ref: string) => ref.slice("vault:".length);
+
+    test("names each entry, and nothing the agent does not read", async () => {
+      const h = await readAgentConfigHealth(ctx(tid), agentId, {
+        base: appDb,
+        live: false,
+      });
+      expect(undecryptable(h.issues)).toEqual([
+        { key: "followUpModel", vaultId: idOf(staleFollowUp) },
+        { key: "langfuse", vaultId: idOf(staleLangfuse) },
+        { key: "mcpCredential", vaultId: idOf(staleMcp), mcp: "crm" },
+      ]);
+      const mcp = h.issues.find((i) => i.key === "mcpCredential");
+      expect(mcp?.message).toContain("“crm”");
+      expect(mcp?.severity).toBe("degraded");
+    });
+
+    test("the MCP tool answers the same list", async () => {
+      const r = await agentConfigHealth(
+        principal(tid),
+        { agent_id: String(agentId) },
+        { base: appDb },
+      );
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      const health = r.data.health as {
+        issues: Parameters<typeof undecryptable>[0];
+      };
+      expect(undecryptable(health.issues)).toEqual([
+        { key: "followUpModel", vaultId: idOf(staleFollowUp) },
+        { key: "langfuse", vaultId: idOf(staleLangfuse) },
+        { key: "mcpCredential", vaultId: idOf(staleMcp), mcp: "crm" },
+      ]);
+    });
+
+    // A key rotation must not lock the editor: the write boundary judges a value it cannot read as
+    // neither fitting nor unfit, and the reading afterwards names it.
+    test("a write naming it is accepted, and the reading names it on the model", async () => {
+      const r = await agentUpdate(
+        principal(tid),
+        {
+          agent_id: String(agentId),
+          model_config: {
+            provider: "openai",
+            model: "gpt-4o-mini",
+            credentialRef: staleFollowUp,
+          },
+          dry_run: false,
+        },
+        { base: appDb },
+      );
+      expect(r.ok).toBe(true);
+      try {
+        const h = await readAgentConfigHealth(ctx(tid), agentId, {
+          base: appDb,
+          live: false,
+        });
+        const model = h.issues.find((i) => i.key === "model");
+        expect(model).toMatchObject({
+          undecryptable: true,
+          vaultId: idOf(staleFollowUp),
+          severity: "blocking",
+        });
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: {
+            modelConfig: {
+              provider: "openai",
+              model: "gpt-4o-mini",
+              credentialRef: modelRef,
+            },
+          },
+        });
+      }
+    });
+
+    // What the turn dials, and only that: a disabled connection and a grant with no tool selected are
+    // never read by a turn.
+    test("a disabled connection or a grant with no tool is not judged", async () => {
+      const crm = await suDb.mcpServerConnection.findFirstOrThrow({
+        where: { tenantId: tid, name: "crm" },
+      });
+      const read = async () =>
+        (
+          await readAgentConfigHealth(ctx(tid), agentId, {
+            base: appDb,
+            live: false,
+          })
+        ).issues.some((i) => i.key === "mcpCredential");
+      await suDb.mcpServerConnection.update({
+        where: { id: crm.id },
+        data: { enabled: false },
+      });
+      const disabled = await read();
+      await suDb.mcpServerConnection.update({
+        where: { id: crm.id },
+        data: { enabled: true },
+      });
+      await suDb.agentToolSelection.updateMany({
+        where: { agentId, mcpServerConnectionId: crm.id },
+        data: { enabledTools: [] },
+      });
+      const noTool = await read();
+      await suDb.agentToolSelection.updateMany({
+        where: { agentId, mcpServerConnectionId: crm.id },
+        data: { enabledTools: ["lookup_order"] },
+      });
+      expect({ disabled, noTool, restored: await read() }).toEqual({
+        disabled: false,
+        noTool: false,
+        restored: true,
+      });
+    });
+
+    test("a voice agent still names the MCP credential its calls use", async () => {
+      await suDb.agent.update({
+        where: { id: agentId },
+        data: { kind: "voice" },
+      });
+      try {
+        const h = await readAgentConfigHealth(ctx(tid), agentId, {
+          base: appDb,
+          live: false,
+        });
+        expect(undecryptable(h.issues)).toEqual([
+          { key: "mcpCredential", vaultId: idOf(staleMcp), mcp: "crm" },
+        ]);
+      } finally {
+        await suDb.agent.update({
+          where: { id: agentId },
+          data: { kind: "text" },
+        });
+      }
+    });
+
+    test("the tool catalog carries a connection's vault ref, never a literal one", async () => {
+      const legacy = await suDb.mcpServerConnection.create({
+        data: {
+          tenantId: tid,
+          name: "legacy",
+          transport: "streamableHttp",
+          url: "https://mcp.example.com/mcp",
+          credentialRef: "sk-literal-secret-from-before-refs",
+        },
+      });
+      try {
+        const view = await getAgentToolSelections(ctx(tid), agentId, appDb);
+        const refs = Object.fromEntries(
+          view.catalog.mcpConnections.map((c) => [c.name, c.credentialRef]),
+        );
+        expect(refs).toEqual({
+          crm: staleMcp,
+          unused: ungrantedMcp,
+          legacy: null,
+        });
+      } finally {
+        await suDb.mcpServerConnection.delete({ where: { id: legacy.id } });
+      }
+    });
+
+    test("tracing off is not judged", async () => {
+      await suDb.tenant.update({
+        where: { id: tid },
+        data: {
+          settings: {
+            langfuse: { enabled: false, credentialRef: staleLangfuse },
+          },
+        },
+      });
+      try {
+        const h = await readAgentConfigHealth(ctx(tid), agentId, {
+          base: appDb,
+          live: false,
+        });
+        expect(h.issues.some((i) => i.key === "langfuse")).toBe(false);
+      } finally {
+        await suDb.tenant.update({
+          where: { id: tid },
+          data: {
+            settings: {
+              langfuse: { enabled: true, credentialRef: staleLangfuse },
+            },
+          },
+        });
+      }
+    });
+  },
+);

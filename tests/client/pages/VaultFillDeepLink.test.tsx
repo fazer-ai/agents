@@ -59,6 +59,7 @@ stubExports(ThemeModule, {
 });
 
 const { VaultPanel } = await import("@/client/pages/resources/VaultPanel");
+const { VAULT_CHANGED_EVENT } = await import("@/client/lib/vaultCache");
 
 // Reports the live URL so the assertion is about what the address bar holds, not about internals.
 let seenSearch = "";
@@ -142,5 +143,55 @@ describe("vault fill deeplink", () => {
       (el) => el.value,
     );
     expect(values).toContain("OpenAI");
+  });
+
+  test("an entry the current key cannot read opens to be entered again, and asks for the value", async () => {
+    entriesPayload = [
+      {
+        id: "5",
+        name: "OpenAI",
+        kind: "openai",
+        isSet: true,
+        readable: false,
+        references: 1,
+      },
+    ];
+    renderPanel("?fill=5");
+    await waitFor(() => {
+      expect(seenSearch).toBe("");
+    });
+    const dialog = screen.queryByRole("dialog", {
+      name: "Enter the credential again",
+    });
+    const text = dialog?.textContent ?? "";
+    expect({
+      open: dialog !== null,
+      asks: text.includes("Type the value to save it."),
+      keeps: text.includes("Leave blank to keep the current value."),
+    }).toEqual({ open: true, asks: true, keeps: false });
+  });
+
+  test("a change to the vault made elsewhere reloads the listing", async () => {
+    entriesPayload = [
+      { id: "5", name: "OpenAI", kind: "openai", isSet: true, references: 0 },
+    ];
+    renderPanel("");
+    await waitFor(() => {
+      expect(screen.queryAllByText("OpenAI").length).toBeGreaterThan(0);
+    });
+    entriesPayload = [
+      { id: "5", name: "OpenAI", kind: "openai", isSet: true, references: 0 },
+      {
+        id: "6",
+        name: "CRM",
+        kind: "bearer_token",
+        isSet: true,
+        references: 0,
+      },
+    ];
+    window.dispatchEvent(new Event(VAULT_CHANGED_EVENT));
+    await waitFor(() => {
+      expect(screen.queryAllByText("CRM").length).toBeGreaterThan(0);
+    });
   });
 });

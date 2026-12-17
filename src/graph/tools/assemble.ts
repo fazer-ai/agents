@@ -1,5 +1,6 @@
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { AgentToolSource, Prisma } from "@/../generated/prisma/client";
+import logger from "@/api/lib/logger";
 import type { ScopedDb } from "@/lib/tenancy";
 import type { DocumentField } from "@/modules/documents/blocks";
 import { parseTemplateContent } from "@/modules/documents/validate";
@@ -11,7 +12,7 @@ import {
   dialableBaseUrl,
   formatVaultRef,
   readVaultRefId,
-  tryResolveVaultEntry,
+  resolveVaultEntryForTurn,
 } from "@/modules/vault/service";
 import type { DocumentSelection } from "./documents";
 import { buildHttpTool, type HttpToolDef, type HttpToolDeps } from "./http";
@@ -391,13 +392,27 @@ export async function selectionsFromRows(
       }
       case "MCP": {
         const conn = row.mcpServerConnection;
-        if (!conn?.enabled) break;
+        // NOTE: A grant with no tool picked offers nothing, so its credential is not read either.
+        if (!conn?.enabled || row.enabledTools.length === 0) break;
         let secret: string | null = null;
         let credentialBaseUrl: string | null = null;
         let credentialKind: string | null = null;
         let credentialParamName: string | null = null;
+        let credentialUnreadable = false;
         if (conn.credentialRef) {
-          const entry = await tryResolveVaultEntry(db, conn.credentialRef);
+          const resolved = await resolveVaultEntryForTurn(
+            db,
+            conn.credentialRef,
+          );
+          if (resolved.state === "undecryptable") {
+            credentialUnreadable = true;
+            logger.warn(
+              "mcp: vault entry %s of connection %s could not be decrypted with the current ENCRYPTION_KEY, so its tools answer unavailable until its secret is entered again",
+              conn.credentialRef,
+              conn.name,
+            );
+          }
+          const entry = resolved.state === "ok" ? resolved.entry : null;
           credentialKind = entry?.kind ?? null;
           credentialParamName = entry?.paramName ?? null;
           credentialBaseUrl = entry?.baseUrl ?? null;
@@ -423,6 +438,7 @@ export async function selectionsFromRows(
           credentialRef: conn.credentialRef,
           headers: readMcpHeaders(conn.headers),
           enabledTools: row.enabledTools,
+          ...(credentialUnreadable ? { credentialUnreadable } : {}),
         });
         break;
       }

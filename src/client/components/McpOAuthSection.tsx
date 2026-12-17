@@ -11,6 +11,7 @@ import { Tooltip } from "@/client/components/Tooltip";
 import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { watchOAuthPopup } from "@/client/lib/oauthPopup";
+import { invalidateVault } from "@/client/lib/vaultCache";
 
 // Derived from the treaty response; never hand-mirrored (see docs/eden-treaty.md).
 type OAuthStatus = NonNullable<
@@ -171,6 +172,9 @@ export function McpOAuthSection({ entryId }: McpOAuthSectionProps) {
     // stay silent.
     const connected = await refreshStatus();
     if (connected) {
+      // NOTE: The entry may have been one the vault listed as unreadable, and every reader of the
+      // vault (the editor's warnings, the listing) has to see it readable now.
+      invalidateVault();
       showToast(
         t("vault.mcpOAuth.connected_toast", "MCP server connected."),
         "success",

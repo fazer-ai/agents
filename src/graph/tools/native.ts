@@ -819,33 +819,58 @@ function handoffTool(ctx: ToolCtx) {
     agentChoice && ctx.handoffDestinations ? ctx.handoffDestinations : null;
   const fallback = destinations?.find((d) => d.isDefault) ?? null;
   const targetsXml = destinations
-    ? handoffDestinationsXml(destinations)
+    ? destinations.length
+      ? handoffDestinationsXml(destinations)
+      : ""
     : agentChoice
       ? handoffTargetsXml(ctx.handoffTargets)
       : "";
-  const coreDescription =
+  // Offered only when the handler posts it: with the summary off, a `reason` would be written for
+  // nobody, and the model could tell the customer it passed the context on.
+  const posted = ctx.transferWithSummary !== false;
+  // No `assignTo` to offer when nothing can be picked: no target listed this turn, or a closed list
+  // that left nothing this conversation can reach.
+  const pickable = destinations
+    ? destinations.length > 0
+    : agentChoice && !!targetsXml;
+  const routing =
     destinations?.length === 0
-      ? "Escalate the conversation to a human agent. No destination is available for this conversation, so the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
+      ? "No destination is offered for this conversation, so it goes to the inbox's default routing."
       : destinations
-        ? `Escalate the conversation to a human agent. Set \`assignTo\` to the name of the destination in \`<handoff_destinations>\` below whose description fits the case; no other name is accepted. ${fallback ? `Omit it and the conversation goes to ${fallback.name}.` : "Omit it and the conversation goes to default routing."} Optionally include a short summary (posted as a private note).`
+        ? `Set \`assignTo\` to the name of the destination in \`<handoff_destinations>\` below whose description fits the case; no other name is accepted. ${fallback ? `Omit it and the conversation goes to ${fallback.name}.` : "Omit it and the conversation goes to default routing."}`
         : agentChoice
           ? targetsXml
-            ? "Escalate the conversation to a human agent. Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing. Optionally include a short summary (posted as a private note)."
-            : "Escalate the conversation to a human agent. No agent or team could be listed for this turn, so omit `assignTo`: the conversation goes to default routing. Optionally include a short summary (posted as a private note)."
-          : "Escalate the conversation to a human agent. Optionally include a short summary that is posted as a private note before the handoff. Use when the customer needs human help or asks for it.";
+            ? "Set `assignTo` to one of the agents/teams listed in `<handoff_targets>` below to route there; omit it to fall back to default routing."
+            : "No agent or team could be listed for this turn, so the conversation goes to default routing."
+          : "";
+  const speaks = !ctx.client?.muted;
   // Always ask for a customer-facing reply before the handoff so the persona does not go
   // silent, EXCEPT on a muted turn: the line is RECORDED on `handoffState` for the caller to deliver,
   // and an observation throws its final output away, so the model would be told the customer was
   // answered. The observation still carries a `handoffState` (so `resolve_conversation` sees the
   // transfer), but nothing reads the line back out; the argument goes with the sentence.
-  const speaks = !ctx.client?.muted;
-  const baseDescription = speaks
-    ? `${coreDescription} \`customerMessage\` is REQUIRED: write the reply the customer will read (e.g. that a human will continue). Pass an EMPTY STRING only when this case must receive no reply at all — a formal or legal notice, an automated platform notification, or a customer already being handled by a human elsewhere.`
-    : `${coreDescription} This turn does NOT answer the customer, so the transfer is silent to them: there is no message to write and none is sent.`;
-  const reasonField = z
-    .string()
-    .optional()
-    .describe("Short private-note summary for the human taking over.");
+  const baseDescription = [
+    "Hand this conversation over to the human team. After this call the conversation leaves you and waits for a person, and you do not answer it again.",
+    "Use it when the customer asks for a person, or needs something you cannot resolve with your other tools. To leave a record for the team while you keep answering, use private_note instead.",
+    routing,
+    posted &&
+      "`reason` is posted as an internal note before the transfer; its description says what goes in it.",
+    speaks
+      ? "`customerMessage` is required, and its description says what to write."
+      : "This turn does NOT answer the customer, so the transfer is silent to them: there is no message to write and none is sent.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const reasonField = posted
+    ? {
+        reason: z
+          .string()
+          .optional()
+          .describe(
+            "Internal note for the person who takes over, posted in this conversation before the transfer. The customer never sees it, but everyone on the team who opens the conversation does. Write only the facts that person needs to continue: what the customer wants and what was already checked or done. If the customer limited what may be passed on, the note holds only the facts they allowed, stated plainly. Do not copy the customer's instructions about the note into it, and do not mention that anything was left out, kept private or asked to be omitted. For example, when the customer says to pass on only the order number and keep the reason out, write 'Order 123: pickup delayed.' and nothing about a reason, a limit or a request.",
+          ),
+      }
+    : {};
   // REQUIRED, so a model that forgot and a deliberate silence are different calls. Declared
   // empty, the silence is a decision visible in the tool's own log line (`describeShape` reports
   // `string(0)`; an omitted argument does not appear). A call without it is refused by the schema
@@ -856,7 +881,7 @@ function handoffTool(ctx: ToolCtx) {
         customerMessage: z
           .string()
           .describe(
-            "The message the CUSTOMER receives, sent before the transfer (e.g. that a human will continue). Pass an EMPTY STRING only when this case must receive no reply at all (formal/legal notice, automated platform notification, customer already being handled by a human elsewhere).",
+            "The message the customer receives in this conversation right before the transfer, e.g. that a person will continue from here. Pass an EMPTY STRING only when this case must receive no reply at all: a formal or legal notice, an automated platform notification, or a customer already being handled by a person elsewhere.",
           ),
       }
     : {};
@@ -1104,34 +1129,28 @@ function handoffTool(ctx: ToolCtx) {
       // because the test exercises the other shape.
       // NOTE: With the closed list, the enum is declared to the provider and NOT parsed: a name off the
       // list reaches the handler and goes to the default, instead of the schema refusing the transfer.
-      schema: destinations?.length
-        ? z.object({
-            reason: reasonField,
-            ...customerMessageField,
-            assignTo: z
-              .string()
-              .meta({ enum: destinations.map((d) => d.name) })
-              .optional()
-              .describe(
-                fallback
-                  ? `One of the destination names in the tool description. Omit to send it to ${fallback.name}.`
-                  : "One of the destination names in the tool description. Omit to use default routing.",
-              ),
-          })
-        : destinations
-          ? z.object({
-              reason: reasonField,
-              ...customerMessageField,
-              // NOTE: Declared so a name the model passes anyway reaches the handler, which says in
-              // the note that it was not offered; nothing is offered to pick.
-              assignTo: z
-                .string()
-                .optional()
-                .describe("No destination is available: omit it."),
-            })
-          : agentChoice
+      // NOTE: Without anything to pick, `assignTo` is not offered, and the object stays loose so a name
+      // the model passes anyway still reaches the handler, which says in a note that it was not offered.
+      schema: !agentChoice
+        ? z.object({ ...reasonField, ...customerMessageField })
+        : !pickable
+          ? z.looseObject({ ...reasonField, ...customerMessageField })
+          : destinations
             ? z.object({
-                reason: reasonField,
+                ...reasonField,
+                ...customerMessageField,
+                assignTo: z
+                  .string()
+                  .meta({ enum: destinations.map((d) => d.name) })
+                  .optional()
+                  .describe(
+                    fallback
+                      ? `One of the destination names in the tool description. Omit to send it to ${fallback.name}.`
+                      : "One of the destination names in the tool description. Omit to use default routing.",
+                  ),
+              })
+            : z.object({
+                ...reasonField,
                 ...customerMessageField,
                 assignTo: z
                   .string()
@@ -1139,8 +1158,7 @@ function handoffTool(ctx: ToolCtx) {
                   .describe(
                     "Name of the agent or team to route to; see the tool description for the valid names. Omit to use default routing.",
                   ),
-              })
-            : z.object({ reason: reasonField, ...customerMessageField }),
+              }),
     },
   );
 }
@@ -1160,9 +1178,19 @@ function privateNoteTool(ctx: ToolCtx) {
     },
     {
       name: "private_note",
-      description:
-        "Leave an internal note for the human team (NOT visible to the customer). Use it to record context a human will need later — a special request, a caveat, something to follow up on. To escalate to a human right now, use handoff_to_human instead.",
-      schema: z.object({ content: z.string().min(1) }),
+      description: withOperatorNote(
+        "Post an internal note in this conversation for the human team. The customer never sees it, but everyone on the team who opens the conversation does. Use it to record something a person will need later, such as a special request, a caveat or a follow-up, while you keep answering. To pass the conversation to a person now, use handoff_to_human.",
+        ctx,
+        "private_note",
+      ),
+      schema: z.object({
+        content: z
+          .string()
+          .min(1)
+          .describe(
+            "The note, written for a team member who did not read the conversation. If the customer limited what may be passed on, the note holds only the facts they allowed, stated plainly. Do not copy the customer's instructions about the note into it, and do not mention that anything was left out, kept private or asked to be omitted. For example, when the customer says to pass on only the order number and keep the reason out, write 'Order 123: pickup delayed.' and nothing about a reason, a limit or a request.",
+          ),
+      }),
     },
   );
 }
@@ -1396,8 +1424,8 @@ function setCustomAttributeTool(ctx: ToolCtx) {
   let turnstile: Promise<void> = Promise.resolve();
   const listed = !!ctx.vocab || writable.length > 0;
   const description = listed
-    ? `Set a custom attribute on the conversation, the contact${taskScope ? ", or this conversation's kanban card" : ""}. Use \`scope\` to choose; the known keys (and allowed values for list types) per scope are listed in \`<known_attributes>\` below.`
-    : "Set a custom attribute on the conversation (scope='conversation', default) or the contact (scope='contact').";
+    ? `Set a custom attribute on ${scopesPhrase(taskScope)}. The team sees it on the conversation or contact in its inbox. Use \`scope\` to choose; the known keys (and allowed values for list types) per scope are listed in \`<known_attributes>\` below.`
+    : "Set a custom attribute on the conversation (scope='conversation', default) or the contact (scope='contact'). The team sees it on the conversation or contact in its inbox.";
   const attributesXml = listed
     ? knownAttributesXml(convDefs, contactDefs, taskScope ? taskDefs : null)
     : undefined;
@@ -1597,8 +1625,17 @@ function setCustomAttributeTool(ctx: ToolCtx) {
         attributesXml,
       ),
       schema: z.object({
-        key: z.string().min(1),
-        value: z.string(),
+        key: z
+          .string()
+          .min(1)
+          .describe(
+            "The attribute key, as listed in `<known_attributes>` for the chosen scope.",
+          ),
+        value: z
+          .string()
+          .describe(
+            "The value to save, as text. For a list attribute, one of its `values`. Replaces the current value.",
+          ),
         scope: scopeSchema
           .optional()
           .describe(
@@ -1613,6 +1650,14 @@ function setCustomAttributeTool(ctx: ToolCtx) {
       }),
     },
   );
+}
+
+// The scopes a label or attribute write reaches, as one phrase: the card only when the conversation
+// has one.
+function scopesPhrase(taskScope: boolean): string {
+  return taskScope
+    ? "the conversation, the contact, or this conversation's kanban card"
+    : "the conversation or the contact";
 }
 
 // The account's existing labels as an XML block (the valid/preferred values for the `label` arg),
@@ -1788,9 +1833,9 @@ function recordShown(
   ctx.shownLabels[scope] = modelVisibleLabels(next);
 }
 
-// WHAT IS ON THE CONVERSATION RIGHT NOW, per scope, as the model sees it. This block and the `add`
-// argument's sentence read the SAME `ctx.shownLabels`, and it lives in the tool description rather
-// than the system prompt so the two are one value in one place. No write is computed from it; it
+// WHAT IS ON THE CONVERSATION RIGHT NOW, per scope, as the model sees it: the one place the model
+// reads `ctx.shownLabels`, in the tool description rather than the system prompt, so the value and
+// the tool that changes it sit together. No write is computed from it; it
 // decides whether the model asks for the canonical value or invents a synonym. A scope absent here
 // (read failed or never made) renders no element, since an empty one would claim there are none.
 function currentLabelsXml(shown: ToolCtx["shownLabels"]): string {
@@ -1807,21 +1852,6 @@ function currentLabelsXml(shown: ToolCtx["shownLabels"]): string {
   }
   if (els.length === 0) return "";
   return `<current_labels>\n${els.join("\n")}\n</current_labels>`;
-}
-
-// The same reading `currentLabelsXml` renders, as one sentence for the ARGUMENT's own description,
-// per scope: a second reader written by hand drifts, and a `contact` call shown the conversation's
-// labels is an invitation to copy them onto the contact. An absent scope is left OUT rather than
-// reported empty, as in the block: "there are none" and "we did not read it" are different claims.
-function shownLabelsSentence(shown: ToolCtx["shownLabels"]): string {
-  if (!shown) return "";
-  const parts: string[] = [];
-  for (const scope of ["conversation", "contact", "task"] as const) {
-    const list = shown[scope];
-    if (!list) continue;
-    parts.push(`${scope}: ${list.length ? list.join(", ") : "(none)"}`);
-  }
-  return parts.length ? ` Currently set — ${parts.join("; ")}.` : "";
 }
 
 // WHICH CALLS ONE TURN MAY DISPATCH TOGETHER, because their tool commits calls that arrive together
@@ -1963,11 +1993,11 @@ function setLabelsTool(ctx: ToolCtx) {
         ? " Removing any label is still allowed."
         : "";
   const baseDescription = [
-    `Add or remove labels (tags) on the conversation, the contact${taskScope ? ", or this conversation's kanban card" : ""}. Use scope to choose (default 'conversation').`,
-    "Name ONLY what changes: a label you do not name is left exactly as it is. There is no need to repeat the labels that should stay, and repeating them is not harmless — it is a request to have them, which puts back one somebody has just taken off.",
+    `Add or remove labels (tags) on ${scopesPhrase(taskScope)}. Use scope to choose (default 'conversation'). This writes to the team's inbox, where the labels are visible to the team.`,
+    "Name ONLY what changes: a label you do not name is left exactly as it is, so never repeat labels that should stay.",
     "To swap a value, name the old one in `remove` and the new one in `add` in the same call.",
     currentXml &&
-      "What is set right now is in `<current_labels>` below; a scope not listed there could not be read.",
+      "What is set right now is in `<current_labels>` below (a scope not listed there could not be read): to answer which labels are set, read it there, with no call.",
     labelsXml &&
       !(allowedList.length && allowedMode === "refuse") &&
       "Prefer an EXISTING label from `<existing_labels>` below; a label that is not listed is created.",
@@ -2444,9 +2474,7 @@ function setLabelsTool(ctx: ToolCtx) {
           .array(z.string())
           .optional()
           .describe(
-            `Labels to ADD, e.g. ['vip']. Only these are added; everything already on the scope stays.${shownLabelsSentence(
-              ctx.shownLabels,
-            )}`,
+            "Labels to ADD, e.g. ['vip']. Only these are added; everything already on the scope stays.",
           ),
         remove: z
           .array(z.string())
@@ -2641,9 +2669,15 @@ function resolveConversationTool(ctx: ToolCtx) {
     },
     {
       name: "resolve_conversation",
-      description: deferred
-        ? "Mark the conversation as resolved when the customer's request is fully handled. The status change is applied automatically after your final reply this turn is delivered — write any closing confirmation as your normal reply."
-        : "Mark the conversation as resolved when the customer's request is fully handled.",
+      description: withOperatorNote(
+        `Mark this conversation as resolved in the team's inbox. Use it only when the customer's request is fully handled and nothing is pending on either side, e.g. the customer confirmed or said goodbye. Do not use it after handing the conversation off, while waiting for something from the customer, or to end a conversation you could not resolve. ${
+          deferred
+            ? "The status changes after your final reply of this turn is delivered, so write any closing message as your normal reply."
+            : "The status changes as soon as you call it."
+        }`,
+        ctx,
+        "resolve_conversation",
+      ),
       schema: z.object({}),
     },
   );
@@ -2670,7 +2704,7 @@ function kanbanMoveContextXml(k: KanbanContext): string {
       lines.push(
         s.description
           ? `    <step${xmlAttr("name", s.name)}${status}>${xmlEscape(s.description)}</step>`
-          : `    <step${status}>${xmlEscape(s.name)}</step>`,
+          : `    <step${xmlAttr("name", s.name)}${status}/>`,
       );
     }
     lines.push("  </available_steps>");
@@ -2689,7 +2723,9 @@ function kanbanCardFieldsXml(k: KanbanContext): string {
   if (c.title) lines.push(`  <title>${xmlEscape(c.title)}</title>`);
   if (c.description)
     lines.push(
-      `  <description>${xmlEscape(truncate(c.description, 80))}</description>`,
+      c.description.length > 80
+        ? `  <description truncated="true">${xmlEscape(truncate(c.description, 80))}</description>`
+        : `  <description>${xmlEscape(c.description)}</description>`,
     );
   if (c.priority) lines.push(`  <priority>${xmlEscape(c.priority)}</priority>`);
   if (c.startDate)
@@ -2711,7 +2747,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
   // it deliberately does NOT re-list the card's editable fields — update_kanban_task owns those.
   const baseDescription = k
     ? "Move this conversation's kanban card to another funnel step. Pass the target step's name as `targetStep`, picking one from `<available_steps>` below (the card's board and current step are shown there too)."
-    : "Move this conversation's kanban card to another funnel step. This conversation has no linked card, so there is nothing to move.";
+    : "Move this conversation's kanban card to another funnel step. This conversation has no kanban card, so this tool does nothing, and there is no step you can read. If the customer asks about the status of an order or a card, tell them you cannot see it from here.";
   const contextXml = k ? kanbanMoveContextXml(k) : undefined;
   return nativeFailable(
     async ({ targetStep }: { targetStep: string }) => {
@@ -2801,7 +2837,9 @@ function kanbanMoveTool(ctx: ToolCtx) {
         targetStep: z
           .string()
           .min(1)
-          .describe("The funnel step to move the card to, by name."),
+          .describe(
+            "The step to move the card to, by its `name` in `<available_steps>`.",
+          ),
       }),
     },
   );
@@ -2815,7 +2853,9 @@ function kanbanMoveTool(ctx: ToolCtx) {
 // they are deliberately out of scope here. No linked card ⇒ the tool says so and does nothing.
 function updateKanbanTaskTool(ctx: ToolCtx) {
   const k = ctx.kanban;
-  const baseDescription = `Update this conversation's kanban card: its title, description, priority (one of urgent/high/medium/low) and/or scheduled dates. Provide ONLY the fields you want to change; the card's current values are shown in \`<current_card>\` below. Dates are ISO 8601 (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00") and the start date must not be after the due date. To move the card between funnel steps, add a label, set a custom attribute or change the amount, use the dedicated tools instead.`;
+  const baseDescription = k
+    ? "Change fields of this conversation's kanban card: title, description, priority, start date, due date. The team sees the change on the kanban board. Pass only the fields that change: each one replaces the current value, shown in `<current_card>` below. To move the card to another step use kanban_move_card. Labels and custom attributes have their own tools."
+    : "Change fields of this conversation's kanban card. This conversation has no kanban card, so this tool does nothing.";
   const contextXml = k ? kanbanCardFieldsXml(k) : undefined;
   return nativeTool(
     async (input: {
@@ -2874,7 +2914,9 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
           .string()
           .max(5000)
           .optional()
-          .describe("New card description."),
+          .describe(
+            "Replaces the whole card description. The one in `<current_card>` may be cut short, so do not rewrite it from that excerpt to add a line: leave a private_note instead.",
+          ),
         priority: z
           .enum(["urgent", "high", "medium", "low"])
           .optional()
@@ -2882,11 +2924,15 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
         dueDate: z
           .string()
           .optional()
-          .describe("Due date, ISO 8601 (date or datetime)."),
+          .describe(
+            'Due date, ISO 8601 date or date-time (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00"). Not before the start date.',
+          ),
         startDate: z
           .string()
           .optional()
-          .describe("Start date, ISO 8601 (date or datetime)."),
+          .describe(
+            "Start date, same format as the due date. Not after the due date.",
+          ),
       }),
     },
   );
@@ -3154,13 +3200,18 @@ function setVoicePreferenceTool(ctx: ToolCtx) {
     },
     {
       name: "set_voice_preference",
-      description: `Record whether THIS customer prefers replies as audio (voice notes), as text, or to RESET to the default (mirror what the customer sent — audio gets audio, text gets text). Call when the customer states a preference (e.g. 'me manda áudio', 'prefiro texto', 'tanto faz'/'pode ser dos dois jeitos' → default). Takes effect only when the agent's reply mode is 'preference'. The customer's current stored preference is shown in \`<current_preference>\` below ("not set" ⇒ replies mirror the customer).\n\n<current_preference>${
-        ctx.contactVoiceReply === true
-          ? "audio"
-          : ctx.contactVoiceReply === false
-            ? "text"
-            : "not set"
-      }</current_preference>`,
+      description: withOperatorNote(
+        "Save how THIS customer wants replies: audio (voice notes), text, or default (mirror the customer: audio gets audio, text gets text). Call it when the customer states a preference, e.g. 'me manda áudio', 'prefiro texto', or 'tanto faz' for default. If this agent always answers in one format, the preference is saved but does not change replies. The saved value is in `<current_preference>` below (\"not set\" means replies mirror the customer): to answer what it is, read it there, with no call.",
+        ctx,
+        "set_voice_preference",
+        `<current_preference>${
+          ctx.contactVoiceReply === true
+            ? "audio"
+            : ctx.contactVoiceReply === false
+              ? "text"
+              : "not set"
+        }</current_preference>`,
+      ),
       schema: z.object({
         preference: z
           .enum(["audio", "text", "default"])
@@ -3212,8 +3263,11 @@ function reactToMessageTool(ctx: ToolCtx) {
     },
     {
       name: "react_to_message",
-      description:
+      description: withOperatorNote(
         "React to the customer's LAST message with a single emoji (a WhatsApp reaction), instead of (or in addition to) a text reply. Use for lightweight acknowledgements — e.g. the customer sent just 'ok', 'obrigado' or an emoji. Reacting with the same emoji again removes it, so don't re-react if you already reacted recently. Do NOT react when the customer's last message is itself a reaction (you can't react to a reaction — the tool will refuse). To answer with a reaction ALONE (no text), call skip_reply afterwards.",
+        ctx,
+        "react_to_message",
+      ),
       schema: z.object({
         emoji: z
           .string()
@@ -3376,12 +3430,15 @@ function skipReplyTool(ctx: ToolCtx) {
     },
     {
       name: "skip_reply",
-      description: speaks
-        ? ctx.proactive
-          ? SKIP_REPLY_PROACTIVE_DESCRIPTION
-          : SKIP_REPLY_DESCRIPTION
-        : "Record that this turn adds nothing, then output NO text (end your turn). This turn does not answer the customer, and `reason` is only recorded: nothing is handed over by it. To put a person on the conversation, call handoff_to_human.",
-
+      description: withOperatorNote(
+        speaks
+          ? ctx.proactive
+            ? SKIP_REPLY_PROACTIVE_DESCRIPTION
+            : SKIP_REPLY_DESCRIPTION
+          : "Record that this turn adds nothing, then output NO text (end your turn). This turn does not answer the customer, and `reason` is only recorded: nothing is handed over by it. To put a person on the conversation, call handoff_to_human.",
+        ctx,
+        "skip_reply",
+      ),
       schema: z.object({
         reason: ctx.proactive
           ? z.enum(SKIP_REPLY_REASONS)
@@ -3393,7 +3450,9 @@ function skipReplyTool(ctx: ToolCtx) {
           .max(SKIP_DETAIL_MAX)
           .optional()
           .describe(
-            'One short sentence for the team about what this is (e.g. "DMARC report from a mail server"). Shown only when the conversation is handed over.',
+            speaks
+              ? 'One short sentence for the team about what this is (e.g. "DMARC report from a mail server"). Shown only when the conversation is handed over.'
+              : 'One short sentence about what this is (e.g. "DMARC report from a mail server"). Recorded in the log only.',
           ),
       }),
     },
@@ -3420,15 +3479,16 @@ function limitReached(): string {
 function sendImageTool(ctx: ToolCtx) {
   const cfg = ctx.sendImage ?? SEND_IMAGE_DEFAULTS;
   const hosts = cfg.allowedHosts;
-  const guidance = ctx.toolInstructions?.send_image;
-  const description =
-    "Send an IMAGE to the customer as an attachment, given its URL. Use it whenever you have the URL of a picture the customer would rather see than read about (a product photo, a plan, a receipt). The URL must come from data you actually received — another tool's result, the knowledge base, the conversation — never one you compose or guess. Optionally include a short caption. Only the hosts listed below can be reached; anything else is refused, so if the image you have is elsewhere, describe it or send the page link as text instead." +
-    (guidance ? `\n\n${guidance}` : "") +
-    `\n<imagens-permitidas>${
+  const description = withOperatorNote(
+    "Send an IMAGE to the customer as an attachment, given its URL. Use it whenever you have the URL of a picture the customer would rather see than read about (a product photo, a plan, a receipt). The URL must come from data you actually received — another tool's result, the knowledge base, the conversation — never one you compose or guess. Optionally include a short caption. Only the hosts in `<allowed_image_hosts>` below can be reached; anything else is refused, so if the image you have is elsewhere, describe it or send the page link as text instead.",
+    ctx,
+    "send_image",
+    `<allowed_image_hosts>${
       hosts.length
         ? hosts.map((h) => `\n  <host>${xmlEscape(h)}</host>`).join("")
-        : "\n  <nenhum>Nenhum host liberado: a ferramenta vai recusar qualquer URL até o operador configurar a lista.</nenhum>"
-    }\n</imagens-permitidas>`;
+        : "\n  No host is allowed yet, so every URL is refused: describe the image or send its page link as text."
+    }\n</allowed_image_hosts>`,
+  );
   return nativeFailable(
     async ({ url, caption }: { url: string; caption?: string }) => {
       // Both refusals below are decided BEFORE the fetch. Downloading megabytes over ten
@@ -3553,7 +3613,7 @@ function sendImageRefusal(reason: ImageFetchFailure, detail?: string): string {
 
 // Utility tool: exact arithmetic without a model round-trip. Context-free, so it is also exposed
 // in the playground (where there is no conversation to act on).
-function calculatorTool(_ctx: ToolCtx) {
+function calculatorTool(ctx: ToolCtx) {
   return nativeTool(
     async ({ expression }: { expression: string }) => {
       try {
@@ -3566,8 +3626,11 @@ function calculatorTool(_ctx: ToolCtx) {
     },
     {
       name: "calculator",
-      description:
+      description: withOperatorNote(
         "Evaluate an arithmetic expression exactly (supports + - * / % ^ and parentheses). Use for any math instead of computing it yourself.",
+        ctx,
+        "calculator",
+      ),
       schema: z.object({
         expression: z
           .string()
@@ -3596,8 +3659,11 @@ function getCurrentTimeTool(ctx: ToolCtx) {
     },
     {
       name: "get_current_time",
-      description:
+      description: withOperatorNote(
         "Get the current date and time in the agent's timezone. Use when the customer asks about today's date, the current time, or scheduling relative to 'now'.",
+        ctx,
+        "get_current_time",
+      ),
       schema: z.object({
         roundToMinutes: z
           .number()

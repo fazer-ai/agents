@@ -1,0 +1,381 @@
+import { describe, expect, test } from "bun:test";
+import type { StructuredToolInterface } from "@langchain/core/tools";
+import { z } from "zod";
+import {
+  buildNativeTools,
+  buildSimulatedNativeTools,
+  NATIVE_TOOL_NAMES,
+  type ToolCtx,
+} from "@/graph/tools/native";
+import type { ChatwootClient } from "@/modules/chatwoot/client";
+import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
+
+// What the model reads of a tool: its description and the JSON Schema of its arguments, field
+// descriptions included. The assertions here are about that text, as the provider receives it.
+function seen(t: StructuredToolInterface): string {
+  return `${t.description}\n${JSON.stringify(z.toJSONSchema(t.schema as z.ZodType))}`;
+}
+
+function props(
+  t: StructuredToolInterface,
+): Record<string, { description?: string }> {
+  return (
+    (
+      z.toJSONSchema(t.schema as z.ZodType) as {
+        properties?: Record<string, { description?: string }>;
+      }
+    ).properties ?? {}
+  );
+}
+
+function recordingClient(muted = false) {
+  const calls: Array<[string, unknown[]]> = [];
+  const rec =
+    (name: string) =>
+    async (...args: unknown[]) => {
+      calls.push([name, args]);
+      return {};
+    };
+  const client = {
+    muted,
+    sendPrivateNote: rec("sendPrivateNote"),
+    toggleStatus: rec("toggleStatus"),
+    assignToAgent: rec("assignToAgent"),
+    assignTeam: rec("assignTeam"),
+  } as unknown as ChatwootClient;
+  return { client, calls };
+}
+
+function byName(tools: StructuredToolInterface[], name: string) {
+  const t = tools.find((x) => x.name === name);
+  if (!t) throw new Error(`tool not found: ${name}`);
+  return t;
+}
+
+const kanban = {
+  taskId: 11,
+  boardName: "Entregas",
+  currentStepId: 21,
+  currentStepName: "Aguardando assinatura",
+  steps: [
+    {
+      id: 21,
+      name: "Aguardando assinatura",
+      description: null,
+      cancelled: false,
+    },
+    {
+      id: 22,
+      name: "Collected",
+      description: "só depois da assinatura",
+      cancelled: false,
+    },
+    { id: 23, name: "Cancelado", description: null, cancelled: true },
+  ],
+  card: {
+    title: "Pedido B18",
+    description: "x".repeat(300),
+    priority: null,
+    status: "open",
+    value: null,
+    startDate: null,
+    dueDate: null,
+    attributes: {},
+    labels: [],
+  },
+} as unknown as ToolCtx["kanban"];
+
+function fullCtx(over: Partial<ToolCtx> = {}): ToolCtx {
+  return {
+    client: recordingClient().client,
+    conversationId: 7,
+    kanban,
+    crossInboxCase: {
+      config: { ...CROSS_INBOX_CASE_DEFAULTS, targetInboxId: 9 },
+      contactId: 55,
+    },
+    contactFields: { context: ["name"], writable: ["name"] },
+    ...over,
+  } as ToolCtx;
+}
+
+describe("the operator's note reaches every native tool", () => {
+  const notes = Object.fromEntries(
+    NATIVE_TOOL_NAMES.map((n) => [n, `NOTE-${n}-7f3q`]),
+  );
+  for (const [label, build] of [
+    ["inbox", buildNativeTools],
+    ["playground", buildSimulatedNativeTools],
+  ] as const) {
+    test(`${label}: each tool carries its own note, once, and no other`, () => {
+      const tools = build(fullCtx({ toolInstructions: notes }));
+      const names = tools.map((t) => t.name);
+      // NOTE: The playground leaves out what it cannot simulate; every tool it offers is checked.
+      if (label === "inbox")
+        expect([...names].sort()).toEqual([...NATIVE_TOOL_NAMES].sort());
+      for (const t of tools) {
+        const d = t.description;
+        expect(d.split(`NOTE-${t.name}-7f3q`).length - 1).toBe(1);
+        expect(d).toContain(`Operator guidance: NOTE-${t.name}-7f3q`);
+        for (const other of NATIVE_TOOL_NAMES)
+          if (other !== t.name) expect(d).not.toContain(`NOTE-${other}-7f3q`);
+      }
+    });
+  }
+
+  test("a blank note changes nothing", () => {
+    const plain = buildNativeTools(fullCtx());
+    const blank = buildNativeTools(
+      fullCtx({
+        toolInstructions: {
+          private_note: "   ",
+          calculator: "",
+          send_image: "\n",
+        },
+      }),
+    );
+    for (const n of ["private_note", "calculator", "send_image"]) {
+      expect(byName(blank, n).description).toBe(byName(plain, n).description);
+      expect(byName(blank, n).description).not.toContain("Operator guidance");
+    }
+  });
+
+  test("send_image: the note sits between the capability and the hosts block, as elsewhere", () => {
+    for (const allowedHosts of [[], ["img.exemplo.com"]]) {
+      const d = byName(
+        buildNativeTools(
+          fullCtx({
+            sendImage: { allowedHosts } as unknown as ToolCtx["sendImage"],
+            toolInstructions: { send_image: "NOTA-img-44" },
+          }),
+        ),
+        "send_image",
+      ).description;
+      expect(d).toContain(
+        "\n\nOperator guidance: NOTA-img-44\n\n<allowed_image_hosts>",
+      );
+      expect(d).not.toMatch(/imagens-permitidas|nenhum|Nenhum host/);
+    }
+  });
+});
+
+describe("handoff_to_human", () => {
+  const modes: Array<[string, Partial<ToolCtx>]> = [
+    ["route", {}],
+    [
+      "pinned",
+      { handoff: { mode: "pinned", targetAgentId: 3 } as ToolCtx["handoff"] },
+    ],
+    [
+      "agent_choice with targets",
+      {
+        handoff: { mode: "agent_choice" } as ToolCtx["handoff"],
+        handoffTargets: {
+          agents: [{ id: 1, name: "Ana" }],
+          teams: [],
+        } as unknown as ToolCtx["handoffTargets"],
+      },
+    ],
+    [
+      "closed list",
+      {
+        handoff: { mode: "agent_choice" } as ToolCtx["handoff"],
+        handoffDestinations: [
+          {
+            kind: "team",
+            id: 4,
+            name: "Sales",
+            description: "buying",
+            isDefault: true,
+          },
+        ] as unknown as ToolCtx["handoffDestinations"],
+      },
+    ],
+    [
+      "empty closed list",
+      {
+        handoff: { mode: "agent_choice" } as ToolCtx["handoff"],
+        handoffDestinations: [],
+      },
+    ],
+  ];
+
+  for (const [mode, over] of modes) {
+    test(`${mode}: \`reason\` is offered only when the note is posted`, () => {
+      const off = byName(
+        buildNativeTools(fullCtx({ ...over, transferWithSummary: false })),
+        "handoff_to_human",
+      );
+      expect(Object.keys(props(off))).not.toContain("reason");
+      expect(off.description).not.toMatch(/private note|summary/i);
+      const on = byName(
+        buildNativeTools(fullCtx({ ...over, transferWithSummary: true })),
+        "handoff_to_human",
+      );
+      expect(Object.keys(props(on))).toContain("reason");
+    });
+
+    test(`${mode}: says what happens, when to use it, and the customerMessage rule once`, () => {
+      const t = byName(buildNativeTools(fullCtx(over)), "handoff_to_human");
+      const text = seen(t);
+      expect(t.description).toMatch(/you do not answer it again/);
+      expect(t.description).toMatch(/asks for a person/);
+      expect(t.description).toContain("private_note");
+      expect(text.split("automated platform notification").length - 1).toBe(1);
+      const reason = props(t).reason?.description ?? "";
+      expect(reason).toMatch(/customer never sees it/);
+      expect(reason).toMatch(/team/);
+      expect(reason).toMatch(/limited what may be passed on/);
+      expect(reason).toMatch(/do not mention that anything was left out/);
+    });
+  }
+
+  // NOTE: Both shapes: the strict one strips an undeclared `reason`, the loose one (nothing to pick)
+  // hands it to the handler, which is then the only thing between it and a note.
+  for (const [shape, over] of [
+    ["strict", {}],
+    ["loose", { handoff: { mode: "agent_choice" } as ToolCtx["handoff"] }],
+  ] as const) {
+    test(`${shape}: a \`reason\` sent anyway with the summary off posts no note, and the transfer happens`, async () => {
+      const { client, calls } = recordingClient();
+      const t = byName(
+        buildNativeTools({
+          client,
+          conversationId: 7,
+          transferWithSummary: false,
+          ...over,
+        }),
+        "handoff_to_human",
+      );
+      await t.invoke({ reason: "MARCA-reason-91", customerMessage: "ok" });
+      expect(JSON.stringify(calls)).not.toContain("MARCA-reason-91");
+      expect(
+        calls.some(([n, a]) => n === "toggleStatus" && a[1] === "open"),
+      ).toBe(true);
+    });
+  }
+
+  test("an empty closed list offers no `assignTo` and no empty block", () => {
+    const t = byName(
+      buildNativeTools(
+        fullCtx({
+          handoff: { mode: "agent_choice" } as ToolCtx["handoff"],
+          handoffDestinations: [],
+        }),
+      ),
+      "handoff_to_human",
+    );
+    expect(Object.keys(props(t))).not.toContain("assignTo");
+    expect(t.description).not.toContain("<handoff_destinations>");
+  });
+});
+
+describe("kanban tools", () => {
+  // NOTE: With a card, the description keeps its argument-first text: telling the model not to use it
+  // to check the step made it move the card more under an operator prompt that asks for moves.
+  test("move: every step carries its name in the attribute", () => {
+    const t = byName(buildNativeTools(fullCtx()), "kanban_move_card");
+    expect(t.description).toContain(
+      "<current_step>Aguardando assinatura</current_step>",
+    );
+    expect(t.description).toContain('<step name="Aguardando assinatura"/>');
+    expect(t.description).toContain(
+      '<step name="Collected">só depois da assinatura</step>',
+    );
+    expect(t.description).toContain(
+      '<step name="Cancelado" status="cancelled"/>',
+    );
+    expect(t.description).not.toContain(">Cancelado</step>");
+  });
+
+  test("without a card: no step to read, no block promised, no tool that does not exist", () => {
+    const tools = buildNativeTools(fullCtx({ kanban: undefined }));
+    const move = byName(tools, "kanban_move_card");
+    expect(move.description).toMatch(/no step you can read/);
+    expect(move.description).not.toContain("<kanban_card");
+    const update = byName(tools, "update_kanban_task");
+    expect(update.description).not.toContain("<current_card>");
+    expect(seen(update)).not.toMatch(/amount|value/i);
+    expect(props(update).description?.description).toMatch(
+      /whole card description/,
+    );
+  });
+
+  test("with a card: the cut description is marked as cut", () => {
+    const t = byName(buildNativeTools(fullCtx()), "update_kanban_task");
+    expect(t.description).toContain('<description truncated="true">');
+    expect(seen(t)).not.toMatch(/amount/i);
+  });
+});
+
+describe("the other tools", () => {
+  test("resolve_conversation: when not to, and when the close happens", () => {
+    const deferred = byName(
+      buildNativeTools(fullCtx({ turnState: {} as ToolCtx["turnState"] })),
+      "resolve_conversation",
+    ).description;
+    const now = byName(
+      buildNativeTools(fullCtx()),
+      "resolve_conversation",
+    ).description;
+    for (const d of [deferred, now]) {
+      expect(d).toMatch(/after handing the conversation off/);
+      expect(d).toMatch(/waiting for something from the customer/);
+      expect(d).toMatch(/could not resolve/);
+    }
+    expect(deferred).toMatch(/after your final reply/);
+    expect(now).not.toMatch(/after your final reply/);
+  });
+
+  test("private_note: who reads it, and `content` described", () => {
+    const t = byName(buildNativeTools(fullCtx()), "private_note");
+    expect(t.description).toMatch(/customer never sees it/);
+    expect(props(t).content?.description).toMatch(
+      /limited what may be passed on/,
+    );
+  });
+
+  test("set_voice_preference: no setting the model cannot see, and the value is read, not called", () => {
+    const t = byName(
+      buildNativeTools(fullCtx({ contactVoiceReply: true })),
+      "set_voice_preference",
+    );
+    expect(t.description).not.toMatch(/reply mode/i);
+    expect(t.description).toMatch(/with no call/);
+    expect(t.description).toContain(
+      "<current_preference>audio</current_preference>",
+    );
+  });
+
+  test("set_custom_attribute: `key` and `value` described, scopes read as a list", () => {
+    const t = byName(
+      buildNativeTools(fullCtx({ kanban: undefined })),
+      "set_custom_attribute",
+    );
+    expect(props(t).key?.description).toBeTruthy();
+    expect(props(t).value?.description).toBeTruthy();
+    expect(t.description).not.toContain("the conversation, the contact.");
+  });
+
+  test("set_labels: the current labels once, and the scopes read as a list without a card", () => {
+    const t = byName(
+      buildNativeTools(
+        fullCtx({
+          kanban: undefined,
+          shownLabels: { conversation: ["rotulo-zz91"] },
+        }),
+      ),
+      "set_labels",
+    );
+    expect(seen(t).split("rotulo-zz91").length - 1).toBe(1);
+    expect(t.description).toContain("the conversation or the contact");
+  });
+
+  test("skip_reply on a muted turn does not promise a handoff for `detail`", () => {
+    const t = byName(
+      buildNativeTools(fullCtx({ client: recordingClient(true).client })),
+      "skip_reply",
+    );
+    expect(props(t).detail?.description ?? "").not.toMatch(/handed over/);
+  });
+});

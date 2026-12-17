@@ -161,6 +161,7 @@ describe("native tools", () => {
           destinations: [],
           destinationsInstanceId: null,
         },
+        handoffTargets: { agents: [{ id: 3, name: "Ana" }], teams: [] },
       }),
       "handoff_to_human",
     );
@@ -200,10 +201,10 @@ describe("native tools", () => {
   });
 
   test("the delta names the scope's own labels, not the conversation's", () => {
-    // The delta applies to the SCOPE the call chooses, so a description that always named the
+    // The delta applies to the SCOPE the call chooses, so a listing that always named the
     // conversation's labels would show a `contact` call the wrong list, and invite copying them onto
-    // the contact. The listing is per scope and labelled with it, and the prose never says
-    // "conversation".
+    // the contact. The current labels are listed once, per scope and labelled with it, in
+    // `<current_labels>`; the argument's prose never says "conversation".
     const { client } = recordingClient();
     const tool = byName(
       buildNativeTools({
@@ -221,10 +222,13 @@ describe("native tools", () => {
         };
       }
     ).shape;
-    expect(shape.add.description).toContain("conversation: vip");
-    expect(shape.add.description).toContain("contact: (none)");
+    expect(tool.description).toContain("<conversation>vip</conversation>");
+    expect(tool.description).toContain('<contact empty="true"/>');
     // The scope that was never read is not reported as empty: absent is not none.
-    expect(shape.add.description).not.toContain("task");
+    expect(tool.description).not.toContain("<task");
+    // Listed once: the argument does not repeat the labels.
+    expect(shape.add.description).not.toContain("Currently set");
+    expect(shape.add.description).not.toContain("conversation");
     // Scope-neutral: what stays is "already on the scope", never "on the conversation".
     expect(shape.add.description).toContain("already on the scope stays");
     expect(shape.remove.description).toContain(
@@ -661,7 +665,7 @@ describe("native tools", () => {
     expect(move.description).toContain(
       "<current_step>Novo Lead</current_step>",
     );
-    expect(move.description).toContain("<step>Ganho</step>");
+    expect(move.description).toContain('<step name="Ganho"/>');
     const out = String(await move.invoke({ targetStep: "Ganho" }));
     expect(calls).toEqual([["moveKanbanTask", [11, 22]]]);
     expect(out).toContain("Ganho");
@@ -3389,7 +3393,14 @@ describe("handoff targeting", () => {
     ).toBe(true);
     expect(notes.some((n) => n.includes("no Chatwoot"))).toBe(false);
     const desc = byName(tools, "handoff_to_human").description ?? "";
-    expect(desc).toContain("omit `assignTo`");
+    expect(desc).toContain("goes to default routing");
+    // Nothing to pick, so the field is not offered; the name the model passed anyway still reached
+    // the handler above, which said so in the note.
+    expect(
+      Object.keys(
+        (byName(tools, "handoff_to_human").schema as { shape: object }).shape,
+      ),
+    ).not.toContain("assignTo");
     expect(desc).not.toContain("names from your instructions");
   });
 
@@ -3472,7 +3483,10 @@ describe("handoff targeting", () => {
       "Operator guidance: Só mova para Ganho com pagamento confirmado.",
     );
     // The note never shadows the core capability: the base text precedes it.
-    expect(handoff.indexOf("Escalate")).toBeLessThan(
+    expect(
+      handoff.indexOf("Hand this conversation over"),
+    ).toBeGreaterThanOrEqual(0);
+    expect(handoff.indexOf("Hand this conversation over")).toBeLessThan(
       handoff.indexOf("Operator guidance:"),
     );
     expect(kanban.indexOf("Move this conversation")).toBeLessThan(

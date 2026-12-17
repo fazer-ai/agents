@@ -74,6 +74,9 @@ export function VaultPanel() {
     // "fill" mode: completing a PENDING entry (reference created without a secret). Opened via the
     // ?fill=<id> deeplink; behaves like update but the secret value becomes mandatory.
     fill?: boolean;
+    // The deeplink names a filled entry the current ENCRYPTION_KEY cannot decrypt: the same mandatory
+    // secret, under a title that does not call it pending.
+    reenter?: boolean;
   }>();
   const refsModal = useModalController<{ id: string; name: string }>();
   const deleteModal = useModalController<{ id: string; name: string }>();
@@ -141,6 +144,7 @@ export function VaultPanel() {
       paramName: entry.paramName,
       fieldNames: entry.fieldNames,
       fill: true,
+      reenter: entry.readable === false,
     });
     setSearchParams(
       (prev) => {
@@ -379,7 +383,9 @@ export function VaultPanel() {
         modal={editModal}
         title={
           isFill
-            ? t("vault.fillTitle", "Fill pending credential")
+            ? editModal.payload?.reenter
+              ? t("vault.reenterTitle", "Enter the credential again")
+              : t("vault.fillTitle", "Fill pending credential")
             : isUpdate
               ? t("vault.updateTitle", "Update secret")
               : t("vault.addTitle", "Add secret")

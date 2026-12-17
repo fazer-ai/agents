@@ -2781,17 +2781,25 @@ function AgentEditor() {
     pending: pendingRefs,
     facts: refFacts,
     pendingEntries,
+    unreadableEntries,
   } = useVaultRefs();
 
   // The tenant's embedding credential ref — a prerequisite for indexing knowledge bases. Loaded once so
   // config health can, when a base needs indexing, point at the real blocker (embedding unconfigured, or
   // its credential still pending) instead of a per-base "index me" that would just fail.
   const [embeddingCredentialRef, setEmbeddingCredentialRef] = useState("");
+  // The tenant's Langfuse credential while tracing is on: read every turn, so an entry the current
+  // key cannot decrypt is reported here too.
+  const [langfuseCredentialRef, setLangfuseCredentialRef] = useState("");
   useEffect(() => {
     let alive = true;
     api.api.v1["tenant-settings"].get().then(({ data }) => {
-      if (alive && data)
+      if (alive && data) {
         setEmbeddingCredentialRef(data.embedding.credentialRef ?? "");
+        setLangfuseCredentialRef(
+          data.langfuse.enabled ? (data.langfuse.credentialRef ?? "") : "",
+        );
+      }
     });
     return () => {
       alive = false;
@@ -3004,6 +3012,28 @@ function AgentEditor() {
   // t('editor.configIssueUnresolved.vision', 'The image-reading credential no longer exists, so images and documents are not read.')
   // t('editor.configIssueUnresolved.decisions', 'The classifier\'s API key no longer exists, so this agent decides nothing.')
   // t('editor.configIssueUnresolved.embedding', 'A knowledge base needs indexing, but the embedding credential no longer exists.')
+  // NOTE: The entry is filled and the current encryption key cannot read it (a key rotation that
+  // skipped it): the same consequence as a missing one, and the fix is to enter its secret again.
+  // t('editor.configIssueUndecryptable.choiceCheckModel', 'The choice-check credential cannot be read with the current encryption key, so every tool that requires the customer\'s choice is refused. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.contactAuth', 'The contact-authorization credential cannot be read with the current encryption key, so the check fails and the agent stays silent. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.decisions', 'The classifier\'s API key cannot be read with the current encryption key, so this agent decides nothing. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.embedding', 'A knowledge base needs indexing, but the embedding credential cannot be read with the current encryption key. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.followUpModel', 'The follow-up model credential cannot be read with the current encryption key, so no follow-up is sent. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.groundingKey', 'The guardrails chat model\'s credential, which factual grounding runs on, cannot be read with the current encryption key, so no reply is checked against the sources. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.guardrails', 'The guardrails credential cannot be read with the current encryption key, so no check can run: messages go out unscreened, unless “When a check cannot run” is set to hold them. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.memoryModel', 'The summary-model credential cannot be read with the current encryption key, so attendances that end are not summarized. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.model', 'The model credential cannot be read with the current encryption key, so the agent cannot reply. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.modelFallback', 'The fallback-provider credential cannot be read with the current encryption key, so the fallback cannot take a turn. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.stt', 'The transcription credential cannot be read with the current encryption key, so voice messages are not transcribed. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.suggestionReviewModel', 'The suggestion-reviewer credential cannot be read with the current encryption key, so knowledge suggestions reach the queue unreviewed. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.tts', 'The audio-reply credential cannot be read with the current encryption key, so replies are sent as text. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.ttsFallback', 'The fallback-voice credential cannot be read with the current encryption key, so the fallback voice cannot take a reply. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.ttsNormalize', 'The speech-rewrite credential cannot be read with the current encryption key, so replies are spoken without the rewrite. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.turnReview', 'The guardrails chat model\'s credential, which turn review runs on, cannot be read with the current encryption key, so the reviewer checks no step (your rules still run). Enter its secret again.')
+  // t('editor.configIssueUndecryptable.vision', 'The image-reading credential cannot be read with the current encryption key, so images and documents are not read. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.langfuse', 'The Langfuse credential cannot be read with the current encryption key, so turns are not traced. Enter its secret again.')
+  // t('editor.configIssueUndecryptable.mcpCredential', 'The credential of the MCP connection “{{name}}” cannot be read with the current encryption key, so its tools answer that the connection is unavailable. Enter its secret again.')
+  // t('editor.configIssueWatcherModelUndecryptable', 'The model credential cannot be read with the current encryption key, so this agent cannot analyze the conversations it observes. Enter its secret again.')
   // NOTE: The fourth verdict: the entry is filled but its TYPE cannot serve the field. Each sentence names
   // its feature's consequence and ends in the fix, "this key belongs somewhere else".
   // t('editor.configIssueWrongKind.model', 'The model credential is a type that cannot be used as an API key, so the agent cannot reply. Pick a credential that holds a single key.')
@@ -3097,6 +3127,17 @@ function AgentEditor() {
         ...(customTools?.granted ?? []),
       ])
     : null;
+  // The MCP connections the saved grants dial, with their credential refs, as the turn reads them
+  // (loadToolSelections): enabled, with at least one tool selected.
+  const grantedMcpConnections = syncedGrants.flatMap((g) => {
+    if (g.source !== "MCP" || g.enabledTools.length === 0) return [];
+    const conn = catalog?.mcpConnections.find(
+      (m) => m.id === g.mcpServerConnectionId,
+    );
+    return conn?.enabled && conn.credentialRef
+      ? [{ name: conn.name, credentialRef: conn.credentialRef }]
+      : [];
+  });
   const allConfigIssues = computeConfigIssues({
     // NOTE: Saved, with the engine as the editor shows it: what depends on the engine (the chat
     // model's warnings, the classifier's key) follows the card, like the "to save" line.
@@ -3166,6 +3207,8 @@ function AgentEditor() {
     refFacts,
     knowledgeBasesNeedingIndex,
     embeddingCredentialRef,
+    langfuseCredentialRef,
+    mcpConnections: grantedMcpConnections,
     redirectEnabled: channelRedirect.enabled,
     redirectEntryInboxId: channelRedirect.entryInboxId,
     redirectWidgetInboxId: channelRedirect.widgetInboxId,
@@ -3189,6 +3232,8 @@ function AgentEditor() {
   function issueActionLabel(issue: (typeof configIssues)[number]): string {
     if (issue.key === "knowledge") return t("editor.indexKnowledge", "Index");
     if (issue.pending) return t("editor.fillCredential", "Fill");
+    if (issue.undecryptable)
+      return t("editor.reenterCredential", "Enter again");
     if (MODEL_SETUP_ISSUES.has(issue.key))
       return t("editor.goToModelSetup", "Set up the model");
     if (KEY_ISSUES.has(issue.key))
@@ -3217,6 +3262,17 @@ function AgentEditor() {
       // Fill the pending credential in-place (modal on the editor) rather than jumping to the vault
       // page. Fall back to the vault deeplink only if the entry isn't in the loaded list.
       const entry = pendingEntries.find((e) => e.id === issue.vaultId);
+      if (entry) {
+        fillCredModal.open(entry);
+      } else {
+        navigate(`/resources/vault?fill=${issue.vaultId}`);
+      }
+      return;
+    }
+    if (issue.undecryptable && issue.vaultId) {
+      // The entry to fix, not the field: its secret is taken again in place, in the same form a
+      // pending one is filled in.
+      const entry = unreadableEntries.find((e) => e.id === issue.vaultId);
       if (entry) {
         fillCredModal.open(entry);
       } else {
@@ -5145,7 +5201,11 @@ function AgentEditor() {
                   )}
                   {configIssues.map((issue) => (
                     <li
-                      key={issue.field ?? issue.knowledgeBaseId ?? issue.key}
+                      key={
+                        issue.field ??
+                        issue.knowledgeBaseId ??
+                        `${issue.key}:${issue.mcpConnectionName ?? ""}`
+                      }
                       className="flex items-baseline justify-between gap-3 pl-6"
                     >
                       <span className="text-text-secondary min-w-0 text-xs">
@@ -5922,7 +5982,11 @@ function AgentEditor() {
 
       <Modal
         modal={fillCredModal}
-        title={t("vault.fillTitle", "Fill pending credential")}
+        title={
+          fillCredModal.payload?.readable === false
+            ? t("vault.reenterTitle", "Enter the credential again")
+            : t("vault.fillTitle", "Fill pending credential")
+        }
       >
         {fillCredModal.payload && (
           <CredentialForm

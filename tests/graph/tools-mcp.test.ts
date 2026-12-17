@@ -430,6 +430,92 @@ describe("loadMcpToolsForAgent", () => {
   });
 });
 
+describe("loadMcpToolsForAgent — a credential the current key cannot decrypt", () => {
+  test("offers the selected tools without dialling, each call answers the connection is unavailable", async () => {
+    let connectCalls = 0;
+    let refreshCalls = 0;
+    const discoverErrors: string[] = [];
+    const tools = await loadMcpToolsForAgent(
+      7n,
+      [
+        sel({
+          connId: 1n,
+          name: "crm",
+          enabledTools: ["lookup", "create"],
+          credentialKind: "mcp_oauth",
+          credentialRef: "vault:9",
+          credentialUnreadable: true,
+        }),
+        sel({ connId: 2n, name: "sheets", enabledTools: ["append"] }),
+      ],
+      {
+        connect: async () => {
+          connectCalls++;
+          return [fakeTool("append")];
+        },
+        refreshCredential: async () => {
+          refreshCalls++;
+          return "fresh-token";
+        },
+        onDiscoverError: (s, err) =>
+          discoverErrors.push(
+            `${s.name}: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+      },
+    );
+    expect(tools.map((t) => t.name)).toEqual([
+      "mcp__crm__lookup",
+      "mcp__crm__create",
+      "mcp__sheets__append",
+    ]);
+    // Only the healthy connection is dialled, and the unreadable OAuth blob is never refreshed.
+    expect({ connectCalls, refreshCalls }).toEqual({
+      connectCalls: 1,
+      refreshCalls: 0,
+    });
+    const answer = await tools[0]?.invoke({ order: "42" });
+    expect(String(answer)).toContain(
+      'The MCP connection "crm" is unavailable: its credential cannot be read',
+    );
+    expect(
+      (tools[0] as { metadata?: { mcpServer?: { label?: string } } }).metadata
+        ?.mcpServer?.label,
+    ).toBe("crm");
+    expect(discoverErrors).toHaveLength(1);
+    expect(discoverErrors[0]).toContain("crm: credential vault:9");
+  });
+
+  test("the error reaches the model as a failed tool result", async () => {
+    const [stub] = await loadMcpToolsForAgent(
+      7n,
+      [
+        sel({
+          name: "crm",
+          enabledTools: ["lookup"],
+          credentialUnreadable: true,
+        }),
+      ],
+      { connect: async () => [] },
+    );
+    const msg = await stub?.invoke({
+      id: "call_1",
+      name: "mcp__crm__lookup",
+      args: {},
+      type: "tool_call",
+    });
+    expect(msg).toMatchObject({
+      status: "error",
+      tool_call_id: "call_1",
+      name: "mcp__crm__lookup",
+    });
+    // NOTE: The allowlisted name stays the server's, as for a tool that was discovered.
+    expect(
+      (stub as { metadata?: { mcpTool?: string } } | undefined)?.metadata
+        ?.mcpTool,
+    ).toBe("lookup");
+  });
+});
+
 // THE NAMESPACE IS THE SERVERS' ALONE: an HTTP or code tool's name goes through normalizeToolName,
 // which collapses runs of underscores, so no local tool can take an `mcp__` name. The decisions save
 // and the rule editor rely on it to read such a name as a server's (agents#1223).

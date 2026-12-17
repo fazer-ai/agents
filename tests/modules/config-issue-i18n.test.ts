@@ -51,11 +51,29 @@ const ALL_KEYS: Record<ConfigIssueKey, true> = {
   outOfHoursBoth: true,
   outOfHoursChatwoot: true,
   textCap: true,
+  langfuse: true,
+  mcpCredential: true,
 };
 
 // Keys raised ONLY for a credential that is pending or gone, never for a missing one: the gate runs
 // fine without a credential, so `credIssue` is gated on the ref being present.
 const CREDENTIAL_STATES_ONLY = new Set<ConfigIssueKey>(["contactAuth"]);
+
+// Keys raised ONLY for a credential the current key cannot decrypt (config-health.ts).
+const UNDECRYPTABLE_ONLY = new Set<ConfigIssueKey>([
+  "langfuse",
+  "mcpCredential",
+]);
+
+// Every key that can name a credential the current key cannot decrypt: the ones with an "unresolved"
+// sentence, which are exactly the fields judged by `credIssue`, plus the two above.
+const UNDECRYPTABLE_KEYS = [
+  ...Object.keys(
+    (en as { editor: { configIssueUnresolved: Record<string, string> } }).editor
+      .configIssueUnresolved,
+  ),
+  ...UNDECRYPTABLE_ONLY,
+] as ConfigIssueKey[];
 
 // Every shape an issue reaches the renderer in: one per key, the two credential states for the keys
 // that only have those, and both arms of each branch that picks between two sentences.
@@ -64,9 +82,12 @@ function everyIssue(): ConfigIssue[] {
   for (const key of Object.keys(ALL_KEYS) as ConfigIssueKey[]) {
     if (CREDENTIAL_STATES_ONLY.has(key)) {
       out.push({ key, pending: true }, { key, unresolved: true });
-    } else {
+    } else if (!UNDECRYPTABLE_ONLY.has(key)) {
       out.push({ key });
     }
+  }
+  for (const key of UNDECRYPTABLE_KEYS) {
+    out.push({ key, undecryptable: true, mcpConnectionName: "crm" });
   }
   out.push({ key: "textCap", tab: "behavior" });
   return out;

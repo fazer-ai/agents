@@ -350,6 +350,39 @@ export async function tryResolveVaultEntry(
   };
 }
 
+// The same read for a feature that runs on every turn and is not the model (the tenant's Langfuse
+// credential, an MCP connection's): a blob the current ENCRYPTION_KEY cannot open answers
+// `undecryptable` instead of throwing, so the caller turns only its own feature off. Thrown, it fails
+// the configuration load, and with it every turn of every agent that reads the entry.
+export type TurnVaultEntryResolution =
+  | { state: "ok"; entry: ResolvedVaultEntry }
+  | { state: "missing" }
+  | { state: "undecryptable"; kind: string };
+
+export async function resolveVaultEntryForTurn(
+  db: ScopedDb,
+  ref: string,
+): Promise<TurnVaultEntryResolution> {
+  const row = await findFilledVaultRow(db, ref);
+  if (!row) return { state: "missing" };
+  let secret: unknown;
+  try {
+    secret = decryptJson(row.secret);
+  } catch {
+    return { state: "undecryptable", kind: row.kind };
+  }
+  return {
+    state: "ok",
+    entry: {
+      secret,
+      kind: row.kind,
+      baseUrl: dialableBaseUrl(row.kind, row.baseUrl),
+      paramName: row.paramName,
+      name: row.name,
+    },
+  };
+}
+
 // The row a ref names, still encrypted, or null when there is none or its secret is not filled in.
 async function findFilledVaultRow(db: ScopedDb, ref: string) {
   const entry = await db.vaultEntry.findFirst({
@@ -976,6 +1009,10 @@ export interface VaultEntryInfo {
   // way the runtime does without the secret ever leaving the process. Always true for a `pending`
   // entry, which has no value yet and is reported through `status` instead.
   valueFitsKind: boolean;
+  // Whether the current ENCRYPTION_KEY can decrypt the stored value. False for an entry sealed under
+  // another key (a rotation that skipped it, a truncated row): the runtime treats it as absent until
+  // its secret is entered again. Always true for a `pending` entry, which holds no value.
+  readable: boolean;
   // The field names of a `multi_field` entry, which tools read as `{{secret.<field>}}`; null for any
   // other kind. Names only: the values stay write-only like every other secret.
   fieldNames: string[] | null;
@@ -994,16 +1031,21 @@ export async function listVaultInfos(db: ScopedDb): Promise<VaultEntryInfo[]> {
     },
     orderBy: { name: "asc" },
   });
-  return rows.map((r) => ({
-    id: String(r.id),
-    name: r.name,
-    kind: r.kind,
-    baseUrl: r.baseUrl,
-    paramName: r.paramName,
-    status: r.status,
-    valueFitsKind: r.status === "pending" || vaultValueFits(r.kind, r.secret),
-    fieldNames: operatorFieldNames(r.kind, r.status, r.secret),
-  }));
+  return rows.map((r) => {
+    const verdict =
+      r.status === "pending" ? "fits" : vaultValueVerdict(r.kind, r.secret);
+    return {
+      id: String(r.id),
+      name: r.name,
+      kind: r.kind,
+      baseUrl: r.baseUrl,
+      paramName: r.paramName,
+      status: r.status,
+      valueFitsKind: verdict !== "unfit",
+      readable: verdict !== "unreadable",
+      fieldNames: operatorFieldNames(r.kind, r.status, r.secret),
+    };
+  });
 }
 
 // ── ctx-based wrappers for the REST surface (the secret value is write-only: never returned) ──

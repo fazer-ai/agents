@@ -138,6 +138,8 @@
               "guardrailsFailing",
               "guardrailsNoEndpoint",
               "knowledge",
+              "langfuse",
+              "mcpCredential",
               "memoryModel",
               "model",
               "modelBadEndpoint",
@@ -170,6 +172,9 @@
           "max": {
             "type": "number"
           },
+          "mcpConnectionName": {
+            "type": "string"
+          },
           "message": {
             "type": "string"
           },
@@ -189,6 +194,9 @@
           },
           "tab": {
             "type": "string"
+          },
+          "undecryptable": {
+            "type": "boolean"
           },
           "unresolved": {
             "type": "boolean"
@@ -11716,6 +11724,16 @@
               "mcpConnections": {
                 "items": {
                   "properties": {
+                    "credentialRef": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "enabled": {
                       "type": "boolean"
                     },
@@ -11730,6 +11748,7 @@
                     }
                   },
                   "required": [
+                    "credentialRef",
                     "enabled",
                     "id",
                     "name",
@@ -12516,6 +12535,7 @@
           "kind",
           "name",
           "paramName",
+          "readable",
           "status",
           "valueFitsKind"
         ],
@@ -12639,6 +12659,9 @@
                 "type": "null"
               }
             ]
+          },
+          "readable": {
+            "type": "boolean"
           },
           "status": {
             "type": "string"
@@ -25057,6 +25080,16 @@
                         "mcpConnections": {
                           "items": {
                             "properties": {
+                              "credentialRef": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "enabled": {
                                 "type": "boolean"
                               },
@@ -25071,6 +25104,7 @@
                               }
                             },
                             "required": [
+                              "credentialRef",
                               "enabled",
                               "id",
                               "name",
@@ -25707,6 +25741,16 @@
                         "mcpConnections": {
                           "items": {
                             "properties": {
+                              "credentialRef": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
                               "enabled": {
                                 "type": "boolean"
                               },
@@ -25721,6 +25765,7 @@
                               }
                             },
                             "required": [
+                              "credentialRef",
                               "enabled",
                               "id",
                               "name",

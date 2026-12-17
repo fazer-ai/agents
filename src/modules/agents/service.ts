@@ -3252,6 +3252,7 @@ export interface ToolSelectionView {
       name: string;
       enabled: boolean;
       slug: string;
+      credentialRef: string | null;
     }[];
     integrationInstances: {
       id: string;
@@ -3648,7 +3649,7 @@ async function buildToolSelectionView(
     orderBy: { name: "asc" },
   });
   const mcpConnections = await db.mcpServerConnection.findMany({
-    select: { id: true, name: true, enabled: true },
+    select: { id: true, name: true, enabled: true, credentialRef: true },
     orderBy: { name: "asc" },
   });
   const integrationInstances = await db.integrationInstance.findMany({
@@ -3721,6 +3722,8 @@ async function buildToolSelectionView(
         name: m.name,
         enabled: m.enabled,
         slug: mcpServerSlug(m.name),
+        // The vault ref, never a secret: config-health judges whether its entry can be read.
+        credentialRef: m.credentialRef,
       })),
       // NOTE: A WEBHOOK entry (GENERIC) has no tools to grant: offering it here would list a
       // selectable integration that gives the agent nothing.

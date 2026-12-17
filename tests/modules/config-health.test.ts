@@ -2366,3 +2366,117 @@ describe("the follow-up turns' own model (settings.followUpModel)", () => {
     );
   });
 });
+
+// A key rotation that skipped an entry: it exists, it is filled, and the current ENCRYPTION_KEY
+// cannot open it. The runtime treats it as absent, so the panel names it, and the fix is the entry's
+// own form (enter its secret again), which is why the issue carries the vault id.
+describe("computeConfigIssues — a credential the current key cannot decrypt", () => {
+  const facts = (unreadable: string[], kind = "openai") =>
+    new Map(
+      ["vault:1", "vault:2", "vault:3", "vault:4"].map((ref) => [
+        ref,
+        { kind, valueFitsKind: true, readable: !unreadable.includes(ref) },
+      ]),
+    );
+  const vault = (unreadable: string[], kind?: string) => ({
+    knownRefs: new Set(["vault:1", "vault:2", "vault:3", "vault:4"]),
+    refFacts: facts(unreadable, kind),
+  });
+
+  test("the agent's model, on its field, pointing at the entry", () => {
+    expect(computeConfigIssues({ ...base, ...vault(["vault:1"]) })).toEqual([
+      {
+        key: "model",
+        tab: "general",
+        sectionId: "general-model",
+        undecryptable: true,
+        vaultId: "1",
+      },
+    ]);
+  });
+
+  test("a secondary model names it too", () => {
+    const issues = computeConfigIssues({
+      ...base,
+      ...vault(["vault:2"]),
+      settings: {
+        followUpModel: {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          credentialRef: "vault:2",
+        },
+        followUp: { enabled: true },
+      },
+      savedFollowUpModelCredentialBaseURL: null,
+    });
+    expect(
+      issues.map((i) => ({
+        key: i.key,
+        undecryptable: i.undecryptable,
+        vaultId: i.vaultId,
+      })),
+    ).toEqual([{ key: "followUpModel", undecryptable: true, vaultId: "2" }]);
+  });
+
+  test("the tenant's Langfuse credential and each granted MCP connection's", () => {
+    const issues = computeConfigIssues({
+      ...base,
+      ...vault(["vault:3", "vault:4"]),
+      langfuseCredentialRef: "vault:3",
+      mcpConnections: [
+        { name: "crm", credentialRef: "vault:4" },
+        { name: "sheets", credentialRef: "vault:1" },
+        { name: "public", credentialRef: "" },
+      ],
+    });
+    expect(issues).toEqual([
+      { key: "langfuse", undecryptable: true, vaultId: "3" },
+      {
+        key: "mcpCredential",
+        undecryptable: true,
+        vaultId: "4",
+        mcpConnectionName: "crm",
+      },
+    ]);
+  });
+
+  test("readable entries, an unset Langfuse ref and a vault not answered yet raise nothing", () => {
+    expect(
+      computeConfigIssues({
+        ...base,
+        ...vault([]),
+        langfuseCredentialRef: "vault:3",
+        mcpConnections: [{ name: "crm", credentialRef: "vault:4" }],
+      }),
+    ).toEqual([]);
+    expect(
+      computeConfigIssues({
+        ...base,
+        langfuseCredentialRef: "vault:3",
+        mcpConnections: [{ name: "crm", credentialRef: "vault:4" }],
+      }),
+    ).toEqual([]);
+    expect(
+      computeConfigIssues({
+        ...base,
+        ...vault(["vault:3"]),
+        langfuseCredentialRef: "",
+      }),
+    ).toEqual([]);
+  });
+
+  // Another credential would also fix a type that cannot serve the field, and only that one would:
+  // entering this entry's secret again would leave it the wrong type.
+  test("a type that cannot serve the field stays wrongKind", () => {
+    expect(
+      computeConfigIssues({ ...base, ...vault(["vault:1"], "google_oauth") }),
+    ).toEqual([
+      {
+        key: "model",
+        tab: "general",
+        sectionId: "general-model",
+        wrongKind: true,
+      },
+    ]);
+  });
+});

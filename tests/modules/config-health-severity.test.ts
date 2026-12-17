@@ -27,6 +27,9 @@ const EXPECTED: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   contactAuth: "blocking",
   contactAuthNoUrl: "blocking",
   decisionsRuleNotGranted: "degraded",
+  // Tracing off, and one connection's tools answering unavailable: the customer is still served.
+  langfuse: "degraded",
+  mcpCredential: "degraded",
   stt: "degraded",
   tts: "degraded",
   ttsNormalize: "degraded",

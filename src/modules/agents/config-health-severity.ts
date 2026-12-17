@@ -64,6 +64,10 @@ const SEVERITY: Record<ConfigIssueKey, ConfigIssueSeverity> = {
   redirect: "degraded",
   // The classifier still decides, and that one rule acts on nothing.
   decisionsRuleNotGranted: "degraded",
+  // The turns run untraced.
+  langfuse: "degraded",
+  // The agent still answers; that connection's tools answer unavailable.
+  mcpCredential: "degraded",
 
   // Both switches are legitimate on their own, so config-health says it rather than resolving it.
   contactAuthUnlockHandoff: "advisory",

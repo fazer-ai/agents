@@ -27,7 +27,7 @@ import {
 import type { UsageSource } from "@/graph/usage";
 import type { ScopedDb } from "@/lib/tenancy";
 import { readLangfuseSettings } from "@/modules/tenant-settings/service";
-import { tryResolveVaultEntry } from "@/modules/vault/service";
+import { resolveVaultEntryForTurn } from "@/modules/vault/service";
 
 // Per-tenant Langfuse tracing (config from the vault, NOT a global env — a global key would leak
 // every tenant's traces). Privacy-by-default: unless the tenant opts into `sendContent`, a mask
@@ -71,8 +71,16 @@ export async function resolveLangfuseConfig(
 ): Promise<LangfuseConfig | null> {
   const settings = await readLangfuseSettings(db, tenantId);
   if (!settings.enabled || !settings.credentialRef) return null;
-  const entry = await tryResolveVaultEntry(db, settings.credentialRef);
-  if (!entry) return null;
+  const resolved = await resolveVaultEntryForTurn(db, settings.credentialRef);
+  if (resolved.state === "undecryptable") {
+    logger.warn(
+      "langfuse: vault entry %s could not be decrypted with the current ENCRYPTION_KEY, so tracing is off for this turn until its secret is entered again",
+      settings.credentialRef,
+    );
+    return null;
+  }
+  if (resolved.state !== "ok") return null;
+  const entry = resolved.entry;
   const keys = langfuseKeysSchema.safeParse(entry.secret);
   if (!keys.success) return null;
   // The tenant's own row is readable under RLS (id = app.tenant_id). null-safe: a missing slug

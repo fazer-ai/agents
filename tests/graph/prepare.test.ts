@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { MemorySaver } from "@langchain/langgraph";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
 import { encryptJson } from "@/api/lib/crypto";
+import logger from "@/api/lib/logger";
 import type { ResolvedModelConfig } from "@/graph/models";
 import {
   buildModelAndGraph,
@@ -554,6 +555,116 @@ describe("prepare — a credential the current key cannot decrypt", () => {
         {},
       );
       expect(await load(agentId)).toBeNull();
+    },
+  );
+
+  const staleEntry = async (kind: string, value: unknown) =>
+    `vault:${
+      (
+        await suDb.vaultEntry.create({
+          data: {
+            tenantId: obsTenantId,
+            name: `stale-${crypto.randomUUID()}`,
+            kind,
+            secret: encryptedUnderAnotherKey(value),
+          },
+          select: { id: true },
+        })
+      ).id
+    }`;
+  const mainModel = async () =>
+    (
+      await suDb.agent.findUniqueOrThrow({
+        where: { id: obsAgentId },
+        select: { modelConfig: true },
+      })
+    ).modelConfig as Record<string, string>;
+
+  test.skipIf(!dbUp)(
+    "an undecryptable Langfuse credential leaves tracing off and the turn loads",
+    async () => {
+      const ref = await staleEntry("langfuse", {
+        publicKey: "pk-lf",
+        secretKey: "sk-lf",
+      });
+      await suDb.tenant.update({
+        where: { id: obsTenantId },
+        data: { settings: { langfuse: { enabled: true, credentialRef: ref } } },
+      });
+      const warn = spyOn(logger, "warn");
+      try {
+        const cfg = await load(await agentWith(await mainModel(), {}));
+        expect(cfg).not.toBeNull();
+        expect(cfg?.langfuseCfg).toBeNull();
+        expect(
+          warn.mock.calls.some(
+            (c) =>
+              String(c[0]).startsWith("langfuse:") && c.slice(1).includes(ref),
+          ),
+        ).toBe(true);
+      } finally {
+        warn.mockRestore();
+        await suDb.tenant.update({
+          where: { id: obsTenantId },
+          data: { settings: {} },
+        });
+      }
+    },
+  );
+
+  test.skipIf(!dbUp)(
+    "an undecryptable MCP credential keeps the connection's selection, marked unavailable",
+    async () => {
+      const agentId = await agentWith(await mainModel(), {});
+      const conn = await suDb.mcpServerConnection.create({
+        data: {
+          tenantId: obsTenantId,
+          name: `crm-${crypto.randomUUID().slice(0, 8)}`,
+          transport: "streamableHttp",
+          url: "https://mcp.example.com/mcp",
+          credentialRef: await staleEntry(
+            "bearer_token",
+            "tok-before-rotation",
+          ),
+        },
+      });
+      await suDb.agentToolSelection.create({
+        data: {
+          tenantId: obsTenantId,
+          agentId,
+          source: "MCP",
+          mcpServerConnectionId: conn.id,
+          knowledgeBaseIds: [],
+          enabledTools: ["lookup_order"],
+        },
+      });
+      const warn = spyOn(logger, "warn");
+      const cfg = await load(agentId);
+      const calls = [...warn.mock.calls];
+      warn.mockRestore();
+      expect(
+        calls.some(
+          (c) =>
+            String(c[0]).startsWith("mcp:") &&
+            c.slice(1).includes(conn.credentialRef),
+        ),
+      ).toBe(true);
+      expect(cfg).not.toBeNull();
+      expect(
+        cfg?.mcpSelections.map((s) => ({
+          connId: s.connId,
+          secret: s.secret,
+          credentialUnreadable: s.credentialUnreadable,
+          enabledTools: s.enabledTools,
+        })),
+      ).toEqual([
+        {
+          connId: conn.id,
+          secret: null,
+          credentialUnreadable: true,
+          enabledTools: ["lookup_order"],
+        },
+      ]);
     },
   );
 });

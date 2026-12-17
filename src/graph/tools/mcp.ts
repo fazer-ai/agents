@@ -13,9 +13,11 @@ import {
 } from "@modelcontextprotocol/client";
 import { DefaultJsonSchemaValidator } from "@modelcontextprotocol/client/_shims";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { z } from "zod";
 import logger from "@/api/lib/logger";
 import config from "@/config";
 import { normalizeTupleItems } from "@/graph/gemini-tools";
+import { failableTool, toolFailure } from "@/graph/tools/failure";
 import { fenceReporterOf } from "@/graph/tools/fence-report";
 import {
   ambiguousMcpNames,
@@ -69,6 +71,9 @@ export interface McpSelection {
   // The connection's declared headers, as templates (modules/mcp-connections/headers.ts). Absent or
   // empty ⇒ no header is added to the call.
   headers?: McpHeaders;
+  // The connection's credential is filled and the current ENCRYPTION_KEY cannot decrypt it. The
+  // connection is not dialled: its selected tools are offered as `unavailableMcpTools` instead.
+  credentialUnreadable?: boolean;
 }
 
 export interface McpLoadOpts {
@@ -259,6 +264,34 @@ function exposeMcpTool(
   }
   // Nothing says whether a server's tool reads or writes, so an observation reads its result (reads.ts).
   return markRead(clone) as unknown as StructuredToolInterface;
+}
+
+// The selected tools of a connection that cannot be dialled because its credential cannot be read,
+// by their allowlisted names. They stay in the toolset so the model knows the tool exists and sees it
+// fail, instead of promising what a vanished tool would have done. The schema accepts any arguments,
+// since the real one comes from the server, and every call answers a failure without leaving the
+// process.
+export function unavailableMcpTools(
+  sel: McpSelection,
+  server: McpServerMeta,
+  usedNames: Set<string>,
+): StructuredToolInterface[] {
+  const slug = mcpServerSlug(sel.name);
+  const message = `The MCP connection "${sel.name}" is unavailable: its credential cannot be read, so this tool cannot run right now.`;
+  return sel.enabledTools.map((bare) => {
+    // Built under the exposed name, since the failure result carries the name the tool was built
+    // with and the model has to see it answer under the name it called.
+    const stub = failableTool(async () => toolFailure(message), {
+      name: namespacedToolName(slug, bare, usedNames),
+      description: `Unavailable. ${message}`,
+      schema: z.looseObject({}),
+    });
+    (stub as { metadata?: Record<string, unknown> }).metadata = {
+      mcpServer: server,
+      mcpTool: bare,
+    };
+    return markRead(stub) as unknown as StructuredToolInterface;
+  });
 }
 
 // Builds the system-prompt block that gives the agent each MCP server's scope. Scans the assembled
@@ -721,6 +754,27 @@ export async function loadMcpToolsForAgent(
   );
   for (const sel of selections) {
     if (sel.enabledTools.length === 0) continue; // fail-closed
+    if (sel.credentialUnreadable) {
+      const server: McpServerMeta = {
+        label: sel.name,
+        instructions: cachedInstructions(tenantId, sel.connId),
+        connectionId: String(sel.connId),
+      };
+      for (const exposed of unavailableMcpTools(sel, server, usedNames)) {
+        if (ambiguous.has(exposed.name)) {
+          (exposed as { [AMBIGUOUS_MCP_NAME]?: true })[AMBIGUOUS_MCP_NAME] =
+            true;
+        }
+        out.push(exposed);
+      }
+      deps.onDiscoverError?.(
+        sel,
+        new Error(
+          `credential ${sel.credentialRef} could not be decrypted with the current ENCRYPTION_KEY; the connection's tools answer unavailable`,
+        ),
+      );
+      continue;
+    }
     try {
       // Managed-OAuth selections (google_oauth, mcp_oauth) carry no string secret at load time;
       // refresh the access token here (outside the tx) and inject it as the bearer secret.

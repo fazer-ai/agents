@@ -828,7 +828,9 @@ function handoffTool(ctx: ToolCtx) {
   const reasonField = z
     .string()
     .optional()
-    .describe("Short private-note summary for the human taking over.");
+    .describe(
+      "Short private-note summary for the human taking over. When the customer limits what may be passed on, write only what they allowed: do not copy their request into the note, and do not mention that anything was left out.",
+    );
   // REQUIRED, so a model that forgot and a deliberate silence are different calls. Declared
   // empty, the silence is a decision visible in the tool's own log line (`describeShape` reports
   // `string(0)`; an omitted argument does not appear). A call without it is refused by the schema

@@ -199,6 +199,28 @@ describe("native tools", () => {
     ).not.toContain("customerMessage");
   });
 
+  test("the handoff note keeps out what the customer asked not to pass on", () => {
+    // The note is posted for staff, so a customer's "only share X" decides its content. Copying the
+    // request in ("do not mention the occasion") or saying something was withheld tells staff the
+    // very thing the customer kept back, on the turn that speaks and on the one that does not.
+    const { client } = recordingClient();
+    for (const muted of [false, true]) {
+      const handoff = byName(
+        buildNativeTools({
+          client: { ...client, muted } as unknown as ChatwootClient,
+          conversationId: 1,
+        }),
+        "handoff_to_human",
+      );
+      const reason = (
+        handoff.schema as { shape: { reason: { description?: string } } }
+      ).shape.reason.description;
+      expect(reason).toContain("write only what they allowed");
+      expect(reason).toContain("do not copy their request into the note");
+      expect(reason).toContain("do not mention that anything was left out");
+    }
+  });
+
   test("the delta names the scope's own labels, not the conversation's", () => {
     // The delta applies to the SCOPE the call chooses, so a description that always named the
     // conversation's labels would show a `contact` call the wrong list, and invite copying them onto

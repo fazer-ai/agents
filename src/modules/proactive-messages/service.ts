@@ -53,7 +53,7 @@ export interface ProactiveTapDto {
   optionIndex: number;
   optionText: string;
   behavior: string;
-  // `running`, `succeeded`, `failed`, `repeated` or `agent`.
+  // `running`, `succeeded`, `failed`, `repeated`, `repeat_unsent` or `agent`.
   outcome: string;
   toolName: string | null;
   // For a sensitive tool, only a status line or an error class (action.ts).
@@ -304,6 +304,39 @@ async function assertActionToolsExist(
   }
 }
 
+// A Chatwoot team id belongs to one account. A patch that moves the definition to an inbox of another
+// account and leaves `options` as stored would carry the old account's team ids into the new one,
+// where the same number can name another team: refused until the options say again (or drop) the
+// team, as the contact-auth hand-over refuses a team picked in another account (webhook.ts).
+async function assertTeamsStayInAccount(
+  db: ScopedDb,
+  current: ProactiveDefinitionDto,
+  patch: Record<string, unknown>,
+  next: ProactiveInbox,
+): Promise<void> {
+  if (patch.options !== undefined) return;
+  const withTeam = current.options.find(
+    (o) => o.behavior.type === "action" && o.behavior.handoffTeamId !== null,
+  );
+  if (!withTeam) return;
+  const before =
+    current.inboxId === null
+      ? null
+      : await db.inbox.findUnique({
+          // biome-ignore lint/plugin/no-bigint-cast: the definition's own inbox, read back as a string.
+          where: { id: BigInt(current.inboxId) },
+          select: { chatwootInstanceId: true },
+        });
+  if (before?.chatwootInstanceId === next.chatwootInstanceId) return;
+  throw new AppError(
+    `option ${withTeam.index + 1} hands over to a team of another Chatwoot account; send the options again with a team of this inbox's account, or without one`,
+    400,
+    "errors.proactiveOptionTeamOtherAccount",
+    { index: withTeam.index + 1 },
+    "options",
+  );
+}
+
 function definitionChanged(): AppError {
   return new AppError(
     "this proactive message was changed by someone else since it was read; load it again and repeat the change",
@@ -460,7 +493,9 @@ export async function assertProactiveDefinitionUpdatable(
     }
     await assertActionToolsExist(db, merged.options);
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
-    return requireAgentInbox(db, agentId, BigInt(merged.inboxId));
+    const next = await requireAgentInbox(db, agentId, BigInt(merged.inboxId));
+    await assertTeamsStayInAccount(db, current, data, next);
+    return next;
   });
   const channel = channelOf(ctx, agentId, deps);
   await assertTemplateUsable(channel, inbox, merged.template, merged.options);

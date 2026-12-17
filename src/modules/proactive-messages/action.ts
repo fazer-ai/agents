@@ -58,7 +58,24 @@ function errText(err: unknown): string {
   return clipText(err instanceof Error ? err.message : String(err), DETAIL_MAX);
 }
 
+// Never throws: a step that fails before the tool runs (its definition could not be read) is a failed
+// run, so the tap that claimed the option ends with the failure text instead of staying `running`.
 export const runActionTool: ActionToolRunner = async (p) => {
+  try {
+    return await runActionToolUnguarded(p);
+  } catch (err) {
+    return {
+      ok: false,
+      toolName: `${p.tool.kind}:${p.tool.id}`,
+      response: null,
+      // NOTE: whether the tool is sensitive is unknown here, so the error is recorded as one would be.
+      detail: sensitiveFailureCause(err),
+      sensitive: false,
+    };
+  }
+};
+
+const runActionToolUnguarded: ActionToolRunner = async (p) => {
   const base = p.base ?? basePrisma;
   const ref = `${p.tool.kind}:${p.tool.id}`;
   // biome-ignore lint/plugin/no-bigint-cast: the definition schema admits only digits.

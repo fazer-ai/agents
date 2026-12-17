@@ -34,6 +34,7 @@ import {
 // translate('errors.proactiveOptionToolMissing', 'Option {{index}} runs a tool that does not exist in this workspace.')
 // translate('errors.proactiveOptionTextMismatch', 'Option {{index}} reads "{{text}}", but that button of the template reads "{{button}}".')
 // translate('errors.proactiveOptionTextRepeated', 'Two options read "{{text}}".')
+// translate('errors.proactiveOptionTeamOtherAccount', 'Option {{index}} hands over to a team of another Chatwoot account. Send the options again with a team of this inbox\'s account, or without one.')
 
 // Proactive message definitions (docs/proactive-messages.md): what an external system fires by key
 // through the GENERIC receptor, per agent. TENANT_ADMIN.

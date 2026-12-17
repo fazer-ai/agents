@@ -5301,6 +5301,7 @@
     "tapFailed": "ação falhou",
     "tapOn": "Tocou \"{{option}}\"",
     "tapRepeated": "toque repetido, resposta reenviada",
+    "tapRepeatUnsent": "toque repetido, resposta não entregue",
     "tapRunning": "ação em andamento",
     "tapSucceeded": "ação deu certo",
     "template": "Modelo aprovado",

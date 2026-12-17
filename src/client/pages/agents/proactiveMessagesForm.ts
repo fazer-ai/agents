@@ -294,6 +294,8 @@ export function tapOutcomeVariant(
       return "info";
     case "repeated":
       return "warning";
+    case "repeat_unsent":
+      return "error";
     case "failed":
       return "error";
     default:

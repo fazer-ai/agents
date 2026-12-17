@@ -282,15 +282,37 @@ export async function handleProactiveTap(p: {
     return "consumed";
   }
 
-  const run = await (p.deps?.runTool ?? runActionTool)({
-    tenantId: p.tenantId,
-    tool: action.tool,
-    args: renderActionArgs(action.args, data),
-    timezone,
-    base,
-  });
+  // From the claim on, every step ends the run: a runner that throws (a tool it could not even load)
+  // is a failed run with the failure text, never a row left `running` that every later tap waits on.
+  let run: ActionRun;
+  try {
+    run = await (p.deps?.runTool ?? runActionTool)({
+      tenantId: p.tenantId,
+      tool: action.tool,
+      args: renderActionArgs(action.args, data),
+      timezone,
+      base,
+    });
+  } catch (err) {
+    logger.warn(
+      { err, conversation: p.conversation.chatwootConversationId },
+      "proactive message: a tap's tool could not be run",
+    );
+    run = {
+      ok: false,
+      toolName: `${action.tool.kind}:${action.tool.id}`,
+      response: null,
+      detail: "the tool could not be run",
+      sensitive: false,
+    };
+  }
   sensitive = run.sensitive;
   const replyText = actionReplyText(action.reply, run);
+  // What a later tap resends. A sensitive tool's answer field is not kept in clear: its fixed success
+  // text stands in (docs/proactive-messages.md, "A repeated tap").
+  const fromSensitiveField =
+    run.sensitive && run.ok && replyText !== action.reply.success;
+  const answerText = fromSensitiveField ? action.reply.success : replyText;
   const sent = await sendReply(actions, p.conversation, replyText, tapId);
   const effects = run.ok
     ? await afterSuccess(
@@ -301,19 +323,29 @@ export async function handleProactiveTap(p: {
       )
     : [];
   const detail = tapDetail(run, sent);
-  await scoped((db) =>
-    db.proactiveTap.update({
-      where: { id: tapId },
-      data: {
-        outcome: run.ok ? "succeeded" : "failed",
-        toolName: run.toolName,
-        sensitive: run.sensitive,
-        detail,
-        replyText: sent ? replyText : null,
-        finishedAt: now(),
-      },
-    }),
-  );
+  const finish = () =>
+    scoped((db) =>
+      db.proactiveTap.update({
+        where: { id: tapId },
+        data: {
+          outcome: run.ok ? "succeeded" : "failed",
+          toolName: run.toolName,
+          sensitive: run.sensitive,
+          detail,
+          replyText: sent && !fromSensitiveField ? replyText : null,
+          answerText,
+          finishedAt: now(),
+        },
+      }),
+    );
+  // Once more on a failure: a row left `running` holds every later tap on this option to a wait.
+  await finish().catch(async (err) => {
+    logger.warn(
+      { err, conversation: p.conversation.chatwootConversationId },
+      "proactive message: a tap's outcome could not be written, trying once more",
+    );
+    await finish();
+  });
   await record({
     kind: "action",
     toolName: run.toolName,
@@ -451,7 +483,7 @@ async function repeatTap(p: {
         select: {
           outcome: true,
           toolName: true,
-          replyText: true,
+          answerText: true,
           sensitive: true,
         },
       }),
@@ -467,7 +499,8 @@ async function repeatTap(p: {
   }
   const done = first !== null && first.outcome !== "running";
   if (first?.sensitive) p.markSensitive();
-  const text = done ? first?.replyText : null;
+  // The answer the first run computed, sent again whether or not the first send got through.
+  const text = done ? (first?.answerText ?? null) : null;
   const sent = text
     ? await sendReply(p.actions, p.conversation, text, p.tapId)
     : false;
@@ -475,11 +508,18 @@ async function repeatTap(p: {
     db.proactiveTap.update({
       where: { id: p.tapId },
       data: {
-        outcome: "repeated",
+        outcome: sent ? "repeated" : "repeat_unsent",
         toolName: first?.toolName ?? null,
         sensitive: first?.sensitive ?? false,
         replyText: sent ? text : null,
-        detail: done ? null : "the first tap's action was still running",
+        answerText: text,
+        detail: !done
+          ? "the first tap's action was still running"
+          : sent
+            ? null
+            : text
+              ? "the answer text could not be sent"
+              : "the first tap kept no answer to send",
         finishedAt: new Date(),
       },
     }),
@@ -487,9 +527,9 @@ async function repeatTap(p: {
   await p.record({
     kind: "action",
     toolName: first?.toolName ?? "?",
-    result: done ? "repeated" : "running",
+    result: !done ? "running" : sent ? "repeated" : "repeat_unsent",
     detail: null,
-    replyText: sent ? (text ?? null) : null,
+    replyText: sent ? text : null,
   });
 }
 

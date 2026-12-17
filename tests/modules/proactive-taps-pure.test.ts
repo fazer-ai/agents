@@ -154,6 +154,29 @@ describe("the arguments a fixed action hands its tool", () => {
     ).toEqual({ appointment: 4512 });
   });
 
+  test("a whole placeholder hands a list or an object over as the data holds it", () => {
+    const structured = {
+      items: [{ code: "A1", qty: 2 }],
+      patient: { id: 7, name: "Ana" },
+      nothing: null,
+    };
+    expect(
+      renderActionArgs(
+        {
+          items: "{{data.items}}",
+          patient: "{{ data.patient }}",
+          nothing: "{{data.nothing}}",
+          absent: "{{data.absent}}",
+        },
+        structured,
+      ),
+    ).toEqual({
+      items: [{ code: "A1", qty: 2 }],
+      patient: { id: 7, name: "Ana" },
+      nothing: null,
+    });
+  });
+
   test("placeholders inside text are filled as text", () => {
     expect(
       renderActionArgs(

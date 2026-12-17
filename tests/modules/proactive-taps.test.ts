@@ -927,4 +927,113 @@ describe.skipIf(!dbUp)("a tap on a proactive message's option", () => {
     );
     expect(String(record?.content)).toContain('Opção tocada: "Confirmar"');
   });
+
+  test("the answer survives a first send Chatwoot refused: the next tap sends it without running the tool", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    const reply = conv.actions.reply;
+    let refuse = true;
+    conv.actions.reply = async (c, text, key) => {
+      if (refuse) throw new Error("chatwoot 503");
+      return reply(c, text, key);
+    };
+    const tool = fakeTool(succeeds);
+    const deps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool: tool.runTool,
+    };
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    // Still refused: the second tap says it did not get through, not `repeated`.
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    refuse = false;
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([SUCCESS]);
+    const outcomes = (
+      await suDb.proactiveTap.findMany({
+        where: { dispatchId: d.dispatchId },
+        orderBy: { id: "asc" },
+      })
+    ).map((t) => t.outcome);
+    expect(outcomes).toEqual(["succeeded", "repeat_unsent", "repeated"]);
+  });
+
+  test("a sensitive tool's answer field is not kept for a resend: the next tap resends the fixed success text", async () => {
+    const d = await seedDispatch({
+      options: [
+        actionOption({
+          handoffTeamId: null,
+          labels: [],
+          reply: { success: SUCCESS, failure: FAILURE, field: "mensagem" },
+        } as never),
+      ],
+    });
+    const conv = fakeConversation();
+    const runTool: TapDeps["runTool"] = async () => ({
+      ok: true,
+      sensitive: true,
+      toolName: "Confirmar consulta",
+      response: { mensagem: "CPF 123.456.789-00 confirmado" },
+      detail: null,
+    });
+    const deps = { now: () => NOW, actions: () => conv.actions, runTool };
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(conv.state.replies).toEqual([
+      "CPF 123.456.789-00 confirmado",
+      SUCCESS,
+    ]);
+    const rows = await suDb.proactiveTap.findMany({
+      where: { dispatchId: d.dispatchId },
+    });
+    expect(
+      JSON.stringify(rows, (_k, v) => (typeof v === "bigint" ? String(v) : v)),
+    ).not.toContain("123.456");
+  });
+
+  test("a runner that throws before the tool runs ends the claimed run with the failure text", async () => {
+    const d = await seedDispatch({});
+    const conv = fakeConversation();
+    let calls = 0;
+    const runTool: TapDeps["runTool"] = async () => {
+      calls += 1;
+      throw new Error("connection terminated");
+    };
+    const deps = {
+      now: () => NOW,
+      actions: () => conv.actions,
+      runTool,
+      sleep: async () => {},
+    };
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    await handleProactiveTap({ tenantId, ...tapOn(d), base: appDb, deps });
+    expect(calls).toBe(1);
+    expect(conv.state.replies).toEqual([FAILURE, FAILURE]);
+    const outcomes = (
+      await suDb.proactiveTap.findMany({
+        where: { dispatchId: d.dispatchId },
+        orderBy: { id: "asc" },
+      })
+    ).map((t) => t.outcome);
+    expect(outcomes).toEqual(["failed", "repeated"]);
+  });
+
+  test("a tool definition that cannot be read is a failed run, not a throw", async () => {
+    const broken = {
+      $transaction: async () => {
+        throw new Error("connection terminated");
+      },
+    } as unknown as PrismaClient;
+    for (const kind of ["http", "code"] as const) {
+      const run = await runActionTool({
+        tenantId,
+        tool: { kind, id: String(toolId) },
+        args: {},
+        timezone: "America/Sao_Paulo",
+        base: broken,
+      });
+      expect(run.ok).toBe(false);
+    }
+  });
 });

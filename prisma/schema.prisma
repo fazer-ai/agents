@@ -2568,7 +2568,12 @@ model ProactiveTap {
   outcome            String
   toolName           String?   @map("tool_name")
   detail             String?
+  // The text the customer got for this tap, null when none reached them (or, for a sensitive tool,
+  // when it came from a field of the tool's answer).
   replyText          String?   @map("reply_text")
+  // The text a later tap on the same option resends, kept whether or not this tap's own send got
+  // through. A sensitive tool's answer field is never kept here: then the fixed success text is.
+  answerText         String?   @map("answer_text")
   // The tool's `sensitive` switch at the run: the console and the API leave out `detail` and
   // `replyText` of such a tap, and a later tap's record carries the sensitive mark.
   sensitive          Boolean   @default(false)

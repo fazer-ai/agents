@@ -162,7 +162,13 @@ export interface TapRecordInput {
         kind: "action";
         toolName: string;
         // `running`: a second tap while the first one's action had not finished.
-        result: "succeeded" | "failed" | "repeated" | "running";
+        // `repeat_unsent`: a second tap whose resend did not reach the customer.
+        result:
+          | "succeeded"
+          | "failed"
+          | "repeated"
+          | "repeat_unsent"
+          | "running";
         // What the tool answered, or why it failed. From the operator's system, so fenced.
         detail: string | null;
         // The text the customer received for this tap, null when none was sent.
@@ -184,7 +190,11 @@ export function renderTapRecord(r: TapRecordInput): string {
     head.push(
       "(Registro do sistema: o cliente tocou numa opção de uma mensagem automática. Nenhuma ação automática foi executada: o toque é a próxima mensagem do cliente, e cabe a você responder.)",
     );
-  } else if (o.result === "repeated" || o.result === "running") {
+  } else if (
+    o.result === "repeated" ||
+    o.result === "repeat_unsent" ||
+    o.result === "running"
+  ) {
     head.push(
       "(Registro do sistema: o cliente tocou de novo numa opção cuja ação fixa já tinha sido executada por este envio. A ação não rodou outra vez.)",
     );
@@ -219,7 +229,9 @@ export function renderTapRecord(r: TapRecordInput): string {
           ? "Resultado: falhou. Não diga ao cliente que a ação deu certo."
           : o.result === "repeated"
             ? "Resultado: o mesmo do primeiro toque, e o cliente recebeu de novo o mesmo texto."
-            : "Resultado: a ação do primeiro toque ainda estava em andamento, e nenhum texto foi enviado por este toque.",
+            : o.result === "repeat_unsent"
+              ? "Resultado: o mesmo do primeiro toque, mas o texto não chegou ao cliente por este toque."
+              : "Resultado: a ação do primeiro toque ainda estava em andamento, e nenhum texto foi enviado por este toque.",
     );
     if (o.detail?.trim())
       parts.push(["Resposta do sistema da empresa:", block(o.detail)]);

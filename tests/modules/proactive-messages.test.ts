@@ -531,6 +531,76 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
   });
 
+  test("moving a definition to another Chatwoot account keeps no team of the old one", async () => {
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "confirmar_time",
+        label: "Confirmar consulta",
+        method: "POST",
+        urlTemplate: "https://agenda.example/confirm",
+        allowedHosts: ["agenda.example"],
+      },
+    });
+    const behavior = (team: number | null) => ({
+      type: "action" as const,
+      tool: { kind: "http" as const, id: String(tool.id) },
+      args: {},
+      handoffTeamId: team,
+      labels: [],
+      resolve: false,
+      reply: { success: "Confirmada!", failure: "Não deu.", field: null },
+    });
+    const other = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 2,
+      baseUrl: `https://${SLUG}.test.local`,
+    });
+    const otherAccountInbox = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: other.id,
+        chatwootInboxId: CW_INBOX,
+        name: "Inbox da outra conta",
+        channelType: "Channel::Whatsapp",
+        provider: "whatsapp_cloud",
+        agentId,
+      },
+    });
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "acao-com-time",
+        options: [{ index: 0, text: "Confirmar", behavior: behavior(4) }],
+      }),
+      serviceDeps(),
+    );
+    await expect(
+      updateProactiveDefinition(
+        ctx(),
+        BigInt(def.id),
+        { inboxId: String(otherAccountInbox.id) },
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionTeamOtherAccount",
+    });
+    // The options sent again, without the old team, are what the move needs.
+    const moved = await updateProactiveDefinition(
+      ctx(),
+      BigInt(def.id),
+      {
+        inboxId: String(otherAccountInbox.id),
+        options: [{ index: 0, text: "Confirmar", behavior: behavior(null) }],
+      },
+      serviceDeps(),
+    );
+    expect(moved.inboxId).toBe(String(otherAccountInbox.id));
+    await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
+  });
+
   test("an option's text is the approved button's at its index, and no two options share one", async () => {
     await expect(
       createProactiveDefinition(

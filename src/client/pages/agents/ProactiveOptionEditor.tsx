@@ -379,6 +379,10 @@ export function TapOutcomeBadge({ outcome }: { outcome: string }) {
     succeeded: t("proactive.tapSucceeded", "action worked"),
     failed: t("proactive.tapFailed", "action failed"),
     repeated: t("proactive.tapRepeated", "repeated tap, answer resent"),
+    repeat_unsent: t(
+      "proactive.tapRepeatUnsent",
+      "repeated tap, answer not delivered",
+    ),
     running: t("proactive.tapRunning", "action running"),
     agent: t("proactive.tapAgent", "left to the agent"),
   };

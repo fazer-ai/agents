@@ -230,8 +230,8 @@ const DATA_PLACEHOLDER = /\{\{\s*data\.([A-Za-z0-9_.-]{1,64})\s*\}\}/g;
 const WHOLE_PLACEHOLDER = /^\{\{\s*data\.([A-Za-z0-9_.-]{1,64})\s*\}\}$/;
 
 // The arguments a fixed action hands its tool, from the dispatch data. A value that is a single
-// placeholder takes the field as the data holds it (a number stays a number), so a tool's integer
-// argument can be filled. Otherwise each placeholder is replaced by the field as text. An argument whose
+// placeholder takes the field as the data holds it, any JSON value (a number stays a number, a list a
+// list, an object an object), and the tool's own schema judges its type. Otherwise each placeholder is replaced by the field as text. An argument whose
 // only placeholder names a field the data lacks is left out, so the tool's own schema says what is
 // missing, instead of receiving an empty value it would take as an answer.
 export function renderActionArgs(
@@ -243,11 +243,7 @@ export function renderActionArgs(
     const whole = WHOLE_PLACEHOLDER.exec(template.trim());
     if (whole) {
       const v = data[whole[1] as string];
-      if (
-        typeof v === "string" ||
-        typeof v === "boolean" ||
-        (typeof v === "number" && Number.isFinite(v))
-      )
+      if (v !== undefined && !(typeof v === "number" && !Number.isFinite(v)))
         out[name] = v;
       continue;
     }

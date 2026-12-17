@@ -5094,6 +5094,7 @@
     "tapFailed": "action failed",
     "tapOn": "Tapped \"{{option}}\"",
     "tapRepeated": "repeated tap, answer resent",
+    "tapRepeatUnsent": "repeated tap, answer not delivered",
     "tapRunning": "action running",
     "tapSucceeded": "action worked",
     "template": "Approved template",

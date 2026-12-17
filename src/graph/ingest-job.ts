@@ -68,10 +68,11 @@ export function ingestFallbackKeyPrefix(graphThreadId: string): string {
 }
 
 // Everything up to the message id, built in one place because three readers need the prefix: the
-// drain scans it, and the `/reset` revoke sweeps it and READS the id back off the key. A hand-written
-// copy that drifted from the key's shape would leave the revoke unable to parse any key, and its
-// unreadable case deletes, silently revoking the thread's whole queue. The trailing colon is
-// load-bearing: without it thread `…:ci:10`'s prefix also matches `…:ci:100`'s rows.
+// drain scans it, and the `/reset` revoke sweeps it and READS the id back off the key, with or
+// without a tap record's `:tap` suffix (`revokeDeleteByPrefixSql`). A hand-written copy that drifted
+// from the key's shape would leave the revoke unable to parse any key, and its unreadable case
+// deletes, silently revoking the thread's whole queue. The trailing colon is load-bearing: without
+// it thread `…:ci:10`'s prefix also matches `…:ci:100`'s rows.
 export function ingestKeyPrefix(graphThreadId: string): string {
   return `ingest:${graphThreadId}:`;
 }

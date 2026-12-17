@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { decryptJson, encryptJson } from "@/api/lib/crypto";
+import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { MAX_DB_ID, parseDbId } from "@/lib/db-id";
 import { AppError, ConflictError, NotFoundError } from "@/lib/errors";
@@ -338,6 +339,19 @@ export async function tryResolveVaultEntry(
   db: ScopedDb,
   ref: string,
 ): Promise<ResolvedVaultEntry | null> {
+  const entry = await findFilledVaultRow(db, ref);
+  if (!entry) return null;
+  return {
+    secret: decryptJson(entry.secret),
+    kind: entry.kind,
+    baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
+    paramName: entry.paramName,
+    name: entry.name,
+  };
+}
+
+// The row a ref names, still encrypted, or null when there is none or its secret is not filled in.
+async function findFilledVaultRow(db: ScopedDb, ref: string) {
   const entry = await db.vaultEntry.findFirst({
     where: vaultRefWhere(ref),
     select: {
@@ -350,13 +364,7 @@ export async function tryResolveVaultEntry(
     },
   });
   if (!entry || entry.status === "pending") return null;
-  return {
-    secret: decryptJson(entry.secret),
-    kind: entry.kind,
-    baseUrl: dialableBaseUrl(entry.kind, entry.baseUrl),
-    paramName: entry.paramName,
-    name: entry.name,
-  };
+  return entry;
 }
 
 // The same resolution for a field that reads a PLAIN API KEY and hands it to somebody else's SDK (the
@@ -366,7 +374,8 @@ export async function tryResolveVaultEntry(
 // disagree with its kind.
 export type ApiKeyResolution =
   | { state: "ok"; secret: string; baseUrl: string | null }
-  // Deleted, never resolvable, or referenced with its secret not filled in yet.
+  // Deleted, never resolvable, referenced with its secret not filled in yet, or holding a secret the
+  // current ENCRYPTION_KEY cannot decrypt. The fix is the same for all four: fill or re-pick it.
   | { state: "unresolved" }
   // Present and filled, and this is not a credential this field can use.
   | { state: "unusable"; kind: string };
@@ -375,8 +384,23 @@ export async function tryResolveApiKeyEntry(
   db: ScopedDb,
   ref: string,
 ): Promise<ApiKeyResolution> {
-  const entry = await tryResolveVaultEntry(db, ref);
-  if (!entry) return { state: "unresolved" };
+  const row = await findFilledVaultRow(db, ref);
+  if (!row) return { state: "unresolved" };
+  let secret: unknown;
+  // NOTE: A blob the current key cannot open (an ENCRYPTION_KEY rotation that skipped this entry, a
+  // truncated row) refuses only the field that names it. Thrown, it fails every caller that reads
+  // the entry, and `loadAgentConfig` reads each secondary model's key on every turn, so one stale
+  // credential would silence the agent on turns that never use it.
+  try {
+    secret = decryptJson(row.secret);
+  } catch {
+    logger.warn(
+      "vault entry %s could not be decrypted with the current ENCRYPTION_KEY, so it is treated as unresolved until its secret is entered again",
+      ref,
+    );
+    return { state: "unresolved" };
+  }
+  const entry = { secret, kind: row.kind, baseUrl: row.baseUrl };
   // The same two predicates the write boundary and config-health use, and `secretValueFitsKind`
   // rather than a local `typeof`: the local one accepted an empty string, so an active legacy row
   // holding `""` was refused on the way IN and handed to the provider as a blank key on the way OUT.

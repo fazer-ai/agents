@@ -13,6 +13,7 @@ import {
 import { runScopedOn } from "@/lib/tenancy";
 import { TTS_DEFAULTS } from "@/modules/tts/settings";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { encryptedUnderAnotherKey } from "@/tests/utils/foreign-key-blob";
 import { codeOnly } from "@/tests/utils/source-text";
 import { makeConfig } from "../utils/agent-config";
 import { seedChatwootInstance } from "../utils/chatwoot";
@@ -454,4 +455,105 @@ describe("prepare — a draft cannot widen what is recorded", () => {
       "src/modules/flowlog/debug-mode.ts",
     ]);
   });
+});
+
+// A key rotation that re-entered the credentials in use and skipped one a secondary model names: the
+// entry stays in the vault, filled, and the current ENCRYPTION_KEY cannot open it. Only the model
+// that names it is refused; the turns that never call it load as before.
+describe("prepare — a credential the current key cannot decrypt", () => {
+  const scoped = { userId: null, role: "TENANT_ADMIN" } as const;
+  const load = (agentId: bigint) =>
+    runScopedOn(appDb, { tenantId: obsTenantId, ...scoped }, (db) =>
+      loadAgentConfig(
+        db,
+        {
+          tenantId: obsTenantId,
+          instanceId: obsInstanceId,
+          conversationId: 1,
+          agentId,
+          threadId: `${obsTenantId}:${obsInstanceId}:1`,
+        },
+        { ignoreDisabled: true },
+      ),
+    );
+  const staleRef = async () =>
+    `vault:${
+      (
+        await suDb.vaultEntry.create({
+          data: {
+            tenantId: obsTenantId,
+            name: `stale-${crypto.randomUUID()}`,
+            kind: "openai",
+            secret: encryptedUnderAnotherKey("sk-before-rotation"),
+          },
+          select: { id: true },
+        })
+      ).id
+    }`;
+  const agentWith = async (
+    modelConfig: Record<string, string>,
+    settings: Record<string, unknown>,
+  ) =>
+    (
+      await suDb.agent.create({
+        data: {
+          tenantId: obsTenantId,
+          name: `Stale ${crypto.randomUUID()}`,
+          systemPrompt: "p",
+          modelConfig,
+          settings: settings as object,
+        },
+      })
+    ).id;
+
+  test.skipIf(!dbUp)(
+    "a secondary model's undecryptable key leaves that model off and the turn loads",
+    async () => {
+      const mainKey = (
+        await suDb.agent.findUniqueOrThrow({
+          where: { id: obsAgentId },
+          select: { modelConfig: true },
+        })
+      ).modelConfig as Record<string, string>;
+      const stale = await staleRef();
+      const override = {
+        provider: "openai",
+        model: "gpt-4o-mini",
+        credentialRef: stale,
+      };
+      const agentId = await agentWith(mainKey, {
+        followUpModel: override,
+        choiceCheck: override,
+        memory: { compaction: { enabled: true, ...override } },
+      });
+      const cfg = await load(agentId);
+      expect(cfg).not.toBeNull();
+      expect({
+        apiKey: cfg?.apiKey,
+        followUpModelApiKey: cfg?.followUpModelApiKey,
+        choiceCheckApiKey: cfg?.choiceCheckApiKey,
+        memoryCompactionApiKey: cfg?.memoryCompactionApiKey,
+      }).toEqual({
+        apiKey: "sk-test",
+        followUpModelApiKey: "",
+        choiceCheckApiKey: "",
+        memoryCompactionApiKey: "",
+      });
+    },
+  );
+
+  test.skipIf(!dbUp)(
+    "the agent's own undecryptable key refuses the turn without throwing",
+    async () => {
+      const agentId = await agentWith(
+        {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          credentialRef: await staleRef(),
+        },
+        {},
+      );
+      expect(await load(agentId)).toBeNull();
+    },
+  );
 });

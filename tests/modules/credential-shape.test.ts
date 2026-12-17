@@ -19,6 +19,7 @@ import { agentUpdate } from "@/modules/mcp/write-agents";
 import { updateEmbeddingSettings } from "@/modules/tenant-settings/service";
 import { tryResolveApiKeyEntry } from "@/modules/vault/service";
 import { dbProbeFailed } from "@/tests/db-gate";
+import { encryptedUnderAnotherKey } from "@/tests/utils/foreign-key-blob";
 
 // A credential reference names an entry that EXISTS, and that entry also has to produce what the
 // field reading it needs. The two shapes a vault entry can hold are declared in the catalog and
@@ -571,6 +572,27 @@ describe.skipIf(!dbUp)("a credential whose kind cannot serve the field", () => {
 
     test("a ref the vault does not hold is unresolved", async () => {
       expect(await resolve("vault:99999999")).toEqual({ state: "unresolved" });
+    });
+
+    // A key rotation that re-entered the credentials in use but not this one: the entry is there and
+    // filled, and no key the process holds opens it. Refused like a missing entry, never thrown.
+    test("an entry the current key cannot decrypt is unresolved, not thrown", async () => {
+      const stale = formatVaultRef(
+        String(
+          (
+            await suDb.vaultEntry.create({
+              data: {
+                tenantId,
+                name: "stale-key",
+                kind: "openai",
+                secret: encryptedUnderAnotherKey("sk-before-rotation"),
+              },
+              select: { id: true },
+            })
+          ).id,
+        ),
+      );
+      expect(await resolve(stale)).toEqual({ state: "unresolved" });
     });
   });
 

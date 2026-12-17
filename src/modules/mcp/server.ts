@@ -3558,7 +3558,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           tool_kind: z.enum(["http", "code"]),
           tool_id: z.string(),
           args: z.record(z.string(), z.unknown()).optional(),
-          handoff_team_id: z.number().int().nullable().optional(),
+          handoff_team_id: ranged(CHATWOOT_ID_RANGE).nullable().optional(),
           labels: z.array(z.string()).optional(),
           resolve: z.boolean().optional(),
           reply_success: z.string(),

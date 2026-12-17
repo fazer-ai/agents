@@ -437,13 +437,14 @@ describe.skipIf(!dbUp)("mcp-oauth: DB-backed", () => {
   });
 
   test("a credential sealed under another key reads as never connected for Connect, and still refuses elsewhere", async () => {
+    const sealed = encryptedUnderAnotherKey(base());
     const row = await suDb.vaultEntry.create({
       data: {
         tenantId,
         name: `m-rotated-${Math.random().toString(36).slice(2)}`,
         kind: "mcp_oauth",
         baseUrl: "http://hub.test/api/mcp",
-        secret: encryptedUnderAnotherKey(base()),
+        secret: sealed,
       },
       select: { id: true },
     });
@@ -451,12 +452,21 @@ describe.skipIf(!dbUp)("mcp-oauth: DB-backed", () => {
     expect(forConnect).toEqual({
       cred: {},
       baseUrl: "http://hub.test/api/mcp",
+      unreadable: true,
     });
+    // Reading it rewrites nothing: the blob stays for a key that may come back.
+    const after = await suDb.vaultEntry.findUniqueOrThrow({
+      where: { id: row.id },
+      select: { secret: true },
+    });
+    expect(after.secret === sealed).toBe(true);
     expect(projectMcpStatus(forConnect.cred).connected).toBe(false);
     await expect(loadMcpCredential(ctx(), row.id, appDb)).rejects.toThrow();
     // A readable credential reads the same through both.
     const ok = await seedConnected(base());
-    expect((await loadMcpCredentialForConnect(ctx(), ok, appDb)).cred).toEqual(
+    const readable = await loadMcpCredentialForConnect(ctx(), ok, appDb);
+    expect(readable.unreadable).toBe(false);
+    expect(readable.cred).toEqual(
       (await loadMcpCredential(ctx(), ok, appDb)).cred,
     );
   });

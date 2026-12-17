@@ -18,7 +18,7 @@ import { api } from "@/client/lib/api";
 import { apiErrorMessage } from "@/client/lib/apiError";
 import { secretTypeService } from "@/client/lib/secretTypes";
 import { cn } from "@/client/lib/utils";
-import { invalidateVault } from "@/client/lib/vaultCache";
+import { invalidateVault, VAULT_CHANGED_EVENT } from "@/client/lib/vaultCache";
 
 // Derived from the treaty response, never hand-mirrored (see docs/eden-treaty.md).
 type References = NonNullable<
@@ -104,6 +104,14 @@ export function VaultPanel() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // NOTE: A change made elsewhere (a credential connected from inside its own form) reloads the
+  // listing.
+  useEffect(() => {
+    const onChanged = () => void load();
+    window.addEventListener(VAULT_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(VAULT_CHANGED_EVENT, onChanged);
   }, [load]);
 
   // Deeplink /resources/vault?fill=<id> opens the fill modal for a pending entry once the

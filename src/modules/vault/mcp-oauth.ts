@@ -637,21 +637,36 @@ export async function loadMcpCredential(
   };
 }
 
-// The read behind Connect and the status: a blob the current ENCRYPTION_KEY cannot decrypt reads as
-// a credential never connected. Everything it held (discovery, the registered client, the tokens)
-// comes back from a new consent, so Connect repairs the entry and the status reads "not connected".
+// A blob the current ENCRYPTION_KEY cannot decrypt, read as a credential never connected, with
+// `unreadable` saying so. Everything it held (discovery, the registered client, the tokens) comes
+// back from a new consent.
+export function decryptMcpCredentialOrFresh(secret: string): {
+  cred: McpOAuthCredential;
+  unreadable: boolean;
+} {
+  try {
+    return {
+      cred: decryptJson<McpOAuthCredential>(secret),
+      unreadable: false,
+    };
+  } catch {
+    return { cred: {}, unreadable: true };
+  }
+}
+
+// The read behind Connect and the status, so Connect can repair an entry sealed under another key
+// and the status reads "not connected". Connect leaves such a blob as it is until the callback has
+// the tokens, so a consent that never completes loses nothing a restored key would read again.
 // Disconnect keeps `loadMcpCredential`, since it only rewrites what is stored.
 export async function loadMcpCredentialForConnect(
   ctx: TenantContext,
   id: bigint,
   base: PrismaClient = basePrisma,
-): Promise<{ cred: McpOAuthCredential; baseUrl: string | null }> {
+): Promise<{
+  cred: McpOAuthCredential;
+  baseUrl: string | null;
+  unreadable: boolean;
+}> {
   const row = await readMcpCredentialRow(ctx, id, base);
-  let cred: McpOAuthCredential;
-  try {
-    cred = decryptJson<McpOAuthCredential>(row.secret);
-  } catch {
-    cred = {};
-  }
-  return { cred, baseUrl: row.baseUrl };
+  return { ...decryptMcpCredentialOrFresh(row.secret), baseUrl: row.baseUrl };
 }

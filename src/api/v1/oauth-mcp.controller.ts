@@ -1,7 +1,6 @@
 import { Elysia, t } from "elysia";
 import type { UserRole } from "@/../generated/prisma/client";
 import { authPlugin } from "@/api/lib/auth";
-import { decryptJson } from "@/api/lib/crypto";
 import logger from "@/api/lib/logger";
 import { doc, errors, htmlResponse } from "@/api/lib/openapi";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
@@ -14,6 +13,7 @@ import { roleInTenant } from "@/lib/tenancy/membership";
 import {
   buildMcpAuthorizeUrl,
   buildMcpState,
+  decryptMcpCredentialOrFresh,
   decryptMcpState,
   defaultNetOpts,
   discoverOAuthServer,
@@ -100,7 +100,10 @@ export const oauthMcpVaultController = new Elysia({
     async ({ tenantContext, params }) => {
       const ctx = ctxOrThrow(tenantContext);
       const id = requireDbId(params.id);
-      const { cred, baseUrl } = await loadMcpCredentialForConnect(ctx, id);
+      const { cred, baseUrl, unreadable } = await loadMcpCredentialForConnect(
+        ctx,
+        id,
+      );
       if (!baseUrl) {
         throw new NotFoundError(
           "mcp_oauth credential has no MCP server URL (baseUrl)",
@@ -146,7 +149,9 @@ export const oauthMcpVaultController = new Elysia({
         clientSecret,
         scopes: requestedScopes,
       };
-      await replaceVaultSecret(ctx, id, persisted);
+      // NOTE: A blob the current key cannot read stays as it is until the callback has the tokens;
+      // the state carries what the callback needs in its place.
+      if (!unreadable) await replaceVaultSecret(ctx, id, persisted);
 
       const codeVerifier = generateCodeVerifier();
       const codeChallenge = computeCodeChallenge(codeVerifier);
@@ -343,7 +348,8 @@ export const oauthMcpCallbackController = new Elysia({
             select: { secret: true },
           });
           if (!entry) return null;
-          return decryptJson<McpOAuthCredential>(entry.secret);
+          // NOTE: Sealed under another key, it is replaced by what this consent returned.
+          return decryptMcpCredentialOrFresh(entry.secret).cred;
         });
         if (!cred) {
           return htmlError(400, "credential_not_found", origin);

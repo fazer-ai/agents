@@ -8,6 +8,7 @@
 export const VOICE_DENIED_TOOLS: ReadonlySet<string> = new Set([
   "send_image",
   "react_to_message",
+  "quote_message",
   "open_case_in_inbox",
   "drive_send_file",
   "reply_as_text",

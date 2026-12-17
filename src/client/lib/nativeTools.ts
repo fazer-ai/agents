@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   type LucideIcon,
+  MessageSquareQuote,
   Mic,
   Smile,
   SquarePen,
@@ -35,6 +36,7 @@ export const NATIVE_TOOL_ICONS: Record<string, LucideIcon> = {
   set_voice_preference: Mic,
   update_contact: UserRoundPen,
   react_to_message: Smile,
+  quote_message: MessageSquareQuote,
   send_image: ImageIcon,
   open_case_in_inbox: FolderInput,
   skip_reply: BellOff,
@@ -152,6 +154,15 @@ export function nativeToolMeta(name: string, t: TFunction): NativeToolMeta {
         description: t(
           "nativeTools.react_to_message.desc",
           "React to the customer's last message with an emoji (WhatsApp reaction).",
+        ),
+      };
+    case "quote_message":
+      return {
+        icon,
+        label: t("nativeTools.quote_message.label", "Quote a message"),
+        description: t(
+          "nativeTools.quote_message.desc",
+          "Reply quoting a message of the conversation (official WhatsApp API), e.g. to ask for the tap on a reminder's button.",
         ),
       };
     case "send_image":

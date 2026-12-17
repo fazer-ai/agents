@@ -12,6 +12,7 @@ import {
   type ModelOverride,
   resolveModelOverride,
 } from "@/graph/model-override";
+import type { QuoteChannel } from "@/graph/quote";
 import {
   caseHoldOn,
   type ResolveCaseHold,
@@ -1530,6 +1531,8 @@ export interface ToolBuildDeps {
     ctx: {
       client: ChatwootClient;
       conversationId: number;
+      quoteChannel?: QuoteChannel;
+      instanceId?: bigint;
       turnState?: {
         resolveRequested: boolean;
         // Mirror of TurnState.pendingAttachments: send_image and the document tools queue here and
@@ -1547,6 +1550,7 @@ export interface ToolBuildDeps {
         documentsInFlight: number;
         attachmentsSeq: number;
         spokeOutsideTheReply?: boolean;
+        quote?: { messageId: number; snippet: string };
       };
       handoffState?: { customerMessage: string | null; completed: boolean };
       proactive?: boolean;
@@ -2008,6 +2012,11 @@ export async function buildToolset(
     {
       client: ctx.client,
       conversationId: ctx.conversationId,
+      quoteChannel: {
+        channelType: cfg.channelType,
+        whatsappProvider: cfg.whatsappProvider,
+      },
+      instanceId: ctx.instanceId,
       turnState: ctx.turnState,
       handoffState: ctx.handoffState,
       ...(ctx.proactive ? { proactive: true } : {}),

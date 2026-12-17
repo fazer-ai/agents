@@ -1830,6 +1830,10 @@ async function runScopedTurnBody(
     const chosenText = asked && replyChoice.textChosen;
     if (chosenText) noteSentAsText("model_choice");
     const wantAudio = asked && !chosenText;
+    // The quote `quote_message` recorded goes on the first message of the model's reply, voice
+    // note included (the fork quotes an attachment as it quotes text). Never on the operator's words
+    // standing in for the reply: those answer something else.
+    const inReplyTo = modelText ? (turnState.quote?.messageId ?? null) : null;
     // A URL or an e-mail address is never said: it follows the voice note in writing, or the
     // whole reply goes as text when only its introduction would be said, or when it is built to be
     // read (too long, a list, a run of prices).
@@ -1887,6 +1891,7 @@ async function runScopedTurnBody(
               ...(spoken.speech === text ? {} : { replyText: text }),
               // NOTE: The operator's words keep Chatwoot's Liquid in that text.
               ...(modelText ? {} : { byOperator: true }),
+              ...(inReplyTo != null ? { inReplyTo } : {}),
               sendId: replySendId(replyKey),
             },
           );
@@ -1982,6 +1987,7 @@ async function runScopedTurnBody(
       modelText,
       crypto.randomUUID(),
       gatedAfterPause ? claimAfterPause : null,
+      inReplyTo,
     );
     if (balloons.heldBack) return "superseded";
     logger.info(

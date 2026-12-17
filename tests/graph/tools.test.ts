@@ -4180,6 +4180,22 @@ describe("the fence rule, over every native tool", () => {
     },
     { tool: "react_to_message", label: "", args: { emoji: "👍" } },
     {
+      tool: "quote_message",
+      label: "",
+      args: { text: "consulta amanhã" },
+      ctx: {
+        quoteChannel: {
+          channelType: "Channel::Whatsapp",
+          whatsappProvider: "whatsapp_cloud",
+        },
+      },
+      // A read and nothing written: the quote is recorded on the turn and goes out with the reply.
+      verify: ({ trace, ctx }) => {
+        expect(trace).toEqual(["client:read:getMessages"]);
+        expect(ctx.turnState).not.toHaveProperty("quote");
+      },
+    },
+    {
       tool: "send_image",
       label: "",
       args: { url: "https://imgs.example/x.png" },

@@ -32,6 +32,7 @@ import {
   type PermitWaitInfo,
   runModelCall,
 } from "@/graph/model-limit";
+import { quotedHistory } from "@/graph/quote";
 import { countMessageTokens } from "@/graph/token-count";
 import {
   USAGE_MODEL_METADATA_KEY,
@@ -1393,9 +1394,10 @@ export function buildAgentGraph({
       ? history.map((m) => narration.find((n) => n.id === m.id) ?? m)
       : history;
     // Dated on the way out; the window above already counted each message with its date.
-    const shown = historyDates
-      ? datedHistory(sent, historyDates.timezone)
-      : sent;
+    // ...and with the agent's own quotes shown as a customer's are (./quote.ts).
+    const shown = quotedHistory(
+      historyDates ? datedHistory(sent, historyDates.timezone) : sent,
+    );
     const messages = [new SystemMessage(prompt), ...shown, ...wrapUp];
     // The SAME question, to the other provider, when there is one. Same messages and same prompt:
     // this is not a second, cheaper attempt, it is the attempt the customer is waiting for.

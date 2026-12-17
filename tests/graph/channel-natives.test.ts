@@ -21,6 +21,7 @@ import { CROSS_INBOX_CASE_DEFAULTS } from "@/modules/cross-inbox-case/settings";
 const ALL = [...NATIVE_TOOL_NAMES].sort();
 const CUSTOMER_FACING = [
   "open_case_in_inbox",
+  "quote_message",
   "react_to_message",
   "send_image",
 ];

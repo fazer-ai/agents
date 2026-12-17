@@ -671,6 +671,7 @@
       "handoff": "Transferring to a human",
       "note": "Writing an internal note",
       "openCase": "Opening the case in another inbox",
+      "quote": "Quoting a message",
       "react": "Reacting to a message",
       "resolve": "Wrapping up the conversation",
       "search": "Searching the knowledge base",
@@ -4333,6 +4334,10 @@
     "private_note": {
       "desc": "Post an internal note visible only to human agents, not the customer.",
       "label": "Private note"
+    },
+    "quote_message": {
+      "desc": "Reply quoting a message of the conversation (official WhatsApp API), e.g. to ask for the tap on a reminder's button.",
+      "label": "Quote a message"
     },
     "react_to_message": {
       "desc": "React to the customer's last message with an emoji (WhatsApp reaction).",

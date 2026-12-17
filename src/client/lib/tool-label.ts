@@ -23,6 +23,7 @@ export interface TurnFacts {
 // t('conversation.activity.resolve', 'Wrapping up the conversation')
 // t('conversation.activity.openCase', 'Opening the case in another inbox')
 // t('conversation.activity.react', 'Reacting to a message')
+// t('conversation.activity.quote', 'Quoting a message')
 // t('conversation.activity.skip', 'Decided not to respond')
 // t('conversation.activity.skipAfterDelivery', 'Nothing further to add')
 // t('conversation.activity.search', 'Searching the knowledge base')
@@ -56,6 +57,10 @@ const BY_TOOL = new Map<string, ToolLabel>(
     react_to_message: {
       key: "conversation.activity.react",
       fallback: "Reacting to a message",
+    },
+    quote_message: {
+      key: "conversation.activity.quote",
+      fallback: "Quoting a message",
     },
     skip_reply: {
       key: "conversation.activity.skip",

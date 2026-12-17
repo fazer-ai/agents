@@ -867,7 +867,7 @@ function handoffTool(ctx: ToolCtx) {
           .string()
           .optional()
           .describe(
-            "Internal note for the person who takes over, posted in this conversation before the transfer. The customer never sees it, but everyone on the team who opens the conversation does. Write only the facts that person needs to continue: what the customer wants and what was already checked or done. If the customer limited what may be passed on, the note holds only the facts they allowed, stated plainly. Do not copy the customer's instructions about the note into it, and do not mention that anything was left out, kept private or asked to be omitted. For example, when the customer says to pass on only the order number and keep the reason out, write 'Order 123: pickup delayed.' and nothing about a reason, a limit or a request.",
+            "Internal note for the person who takes over, posted in this conversation before the transfer. The customer never sees it, but everyone on the team who opens the conversation does. Write only the facts that person needs to continue: what the customer wants and what was already checked or done. If the customer limited what may be passed on, the note holds only the facts they allowed, stated plainly. Do not copy the customer's instructions about the note into it, and do not mention that anything was left out, kept private or asked to be omitted. For example, when the customer says to pass on the order number and the delay but keep the reason out, write 'Order 123: pickup delayed.' and nothing about a reason, a limit or a request.",
           ),
       }
     : {};
@@ -945,9 +945,9 @@ function handoffTool(ctx: ToolCtx) {
   return nativeTool(
     async (
       {
-        reason,
-        assignTo,
-        customerMessage,
+        reason: rawReason,
+        assignTo: rawAssignTo,
+        customerMessage: rawCustomerMessage,
       }: {
         reason?: string;
         assignTo?: string;
@@ -957,6 +957,16 @@ function handoffTool(ctx: ToolCtx) {
       },
       config?: ToolRunnableConfig,
     ) => {
+      // The loose shape (nothing to pick) lets an undeclared field through unvalidated, so each one is
+      // read only as a string, and `customerMessage` only on a turn that speaks: on a muted turn the
+      // field is not offered and a value sent anyway is not a line for the customer.
+      const reason = typeof rawReason === "string" ? rawReason : undefined;
+      const assignTo =
+        typeof rawAssignTo === "string" ? rawAssignTo : undefined;
+      const customerMessage =
+        speaks && typeof rawCustomerMessage === "string"
+          ? rawCustomerMessage
+          : undefined;
       // ONE TRANSFER PER TURN. Once the conversation is with a person, or on its way, a second
       // call changes nothing: not the note, not the status, and above all not the line the first
       // one left for the customer, which is only delivered after the graph. Before this, a later
@@ -1188,7 +1198,7 @@ function privateNoteTool(ctx: ToolCtx) {
           .string()
           .min(1)
           .describe(
-            "The note, written for a team member who did not read the conversation. If the customer limited what may be passed on, the note holds only the facts they allowed, stated plainly. Do not copy the customer's instructions about the note into it, and do not mention that anything was left out, kept private or asked to be omitted. For example, when the customer says to pass on only the order number and keep the reason out, write 'Order 123: pickup delayed.' and nothing about a reason, a limit or a request.",
+            "The note, written for a team member who did not read the conversation. If the customer limited what may be passed on, the note holds only the facts they allowed, stated plainly. Do not copy the customer's instructions about the note into it, and do not mention that anything was left out, kept private or asked to be omitted. For example, when the customer says to pass on the order number and the delay but keep the reason out, write 'Order 123: pickup delayed.' and nothing about a reason, a limit or a request.",
           ),
       }),
     },
@@ -1629,7 +1639,9 @@ function setCustomAttributeTool(ctx: ToolCtx) {
           .string()
           .min(1)
           .describe(
-            "The attribute key, as listed in `<known_attributes>` for the chosen scope.",
+            listed
+              ? "The attribute key, as listed in `<known_attributes>` for the chosen scope."
+              : "The attribute key.",
           ),
         value: z
           .string()
@@ -1997,7 +2009,7 @@ function setLabelsTool(ctx: ToolCtx) {
     "Name ONLY what changes: a label you do not name is left exactly as it is, so never repeat labels that should stay.",
     "To swap a value, name the old one in `remove` and the new one in `add` in the same call.",
     currentXml &&
-      "What is set right now is in `<current_labels>` below (a scope not listed there could not be read): to answer which labels are set, read it there, with no call.",
+      "What was set when this turn started is in `<current_labels>` below (a scope not listed there could not be read): to answer which labels are set, read it there, with no call. After a change in this turn, this tool's result has the new labels.",
     labelsXml &&
       !(allowedList.length && allowedMode === "refuse") &&
       "Prefer an EXISTING label from `<existing_labels>` below; a label that is not listed is created.",
@@ -2747,7 +2759,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
   // it deliberately does NOT re-list the card's editable fields — update_kanban_task owns those.
   const baseDescription = k
     ? "Move this conversation's kanban card to another funnel step. Pass the target step's name as `targetStep`, picking one from `<available_steps>` below (the card's board and current step are shown there too)."
-    : "Move this conversation's kanban card to another funnel step. This conversation has no kanban card, so this tool does nothing, and there is no step you can read. If the customer asks about the status of an order or a card, tell them you cannot see it from here.";
+    : "Move this conversation's kanban card to another funnel step. This conversation has no kanban card, so this tool does nothing, and there is no step you can read. If the customer asks about the status of an order or a card, this tool cannot answer it: use another tool that can, or tell them you cannot see it from here.";
   const contextXml = k ? kanbanMoveContextXml(k) : undefined;
   return nativeFailable(
     async ({ targetStep }: { targetStep: string }) => {
@@ -2838,7 +2850,9 @@ function kanbanMoveTool(ctx: ToolCtx) {
           .string()
           .min(1)
           .describe(
-            "The step to move the card to, by its `name` in `<available_steps>`.",
+            k
+              ? "The step to move the card to, by its `name` in `<available_steps>`."
+              : "The step to move the card to, by name.",
           ),
       }),
     },
@@ -2915,7 +2929,9 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
           .max(5000)
           .optional()
           .describe(
-            "Replaces the whole card description. The one in `<current_card>` may be cut short, so do not rewrite it from that excerpt to add a line: leave a private_note instead.",
+            k
+              ? "Replaces the whole card description. The one in `<current_card>` may be cut short, so do not rewrite it from that excerpt to add a line: leave a private_note instead."
+              : "Replaces the whole card description.",
           ),
         priority: z
           .enum(["urgent", "high", "medium", "low"])
@@ -3201,7 +3217,7 @@ function setVoicePreferenceTool(ctx: ToolCtx) {
     {
       name: "set_voice_preference",
       description: withOperatorNote(
-        "Save how THIS customer wants replies: audio (voice notes), text, or default (mirror the customer: audio gets audio, text gets text). Call it when the customer states a preference, e.g. 'me manda áudio', 'prefiro texto', or 'tanto faz' for default. If this agent always answers in one format, the preference is saved but does not change replies. The saved value is in `<current_preference>` below (\"not set\" means replies mirror the customer): to answer what it is, read it there, with no call.",
+        "Save how THIS customer wants replies: audio (voice notes), text, or default (mirror the customer: audio gets audio, text gets text). Call it when the customer states a preference, e.g. 'me manda áudio', 'prefiro texto', or 'tanto faz' for default. The preference is always saved, but it changes replies only when this agent is set to follow it. The value saved when this turn started is in `<current_preference>` below (\"not set\" means replies mirror the customer): to answer what it is, read it there, with no call, or from this tool's result if you saved one in this turn.",
         ctx,
         "set_voice_preference",
         `<current_preference>${

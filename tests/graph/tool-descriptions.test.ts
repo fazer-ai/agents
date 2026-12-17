@@ -255,6 +255,44 @@ describe("handoff_to_human", () => {
     });
   }
 
+  test("loose shape: undeclared fields of the wrong type do not break the transfer, and a muted turn sends no line", async () => {
+    const { client, calls } = recordingClient(true);
+    const t = byName(
+      buildNativeTools({
+        client,
+        conversationId: 7,
+        transferWithSummary: false,
+        handoff: { mode: "agent_choice" } as ToolCtx["handoff"],
+      }),
+      "handoff_to_human",
+    );
+    for (const args of [
+      { reason: 42, assignTo: 7 },
+      { customerMessage: 42 },
+      { customerMessage: "LINHA-muda-33" },
+    ]) {
+      const out = String(await t.invoke(args as never));
+      expect(out).toMatch(/^Handed off to a human/);
+      expect(out).not.toContain("LINHA-muda-33");
+    }
+    expect(
+      calls.some(([n, a]) => n === "toggleStatus" && a[1] === "open"),
+    ).toBe(true);
+    expect(calls.some(([n]) => n === "sendPrivateNote")).toBe(false);
+  });
+
+  test("the note example keeps to what the customer allowed", () => {
+    const t = byName(buildNativeTools(fullCtx()), "handoff_to_human");
+    const note = byName(buildNativeTools(fullCtx()), "private_note");
+    for (const d of [
+      props(t).reason?.description ?? "",
+      props(note).content?.description ?? "",
+    ]) {
+      expect(d).toContain("the order number and the delay");
+      expect(d).not.toContain("only the order number");
+    }
+  });
+
   test("an empty closed list offers no `assignTo` and no empty block", () => {
     const t = byName(
       buildNativeTools(
@@ -292,6 +330,12 @@ describe("kanban tools", () => {
     const tools = buildNativeTools(fullCtx({ kanban: undefined }));
     const move = byName(tools, "kanban_move_card");
     expect(move.description).toMatch(/no step you can read/);
+    expect(move.description).toMatch(/use another tool that can/);
+    // NOTE: No block is rendered without a card, so no argument description may point at one.
+    for (const n of ["kanban_move_card", "update_kanban_task"])
+      expect(seen(byName(tools, n))).not.toMatch(
+        /<available_steps>|<current_card>|<kanban_card/,
+      );
     expect(move.description).not.toContain("<kanban_card");
     const update = byName(tools, "update_kanban_task");
     expect(update.description).not.toContain("<current_card>");
@@ -342,6 +386,9 @@ describe("the other tools", () => {
     );
     expect(t.description).not.toMatch(/reply mode/i);
     expect(t.description).toMatch(/with no call/);
+    expect(t.description).toMatch(/when this turn started/);
+    expect(t.description).toMatch(/result if you saved one in this turn/);
+    expect(t.description).toMatch(/only when this agent is set to follow it/);
     expect(t.description).toContain(
       "<current_preference>audio</current_preference>",
     );
@@ -357,6 +404,17 @@ describe("the other tools", () => {
     expect(t.description).not.toContain("the conversation, the contact.");
   });
 
+  test("set_custom_attribute: no `<known_attributes>` promised when none is rendered", () => {
+    const t = byName(
+      buildNativeTools(
+        fullCtx({ kanban: undefined, contactFields: undefined }),
+      ),
+      "set_custom_attribute",
+    );
+    expect(t.description).not.toContain("<known_attributes>");
+    expect(seen(t)).not.toContain("<known_attributes>");
+  });
+
   test("set_labels: the current labels once, and the scopes read as a list without a card", () => {
     const t = byName(
       buildNativeTools(
@@ -369,6 +427,8 @@ describe("the other tools", () => {
     );
     expect(seen(t).split("rotulo-zz91").length - 1).toBe(1);
     expect(t.description).toContain("the conversation or the contact");
+    expect(t.description).toMatch(/when this turn started/);
+    expect(t.description).toMatch(/this tool's result has the new labels/);
   });
 
   test("skip_reply on a muted turn does not promise a handoff for `detail`", () => {

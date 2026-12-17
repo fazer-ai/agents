@@ -12521,6 +12521,9 @@
               }
             ]
           },
+          "readable": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string"
           },
@@ -12659,9 +12662,6 @@
                 "type": "null"
               }
             ]
-          },
-          "readable": {
-            "type": "boolean"
           },
           "status": {
             "type": "string"

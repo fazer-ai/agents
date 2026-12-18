@@ -2,15 +2,17 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import { xmlAttr, xmlEscape } from "@/lib/xml";
 import type { KanbanContext } from "@/modules/chatwoot/kanban";
 
-// THIS card's position as an XML block: its board and current step. It is rendered in the system
+// THIS card's position as an XML block: its board and current step, marked unknown when the card has
+// no board or its step is not among the board's listed steps. It is rendered in the system
 // prompt by buildKanbanCardSection, never in a tool description: a question about the step is then
 // answered without going through the tool that moves the card, and a move changes no tool definition.
 function kanbanPositionXml(k: KanbanContext): string {
   const lines: string[] = [`<kanban_card${xmlAttr("board", k.boardName)}>`];
-  if (k.currentStepName)
-    lines.push(
-      `  <current_step>${xmlEscape(k.currentStepName)}</current_step>`,
-    );
+  lines.push(
+    k.currentStepName
+      ? `  <current_step>${xmlEscape(k.currentStepName)}</current_step>`
+      : '  <current_step unknown="true"/>',
+  );
   lines.push("</kanban_card>");
   return lines.join("\n");
 }
@@ -35,19 +37,18 @@ export function kanbanStepsXml(k: KanbanContext): string | undefined {
   return lines.join("\n");
 }
 
-// Where the card's position travels from the two card tools to the prompt builder.
-const KANBAN_CARD_META = "kanbanCard";
+// Where the card's position travels from the two card tools to the prompt builder: a symbol on the
+// tool object, read through the prototype of the guarded wrappers, and never `tool.metadata`, which
+// LangChain hands to every callback and the tracing handler copies unmasked into the trace.
+const KANBAN_CARD = Symbol.for("fazerai.tool.kanbanCard");
 
 export function withKanbanCard<T extends StructuredToolInterface>(
   tool: T,
   k: KanbanContext | undefined,
 ): T {
   if (!k) return tool;
-  const meta = (tool as { metadata?: Record<string, unknown> }).metadata;
-  (tool as { metadata?: Record<string, unknown> }).metadata = {
-    ...(meta ?? {}),
-    [KANBAN_CARD_META]: kanbanPositionXml(k),
-  };
+  (tool as unknown as Record<symbol, string>)[KANBAN_CARD] =
+    kanbanPositionXml(k);
   return tool;
 }
 
@@ -61,9 +62,7 @@ export function buildKanbanCardSection(
   tools: readonly StructuredToolInterface[],
 ): string | null {
   for (const t of tools) {
-    const xml = (t as { metadata?: Record<string, unknown> }).metadata?.[
-      KANBAN_CARD_META
-    ];
+    const xml = (t as unknown as Record<symbol, unknown>)[KANBAN_CARD];
     if (typeof xml !== "string") continue;
     return [
       "## Card do kanban desta conversa",

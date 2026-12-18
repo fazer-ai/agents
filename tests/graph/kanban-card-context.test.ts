@@ -111,6 +111,29 @@ describe("the card's position is a prompt section", () => {
   });
 });
 
+describe("the card's position stays out of what tracing exports", () => {
+  test("neither card tool carries it in its LangChain metadata", () => {
+    for (const name of ["kanban_move_card", "update_kanban_task"]) {
+      const meta = JSON.stringify(byName(tools(), name).metadata ?? {});
+      expect(meta).not.toContain("Entregas");
+      expect(meta).not.toContain("Aguardando assinatura");
+    }
+    expect(buildKanbanCardSection(tools())).toContain("Aguardando assinatura");
+  });
+});
+
+describe("a card whose current step is unknown", () => {
+  test("the section says the step is unknown instead of leaving it out", () => {
+    const unknown = {
+      ...(waiting as object),
+      currentStepId: null,
+      currentStepName: null,
+    } as unknown as ToolCtx["kanban"];
+    const section = buildKanbanCardSection(tools(undefined, unknown));
+    expect(section).toContain('<current_step unknown="true"/>');
+  });
+});
+
 describe("kanban_move_card only writes", () => {
   test("its description has the board's steps, and the current step only in the context", () => {
     const move = byName(tools(), "kanban_move_card");

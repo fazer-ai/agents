@@ -7,6 +7,7 @@ import {
 } from "@/lib/tenancy";
 import { roleIn } from "@/lib/tenancy/role-in";
 import { auditMutationOn } from "@/modules/audit/service";
+import { lockGrant } from "@/modules/mcp/oauth/grant-lock";
 
 // Self-service view of a user's OWN MCP connections (the apps they approved via OAuth) and the
 // ability to disconnect them. The mcp_oauth_* tables are GLOBAL (no RLS), so every query runs on the
@@ -98,6 +99,7 @@ export async function disconnectClient(
 ): Promise<DisconnectResult> {
   const userId = ctx.userId;
   return asPrincipalOn(base, ctx, async (db) => {
+    await lockGrant(db, clientId, userId);
     const now = new Date();
     const approval = await db.mcpOAuthClientApproval.deleteMany({
       where: { userId, clientId },

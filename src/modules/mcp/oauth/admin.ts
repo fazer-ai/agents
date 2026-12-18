@@ -10,6 +10,7 @@ import {
 } from "@/lib/tenancy";
 import { auditMutationOn, projectionMoved } from "@/modules/audit/service";
 import { validateRedirectUris } from "@/modules/mcp/oauth/dcr";
+import { lockGrant } from "@/modules/mcp/oauth/grant-lock";
 import { MCP_SCOPES, revokeAccessToken } from "@/modules/mcp/oauth/tokens";
 
 // Admin management of OUR MCP server (the third transport) — OAuth clients + active tokens. The
@@ -366,6 +367,13 @@ export async function revokeToken(
     // failure between them left the access token denylisted and every refresh token of the same
     // client+user alive, so the client mints a fresh access token on the spot and the revocation the
     // whole token design rests on is undone by the retry it looks like it needs.
+    const owner = await db.mcpOAuthAccessToken.findUnique({
+      where: { jti },
+      select: { clientId: true, userId: true },
+    });
+    if (!owner)
+      throw new NotFoundError("mcp token not found", "errors.mcpTokenNotFound");
+    await lockGrant(db, owner.clientId, owner.userId);
     const [locked] = await db.$queryRaw<{ id: bigint }[]>`
       SELECT id FROM mcp_oauth_access_tokens WHERE jti = ${jti} FOR UPDATE`;
     if (!locked)

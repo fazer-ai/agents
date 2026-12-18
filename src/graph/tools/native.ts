@@ -2932,7 +2932,7 @@ function updateKanbanTaskTool(ctx: ToolCtx, offers: Offers = everyTool) {
           .string()
           .optional()
           .describe(
-            "Start date, same format as the due date. Not after the due date.",
+            'Start date, ISO 8601 date or date-time (e.g. "2026-06-18" or "2026-06-18T09:00:00-03:00"). Not after the due date.',
           ),
       }),
     },

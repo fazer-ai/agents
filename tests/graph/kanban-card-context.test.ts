@@ -165,6 +165,7 @@ describe("update_kanban_task with a card", () => {
     ).properties as Record<string, { description?: string }>;
     expect(props.dueDate?.description).toContain("2026-06-20T14:00:00-03:00");
     expect(props.dueDate?.description).toMatch(/Not before the start date/);
+    expect(props.startDate?.description).toContain("2026-06-18T09:00:00-03:00");
     expect(props.startDate?.description).toMatch(/Not after the due date/);
   });
 

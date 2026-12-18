@@ -11,6 +11,7 @@ import { tickFailures } from "@/lib/tick-failure";
 import { runWithWorkLabel } from "@/lib/work-label";
 import { emitDeliveryDead } from "@/modules/flowlog/webhook";
 import { resolveSigningSecret } from "@/modules/vault/service";
+import { type ExtraHeadersResult, resolveWebhookHeaders } from "./headers";
 import { nextBackoffMs } from "./service";
 import { outboundHeaders } from "./signing";
 
@@ -65,6 +66,8 @@ interface ClaimedDelivery {
   attempts: number;
   url: string;
   secretRef: string | null;
+  // The subscription's extra headers as stored (`headers.ts`); secrets are still vault references.
+  headers: unknown;
 }
 
 type DeliveryOutcome = "delivered" | "retried" | "dead";
@@ -145,7 +148,7 @@ async function claimDueDeliveries(
       UPDATE outbound_webhook_deliveries AS d
       SET status = 'SENDING', updated_at = now()
       FROM (
-        SELECT d2.id, s2.url, s2.secret_ref
+        SELECT d2.id, s2.url, s2.secret_ref, s2.headers
         FROM outbound_webhook_deliveries d2
         JOIN webhook_subscriptions s2 ON s2.id = d2.subscription_id
         WHERE d2.status = 'PENDING'
@@ -165,7 +168,8 @@ async function claimDueDeliveries(
         d.payload,
         d.attempts,
         picked.url,
-        picked.secret_ref  AS "secretRef"
+        picked.secret_ref  AS "secretRef",
+        picked.headers
     `,
   );
 }
@@ -289,6 +293,15 @@ async function deliverClaimed(
     );
   }
 
+  const extra = await resolveWebhookHeaders(base, d.tenantId, d.headers).catch(
+    (err): ExtraHeadersResult => ({
+      ok: false,
+      error: `header credential read failed: ${errMsg(err)}`,
+    }),
+  );
+  if (!extra.ok)
+    return finalizeFailure(base, d, extra.error, now, unsignedReason);
+
   const ts = Math.floor(now() / 1000);
   // The stored payload IS the versioned envelope (built at emit time by buildOutboundEnvelope):
   // { version, instance_id, event, occurred_at, tenant_id, data }. POST it verbatim — the
@@ -300,6 +313,7 @@ async function deliverClaimed(
     timestampSeconds: ts,
     rawBody,
     secret,
+    extra: extra.headers,
   });
 
   let status: number;

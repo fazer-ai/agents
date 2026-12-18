@@ -502,6 +502,14 @@
     "voiceInboxNotWhatsapp": "Só uma caixa do WhatsApp recebe ligações.",
     "webhookDeliveryNotDead": "Só uma entrega morta pode ser reenfileirada; esta está em {{status}}",
     "webhookDeliveryNotFound": "Entrega de webhook não encontrada",
+    "webhookHeaderBadName": "\"{{name}}\" não é um nome de cabeçalho válido",
+    "webhookHeaderDuplicate": "o cabeçalho \"{{name}}\" aparece duas vezes",
+    "webhookHeaderReserved": "o cabeçalho \"{{name}}\" é definido pela própria entrega",
+    "webhookHeadersInvalid": "Cabeçalhos inválidos: {{reason}}.",
+    "webhookHeadersTooMany": "no máximo {{max}} cabeçalhos",
+    "webhookHeaderTooLong": "o cabeçalho \"{{name}}\" passa de {{max}} caracteres",
+    "webhookHeaderUnsafeCharacter": "o cabeçalho \"{{name}}\" tem um caractere que um cabeçalho não pode levar (só ASCII imprimível)",
+    "webhookHeaderValueOrSecret": "o cabeçalho \"{{name}}\" precisa de um valor ou de um segredo do cofre, um dos dois",
     "webhookSubscriptionNotFound": "Assinatura de webhook não encontrada"
   }
 }

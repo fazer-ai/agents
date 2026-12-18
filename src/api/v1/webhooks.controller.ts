@@ -39,6 +39,48 @@ import { sendWebhookTest } from "@/modules/webhooks/outbound/test";
 // translate('errors.webhookDeliveryNotFound', 'Webhook delivery not found')
 // translate('errors.webhookDeliveryNotDead', 'Only a dead delivery can be requeued; this one is {{status}}')
 // translate('errors.unknownDeliveryStatus', 'Unknown delivery status: {{status}}')
+// translate('errors.webhookHeadersInvalid', 'Invalid headers: {{reason}}.')
+// translate('errors.webhookHeadersTooMany', 'at most {{max}} headers')
+// translate('errors.webhookHeaderBadName', '"{{name}}" is not a valid header name')
+// translate('errors.webhookHeaderDuplicate', 'header "{{name}}" is declared twice')
+// translate('errors.webhookHeaderReserved', 'header "{{name}}" is set by the delivery itself')
+// translate('errors.webhookHeaderValueOrSecret', 'header "{{name}}" needs exactly one of a value or a vault secret')
+// translate('errors.webhookHeaderTooLong', 'header "{{name}}" is longer than {{max}} characters')
+// translate('errors.webhookHeaderUnsafeCharacter', 'header "{{name}}" has a character a header cannot carry (printable ASCII only)')
+
+// One extra request header, in both writes. `value` and `secretRef` are exclusive: a literal value
+// is shown back on reads, a vault reference is read at send time and its value never is.
+const headersBody = t.Array(
+  t.Object(
+    {
+      name: t.String({
+        description:
+          "Header name (an HTTP token). `content-type`, `content-length`, `host`, `connection`, `transfer-encoding` and any `x-fazerai-*` or `x-secretaria-*` name are refused: the delivery sets them.",
+      }),
+      value: t.Optional(
+        t.Nullable(
+          t.String({
+            description:
+              "Literal value, printable ASCII. Returned on reads; use `secretRef` for anything secret.",
+          }),
+        ),
+      ),
+      secretRef: t.Optional(
+        t.Nullable(
+          t.String({
+            description:
+              "Vault reference (`vault:<id>`) whose value is sent as this header. A bearer-token credential is sent as `Bearer <token>`. The value is never returned.",
+          }),
+        ),
+      ),
+    },
+    { additionalProperties: false },
+  ),
+  {
+    description:
+      "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
+  },
+);
 
 function ctxOrThrow(ctx: TenantContext | null): TenantContext {
   if (!ctx) throw new ForbiddenError();
@@ -141,6 +183,7 @@ export const webhooksController = new Elysia({
             }),
           ),
         ),
+        headers: t.Optional(headersBody),
         enabled: t.Optional(
           t.Boolean({
             description: "Whether the subscription receives deliveries.",
@@ -197,6 +240,7 @@ export const webhooksController = new Elysia({
             }),
           ),
         ),
+        headers: t.Optional(headersBody),
         enabled: t.Optional(
           t.Boolean({
             description: "Whether the subscription receives deliveries.",

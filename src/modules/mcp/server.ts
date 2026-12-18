@@ -298,6 +298,7 @@ import {
   integrationCreate,
   integrationDelete,
   integrationUpdate,
+  type WebhookHeaderArg,
   webhookCreate,
   webhookDelete,
   webhookDeliveryRequeue,
@@ -2692,17 +2693,31 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
 
     // ── outbound webhooks + alert channels + integrations (mcp:write; EXTERNAL destinations) ──
 
+    // The extra headers of webhook_create / webhook_update, one shape for both.
+    const webhookHeadersArg = z
+      .array(
+        z
+          .object({
+            name: z.string(),
+            value: z.string().nullable().optional(),
+            secret_ref: z.string().nullable().optional(),
+          })
+          .strict(),
+      )
+      .optional();
+
     registerTenantTool(
       server,
       principal,
       "webhook_create",
       {
         description:
-          "Register an outbound webhook subscription to an EXTERNAL url for the given events (see webhook_events_list). secret_ref is a vault entry NAME holding the HMAC signing secret (resolved server-side). Previews and creates NOTHING unless dry_run is false.",
+          "Register an outbound webhook subscription to an EXTERNAL url for the given events (see webhook_events_list). secret_ref is a vault entry NAME holding the HMAC signing secret (resolved server-side). headers: sent on every delivery, each { name, value } or { name, secret_ref } (vault NAME, value never returned). Previews and creates NOTHING unless dry_run is false.",
         inputSchema: {
           url: z.string(),
           events: z.array(z.string()),
           secret_ref: z.string().nullable().optional(),
+          headers: webhookHeadersArg,
           enabled: z.boolean().optional(),
           dry_run: z.boolean().optional(),
         },
@@ -2712,6 +2727,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           url: string;
           events: string[];
           secret_ref?: string | null;
+          headers?: WebhookHeaderArg[];
           enabled?: boolean;
           dry_run?: boolean;
         },
@@ -2725,12 +2741,13 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
       "webhook_update",
       {
         description:
-          "Update an outbound webhook subscription. secret_ref is a vault entry NAME (null clears it). Previews a diff and applies NOTHING unless dry_run is false.",
+          "Update an outbound webhook subscription. secret_ref is a vault entry NAME (null clears it). headers replaces the whole list ([] clears it). Previews a diff and applies NOTHING unless dry_run is false.",
         inputSchema: {
           webhook_id: z.string(),
           url: z.string().optional(),
           events: z.array(z.string()).optional(),
           secret_ref: z.string().nullable().optional(),
+          headers: webhookHeadersArg,
           enabled: z.boolean().optional(),
           dry_run: z.boolean().optional(),
         },
@@ -2741,6 +2758,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
           url?: string;
           events?: string[];
           secret_ref?: string | null;
+          headers?: WebhookHeaderArg[];
           enabled?: boolean;
           dry_run?: boolean;
         },

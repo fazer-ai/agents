@@ -12838,6 +12838,39 @@
       ],
       "type": "object"
     },
+    "WebhookHeaderDto": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "secretRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "secretRef",
+        "value"
+      ],
+      "type": "object"
+    },
     "WebhookSubscriptionDto": {
       "properties": {
         "createdAt": {
@@ -12855,6 +12888,12 @@
         },
         "hasSecret": {
           "type": "boolean"
+        },
+        "headers": {
+          "items": {
+            "$ref": "#/components/schemas/WebhookHeaderDto"
+          },
+          "type": "array"
         },
         "id": {
           "type": "string"
@@ -12882,6 +12921,7 @@
         "enabled",
         "events",
         "hasSecret",
+        "headers",
         "id",
         "secretRef",
         "updatedAt",
@@ -12906,6 +12946,12 @@
         },
         "hasSecret": {
           "type": "boolean"
+        },
+        "headers": {
+          "items": {
+            "$ref": "#/components/schemas/WebhookHeaderDto"
+          },
+          "type": "array"
         },
         "id": {
           "type": "string"
@@ -12943,6 +12989,7 @@
         "enabled",
         "events",
         "hasSecret",
+        "headers",
         "id",
         "secretRef",
         "signingState",

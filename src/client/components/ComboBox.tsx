@@ -267,36 +267,6 @@ export function ComboBox(props: ComboBoxProps) {
 
   return (
     <div className="flex w-full flex-col gap-1.5">
-      {/* Selected chips (multi only). */}
-      {multiple && selectedValues.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {selectedValues.map((v) => {
-            const it = itemOf(v);
-            return (
-              <span
-                key={v}
-                className="border-border bg-bg-tertiary text-text-primary inline-flex items-center gap-1.5 rounded-full border py-0.5 pr-1 pl-2 text-xs"
-              >
-                <ColorDot color={it?.color} />
-                <span className="truncate">{it?.label ?? v}</span>
-                {it?.note && (
-                  <span className="text-text-muted shrink-0">{it.note}</span>
-                )}
-                <button
-                  type="button"
-                  disabled={disabled}
-                  aria-label={t("common.remove", "Remove")}
-                  onClick={() => pick(v)}
-                  className="text-text-muted hover:bg-bg-hover hover:text-text-primary rounded-full p-0.5"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            );
-          })}
-        </div>
-      )}
-
       <DropdownMenuPrimitive.Root
         open={open}
         onOpenChange={(next) => {
@@ -461,6 +431,36 @@ export function ComboBox(props: ComboBoxProps) {
           </DropdownMenuPrimitive.Content>
         </DropdownMenuPrimitive.Portal>
       </DropdownMenuPrimitive.Root>
+
+      {/* Selected chips (multi only), under the field so choosing one never moves the field down. */}
+      {multiple && selectedValues.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {selectedValues.map((v) => {
+            const it = itemOf(v);
+            return (
+              <span
+                key={v}
+                className="border-border bg-bg-tertiary text-text-primary inline-flex items-center gap-1.5 rounded-full border py-0.5 pr-1 pl-2 text-xs"
+              >
+                <ColorDot color={it?.color} />
+                <span className="truncate">{it?.label ?? v}</span>
+                {it?.note && (
+                  <span className="text-text-muted shrink-0">{it.note}</span>
+                )}
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label={t("common.remove", "Remove")}
+                  onClick={() => pick(v)}
+                  className="text-text-muted hover:bg-bg-hover hover:text-text-primary rounded-full p-0.5"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

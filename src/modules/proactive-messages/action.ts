@@ -34,8 +34,8 @@ export interface ActionRun {
   // reaches the customer's reply and nothing else, never a stored row, a listing or an unmarked record.
   sensitive: boolean;
   // Whether a later call may answer otherwise: a timeout, a connection that broke, HTTP 408, 429 or a
-  // 5xx, a code sandbox that was not available. False (or absent) for every other failure, and on a
-  // success.
+  // 5xx, a code sandbox that was not available. For a POST or PATCH, only a request that never left.
+  // False (or absent) for every other failure, and on a success.
   transient?: boolean;
   // How long the system asked to be left alone (`Retry-After`), in ms. Null or absent when it did not
   // say.
@@ -262,10 +262,10 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
 
 // The statuses a later call may answer otherwise: a timeout the provider reports, too many calls, and
-// the provider's own trouble. For a write, only those that say the request was not done: 408 (it did
-// not arrive whole), 429 and 503 (refused for now). A 500, 502 or 504 to a write may follow a booking.
+// the provider's own trouble. Never for a write: any answer, a 503 from a gateway included, may come
+// after the provider booked, so a write is called again only when it was never sent.
 export function transientStatus(status: number, idempotent = true): boolean {
-  if (!idempotent) return status === 408 || status === 429 || status === 503;
+  if (!idempotent) return false;
   return status === 408 || status === 429 || status >= 500;
 }
 

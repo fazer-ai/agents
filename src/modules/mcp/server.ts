@@ -3602,7 +3602,7 @@ export function buildMcpServer(principal: VerifiedToken): McpServer {
             })
             .optional()
             .describe(
-              `Silent retry on timeout, network error, 408, 429, 5xx. Default on, ${ACTION_RETRY_DEFAULT.attempts} calls, ${ACTION_RETRY_DEFAULT.windowSeconds} s.`,
+              `Silent retry when it may pass, POST/PATCH only unsent. Default on, ${ACTION_RETRY_DEFAULT.attempts} calls, ${ACTION_RETRY_DEFAULT.windowSeconds} s.`,
             ),
           on_failure: z
             .object({

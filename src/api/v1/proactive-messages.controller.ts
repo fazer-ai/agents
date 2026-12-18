@@ -132,7 +132,7 @@ const actionBehavior = t.Object(
             t.Boolean({
               default: ACTION_RETRY_DEFAULT.enabled,
               description:
-                "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx). Default on.",
+                "Call the tool again after a failure a later call may not have (a timeout, a network error, HTTP 408, 429 or 5xx). A POST or PATCH tool only when its request was never sent. Default on.",
             }),
           ),
           attempts: t.Optional(

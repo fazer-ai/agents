@@ -779,13 +779,13 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
     expect(broken.transient).toBe(true);
   });
 
-  // A POST the provider may have done (a booking) before it failed is not called again: only a
-  // failure that says the request was not done is.
-  test("a write is retried only when the provider did not do it", async () => {
+  // A POST the provider may have done (a booking) before it failed is not called again: any answer may
+  // follow the booking, so only a request that never left is.
+  test("a write is retried only when the request never left", async () => {
     for (const [status, transient] of [
-      [408, true],
-      [429, true],
-      [503, true],
+      [408, false],
+      [429, false],
+      [503, false],
       [500, false],
       [502, false],
       [504, false],

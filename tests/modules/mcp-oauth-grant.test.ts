@@ -149,37 +149,128 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     ).rejects.toThrow();
   });
 
-  test("refresh rotates; reusing the old refresh revokes the family", async () => {
+  async function grant() {
     const verifier = randomBytes(32).toString("base64url");
     const code = await mintCode(verifier);
-    const first = await exchangeAuthorizationCode({
+    return exchangeAuthorizationCode({
       code,
       clientId: CLIENT,
       redirectUri: REDIRECT,
       codeVerifier: verifier,
       base: suDb,
     });
-    const rotated = await refreshAccessToken({
-      refreshToken: first.refreshToken,
-      clientId: CLIENT,
-      base: suDb,
+  }
+
+  function refresh(refreshToken: string) {
+    return refreshAccessToken({ refreshToken, clientId: CLIENT, base: suDb });
+  }
+
+  function rowOf(refreshToken: string) {
+    return suDb.mcpOAuthRefreshToken.findUniqueOrThrow({
+      where: {
+        tokenHash: createHash("sha256").update(refreshToken).digest("hex"),
+      },
     });
+  }
+
+  test("an access token lives one hour", async () => {
+    const first = await grant();
+    expect(first.expiresIn).toBe(3600);
+    const rotated = await refresh(first.refreshToken);
+    expect(rotated.expiresIn).toBe(3600);
+  });
+
+  test("a rotated token presented again before its successor is used gets that same successor and a working access token", async () => {
+    const first = await grant();
+    const rotated = await refresh(first.refreshToken);
     expect(rotated.refreshToken).not.toBe(first.refreshToken);
-    // Reusing the OLD refresh token is a leak signal → reject + revoke the family.
-    expect(
-      refreshAccessToken({
-        refreshToken: first.refreshToken,
-        clientId: CLIENT,
-        base: suDb,
-      }),
-    ).rejects.toThrow();
-    // The rotated (newer) token is now revoked too (family-wide).
-    expect(
-      refreshAccessToken({
-        refreshToken: rotated.refreshToken,
-        clientId: CLIENT,
-        base: suDb,
-      }),
-    ).rejects.toThrow();
+    // The response was lost and the client retries with the token it still holds.
+    const retried = await refresh(first.refreshToken);
+    expect(retried.refreshToken).toBe(rotated.refreshToken);
+    expect(retried.accessToken).not.toBe(rotated.accessToken);
+    expect((await verifyAccessToken(retried.accessToken, suDb))?.userId).toBe(
+      userId,
+    );
+    // The chain did not branch: the successor still rotates normally.
+    const next = await refresh(rotated.refreshToken);
+    expect(next.refreshToken).not.toBe(rotated.refreshToken);
+  });
+
+  test("concurrent refreshes with the same token all succeed with one successor", async () => {
+    const first = await grant();
+    const family = (await rowOf(first.refreshToken)).familyId;
+    // One client per caller: separate connections, as separate app processes would have.
+    const clients = Array.from(
+      { length: 6 },
+      () =>
+        new PrismaClient({
+          adapter: new PrismaPg({ connectionString: suUrl as string }),
+        }),
+    );
+    const all = await Promise.all(
+      clients.map((base) =>
+        refreshAccessToken({
+          refreshToken: first.refreshToken,
+          clientId: CLIENT,
+          base,
+        }),
+      ),
+    ).finally(() => Promise.all(clients.map((c) => c.$disconnect())));
+    expect(new Set(all.map((r) => r.refreshToken)).size).toBe(1);
+    const rows = await suDb.mcpOAuthRefreshToken.count({
+      where: { familyId: family },
+    });
+    expect(rows).toBe(2);
+  });
+
+  test("a token behind a used successor is a replay and revokes the family", async () => {
+    const first = await grant();
+    const second = await refresh(first.refreshToken);
+    const third = await refresh(second.refreshToken);
+    await expect(refresh(first.refreshToken)).rejects.toThrow();
+    await expect(refresh(third.refreshToken)).rejects.toThrow();
+    expect(await verifyAccessToken(third.accessToken, suDb)).toBeNull();
+  });
+
+  test("a revoked token presented again is refused without touching a grant approved since", async () => {
+    const old = await grant();
+    const oldNext = await refresh(old.refreshToken);
+    // A disconnect revokes the family: the rotated token's successor is revoked, not used.
+    await suDb.mcpOAuthRefreshToken.updateMany({
+      where: {
+        familyId: (await rowOf(old.refreshToken)).familyId,
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date() },
+    });
+    const fresh = await grant();
+    await expect(refresh(old.refreshToken)).rejects.toThrow();
+    await expect(refresh(oldNext.refreshToken)).rejects.toThrow();
+    expect((await verifyAccessToken(fresh.accessToken, suDb))?.userId).toBe(
+      userId,
+    );
+    const next = await refresh(fresh.refreshToken);
+    expect(next.refreshToken).not.toBe(fresh.refreshToken);
+  });
+
+  test("a rotated token whose successor was not derived from it is refused without revoking the live successor", async () => {
+    const first = await grant();
+    const rotated = await refresh(first.refreshToken);
+    // What the previous image leaves behind when it wins the race in a rolling upgrade: a random
+    // successor, linked by its hash.
+    const random = randomBytes(32).toString("base64url");
+    const randomHash = createHash("sha256").update(random).digest("hex");
+    const succ = await rowOf(rotated.refreshToken);
+    await suDb.mcpOAuthRefreshToken.update({
+      where: { id: succ.id },
+      data: { tokenHash: randomHash },
+    });
+    await suDb.mcpOAuthRefreshToken.update({
+      where: { id: (await rowOf(first.refreshToken)).id },
+      data: { rotatedTo: randomHash },
+    });
+    await expect(refresh(first.refreshToken)).rejects.toThrow();
+    const next = await refresh(random);
+    expect(next.refreshToken).not.toBe(random);
   });
 });

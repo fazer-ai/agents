@@ -11,6 +11,7 @@ import {
 } from "@/api/lib/openapi";
 import basePrisma from "@/api/lib/prisma";
 import { requireSession } from "@/api/lib/step-up";
+import { clientKey } from "@/api/middlewares/rateLimit";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import { ConflictError, NotFoundError, UnauthorizedError } from "@/lib/errors";
@@ -556,7 +557,7 @@ export const mcpOAuthController = new Elysia({
   )
   .post(
     "/token",
-    async ({ body, set }) => {
+    async ({ body, set, request, server }) => {
       // RFC 8707: reject a resource indicator that is not our canonical MCP resource id.
       if (!resourceOk(body.resource)) {
         set.status = 400;
@@ -584,6 +585,10 @@ export const mcpOAuthController = new Elysia({
         const r = await refreshAccessToken({
           refreshToken: body.refresh_token,
           clientId: body.client_id,
+          caller: {
+            ip: clientKey(request, server),
+            userAgent: request.headers.get("user-agent"),
+          },
         });
         return toTokenBody(r);
       }
@@ -594,7 +599,7 @@ export const mcpOAuthController = new Elysia({
       detail: {
         ...doc(
           "Token endpoint",
-          "OAuth 2.1 token endpoint (public; PKCE is the public-client proof). Exchanges an authorization code or rotates a refresh token (refresh rotation with family-wide reuse detection).",
+          "OAuth 2.1 token endpoint (public; PKCE is the public-client proof). Exchanges an authorization code or rotates a refresh token. A rotated refresh token presented again before its successor is used gets that same successor; one behind a used successor revokes the grant.",
         ),
         security: [],
       },

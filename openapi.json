@@ -58776,7 +58776,7 @@
           "MCP"
         ],
         "summary": "Token endpoint",
-        "description": "OAuth 2.1 token endpoint (public; PKCE is the public-client proof). Exchanges an authorization code or rotates a refresh token (refresh rotation with family-wide reuse detection).",
+        "description": "OAuth 2.1 token endpoint (public; PKCE is the public-client proof). Exchanges an authorization code or rotates a refresh token. A rotated refresh token presented again before its successor is used gets that same successor; one behind a used successor revokes the grant.",
         "security": [],
         "requestBody": {
           "required": true,

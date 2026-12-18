@@ -10,7 +10,7 @@ import { mcpResourceId } from "./metadata";
 // MCP OAuth access-token service — the security core. Hardened-spec invariants:
 //   - signed with the MCP key (config.mcpJwtSecret), SEPARATE from the app cookie JWT, with a
 //     FIXED algorithm (HS256) and issuer check → anti algorithm/key confusion;
-//   - a jti DENYLIST (every token is persisted; revocation is immediate, not "expires in ≤15min")
+//   - a jti DENYLIST (every token is persisted; revocation is immediate, not "expires within the hour")
 //     — mandatory for cross-tenant write tools;
 //   - verify RE-RESOLVES the user from the DB: a promotion/demotion/tenant-move/deletion
 //     invalidates the token (a stale role/tenant in the token row → reject, force re-auth).
@@ -21,11 +21,13 @@ const ALG = "HS256";
 const ISSUER = "fazerai:mcp";
 // Compatibility window for the brand rename: verify accepts the pre-rename issuer too, so access
 // tokens minted by the previous image survive the deploy instead of 401-ing in flight. We only ever
-// SIGN the new one. The window that has to be covered is the 15-minute access TTL, not the refresh
+// SIGN the new one. The window that has to be covered is the one-hour access TTL, not the refresh
 // TTL: refresh tokens are opaque random strings with no issuer (see grant.ts), so a rotation
 // immediately mints under the new issuer. Dropped at 2.0.
 const LEGACY_ISSUER = "secretaria-v4:mcp";
-const ACCESS_TTL_S = 15 * 60;
+// An hour, not 15 minutes: four times fewer refreshes, and so four times fewer chances for
+// two processes sharing a credential to race. Revocation does not wait for it (the jti denylist).
+const ACCESS_TTL_S = 60 * 60;
 
 export const MCP_SCOPES = ["mcp:read", "mcp:write", "mcp:admin"] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
@@ -41,7 +43,9 @@ export interface IssueAccessTokenParams {
   role: UserRole;
   scopes: string[];
   resource?: string | null;
-  base?: PrismaClient;
+  // An access token never outlives the refresh token it is handed out with.
+  notAfter?: Date;
+  base?: Pick<PrismaClient, "mcpOAuthAccessToken">;
   nowMs?: number;
 }
 
@@ -57,7 +61,16 @@ export async function issueAccessToken(
   const base = params.base ?? basePrisma;
   const now = params.nowMs ?? Date.now();
   const jti = randomBytes(16).toString("hex");
-  const expiresAt = new Date(now + ACCESS_TTL_S * 1000);
+  const ttlS = params.notAfter
+    ? Math.max(
+        0,
+        Math.min(
+          ACCESS_TTL_S,
+          Math.floor((params.notAfter.getTime() - now) / 1000),
+        ),
+      )
+    : ACCESS_TTL_S;
+  const expiresAt = new Date(now + ttlS * 1000);
 
   const token = await new SignJWT({
     tenant_id: params.tenantId === null ? null : params.tenantId.toString(),
@@ -88,7 +101,7 @@ export async function issueAccessToken(
       expiresAt,
     },
   });
-  return { token, jti, expiresIn: ACCESS_TTL_S };
+  return { token, jti, expiresIn: ttlS };
 }
 
 export interface VerifiedToken {

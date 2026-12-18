@@ -3562,7 +3562,7 @@ model McpOAuthAuthorizationCode {
 }
 
 // NOTE: persisted with jti + revokedAt — revocation is a mandatory denylist, not a
-// future toggle (cross-tenant write tools cannot wait ≤15min for token expiry).
+// future toggle (cross-tenant write tools cannot wait up to an hour for token expiry).
 model McpOAuthAccessToken {
   id        BigInt    @id @default(autoincrement())
   jti       String    @unique
@@ -3597,6 +3597,7 @@ model McpOAuthRefreshToken {
 
   tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  @@index([familyId, rotatedTo])
   @@map("mcp_oauth_refresh_tokens")
 }
 

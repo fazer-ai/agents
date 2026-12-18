@@ -2,14 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/../generated/prisma/client";
+import { revokeToken } from "@/modules/mcp/oauth/admin";
+import { disconnectClient } from "@/modules/mcp/oauth/connections";
 import {
   createAuthorizationCode,
   exchangeAuthorizationCode,
   refreshAccessToken,
 } from "@/modules/mcp/oauth/grant";
+import { lockGrant } from "@/modules/mcp/oauth/grant-lock";
 import { verifyAccessToken } from "@/modules/mcp/oauth/tokens";
 import { dbProbeFailed } from "@/tests/db-gate";
 import { personData } from "@/tests/utils/person";
+import { until } from "@/tests/utils/poll";
 
 const suUrl = process.env.MIGRATION_DATABASE_URL;
 let dbUp = false;
@@ -165,6 +169,20 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     return refreshAccessToken({ refreshToken, clientId: CLIENT, base: suDb });
   }
 
+  async function backendPid(tx: Pick<PrismaClient, "$queryRaw">) {
+    const [r] = await tx.$queryRaw<
+      { pid: number }[]
+    >`SELECT pg_backend_pid() AS pid`;
+    return r?.pid ?? 0;
+  }
+
+  // Whether some session is waiting on a lock the backend `pid` holds.
+  async function blockedBy(pid: number) {
+    const [r] = await suDb.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+    return (r?.n ?? 0) > 0;
+  }
+
   function rowOf(refreshToken: string) {
     return suDb.mcpOAuthRefreshToken.findUniqueOrThrow({
       where: {
@@ -251,6 +269,200 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     );
     const next = await refresh(fresh.refreshToken);
     expect(next.refreshToken).not.toBe(fresh.refreshToken);
+  });
+
+  test("a stale token of a family that already ended is refused without touching a grant approved since", async () => {
+    const a = await grant();
+    const b = await refresh(a.refreshToken);
+    const c = await refresh(b.refreshToken);
+    // A disconnect revokes what is live (C); A and B stay rotated, B's successor was used.
+    await suDb.mcpOAuthRefreshToken.updateMany({
+      where: {
+        familyId: (await rowOf(a.refreshToken)).familyId,
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date() },
+    });
+    await suDb.mcpOAuthAccessToken.updateMany({
+      where: { userId, clientId: CLIENT, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    const fresh = await grant();
+    await expect(refresh(a.refreshToken)).rejects.toThrow();
+    await expect(refresh(b.refreshToken)).rejects.toThrow();
+    await expect(refresh(c.refreshToken)).rejects.toThrow();
+    expect((await verifyAccessToken(fresh.accessToken, suDb))?.userId).toBe(
+      userId,
+    );
+    const next = await refresh(fresh.refreshToken);
+    expect(next.refreshToken).not.toBe(fresh.refreshToken);
+  });
+
+  test("a refresh waits for a revocation of the same user and client holding the grant lock", async () => {
+    const first = await grant();
+    const holder = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl as string }),
+    });
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    let locked: () => void = () => {};
+    const isLocked = new Promise<void>((r) => {
+      locked = r;
+    });
+    let holderPid = 0;
+    const held = holder.$transaction(async (tx) => {
+      await lockGrant(tx, CLIENT, userId);
+      holderPid = await backendPid(tx);
+      locked();
+      await released;
+      // The revocation commits with the lock: the refresh behind it must see it.
+      await tx.mcpOAuthRefreshToken.updateMany({
+        where: { userId, clientId: CLIENT, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    });
+    try {
+      await isLocked;
+      let settled = false;
+      const pending = refresh(first.refreshToken).finally(() => {
+        settled = true;
+      });
+      pending.catch(() => {});
+      await until(
+        "the call to finish or to wait on the held lock",
+        async () => settled || (await blockedBy(holderPid)),
+      );
+      expect(settled).toBe(false);
+      release();
+      await held;
+      await expect(pending).rejects.toThrow();
+    } finally {
+      release();
+      await held.catch(() => {});
+      await holder.$disconnect();
+    }
+  });
+
+  // Holds the grant lock of (CLIENT, user) in another connection and reports whether `act`
+  // finished while it was held.
+  async function finishesUnderGrantLock(act: () => Promise<unknown>) {
+    const holder = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl as string }),
+    });
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    let locked: () => void = () => {};
+    const isLocked = new Promise<void>((r) => {
+      locked = r;
+    });
+    let holderPid = 0;
+    const held = holder.$transaction(async (tx) => {
+      await lockGrant(tx, CLIENT, userId);
+      holderPid = await backendPid(tx);
+      locked();
+      await released;
+    });
+    try {
+      await isLocked;
+      let settled = false;
+      const pending = act().finally(() => {
+        settled = true;
+      });
+      pending.catch(() => {});
+      await until(
+        "the call to finish or to wait on the held lock",
+        async () => settled || (await blockedBy(holderPid)),
+      );
+      const under = settled;
+      release();
+      await held;
+      await pending.catch(() => {});
+      return under;
+    } finally {
+      release();
+      await held.catch(() => {});
+      await holder.$disconnect();
+    }
+  }
+
+  test("a disconnect and an operator revoke take the same grant lock as a refresh", async () => {
+    await grant();
+    expect(
+      await finishesUnderGrantLock(() =>
+        disconnectClient(
+          { tenantId, userId, role: "TENANT_ADMIN" },
+          CLIENT,
+          suDb,
+        ),
+      ),
+    ).toBe(false);
+    const live = await grant();
+    const { jti } = await suDb.mcpOAuthRefreshToken.findUniqueOrThrow({
+      where: {
+        tokenHash: createHash("sha256").update(live.refreshToken).digest("hex"),
+      },
+    });
+    expect(
+      await finishesUnderGrantLock(() =>
+        revokeToken({ tenantId: null, userId, role: "SUPER_ADMIN" }, jti, suDb),
+      ),
+    ).toBe(false);
+  });
+
+  test("a refresh waits for a client delete holding the client row", async () => {
+    const first = await grant();
+    await suDb.mcpOAuthClient.create({
+      data: {
+        clientId: CLIENT,
+        name: "Grant test",
+        redirectUris: [REDIRECT],
+        grantTypes: ["authorization_code", "refresh_token"],
+        scopes: ["mcp:read"],
+      },
+    });
+    const holder = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl as string }),
+    });
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    let locked: () => void = () => {};
+    const isLocked = new Promise<void>((r) => {
+      locked = r;
+    });
+    let holderPid = 0;
+    const held = holder.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM mcp_oauth_clients WHERE client_id = ${CLIENT} FOR UPDATE`;
+      holderPid = await backendPid(tx);
+      locked();
+      await released;
+    });
+    try {
+      await isLocked;
+      let settled = false;
+      const pending = refresh(first.refreshToken).finally(() => {
+        settled = true;
+      });
+      pending.catch(() => {});
+      await until(
+        "the call to finish or to wait on the held lock",
+        async () => settled || (await blockedBy(holderPid)),
+      );
+      expect(settled).toBe(false);
+      release();
+      await held;
+      await pending;
+    } finally {
+      release();
+      await held.catch(() => {});
+      await holder.$disconnect();
+      await suDb.mcpOAuthClient.deleteMany({ where: { clientId: CLIENT } });
+    }
   });
 
   test("a rotated token whose successor was not derived from it is refused without revoking the live successor", async () => {

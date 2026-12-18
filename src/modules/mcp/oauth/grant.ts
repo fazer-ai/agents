@@ -10,6 +10,7 @@ import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { AppError } from "@/lib/errors";
 import { roleIn } from "@/lib/tenancy/role-in";
+import { lockClientShared, lockGrant } from "./grant-lock";
 import { mcpResourceId } from "./metadata";
 import { issueAccessToken } from "./tokens";
 
@@ -272,6 +273,8 @@ export async function refreshAccessToken(
 
   const outcome = await base.$transaction(
     async (tx): Promise<RefreshOutcome> => {
+      await lockClientShared(tx, row.clientId);
+      await lockGrant(tx, row.clientId, row.userId);
       // Re-read the token under its row lock: two refreshes with the same token serialize
       // here, and the second one sees the first one's rotation and takes the reuse branch.
       const [held] = await tx.$queryRaw<
@@ -360,14 +363,17 @@ export async function refreshAccessToken(
           },
         };
       }
-      // NOTE: The successor was used: this token is two or more generations behind, and either
+      // The successor was used: this token is two or more generations behind, and either
       // the attacker or the legitimate client holds a copy with no telling which, so the family's
       // refresh tokens die and so does every live access token of the user for this client (an
       // access token minted by a reuse is not tied to a refresh row, and it lives an hour).
-      await tx.mcpOAuthRefreshToken.updateMany({
+      const family = await tx.mcpOAuthRefreshToken.updateMany({
         where: { familyId: row.familyId, revokedAt: null },
         data: { revokedAt: now },
       });
+      // A family with nothing live left already ended (a disconnect, an earlier replay): the
+      // client's access tokens now belong to a grant approved since, which this token never held.
+      if (family.count === 0) return { kind: "refused" };
       await tx.mcpOAuthAccessToken.updateMany({
         where: { userId: row.userId, clientId: row.clientId, revokedAt: null },
         data: { revokedAt: now },
@@ -383,29 +389,36 @@ export async function refreshAccessToken(
     ip: params.caller?.ip ?? null,
     userAgent: params.caller?.userAgent ?? null,
   };
+  // The log reads the chain after the answer is decided and does not hold the response.
   if (outcome.kind === "reissued") {
-    const counts = await chainCounts(base, row.id).catch(() => null);
-    logger.info(
-      {
-        ...context,
-        generation: counts?.position ?? null,
-        generationsBehind: 1,
-        sinceRotationMs: outcome.sinceRotationMs,
-      },
-      "MCP OAuth: a rotated refresh token was presented again before its successor was used; answered with the same successor",
-    );
+    void chainCounts(base, row.id)
+      .catch(() => null)
+      .then((counts) =>
+        logger.info(
+          {
+            ...context,
+            generation: counts?.position ?? null,
+            generationsBehind: 1,
+            sinceRotationMs: outcome.sinceRotationMs,
+          },
+          "MCP OAuth: a rotated refresh token was presented again before its successor was used; answered with the same successor",
+        ),
+      );
     return outcome.pair;
   }
   if (outcome.kind === "replayed") {
-    const counts = await chainCounts(base, row.id).catch(() => null);
-    logger.warn(
-      {
-        ...context,
-        generation: counts?.position ?? null,
-        generationsBehind: counts?.behind ?? null,
-      },
-      "MCP OAuth: a refresh token behind a used successor was presented; the family was revoked",
-    );
+    void chainCounts(base, row.id)
+      .catch(() => null)
+      .then((counts) =>
+        logger.warn(
+          {
+            ...context,
+            generation: counts?.position ?? null,
+            generationsBehind: counts?.behind ?? null,
+          },
+          "MCP OAuth: a refresh token behind a used successor was presented; the family was revoked",
+        ),
+      );
     throw new AppError("invalid_grant", 400);
   }
   if (outcome.kind === "refused") throw new AppError("invalid_grant", 400);

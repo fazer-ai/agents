@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { sensitiveFailureCause } from "@/graph/tools/sensitive";
+import { AppError } from "@/lib/errors";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { runCodeToolTest } from "@/modules/code-tools/test-run";
@@ -9,6 +10,8 @@ import { runToolTest } from "@/modules/tool-definitions/test-run";
 import { readableVaultRef } from "@/modules/vault/service";
 import {
   ACTION_REPLY_MAX,
+  ACTION_RETRY_FIRST_PAUSE_MS,
+  type ActionRetry,
   type ActionToolKind,
   type ProactiveActionBehavior,
 } from "./definition";
@@ -30,6 +33,13 @@ export interface ActionRun {
   // The tool's `sensitive` switch (docs/logs.md, "Sensitive tools win over the switch"): its answer
   // reaches the customer's reply and nothing else, never a stored row, a listing or an unmarked record.
   sensitive: boolean;
+  // Whether a later call may answer otherwise: a timeout, a connection that broke, HTTP 408, 429 or a
+  // 5xx, a code sandbox that was not available. False (or absent) for every other failure, and on a
+  // success.
+  transient?: boolean;
+  // How long the system asked to be left alone (`Retry-After`), in ms. Null or absent when it did not
+  // say.
+  retryAfterMs?: number | null;
 }
 
 export type ActionToolRunner = (p: {
@@ -71,6 +81,8 @@ export const runActionTool: ActionToolRunner = async (p) => {
       // NOTE: whether the tool is sensitive is unknown here, so the error is recorded as one would be.
       detail: sensitiveFailureCause(err),
       sensitive: false,
+      transient: false,
+      retryAfterMs: null,
     };
   }
 };
@@ -97,14 +109,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
     if (!tool) return gone(ref);
     const toolName = tool.label || tool.name;
     const sensitive = tool.sensitive;
-    if (!tool.enabled)
-      return {
-        ok: false,
-        toolName,
-        response: null,
-        detail: "the tool is off",
-        sensitive,
-      };
+    if (!tool.enabled) return off(toolName, sensitive);
     try {
       const run = await runCodeToolTest({
         definition: {
@@ -124,6 +129,10 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
             ? sensitiveFailureCause(run.text)
             : clipText(run.text, DETAIL_MAX),
           sensitive,
+          // A code tool has no network: the same input fails the same way, except when the sandbox
+          // itself could not run it.
+          transient: run.outcome.kind === "unavailable",
+          retryAfterMs: null,
         };
       return {
         ok: true,
@@ -131,6 +140,8 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         response: parsed(run.outcome.value),
         detail: null,
         sensitive,
+        transient: false,
+        retryAfterMs: null,
       };
     } catch (err) {
       return failed(toolName, err, sensitive);
@@ -161,14 +172,15 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   if (!tool) return gone(ref);
   const toolName = tool.label || tool.name;
   const sensitive = tool.sensitive;
-  if (!tool.enabled)
-    return {
-      ok: false,
-      toolName,
-      response: null,
-      detail: "the tool is off",
-      sensitive,
-    };
+  if (!tool.enabled) return off(toolName, sensitive);
+  // The provider's `Retry-After`, read off the exchange as it passes. The global `fetch`, looked up
+  // per call, is what the run would use without this wrapper.
+  let retryAfter: string | null = null;
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const res = await fetch(url, init);
+    retryAfter = res.headers.get("retry-after");
+    return res;
+  }) as unknown as typeof fetch;
   try {
     const result = await runToolTest(
       sysCtx(p.tenantId),
@@ -194,6 +206,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         args: p.args,
       },
       base,
+      { fetchImpl },
     );
     const ok = !result.failed && result.status >= 200 && result.status < 300;
     if (!ok)
@@ -210,6 +223,8 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
               DETAIL_MAX,
             ),
         sensitive,
+        transient: transientStatus(result.status),
+        retryAfterMs: readRetryAfter(retryAfter, Date.now()),
       };
     return {
       ok: true,
@@ -217,11 +232,49 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
       response: parsed(result.raw),
       detail: null,
       sensitive,
+      transient: false,
+      retryAfterMs: null,
     };
   } catch (err) {
-    return failed(toolName, err, sensitive);
+    // The run sorts what stopped the call to a status: 504 a timeout, 502 a connection or a body that
+    // broke. Anything else it throws is the definition's or ours (400, 422, 500), the same next time.
+    const run = failed(toolName, err, sensitive);
+    return err instanceof AppError &&
+      (err.statusCode === 502 || err.statusCode === 504)
+      ? { ...run, transient: true }
+      : run;
   }
 };
+
+// The statuses a later call may answer otherwise: a timeout the provider reports, too many calls,
+// and the provider's own trouble.
+export function transientStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+// `Retry-After` as a wait from `nowMs`: whole seconds, or an HTTP date. Null when absent or unreadable.
+export function readRetryAfter(
+  value: string | null,
+  nowMs: number,
+): number | null {
+  const v = value?.trim() ?? "";
+  if (v === "") return null;
+  if (/^\d+$/.test(v)) return Number(v) * 1000;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? null : Math.max(0, at - nowMs);
+}
+
+function off(toolName: string, sensitive: boolean): ActionRun {
+  return {
+    ok: false,
+    toolName,
+    response: null,
+    detail: "the tool is off",
+    sensitive,
+    transient: false,
+    retryAfterMs: null,
+  };
+}
 
 function gone(ref: string): ActionRun {
   return {
@@ -230,6 +283,8 @@ function gone(ref: string): ActionRun {
     response: null,
     detail: "the tool no longer exists",
     sensitive: false,
+    transient: false,
+    retryAfterMs: null,
   };
 }
 
@@ -240,7 +295,38 @@ function failed(toolName: string, err: unknown, sensitive: boolean): ActionRun {
     response: null,
     detail: sensitive ? sensitiveFailureCause(err) : errText(err),
     sensitive,
+    transient: false,
+    retryAfterMs: null,
   };
+}
+
+// The tool's calls for one tap (docs/proactive-messages.md, "When the tool fails"): one, and while it
+// fails in a way a later call may not, more within the option's retry, with the same arguments. The
+// pause before each starts at `ACTION_RETRY_FIRST_PAUSE_MS` and doubles, stretched to a `Retry-After`;
+// a call that would start past the window ends the retries instead. Answers the last call's run and
+// how many calls there were. `call` never throws (the tap's own wrapper sees to it).
+export async function runActionWithRetry(p: {
+  call: () => Promise<ActionRun>;
+  retry: ActionRetry;
+  now: () => Date;
+  sleep: (ms: number) => Promise<void>;
+}): Promise<{ run: ActionRun; attempts: number }> {
+  const deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
+  let pause = ACTION_RETRY_FIRST_PAUSE_MS;
+  for (let attempts = 1; ; attempts++) {
+    const run = await p.call();
+    if (
+      run.ok ||
+      !run.transient ||
+      !p.retry.enabled ||
+      attempts >= p.retry.attempts
+    )
+      return { run, attempts };
+    const wait = Math.max(pause, run.retryAfterMs ?? 0);
+    if (p.now().getTime() + wait > deadline) return { run, attempts };
+    await p.sleep(wait);
+    pause *= 2;
+  }
 }
 
 // The text a fixed action answers the customer with: the failure text when the tool failed, the

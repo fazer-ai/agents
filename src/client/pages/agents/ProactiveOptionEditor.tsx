@@ -4,6 +4,7 @@ import {
   Badge,
   FormField,
   Input,
+  NumberInput,
   Select,
   SwitchField,
   Textarea,
@@ -16,6 +17,8 @@ import { api } from "@/client/lib/api";
 import {
   ACTION_ARG_VALUE_MAX,
   ACTION_REPLY_MAX,
+  ACTION_RETRY_ATTEMPTS_RANGE,
+  ACTION_RETRY_WINDOW_SECONDS_RANGE,
 } from "@/modules/proactive-messages/definition";
 import { type InboxLabelOption, LabelPicker } from "./LabelPicker";
 import {
@@ -302,39 +305,13 @@ export function ProactiveOptionEditor({
                 "After it works. Skipped when a person already holds the conversation.",
               )}
             >
-              <Select
-                value={b.handoffTeamId === null ? "" : String(b.handoffTeamId)}
-                onChange={(e) =>
-                  onChange({
-                    ...option,
-                    behavior: {
-                      ...b,
-                      handoffTeamId: e.target.value
-                        ? Number(e.target.value)
-                        : null,
-                    },
-                  })
+              <TeamSelect
+                value={b.handoffTeamId}
+                teams={targets?.teams ?? []}
+                onChange={(handoffTeamId) =>
+                  onChange({ ...option, behavior: { ...b, handoffTeamId } })
                 }
-              >
-                <option value="">
-                  {t("proactive.actionNoHandoff", "No hand-over")}
-                </option>
-                {(targets?.teams ?? []).map((team) => (
-                  <option key={team.id} value={team.id}>
-                    {team.name}
-                  </option>
-                ))}
-                {b.handoffTeamId !== null &&
-                  !(targets?.teams ?? []).some(
-                    (team) => team.id === b.handoffTeamId,
-                  ) && (
-                    <option value={b.handoffTeamId}>
-                      {t("proactive.actionTeamId", "Team {{id}}", {
-                        id: b.handoffTeamId,
-                      })}
-                    </option>
-                  )}
-              </Select>
+              />
               <ChatwootTargetsWarning data={targets} needs={["teams"]} />
             </FormField>
             <FormField
@@ -366,9 +343,187 @@ export function ProactiveOptionEditor({
               "Resolve the conversation after it works",
             )}
           />
+
+          <div className="border-border flex flex-col gap-3 border-t pt-3">
+            <span className="text-text-primary font-medium">
+              {t("proactive.actionWhenFails", "When the tool fails")}
+            </span>
+            <SwitchField
+              checked={b.retry.enabled}
+              onCheckedChange={(enabled) =>
+                onChange({
+                  ...option,
+                  behavior: { ...b, retry: { ...b.retry, enabled } },
+                })
+              }
+              label={t("proactive.actionRetry", "Try again before giving up")}
+              help={t(
+                "proactive.actionRetryHelp",
+                "Calls the tool again when the failure may pass: a timeout, a network error, or HTTP 408, 429 or 5xx.\n\nThe next call comes after 10 s, then twice as long each time, with the same arguments. The customer gets nothing until the result is known.\n\nAnother error, like a 404, is not retried.",
+              )}
+            />
+            <p className="text-text-muted text-xs">
+              {t(
+                "proactive.actionRetryHint",
+                "Silent for the customer. Default on, 3 attempts within 60 seconds.",
+              )}
+            </p>
+            {b.retry.enabled && (
+              <div className="grid gap-3 md:grid-cols-2">
+                <FormField
+                  label={t("proactive.actionRetryAttempts", "Attempts")}
+                  description={t(
+                    "proactive.actionRetryAttemptsHint",
+                    "Calls in all, the first one included. Default 3.",
+                  )}
+                >
+                  <NumberInput
+                    range={ACTION_RETRY_ATTEMPTS_RANGE}
+                    value={
+                      Number.isNaN(b.retry.attempts) ? "" : b.retry.attempts
+                    }
+                    onChange={(e) =>
+                      onChange({
+                        ...option,
+                        behavior: {
+                          ...b,
+                          retry: {
+                            ...b.retry,
+                            attempts:
+                              e.target.value === ""
+                                ? Number.NaN
+                                : Number(e.target.value),
+                          },
+                        },
+                      })
+                    }
+                  />
+                </FormField>
+                <FormField
+                  label={t("proactive.actionRetryWindow", "Within (seconds)")}
+                  description={t(
+                    "proactive.actionRetryWindowHint",
+                    "Counted from the first call: no new call starts after it. Default 60.",
+                  )}
+                >
+                  <NumberInput
+                    range={ACTION_RETRY_WINDOW_SECONDS_RANGE}
+                    value={
+                      Number.isNaN(b.retry.windowSeconds)
+                        ? ""
+                        : b.retry.windowSeconds
+                    }
+                    onChange={(e) =>
+                      onChange({
+                        ...option,
+                        behavior: {
+                          ...b,
+                          retry: {
+                            ...b.retry,
+                            windowSeconds:
+                              e.target.value === ""
+                                ? Number.NaN
+                                : Number(e.target.value),
+                          },
+                        },
+                      })
+                    }
+                  />
+                </FormField>
+              </div>
+            )}
+            <div className="grid gap-3 md:grid-cols-2">
+              <FormField
+                label={t(
+                  "proactive.actionFailureHandoff",
+                  "Hand over to a team when it fails",
+                )}
+                description={t(
+                  "proactive.actionFailureHandoffHint",
+                  "After the last attempt failed, so a person finishes it. Skipped when a person already holds the conversation.",
+                )}
+              >
+                <TeamSelect
+                  value={b.onFailure.handoffTeamId}
+                  teams={targets?.teams ?? []}
+                  onChange={(handoffTeamId) =>
+                    onChange({
+                      ...option,
+                      behavior: {
+                        ...b,
+                        onFailure: { ...b.onFailure, handoffTeamId },
+                      },
+                    })
+                  }
+                />
+                <ChatwootTargetsWarning data={targets} needs={["teams"]} />
+              </FormField>
+              <FormField
+                group
+                label={t(
+                  "proactive.actionFailureLabels",
+                  "Labels when it fails",
+                )}
+                description={t(
+                  "proactive.actionFailureLabelsHint",
+                  "Added to the conversation after the last attempt failed.",
+                )}
+              >
+                <LabelPicker
+                  values={b.onFailure.labels}
+                  onChange={(labels) =>
+                    onChange({
+                      ...option,
+                      behavior: {
+                        ...b,
+                        onFailure: { ...b.onFailure, labels },
+                      },
+                    })
+                  }
+                  labels={choices.labels}
+                  multiAccount={choices.multiAccount}
+                  ariaLabel={t(
+                    "proactive.actionFailureLabels",
+                    "Labels when it fails",
+                  )}
+                />
+              </FormField>
+            </div>
+          </div>
         </div>
       )}
     </li>
+  );
+}
+
+// A Chatwoot team of the agent's account, or none; a team the list no longer has stays picked by its id.
+function TeamSelect({
+  value,
+  teams,
+  onChange,
+}: {
+  value: number | null;
+  teams: Array<{ id: number; name: string }>;
+  onChange: (id: number | null) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Select
+      value={value === null ? "" : String(value)}
+      onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+    >
+      <option value="">{t("proactive.actionNoHandoff", "No hand-over")}</option>
+      {teams.map((team) => (
+        <option key={team.id} value={team.id}>
+          {team.name}
+        </option>
+      ))}
+      {value !== null && !teams.some((team) => team.id === value) && (
+        <option value={value}>
+          {t("proactive.actionTeamId", "Team {{id}}", { id: value })}
+        </option>
+      )}
+    </Select>
   );
 }
 

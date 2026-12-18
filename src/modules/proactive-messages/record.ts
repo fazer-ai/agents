@@ -169,6 +169,8 @@ export interface TapRecordInput {
           | "repeated"
           | "repeat_unsent"
           | "running";
+        // How many times the tool was called for this tap, the retries included. Absent on a repeat.
+        attempts?: number;
         // What the tool answered, or why it failed. From the operator's system, so fenced.
         detail: string | null;
         // The text the customer received for this tap, null when none was sent.
@@ -233,6 +235,14 @@ export function renderTapRecord(r: TapRecordInput): string {
               ? "Resultado: o mesmo do primeiro toque, mas o texto não chegou ao cliente por este toque."
               : "Resultado: a ação do primeiro toque ainda estava em andamento, e nenhum texto foi enviado por este toque.",
     );
+    // The calls before the last one failed in a way that could pass, and only the last one counts: the
+    // agent must not read them as a failure the customer was told about.
+    if (o.attempts !== undefined && o.attempts > 1)
+      head.push(
+        o.result === "succeeded"
+          ? `Tentativas: ${o.attempts}. As anteriores falharam por um erro temporário do sistema da empresa, e só a última vale.`
+          : `Tentativas: ${o.attempts}, todas sem sucesso.`,
+      );
     if (o.detail?.trim())
       parts.push(["Resposta do sistema da empresa:", block(o.detail)]);
     if (o.replyText?.trim())

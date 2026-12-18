@@ -179,6 +179,46 @@ describe("what a tap on an option does, in the form", () => {
     expect(proactiveFormReady({ ...base, options: [done] }, inbox)).toBe(true);
   });
 
+  test("a fixed action shows the retry's defaults, holds an out-of-range one only while it is on, and sends the failure's steps", () => {
+    const action = withBehaviorType(confirm, "action");
+    const b = action.behavior as ProactiveActionBehavior;
+    expect(b.retry).toEqual({ enabled: true, attempts: 3, windowSeconds: 60 });
+    expect(b.onFailure).toEqual({ labels: [], handoffTeamId: null });
+    const ready = {
+      ...action,
+      behavior: {
+        ...b,
+        tool: { kind: "http" as const, id: "5" },
+        reply: { success: "Ok", failure: "Não", field: null },
+      },
+    };
+    const bad = {
+      ...ready,
+      behavior: {
+        ...ready.behavior,
+        retry: { enabled: true, attempts: 9, windowSeconds: 60 },
+        onFailure: { labels: [" pendente ", " "], handoffTeamId: 22 },
+      },
+    };
+    expect(optionProblem(bad)).toBe("attempts");
+    const off = {
+      ...bad,
+      behavior: {
+        ...bad.behavior,
+        retry: { ...bad.behavior.retry, enabled: false },
+      },
+    };
+    expect(optionProblem(off)).toBeNull();
+    const body = proactiveFormBody({
+      ...emptyProactiveForm([]),
+      options: [off],
+    });
+    expect(body.options[0]?.behavior).toMatchObject({
+      retry: { enabled: false, attempts: 3, windowSeconds: 60 },
+      onFailure: { labels: ["pendente"], handoffTeamId: 22 },
+    });
+  });
+
   test("a picked tool maps each of its arguments to the data field of the same name, keeping what was typed", () => {
     const b = withActionTool(
       {
@@ -239,6 +279,8 @@ describe("what a tap on an option does, in the form", () => {
       handoffTeamId: 4,
       labels: ["confirmado"],
       resolve: true,
+      retry: { enabled: false, attempts: 4, windowSeconds: 90 },
+      onFailure: { labels: ["pendente"], handoffTeamId: 7 },
       reply: { success: "Ok", failure: "Não", field: "msg" },
     };
     const f = formFromDefinition({

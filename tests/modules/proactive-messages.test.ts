@@ -488,6 +488,8 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       handoffTeamId: null,
       labels: [],
       resolve: false,
+      retry: { enabled: true, attempts: 3, windowSeconds: 60 },
+      onFailure: { labels: [], handoffTeamId: null },
       reply: { success: "Confirmada!", failure: "Não deu.", field: null },
     });
     await expect(
@@ -529,6 +531,103 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     );
     expect(def.options[0]?.behavior).toEqual(action(String(tool.id)));
     await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
+  });
+
+  test("through MCP an action left without retry takes the default, and one that names it keeps its retry and failure steps", async () => {
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "confirmar_mcp_retry",
+        label: "Confirmar consulta",
+        method: "POST",
+        urlTemplate: "https://agenda.example/confirm",
+        allowedHosts: ["agenda.example"],
+      },
+    });
+    const action = (extra: Record<string, unknown>) => ({
+      tool_kind: "http" as const,
+      tool_id: String(tool.id),
+      reply_success: "Confirmada!",
+      reply_failure: "Não deu.",
+      ...extra,
+    });
+    const mcpDeps = { base: appDb, makeClient: async () => cw.client };
+    const created = await proactiveMessageCreate(
+      principal(),
+      {
+        agent_id: String(agentId),
+        key: "mcp_retry",
+        name: "Pelo MCP",
+        inbox_id: String(inboxDbId),
+        template: {
+          name: "lembrete_consulta",
+          language: "pt_BR",
+          category: "UTILITY",
+          body_fields: ["patient", "time"],
+          button_fields: ["", ""],
+        },
+        options: [
+          {
+            index: 0,
+            text: "Confirmar",
+            behavior: "action",
+            action: action({}),
+          },
+        ],
+        dry_run: false,
+      },
+      mcpDeps,
+    );
+    expect(created).toMatchObject({ ok: true });
+    const row = () =>
+      suDb.proactiveMessageDefinition.findFirstOrThrow({
+        where: { tenantId, key: "mcp_retry" },
+      });
+    const first = await row();
+    expect(
+      (first.options as Array<{ behavior: Record<string, unknown> }>)[0]
+        ?.behavior,
+    ).toMatchObject({
+      retry: { enabled: true, attempts: 3, windowSeconds: 60 },
+      onFailure: { labels: [], handoffTeamId: null },
+    });
+    const updated = await proactiveMessageUpdate(
+      principal(),
+      {
+        proactive_message_id: String(first.id),
+        options: [
+          {
+            index: 0,
+            text: "Confirmar",
+            behavior: "action",
+            action: action({
+              retry: { attempts: 2, window_seconds: 30 },
+              on_failure: { labels: ["pendente"], handoff_team_id: 22 },
+            }),
+          },
+          {
+            index: 1,
+            text: "Remarcar",
+            behavior: "action",
+            action: action({ retry: { enabled: false } }),
+          },
+        ],
+        dry_run: false,
+      },
+      mcpDeps,
+    );
+    expect(updated).toMatchObject({ ok: true });
+    const opts = (await row()).options as Array<{
+      behavior: Record<string, unknown>;
+    }>;
+    expect(opts[0]?.behavior).toMatchObject({
+      retry: { enabled: true, attempts: 2, windowSeconds: 30 },
+      onFailure: { labels: ["pendente"], handoffTeamId: 22 },
+    });
+    expect(opts[1]?.behavior).toMatchObject({
+      retry: { enabled: false, attempts: 3, windowSeconds: 60 },
+    });
+    await deleteProactiveDefinition(ctx(), first.id, appDb);
   });
 
   test("moving a definition to another Chatwoot account keeps no team of the old one", async () => {
@@ -598,6 +697,35 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       serviceDeps(),
     );
     expect(moved.inboxId).toBe(String(otherAccountInbox.id));
+    // A team only the failure hands over to is a team of the old account too.
+    const back = await updateProactiveDefinition(
+      ctx(),
+      BigInt(def.id),
+      {
+        inboxId: String(inboxDbId),
+        options: [
+          {
+            index: 0,
+            text: "Confirmar",
+            behavior: {
+              ...behavior(null),
+              onFailure: { labels: [], handoffTeamId: 9 },
+            },
+          },
+        ],
+      },
+      serviceDeps(),
+    );
+    await expect(
+      updateProactiveDefinition(
+        ctx(),
+        BigInt(back.id),
+        { inboxId: String(otherAccountInbox.id) },
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      translationKey: "errors.proactiveOptionTeamOtherAccount",
+    });
     await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
   });
 

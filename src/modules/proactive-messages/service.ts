@@ -315,8 +315,12 @@ async function assertTeamsStayInAccount(
   next: ProactiveInbox,
 ): Promise<void> {
   if (patch.options !== undefined) return;
+  // The success's team and the failure's alike.
   const withTeam = current.options.find(
-    (o) => o.behavior.type === "action" && o.behavior.handoffTeamId !== null,
+    (o) =>
+      o.behavior.type === "action" &&
+      (o.behavior.handoffTeamId !== null ||
+        o.behavior.onFailure.handoffTeamId !== null),
   );
   if (!withTeam) return;
   const before =

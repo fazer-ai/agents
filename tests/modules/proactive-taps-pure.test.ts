@@ -28,6 +28,8 @@ const ACTION: ProactiveOption["behavior"] = {
   handoffTeamId: null,
   labels: [],
   resolve: false,
+  retry: { enabled: true, attempts: 3, windowSeconds: 60 },
+  onFailure: { labels: [], handoffTeamId: null },
   reply: {
     success: "Consulta confirmada!",
     failure: "Não consegui confirmar agora, um atendente vai falar com você.",

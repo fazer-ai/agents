@@ -5048,7 +5048,7 @@
     "actionRetry": "Try again before giving up",
     "actionRetryAttempts": "Attempts",
     "actionRetryAttemptsHint": "Calls in all, the first one included. Default 3.",
-    "actionRetryHelp": "Calls the tool again when the failure may pass: a timeout, a network error, or HTTP 408, 429 or 5xx.\n\nThe next call comes after 10 s, then twice as long each time, with the same arguments. The customer gets nothing until the result is known.\n\nAnother error, like a 404, is not retried. A POST or PATCH tool is called again only when its request never reached the system (connection refused): it may have done it already.",
+    "actionRetryHelp": "Calls the tool again when the failure may pass: a timeout, a network error, or HTTP 408, 429 or 5xx.\n\nThe next call comes after 10 s, then twice as long each time, with the same arguments. The customer gets nothing until the result is known.\n\nAnother error, like a 404, is not retried. A tool that changes data (any method but GET) is called again only when its request never reached the system: it may have done it already.",
     "actionRetryHint": "Silent for the customer. Default on, 3 attempts within 60 seconds.",
     "actionRetryWindow": "Within (seconds)",
     "actionRetryWindowHint": "Counted from the first call: no new call starts after it. Default 60.",

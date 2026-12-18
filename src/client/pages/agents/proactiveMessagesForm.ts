@@ -183,7 +183,19 @@ export function formFromDefinition(d: {
     options: d.options.map((o) => ({
       index: o.index,
       text: o.text,
-      behavior: o.behavior,
+      // An API of an earlier release (a rolling deploy, a rollback) sends an action without `retry`
+      // and `onFailure`: the editor takes their defaults instead of failing on them.
+      behavior:
+        o.behavior.type === "action"
+          ? {
+              ...o.behavior,
+              retry: o.behavior.retry ?? { ...ACTION_RETRY_DEFAULT },
+              onFailure: o.behavior.onFailure ?? {
+                labels: [],
+                handoffTeamId: null,
+              },
+            }
+          : o.behavior,
     })),
     answerWindowHours: String(d.answerWindowHours),
   };

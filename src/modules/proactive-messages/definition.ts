@@ -41,7 +41,7 @@ export const ACTION_ARG_VALUE_MAX = 1000;
 export const ACTION_LABELS_MAX = 10;
 export const ACTION_REPLY_MAX = 1000;
 // The short retry of a fixed action whose tool failed in a way a later call may not (a timeout, a
-// network error, 408, 429, a 5xx, and for a POST or PATCH only a request never sent): on by default, three calls within a minute. The pause before each
+// network error, 408, 429, a 5xx, and for a tool that changes data only a request never sent): on by default, three calls within a minute. The pause before each
 // new call starts at `ACTION_RETRY_FIRST_PAUSE_MS` and doubles (immediately, ~10 s, ~30 s), longer
 // when the system asks for it (`Retry-After`), and no call starts past the window.
 export const ACTION_RETRY_ATTEMPTS_DEFAULT = 3;

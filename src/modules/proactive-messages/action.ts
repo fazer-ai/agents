@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import { sensitiveFailureCause } from "@/graph/tools/sensitive";
 import { AppError } from "@/lib/errors";
+import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { runCodeToolTest } from "@/modules/code-tools/test-run";
@@ -34,13 +35,19 @@ export interface ActionRun {
   // reaches the customer's reply and nothing else, never a stored row, a listing or an unmarked record.
   sensitive: boolean;
   // Whether a later call may answer otherwise: a timeout, a connection that broke, HTTP 408, 429 or a
-  // 5xx, a code sandbox that was not available. For a POST or PATCH, only a request that never left.
-  // False (or absent) for every other failure, and on a success.
+  // 5xx, a code sandbox that was not available. For a tool that changes data (any method but GET,
+  // HEAD and OPTIONS), only a request that never left. False (or absent) for every other failure, and
+  // on a success.
   transient?: boolean;
   // How long the system asked to be left alone (`Retry-After`), in ms. Null or absent when it did not
   // say.
   retryAfterMs?: number | null;
+  // The tool definition's revision the run read (its `updatedAt`). A retry hands it back, and a tool
+  // changed since is not called again (`TOOL_CHANGED`).
+  revision?: string;
 }
+
+export const TOOL_CHANGED = "the tool changed during the retries";
 
 export type ActionToolRunner = (p: {
   tenantId: bigint;
@@ -48,6 +55,8 @@ export type ActionToolRunner = (p: {
   args: Record<string, unknown>;
   timezone: string;
   base: PrismaClient;
+  // The revision of an earlier call of the same tap: a definition changed since is not run.
+  revision?: string;
 }) => Promise<ActionRun>;
 
 const DETAIL_MAX = 500;
@@ -103,6 +112,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
           code: true,
           enabled: true,
           sensitive: true,
+          updatedAt: true,
         },
       }),
     );
@@ -110,6 +120,9 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
     const toolName = tool.label || tool.name;
     const sensitive = tool.sensitive;
     if (!tool.enabled) return off(toolName, sensitive);
+    const revision = tool.updatedAt.toISOString();
+    if (p.revision !== undefined && p.revision !== revision)
+      return changed(toolName, sensitive);
     try {
       const run = await runCodeToolTest({
         definition: {
@@ -133,6 +146,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
           // itself could not run it.
           transient: run.outcome.kind === "unavailable",
           retryAfterMs: null,
+          revision,
         };
       return {
         ok: true,
@@ -142,9 +156,10 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         sensitive,
         transient: false,
         retryAfterMs: null,
+        revision,
       };
     } catch (err) {
-      return failed(toolName, err, sensitive);
+      return { ...failed(toolName, err, sensitive), revision };
     }
   }
   const tool = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
@@ -166,6 +181,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         expectedStatuses: true,
         outputSchema: true,
         maxResponseChars: true,
+        updatedAt: true,
       },
     }),
   );
@@ -173,14 +189,23 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   const toolName = tool.label || tool.name;
   const sensitive = tool.sensitive;
   if (!tool.enabled) return off(toolName, sensitive);
+  const revision = tool.updatedAt.toISOString();
+  if (p.revision !== undefined && p.revision !== revision)
+    return changed(toolName, sensitive);
   // The provider's `Retry-After`, read off the exchange as it passes, and whether the request was
   // refused before it was sent (a connection refused, a name that did not resolve). The global
   // `fetch`, looked up per call, is what the run would use without this wrapper.
   let retryAfter: string | null = null;
   let notSent = false;
+  // A shutdown aborts a call still waiting for its answer: the drain lasts seconds, the call's timeout
+  // tens of them, and the tap has to answer its failure and run its escape before the process exits.
+  const stop = new AbortController();
   const fetchImpl = (async (url: string, init: RequestInit) => {
     try {
-      const res = await fetch(url, init);
+      const signal = init?.signal
+        ? AbortSignal.any([init.signal, stop.signal])
+        : stop.signal;
+      const res = await fetch(url, { ...init, signal });
       retryAfter = res.headers.get("retry-after");
       return res;
     } catch (err) {
@@ -188,7 +213,8 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
       throw err;
     }
   }) as unknown as typeof fetch;
-  const idempotent = IDEMPOTENT_METHODS.has(tool.method.toUpperCase());
+  const idempotent = SAFE_METHODS.has(tool.method.toUpperCase());
+  const watch = abortOnDrain(stop);
   try {
     const result = await runToolTest(
       sysCtx(p.tenantId),
@@ -233,6 +259,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
         sensitive,
         transient: transientStatus(result.status, idempotent),
         retryAfterMs: readRetryAfter(retryAfter, Date.now()),
+        revision,
       };
     return {
       ok: true,
@@ -242,31 +269,54 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
       sensitive,
       transient: false,
       retryAfterMs: null,
+      revision,
     };
   } catch (err) {
     // The run sorts what stopped the call to a status: 504 a timeout, 502 a connection or a body that
     // broke. Anything else it throws is the definition's or ours (400, 422, 500), the same next time.
-    // A write (POST, PATCH) may have been done by the provider before a timeout or a broken
+    // A tool that changes data may have been done by the provider before a timeout or a broken
     // connection, so only one refused before it was sent is called again.
-    const run = failed(toolName, err, sensitive);
+    const run = { ...failed(toolName, err, sensitive), revision };
     return err instanceof AppError &&
       (err.statusCode === 502 || err.statusCode === 504) &&
       (idempotent || notSent)
       ? { ...run, transient: true }
       : run;
+  } finally {
+    watch.end();
   }
 };
 
-// The methods whose repeat does what one call does (RFC 9110, 9.2.2). A POST or PATCH called again can
-// book twice.
-const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+// The methods that change nothing (RFC 9110, 9.2.1). Any other may have been done before it failed:
+// a POST called again can book twice, and a PUT or DELETE repeated after a pause can undo what the
+// customer chose meanwhile on another option.
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 // The statuses a later call may answer otherwise: a timeout the provider reports, too many calls, and
-// the provider's own trouble. Never for a write: any answer, a 503 from a gateway included, may come
-// after the provider booked, so a write is called again only when it was never sent.
+// the provider's own trouble. Never for a tool that changes data: any answer, a 503 from a gateway
+// included, may come after the provider did it, so it is called again only when it was never sent.
 export function transientStatus(status: number, idempotent = true): boolean {
   if (!idempotent) return false;
   return status === 408 || status === 429 || status >= 500;
+}
+
+const DRAIN_POLL_MS = 250;
+function abortOnDrain(stop: AbortController): { end: () => void } {
+  let watching = true;
+  void (async () => {
+    while (watching) {
+      if (isDraining()) {
+        stop.abort(new Error("shutdown: the call was cut by the drain"));
+        return;
+      }
+      await new Promise((r) => setTimeout(r, DRAIN_POLL_MS));
+    }
+  })();
+  return {
+    end: () => {
+      watching = false;
+    },
+  };
 }
 
 // A fetch error raised before the request left: the connection refused, or the host not found.
@@ -313,6 +363,18 @@ function gone(ref: string): ActionRun {
     response: null,
     detail: "the tool no longer exists",
     sensitive: false,
+    transient: false,
+    retryAfterMs: null,
+  };
+}
+
+function changed(toolName: string, sensitive: boolean): ActionRun {
+  return {
+    ok: false,
+    toolName,
+    response: null,
+    detail: TOOL_CHANGED,
+    sensitive,
     transient: false,
     retryAfterMs: null,
   };

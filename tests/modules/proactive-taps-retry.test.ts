@@ -11,6 +11,7 @@ import { buildThreadStateGraph } from "@/graph/thread-state";
 import {
   type ActionRun,
   runActionTool,
+  TOOL_CHANGED,
 } from "@/modules/proactive-messages/action";
 import type { ProactiveConversationActions } from "@/modules/proactive-messages/channel";
 import type { ProactiveOption } from "@/modules/proactive-messages/definition";
@@ -742,11 +743,16 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
     await suDb.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tid}`);
   });
 
-  async function runWith(answer: () => Promise<Response>, id = tool) {
+  async function runWith(
+    answer: () => Promise<Response>,
+    id = tool,
+    revision?: string,
+  ) {
     globalThis.fetch = (async () => answer()) as unknown as typeof fetch;
     try {
       return (await runActionTool({
         tenantId: tid,
+        revision,
         tool: { kind: "http", id: String(id) },
         args: {},
         timezone: "America/Sao_Paulo",
@@ -810,6 +816,55 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
     }, write);
     expect(refused.ok).toBe(false);
     expect(refused.transient).toBe(true);
+  });
+
+  // A PUT repeated after a pause can undo what the customer chose meanwhile on another option.
+  test("a PUT or DELETE is not called again after an answer either", async () => {
+    for (const method of ["PUT", "DELETE"]) {
+      await suDb.toolDefinition.update({
+        where: { id: write },
+        data: { method },
+      });
+      const run = await runWith(
+        async () => new Response("x", { status: 503 }),
+        write,
+      );
+      expect({ method, transient: run.transient }).toEqual({
+        method,
+        transient: false,
+      });
+    }
+    await suDb.toolDefinition.update({
+      where: { id: write },
+      data: { method: "POST" },
+    });
+  });
+
+  // An operator who edits the tool during the pauses (another URL, method or credential) must not get
+  // this customer's arguments sent to the new definition.
+  test("a tool changed since the first call is not called again", async () => {
+    let calls = 0;
+    const first = await runWith(async () => {
+      calls++;
+      return new Response("x", { status: 503 });
+    });
+    expect(first.revision).toBeTruthy();
+    await suDb.toolDefinition.update({
+      where: { id: tool },
+      data: { urlTemplate: "https://8.8.8.8/other" },
+    });
+    const again = await runWith(
+      async () => {
+        calls++;
+        return new Response("{}", { status: 200 });
+      },
+      tool,
+      first.revision,
+    );
+    expect(calls).toBe(1);
+    expect(again.ok).toBe(false);
+    expect(again.transient).toBe(false);
+    expect(again.detail).toBe(TOOL_CHANGED);
   });
 
   test("Retry-After in seconds or as a date is read as the wait", async () => {

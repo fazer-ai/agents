@@ -294,4 +294,41 @@ describe("what a tap on an option does, in the form", () => {
     });
     expect(f.options[0]?.behavior).toEqual(behavior);
   });
+
+  // An API of the earlier release (rolling deploy, rollback) omits the new fields: the editor opens.
+  test("a fixed action without retry and onFailure opens with their defaults", () => {
+    const {
+      retry: _r,
+      onFailure: _o,
+      ...legacy
+    } = {
+      type: "action" as const,
+      tool: { kind: "http" as const, id: "3" },
+      args: {},
+      handoffTeamId: null,
+      labels: [],
+      resolve: false,
+      retry: { enabled: false, attempts: 2, windowSeconds: 10 },
+      onFailure: { labels: ["x"], handoffTeamId: 1 },
+      reply: { success: "Ok", failure: "Não", field: null },
+    };
+    const f = formFromDefinition({
+      key: "k",
+      name: "n",
+      inboxId: "1",
+      description: "",
+      template: null,
+      options: [
+        {
+          index: 0,
+          text: "Confirmar",
+          behavior: legacy as unknown as ProactiveActionBehavior,
+        },
+      ],
+      answerWindowHours: 24,
+    });
+    const b = f.options[0]?.behavior as ProactiveActionBehavior;
+    expect(b.retry).toEqual({ enabled: true, attempts: 3, windowSeconds: 60 });
+    expect(b.onFailure).toEqual({ labels: [], handoffTeamId: null });
+  });
 });

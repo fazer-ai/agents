@@ -359,7 +359,7 @@ export function ProactiveOptionEditor({
               label={t("proactive.actionRetry", "Try again before giving up")}
               help={t(
                 "proactive.actionRetryHelp",
-                "Calls the tool again when the failure may pass: a timeout, a network error, or HTTP 408, 429 or 5xx.\n\nThe next call comes after 10 s, then twice as long each time, with the same arguments. The customer gets nothing until the result is known.\n\nAnother error, like a 404, is not retried. A POST or PATCH tool is called again only when its request never reached the system (connection refused): it may have done it already.",
+                "Calls the tool again when the failure may pass: a timeout, a network error, or HTTP 408, 429 or 5xx.\n\nThe next call comes after 10 s, then twice as long each time, with the same arguments. The customer gets nothing until the result is known.\n\nAnother error, like a 404, is not retried. A tool that changes data (any method but GET) is called again only when its request never reached the system: it may have done it already.",
               )}
             />
             <p className="text-text-muted text-xs">

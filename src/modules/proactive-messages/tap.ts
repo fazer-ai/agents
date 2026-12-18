@@ -286,15 +286,21 @@ export async function handleProactiveTap(p: {
   // is a failed run with the failure text, never a row left `running` that every later tap waits on.
   // The same arguments on every call, so the business system can take them as one request.
   const args = renderActionArgs(action.args, data);
+  // The tool as the first call read it: a later call of a definition changed meanwhile (another
+  // method, URL or credential) is not made with this customer's arguments.
+  let revision: string | undefined;
   const call = async (): Promise<ActionRun> => {
     try {
-      return await (p.deps?.runTool ?? runActionTool)({
+      const run = await (p.deps?.runTool ?? runActionTool)({
         tenantId: p.tenantId,
         tool: action.tool,
         args,
         timezone,
         base,
+        revision,
       });
+      revision ??= run.revision;
+      return run;
     } catch (err) {
       logger.warn(
         { err, conversation: p.conversation.chatwootConversationId },

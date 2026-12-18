@@ -173,14 +173,22 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   const toolName = tool.label || tool.name;
   const sensitive = tool.sensitive;
   if (!tool.enabled) return off(toolName, sensitive);
-  // The provider's `Retry-After`, read off the exchange as it passes. The global `fetch`, looked up
-  // per call, is what the run would use without this wrapper.
+  // The provider's `Retry-After`, read off the exchange as it passes, and whether the request was
+  // refused before it was sent (a connection refused, a name that did not resolve). The global
+  // `fetch`, looked up per call, is what the run would use without this wrapper.
   let retryAfter: string | null = null;
+  let notSent = false;
   const fetchImpl = (async (url: string, init: RequestInit) => {
-    const res = await fetch(url, init);
-    retryAfter = res.headers.get("retry-after");
-    return res;
+    try {
+      const res = await fetch(url, init);
+      retryAfter = res.headers.get("retry-after");
+      return res;
+    } catch (err) {
+      notSent = refusedBeforeSending(err);
+      throw err;
+    }
   }) as unknown as typeof fetch;
+  const idempotent = IDEMPOTENT_METHODS.has(tool.method.toUpperCase());
   try {
     const result = await runToolTest(
       sysCtx(p.tenantId),
@@ -223,7 +231,7 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
               DETAIL_MAX,
             ),
         sensitive,
-        transient: transientStatus(result.status),
+        transient: transientStatus(result.status, idempotent),
         retryAfterMs: readRetryAfter(retryAfter, Date.now()),
       };
     return {
@@ -238,18 +246,40 @@ const runActionToolUnguarded: ActionToolRunner = async (p) => {
   } catch (err) {
     // The run sorts what stopped the call to a status: 504 a timeout, 502 a connection or a body that
     // broke. Anything else it throws is the definition's or ours (400, 422, 500), the same next time.
+    // A write (POST, PATCH) may have been done by the provider before a timeout or a broken
+    // connection, so only one refused before it was sent is called again.
     const run = failed(toolName, err, sensitive);
     return err instanceof AppError &&
-      (err.statusCode === 502 || err.statusCode === 504)
+      (err.statusCode === 502 || err.statusCode === 504) &&
+      (idempotent || notSent)
       ? { ...run, transient: true }
       : run;
   }
 };
 
-// The statuses a later call may answer otherwise: a timeout the provider reports, too many calls,
-// and the provider's own trouble.
-export function transientStatus(status: number): boolean {
+// The methods whose repeat does what one call does (RFC 9110, 9.2.2). A POST or PATCH called again can
+// book twice.
+const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+
+// The statuses a later call may answer otherwise: a timeout the provider reports, too many calls, and
+// the provider's own trouble. For a write, only those that say the request was not done: 408 (it did
+// not arrive whole), 429 and 503 (refused for now). A 500, 502 or 504 to a write may follow a booking.
+export function transientStatus(status: number, idempotent = true): boolean {
+  if (!idempotent) return status === 408 || status === 429 || status === 503;
   return status === 408 || status === 429 || status >= 500;
+}
+
+// A fetch error raised before the request left: the connection refused, or the host not found.
+const NOT_SENT_CODES = new Set([
+  "ECONNREFUSED",
+  "ConnectionRefused",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+]);
+function refusedBeforeSending(err: unknown): boolean {
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = e?.code ?? e?.cause?.code;
+  return typeof code === "string" && NOT_SENT_CODES.has(code);
 }
 
 // `Retry-After` as a wait from `nowMs`: whole seconds, or an HTTP date. Null when absent or unreadable.
@@ -310,6 +340,8 @@ export async function runActionWithRetry(p: {
   retry: ActionRetry;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
+  // True once the process is shutting down: no pause starts, and one under way ends the retries.
+  stopping?: () => boolean;
 }): Promise<{ run: ActionRun; attempts: number }> {
   const deadline = p.now().getTime() + p.retry.windowSeconds * 1000;
   let pause = ACTION_RETRY_FIRST_PAUSE_MS;
@@ -323,8 +355,12 @@ export async function runActionWithRetry(p: {
     )
       return { run, attempts };
     const wait = Math.max(pause, run.retryAfterMs ?? 0);
-    if (p.now().getTime() + wait > deadline) return { run, attempts };
+    if (p.now().getTime() + wait > deadline || p.stopping?.())
+      return { run, attempts };
     await p.sleep(wait);
+    // A timer can fire late, and a shutdown can begin during the pause.
+    if (p.now().getTime() > deadline || p.stopping?.())
+      return { run, attempts };
     pause *= 2;
   }
 }

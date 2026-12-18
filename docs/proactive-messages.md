@@ -134,7 +134,7 @@ Every dispatch that ends `failed` or `not_sent` emits the outbound webhook event
 
 ### When the tool fails
 
-A failed call that a later call may answer otherwise is called again, silently, within the option's `retry` (`runActionWithRetry` in `action.ts`). What may pass is sorted from the run itself (`ActionRun.transient`): for an HTTP tool, a timeout (the run's 504), a connection or body that broke (502), and the statuses 408, 429 and 5xx (`transientStatus`). Any other 4xx, a status outside the tool's `expectedStatuses` that is not one of those, a disabled or missing tool, a definition the runtime refuses and a credential that could not be read are the same next time and end at once. A code tool has no network, so only a sandbox that was not available is retried.
+A failed call that a later call may answer otherwise is called again, silently, within the option's `retry` (`runActionWithRetry` in `action.ts`). What may pass is sorted from the run itself (`ActionRun.transient`): for an HTTP tool, a timeout (the run's 504), a connection or body that broke (502), and the statuses 408, 429 and 5xx (`transientStatus`). A write (a POST or PATCH tool) may have been done by the provider before a timeout, a broken connection or a 500, 502 or 504, and a second call could book twice, so for a write only the failures that say the request was not done are retried: 408, 429, 503, and a connection refused or a host not found before the request was sent (`refusedBeforeSending`). The other failures of a write end at once and take `onFailure`, so a person confirms in the business system. Any other 4xx, a status outside the tool's `expectedStatuses` that is not one of those, a disabled or missing tool, a definition the runtime refuses and a credential that could not be read are the same next time and end at once. A code tool has no network, so only a sandbox that was not available is retried.
 
 - `attempts` counts the calls in all, the first included, from `ACTION_RETRY_ATTEMPTS_MIN` to `ACTION_RETRY_ATTEMPTS_MAX` (2 to 5). `windowSeconds` (10 to 300) is counted from the first call's start: no call starts after it. A call already running when the window ends runs to its own timeout.
 - The pause before each new call is `ACTION_RETRY_FIRST_PAUSE_MS` (10 s) and doubles, so the default calls at about 0, 10 and 30 s. A `Retry-After` the provider sent (seconds, or an HTTP date, `readRetryAfter`) stretches the pause to it. When the pause would start the next call past the window, the retries end there and the last failure stands.
@@ -142,7 +142,7 @@ A failed call that a later call may answer otherwise is called again, silently, 
 - While it retries the customer gets nothing. After the last call the tap sends one text: `success` (or the field) if a call succeeded, then the success's steps, or `failure`, then `onFailure`. The success's steps never run after a failure, nor `onFailure` after a success.
 - `retry.enabled: false` makes one call, as before the field existed.
 - The tap's row says the count in its `detail` (`3 attempts | HTTP 503: ...`) when there was more than one call, and the record tells the agent the count and that only the last call counts (see "The tap's record").
-- The pauses run inside the webhook's own processing of the tap, in memory, so a retry does not survive a restart: the row stays `running` (see the limits).
+- The pauses run inside the webhook's own processing of the tap, in memory. A graceful shutdown (SIGTERM, a deploy) ends a pause at once and starts no other call: the tap finishes with its last failure, `failure` and `onFailure`, inside the drain (`docs/deploy.md`, "Shutdown drains"). A process that dies without the drain leaves the row `running` (see the limits).
 
 ## Configuration surfaces
 
@@ -156,6 +156,6 @@ A failed call that a later call may answer otherwise is called again, silently, 
 - A tap is recognized only on the official WhatsApp API inbox, through Chatwoot's `button_reply` and `in_reply_to`.
 - The options a tap is matched against are the definition's current ones: an option renamed after a send no longer matches that send's button.
 - A fixed action does not pass the contact-authentication or business-hours gates, and fills no contact placeholder of an HTTP tool.
-- A fixed action whose process died mid-run, its retry's pauses included, leaves its row `running`: a later tap on that option sends nothing, and the option does not run again for that dispatch.
+- A fixed action whose process died mid-run without a graceful shutdown, its retry's pauses included, leaves its row `running`: a later tap on that option sends nothing, and the option does not run again for that dispatch.
 - Deleting a definition keeps its dispatches (the reference is cleared), but they leave the console: each one's status is still answered by `event_id` on the receptor. A later dispatch with that key is refused `unknown_key`.
 - The Agent Bot webhook carries no top-level message `status` (chatwoot.md), so `delivered` and `read` do not arrive on the supported path, and a dispatch rests at `sent`. A failure does arrive, as `external_error`.

@@ -468,6 +468,59 @@ describe.skipIf(!dbUp)("a fixed action that fails", () => {
     expect(tap?.outcome).toBe("failed");
   });
 
+  // A deploy waits a few seconds for the work in flight, less than a pause: a tap cut in its pause
+  // would stay running with no answer and no escape, so a shutdown ends the retries at once.
+  test("a shutdown during a pause ends the retries: the last failure is answered and escaped", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    let draining = false;
+    const tool = fakeTool(() => transient());
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        sleep: async (ms) => {
+          await clock.sleep(ms);
+          draining = true;
+        },
+        stopping: () => draining,
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([FAILURE]);
+    expect(conv.state.handOffs).toEqual([22]);
+    const tap = await suDb.proactiveTap.findFirst({
+      where: { dispatchId: d.dispatchId },
+    });
+    expect(tap?.outcome).toBe("failed");
+  });
+
+  test("a pause that ends past the window starts no other call", async () => {
+    const d = await seedDispatch({ options: [escapeOption()] });
+    const conv = fakeConversation();
+    const clock = fakeClock();
+    const tool = fakeTool(() => transient());
+    await handleProactiveTap({
+      tenantId,
+      ...tapOn(d),
+      base: appDb,
+      deps: {
+        now: clock.now,
+        // The timer fires a minute late, as it can on a busy or suspended process.
+        sleep: async (ms) => clock.sleep(ms + 60_000),
+        actions: () => conv.actions,
+        runTool: tool.runTool,
+      },
+    });
+    expect(tool.calls).toHaveLength(1);
+    expect(conv.state.replies).toEqual([FAILURE]);
+  });
+
   test("a 404 is not tried again, and still takes the failure escape", async () => {
     const d = await seedDispatch({ options: [escapeOption()] });
     const conv = fakeConversation();
@@ -648,6 +701,7 @@ afterAll(async () => {
 describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
   let tid = 0n;
   let tool = 0n;
+  let write = 0n;
   const realFetch = globalThis.fetch;
   beforeAll(async () => {
     const t = await suDb.tenant.create({
@@ -660,8 +714,20 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
           tenantId: tid,
           name: "confirmar",
           label: "Confirmar",
-          method: "POST",
+          method: "GET",
           urlTemplate: "https://8.8.8.8/confirm",
+          allowedHosts: ["8.8.8.8"],
+        },
+      })
+    ).id;
+    write = (
+      await suDb.toolDefinition.create({
+        data: {
+          tenantId: tid,
+          name: "agendar",
+          label: "Agendar",
+          method: "POST",
+          urlTemplate: "https://8.8.8.8/book",
           allowedHosts: ["8.8.8.8"],
         },
       })
@@ -676,12 +742,12 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
     await suDb.$executeRawUnsafe(`DELETE FROM tenants WHERE id = ${tid}`);
   });
 
-  async function runWith(answer: () => Promise<Response>) {
+  async function runWith(answer: () => Promise<Response>, id = tool) {
     globalThis.fetch = (async () => answer()) as unknown as typeof fetch;
     try {
       return (await runActionTool({
         tenantId: tid,
-        tool: { kind: "http", id: String(tool) },
+        tool: { kind: "http", id: String(id) },
         args: {},
         timezone: "America/Sao_Paulo",
         base: appDb,
@@ -711,6 +777,39 @@ describe.skipIf(!dbUp)("a fixed action's HTTP failure, sorted", () => {
     });
     expect(broken.ok).toBe(false);
     expect(broken.transient).toBe(true);
+  });
+
+  // A POST the provider may have done (a booking) before it failed is not called again: only a
+  // failure that says the request was not done is.
+  test("a write is retried only when the provider did not do it", async () => {
+    for (const [status, transient] of [
+      [408, true],
+      [429, true],
+      [503, true],
+      [500, false],
+      [502, false],
+      [504, false],
+    ] as const) {
+      const run = await runWith(
+        async () => new Response("x", { status }),
+        write,
+      );
+      expect({ status, transient: run.transient }).toEqual({
+        status,
+        transient,
+      });
+    }
+    const reset = await runWith(async () => {
+      throw new TypeError("fetch failed: ECONNRESET");
+    }, write);
+    expect(reset.transient).toBe(false);
+    const refused = await runWith(async () => {
+      throw Object.assign(new TypeError("Unable to connect"), {
+        code: "ECONNREFUSED",
+      });
+    }, write);
+    expect(refused.ok).toBe(false);
+    expect(refused.transient).toBe(true);
   });
 
   test("Retry-After in seconds or as a date is read as the wait", async () => {

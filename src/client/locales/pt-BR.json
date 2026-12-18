@@ -5255,7 +5255,7 @@
     "actionRetry": "Tentar de novo antes de desistir",
     "actionRetryAttempts": "Tentativas",
     "actionRetryAttemptsHint": "Chamadas no total, contando a primeira. Padrão 3.",
-    "actionRetryHelp": "Chama a ferramenta de novo quando a falha pode passar: tempo esgotado, erro de rede, ou HTTP 408, 429 ou 5xx.\n\nA próxima chamada vem depois de 10 s, e depois com o dobro do tempo a cada vez, com os mesmos argumentos. O cliente não recebe nada até o resultado sair.\n\nOutro erro, como um 404, não é repetido.",
+    "actionRetryHelp": "Chama a ferramenta de novo quando a falha pode passar: tempo esgotado, erro de rede, ou HTTP 408, 429 ou 5xx.\n\nA próxima chamada vem depois de 10 s, e depois com o dobro do tempo a cada vez, com os mesmos argumentos. O cliente não recebe nada até o resultado sair.\n\nOutro erro, como um 404, não é repetido. Numa ferramenta POST ou PATCH, tempo esgotado e 500, 502 ou 504 também não: o sistema pode já ter feito a operação.",
     "actionRetryHint": "O cliente não recebe nada enquanto isso. Padrão ligado, 3 tentativas em 60 segundos.",
     "actionRetryWindow": "Dentro de (segundos)",
     "actionRetryWindowHint": "Contado a partir da primeira chamada: nenhuma chamada nova começa depois disso. Padrão 60.",

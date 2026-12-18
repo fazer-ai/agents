@@ -6,6 +6,7 @@ import { contactInboxThreadId } from "@/graph/checkpointer";
 import { armIngest } from "@/graph/ingest-job";
 import { DEFAULT_TIMEZONE } from "@/graph/time";
 import { isUniqueViolation } from "@/lib/pg-error";
+import { isDraining } from "@/lib/shutdown";
 import { runScopedOn, type ScopedDb, type TenantContext } from "@/lib/tenancy";
 import { clipText } from "@/lib/text";
 import { isMonitoring } from "@/modules/agents/mode";
@@ -56,6 +57,9 @@ export interface TapDeps {
   arm?: typeof armIngest;
   // The pause between two calls of a retried action. With `now`, the clock the retry's window reads.
   sleep?: (ms: number) => Promise<void>;
+  // True once the process is shutting down (default: the drain has begun). The retries end there, and
+  // the tap finishes with its last failure before the process exits.
+  stopping?: () => boolean;
   // Takes the tapped message out of any reply (the debounce's dispensal), called the moment the tap is
   // known to be a fixed action and before anything external runs: a flush that re-reads the open
   // messages meanwhile must not hand it to a model turn.
@@ -312,7 +316,8 @@ export async function handleProactiveTap(p: {
     call,
     retry: action.retry,
     now,
-    sleep: p.deps?.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+    sleep: p.deps?.sleep ?? drainAwareSleep,
+    stopping: p.deps?.stopping ?? isDraining,
   });
   sensitive = run.sensitive;
   const replyText = actionReplyText(action.reply, run);
@@ -587,5 +592,17 @@ async function armTapRecord(p: {
       { err, conversation: p.conversation.chatwootConversationId },
       "proactive message: a tap's record could not be queued for the agent's history",
     );
+  }
+}
+
+// A retry's pause that ends early when a shutdown begins: a deploy waits only a few seconds for the
+// work in flight, less than a pause, and a tap cut there would stay running with no answer.
+const DRAIN_POLL_MS = 250;
+async function drainAwareSleep(ms: number): Promise<void> {
+  const until = Date.now() + ms;
+  while (!isDraining()) {
+    const left = until - Date.now();
+    if (left <= 0) return;
+    await new Promise((r) => setTimeout(r, Math.min(left, DRAIN_POLL_MS)));
   }
 }

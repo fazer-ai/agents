@@ -497,6 +497,16 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     }
   });
 
+  test("an expired token that never rotated is refused", async () => {
+    const a = await grant();
+    await suDb.mcpOAuthRefreshToken.update({
+      where: { id: (await rowOf(a.refreshToken)).id },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    await expect(refresh(a.refreshToken)).rejects.toThrow();
+    expect((await rowOf(a.refreshToken)).rotatedTo).toBeNull();
+  });
+
   test("an expired ancestor behind a used successor is a replay, and an expired one with an unused successor gets nothing", async () => {
     const a = await grant();
     const b = await refresh(a.refreshToken);

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import type { PrismaClient } from "@/../generated/prisma/client";
 import { type CallReport, withFenceReporter } from "@/graph/tools/fence-report";
+import { buildKanbanCardSection } from "@/graph/tools/kanban-card";
 import { modelVisibleLabels, SHOWN_LABELS_MAX } from "@/graph/tools/label-view";
 import {
   applyLabelDelta,
@@ -659,13 +660,12 @@ describe("native tools", () => {
       kanban: kanbanCtx,
     });
     const move = byName(tools, "kanban_move_card");
-    // The current step + available steps are grounded into the description as an XML block (the agent
-    // picks a step name from <available_steps>).
-    expect(move.description).toContain('<kanban_card board="Vendas SDR">');
-    expect(move.description).toContain(
-      "<current_step>Novo Lead</current_step>",
-    );
+    // The steps are in the description, beside the argument; the current step is in the section.
+    const section = buildKanbanCardSection(tools) ?? "";
+    expect(section).toContain('<kanban_card board="Vendas SDR">');
+    expect(section).toContain("<current_step>Novo Lead</current_step>");
     expect(move.description).toContain('<step name="Ganho"/>');
+    expect(move.description).not.toContain("<current_step>");
     const out = String(await move.invoke({ targetStep: "Ganho" }));
     expect(calls).toEqual([["moveKanbanTask", [11, 22]]]);
     expect(out).toContain("Ganho");
@@ -745,7 +745,9 @@ describe("native tools", () => {
     expect(desc).toContain(
       "Operator guidance: Nunca renomeie o card sem confirmação.",
     );
-    const capability = desc.indexOf("Update this conversation's kanban card");
+    const capability = desc.indexOf(
+      "Change fields of this conversation's kanban card",
+    );
     expect(capability).toBeGreaterThanOrEqual(0);
     expect(capability).toBeLessThan(desc.indexOf("Operator guidance:"));
   });
@@ -3492,10 +3494,11 @@ describe("handoff targeting", () => {
     expect(kanban.indexOf("Move this conversation")).toBeLessThan(
       kanban.indexOf("Operator guidance:"),
     );
-    // ...and the live XML context block comes LAST, after the operator guidance.
+    // ...and the steps block comes LAST, after the operator guidance.
     expect(kanban.indexOf("Operator guidance:")).toBeLessThan(
-      kanban.indexOf("<kanban_card"),
+      kanban.indexOf("<available_steps board="),
     );
+    expect(kanban).not.toContain("<current_step>");
   });
 
   test("no operator guidance leaves the descriptions free of the marker", () => {

@@ -252,6 +252,7 @@ import {
 import { buildCodeTools } from "./tools/code";
 import { buildDocumentTools, type DocumentSelection } from "./tools/documents";
 import { sanitizeToolName } from "./tools/http";
+import { buildKanbanCardSection } from "./tools/kanban-card";
 import {
   buildMcpContextSection,
   loadMcpToolsForAgent,
@@ -3015,11 +3016,15 @@ export async function buildModelAndGraph(
   // namespaced tool names) so the agent understands what an `mcp__<server>__<tool>` call operates on.
   // Built from the assembled toolset metadata here so turn / nudge / playground all get it uniformly.
   const mcpContext = buildMcpContextSection(tools);
+  // The linked card's position, when a kanban tool is granted. It changes when the card moves, so it
+  // goes after the blocks that stay the same between turns; the tool definitions never carry it.
+  const kanbanCard = buildKanbanCardSection(tools);
   // An Anthropic model is told where its reply has to be written (./anthropic-progress-notes). Last,
   // and the same on every turn, so the cached prefix and the thinking bound to it hold.
   const systemPrompt = [
     cfg.systemPrompt,
     mcpContext,
+    kanbanCard,
     primary.provider === "anthropic" ? LAST_MESSAGE_RULE : null,
   ]
     .filter((s): s is string => Boolean(s))

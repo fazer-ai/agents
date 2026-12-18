@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { z } from "zod";
 import { PLAYGROUND_NATIVES } from "@/graph/tools/channel-natives";
+import { buildKanbanCardSection } from "@/graph/tools/kanban-card";
 import {
   buildChannelNativeTools,
   buildNativeTools,
@@ -340,8 +341,6 @@ describe("a description names another tool only when the turn offers it", () => 
       "handoff_to_human",
     );
     const update = seenOf(["update_kanban_task"], "update_kanban_task");
-    // NOTE: With a card, update_kanban_task names no other tool: pointing at kanban_move_card from it
-    // makes the model move the card when the customer only asks for the status.
     expect(update).not.toContain("kanban_move_card");
     expect(update).not.toContain("private_note");
   });
@@ -381,13 +380,9 @@ describe("kanban tools", () => {
     expect(t.description).toMatch(/no step to move it to/);
   });
 
-  // NOTE: With a card, the description keeps its argument-first text: telling the model not to use it
-  // to check the step made it move the card more under an operator prompt that asks for moves.
-  test("move: every step carries its name in the attribute", () => {
-    const t = byName(buildNativeTools(fullCtx()), "kanban_move_card");
-    expect(t.description).toContain(
-      "<current_step>Aguardando assinatura</current_step>",
-    );
+  test("move: every step carries its name in the attribute, and the current step is in the section", () => {
+    const tools = buildNativeTools(fullCtx());
+    const t = byName(tools, "kanban_move_card");
     expect(t.description).toContain('<step name="Aguardando assinatura"/>');
     expect(t.description).toContain(
       '<step name="Collected">só depois da assinatura</step>',
@@ -396,6 +391,10 @@ describe("kanban tools", () => {
       '<step name="Cancelado" status="cancelled"/>',
     );
     expect(t.description).not.toContain(">Cancelado</step>");
+    expect(t.description).not.toContain("<current_step>");
+    expect(buildKanbanCardSection(tools)).toContain(
+      "<current_step>Aguardando assinatura</current_step>",
+    );
   });
 
   test("without a card: no step to read, no block promised, no tool that does not exist", () => {

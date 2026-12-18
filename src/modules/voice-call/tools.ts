@@ -11,6 +11,7 @@ import logger from "@/api/lib/logger";
 import basePrisma from "@/api/lib/prisma";
 import { chatwootThreadId } from "@/graph/checkpointer";
 import { buildToolset, loadAgentConfig } from "@/graph/prepare";
+import { buildKanbanCardSection } from "@/graph/tools/kanban-card";
 import { buildMcpContextSection } from "@/graph/tools/mcp";
 import { buildNativeTools } from "@/graph/tools/native";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
@@ -35,19 +36,22 @@ function sysCtx(tenantId: bigint): TenantContext {
 /** The tools a call may use, out of an agent's text toolset, in the shape the voice engine declares. */
 /**
  * What a call is given: the tools it may use and the prompt that explains them. An MCP tool carries
- * its server's scope and instructions, which a text turn appends in `buildModelAndGraph`; a call never
- * builds the graph, so the same block is appended here, over the tools the call keeps.
+ * its server's scope and instructions, and a kanban card tool the card's position, which a text turn
+ * appends in `buildModelAndGraph`; a call never builds the graph, so the same blocks are appended
+ * here, over the tools the call keeps.
  */
 export function voiceAgentFrom(
   systemPrompt: string,
   all: StructuredToolInterface[],
 ): VoiceAgent {
   const kept = all.filter((tool) => !isVoiceDeniedTool(tool.name));
-  const mcpContext = buildMcpContextSection(kept);
+  const sections = [
+    systemPrompt,
+    buildMcpContextSection(kept),
+    buildKanbanCardSection(kept),
+  ].filter((s): s is string => Boolean(s));
   return {
-    systemPrompt: mcpContext
-      ? `${systemPrompt}\n\n${mcpContext}`
-      : systemPrompt,
+    systemPrompt: sections.join("\n\n"),
     tools: toVoiceTools(kept),
   };
 }

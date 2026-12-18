@@ -130,6 +130,7 @@ import {
   PLAYGROUND_NATIVES,
 } from "./channel-natives";
 import { customerLine } from "./customer-line";
+import { kanbanStepsXml, withKanbanCard } from "./kanban-card";
 import { modelVisibleLabels, SHOWN_LABELS_MAX } from "./label-view";
 
 // Native Chatwoot tools the agent can call mid-turn, all over the bot token. Each is bound to a
@@ -2707,32 +2708,6 @@ function truncate(s: string, max: number): string {
   return s.length > max ? `${clipText(s, max - 1)}…` : s;
 }
 
-// THIS card's funnel position as an XML block for kanban_move_card: the current step plus the
-// available steps (each step name is a valid value for the `targetStep` arg; the operator's per-step
-// note is the element text and cancelled/lost steps carry status="cancelled" — the "dedicated
-// funnel-step description" surfaced from Chatwoot itself).
-function kanbanMoveContextXml(k: KanbanContext): string {
-  const lines: string[] = [`<kanban_card${xmlAttr("board", k.boardName)}>`];
-  if (k.currentStepName)
-    lines.push(
-      `  <current_step>${xmlEscape(k.currentStepName)}</current_step>`,
-    );
-  if (k.steps.length > 0) {
-    lines.push("  <available_steps>");
-    for (const s of k.steps) {
-      const status = s.cancelled ? ' status="cancelled"' : "";
-      lines.push(
-        s.description
-          ? `    <step${xmlAttr("name", s.name)}${status}>${xmlEscape(s.description)}</step>`
-          : `    <step${xmlAttr("name", s.name)}${status}/>`,
-      );
-    }
-    lines.push("  </available_steps>");
-  }
-  lines.push("</kanban_card>");
-  return lines.join("\n");
-}
-
 // THIS card's current EDITABLE fields as an XML block for update_kanban_task — the exact set the tool
 // can change, with element names mirroring its args (title/description/priority/startDate/dueDate).
 // Only fields that are set are emitted, so the model patches just what differs without re-dumping the
@@ -2763,15 +2738,14 @@ function kanbanCardFieldsXml(k: KanbanContext): string {
 // tool says so and does nothing.
 function kanbanMoveTool(ctx: ToolCtx) {
   const k = ctx.kanban;
-  // Move grounds on the funnel position (current step + available steps), surfaced in the XML block;
-  // it deliberately does NOT re-list the card's editable fields — update_kanban_task owns those.
+  // The card's current step is in the system prompt, not here, so the description is the same
+  // whatever step the card is in; the board's steps stay here, beside `targetStep`.
   const baseDescription = k
     ? k.steps.length
-      ? "Move this conversation's kanban card to another funnel step. Pass the target step's name as `targetStep`, picking one from `<available_steps>` below (the card's board and current step are shown there too)."
-      : "Move this conversation's kanban card to another funnel step. This card's steps could not be listed, so there is no step to move it to."
+      ? "Move this conversation's kanban card to another funnel step. This tool only writes: the card's current step is in `<kanban_card>` in your context. Pass the target step's name as `targetStep`, picking one from `<available_steps>` below."
+      : "Move this conversation's kanban card to another funnel step. This tool only writes. This card's steps could not be listed, so there is no step to move it to."
     : "Move this conversation's kanban card to another funnel step. This conversation has no kanban card, so this tool does nothing, and there is no step you can read. If the customer asks about the status of an order or a card, this tool cannot answer it: use another tool that can, or tell them you cannot see it from here.";
-  const contextXml = k ? kanbanMoveContextXml(k) : undefined;
-  return nativeFailable(
+  const tool = nativeFailable(
     async ({ targetStep }: { targetStep: string }) => {
       if (!ctx.kanban) {
         ctx.onNoEffect?.("kanban_move_card");
@@ -2853,7 +2827,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
         baseDescription,
         ctx,
         "kanban_move_card",
-        contextXml,
+        k ? kanbanStepsXml(k) : undefined,
       ),
       schema: z.object({
         targetStep: z
@@ -2867,6 +2841,7 @@ function kanbanMoveTool(ctx: ToolCtx) {
       }),
     },
   );
+  return withKanbanCard(tool, k);
 }
 
 // Update THIS conversation's Chatwoot Pro kanban card scalar fields (title, description, priority,
@@ -2875,13 +2850,13 @@ function kanbanMoveTool(ctx: ToolCtx) {
 // what changed. Field set CONFIRMED against the Pro fork chatwoot-pro-main (tasks#update task_params +
 // Task::PRIORITIES). Moving steps, labels, attributes and the monetary `value` have their own tools, so
 // they are deliberately out of scope here. No linked card ⇒ the tool says so and does nothing.
-function updateKanbanTaskTool(ctx: ToolCtx) {
+function updateKanbanTaskTool(ctx: ToolCtx, offers: Offers = everyTool) {
   const k = ctx.kanban;
   const baseDescription = k
-    ? `Update this conversation's kanban card: its title, description, priority (one of urgent/high/medium/low) and/or scheduled dates. Provide ONLY the fields you want to change; the card's current values are shown in \`<current_card>\` below. Dates are ISO 8601 (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00") and the start date must not be after the due date. To move the card between funnel steps, add a label, set a custom attribute or change the amount, use the dedicated tools instead.`
+    ? `Change fields of this conversation's kanban card: title, description, priority, start date, due date. The team sees the change on the kanban board. Pass only the fields that change: each one replaces the current value, shown in \`<current_card>\` below.${offers("kanban_move_card") ? " To move the card to another step use kanban_move_card." : " This tool does not move the card to another step."} Labels and custom attributes have their own tools.`
     : "Change fields of this conversation's kanban card. This conversation has no kanban card, so this tool does nothing.";
   const contextXml = k ? kanbanCardFieldsXml(k) : undefined;
-  return nativeTool(
+  const tool = nativeTool(
     async (input: {
       title?: string;
       description?: string;
@@ -2938,7 +2913,11 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
           .string()
           .max(5000)
           .optional()
-          .describe("New card description."),
+          .describe(
+            k
+              ? `Replaces the whole card description. The one in \`<current_card>\` may be cut short (marked truncated="true"), so do not rewrite it from that excerpt to add a line${offers("private_note") ? ": leave a private_note instead." : "."}`
+              : "Replaces the whole card description.",
+          ),
         priority: z
           .enum(["urgent", "high", "medium", "low"])
           .optional()
@@ -2946,14 +2925,19 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
         dueDate: z
           .string()
           .optional()
-          .describe("Due date, ISO 8601 (date or datetime)."),
+          .describe(
+            'Due date, ISO 8601 date or date-time (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00"). Not before the start date.',
+          ),
         startDate: z
           .string()
           .optional()
-          .describe("Start date, ISO 8601 (date or datetime)."),
+          .describe(
+            "Start date, same format as the due date. Not after the due date.",
+          ),
       }),
     },
   );
+  return withKanbanCard(tool, k);
 }
 
 const CONTACT_FIELD_SCHEMA: Record<ContactField, z.ZodString> = {
@@ -4522,7 +4506,7 @@ export function buildChannelNativeTools(
     setConversationPriorityTool(ctx),
     resolveConversationTool(ctx),
     kanbanMoveTool(ctx),
-    updateKanbanTaskTool(ctx),
+    updateKanbanTaskTool(ctx, offers),
     setVoicePreferenceTool(ctx),
     reactToMessageTool(ctx),
     quoteMessageTool(ctx),

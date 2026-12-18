@@ -71,6 +71,10 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
   });
 
   afterAll(async () => {
+    if (userId)
+      await suDb.auditLog.deleteMany({
+        where: { actorId: userId, action: "mcp_token.revoke" },
+      });
     await suDb.$executeRawUnsafe(
       `DELETE FROM mcp_oauth_refresh_tokens WHERE client_id = '${CLIENT}'`,
     );
@@ -380,7 +384,7 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
       const under = settled;
       release();
       await held;
-      await pending.catch(() => {});
+      await pending;
       return under;
     } finally {
       release();

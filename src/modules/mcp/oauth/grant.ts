@@ -254,10 +254,10 @@ async function chainCounts(
        WHERE c.depth < ${CHAIN_WALK_LIMIT}
     )
     SELECT max(depth)::int AS depth FROM chain`;
-  return {
-    behind: ahead?.depth ?? null,
-    position: behindRow?.depth ?? null,
-  };
+  // A walk that reached the bound did not reach the end of the chain: the count is unknown.
+  const exact = (depth: number | null | undefined) =>
+    depth == null || depth >= CHAIN_WALK_LIMIT ? null : depth;
+  return { behind: exact(ahead?.depth), position: exact(behindRow?.depth) };
 }
 
 export async function refreshAccessToken(

@@ -524,6 +524,74 @@ describe.skipIf(!dbUp)("the ingestion job defers to a turn in flight", () => {
     ]);
   });
 
+  // A tap record's key carries `:tap` after the message id (docs/proactive-messages.md, "The tap's record").
+  // A tap landing while `/reset` works is above the command like any message, and its record must
+  // survive: it is the only record of an action that already ran.
+  test("revoking up to a message reads a tap record's id off its key too", async () => {
+    const contactInboxId = 12_530;
+    const graphThreadId = contactInboxThreadId(
+      tenantId,
+      instanceId,
+      contactInboxId,
+    );
+    const tap = {
+      dispatchId: "1",
+      answerUntil: new Date().toISOString(),
+      tap: true,
+    } as never;
+    for (const [messageId, record] of [
+      [700, tap],
+      [800, tap],
+      [900, tap],
+      [900, undefined],
+    ] as const)
+      await suDb.schedulerJob.create({
+        data: {
+          tenantId,
+          kind: "INGEST_MESSAGE",
+          dedupeKey: ingestDedupeKey(graphThreadId, messageId, record),
+          runAt: new Date(),
+          status: "PENDING",
+          payload: {},
+        },
+      });
+    await suDb.schedulerJob.create({
+      data: {
+        tenantId,
+        kind: "INGEST_MESSAGE",
+        dedupeKey: `ingest:${graphThreadId}:900:tapx`,
+        runAt: new Date(),
+        status: "PENDING",
+        payload: {},
+      },
+    });
+    await runScopedOn(
+      appDb,
+      { tenantId, userId: null, role: "TENANT_ADMIN" },
+      (db) =>
+        revokeJobsByKeyPrefixOn(
+          db,
+          "INGEST_MESSAGE",
+          `ingest:${graphThreadId}:`,
+          800,
+        ),
+    );
+    const restantes = await suDb.schedulerJob.findMany({
+      where: {
+        tenantId,
+        kind: "INGEST_MESSAGE",
+        dedupeKey: { startsWith: `ingest:${graphThreadId}:` },
+      },
+      select: { dedupeKey: true },
+      orderBy: { dedupeKey: "asc" },
+    });
+    // 700 and 800 go, with or without the suffix. An unknown suffix is unreadable and goes too.
+    expect(restantes.map((r) => r.dedupeKey)).toEqual([
+      `ingest:${graphThreadId}:900`,
+      `ingest:${graphThreadId}:900:tap`,
+    ]);
+  });
+
   // ONE STATEMENT, AND THAT IS THE ASSERTION. Reading the ids with `findMany` and deleting by id
   // reads correctly and is still wrong: the caller's transaction runs at READ COMMITTED and
   // `armIngest` takes neither the thread's queue nor its conversation row, so a delayed pre-reset

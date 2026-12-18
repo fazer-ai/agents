@@ -46,8 +46,12 @@ const DEFER_ON_TURN_MS = 60_000;
 export function ingestDedupeKey(
   graphThreadId: string,
   messageId: number,
+  record?: ProactiveRecordMeta,
 ): string {
-  return `${ingestKeyPrefix(graphThreadId)}${messageId}`;
+  const key = `${ingestKeyPrefix(graphThreadId)}${messageId}`;
+  // NOTE: a tap record shares its message id with the customer's own message, whose append would
+  // otherwise replace it in the queue.
+  return record?.tap === true ? `${key}:tap` : key;
 }
 
 // The fallback's own key, one per message like the append's.
@@ -64,10 +68,11 @@ export function ingestFallbackKeyPrefix(graphThreadId: string): string {
 }
 
 // Everything up to the message id, built in one place because three readers need the prefix: the
-// drain scans it, and the `/reset` revoke sweeps it and READS the id back off the key. A hand-written
-// copy that drifted from the key's shape would leave the revoke unable to parse any key, and its
-// unreadable case deletes, silently revoking the thread's whole queue. The trailing colon is
-// load-bearing: without it thread `…:ci:10`'s prefix also matches `…:ci:100`'s rows.
+// drain scans it, and the `/reset` revoke sweeps it and READS the id back off the key, with or
+// without a tap record's `:tap` suffix (`revokeDeleteByPrefixSql`). A hand-written copy that drifted
+// from the key's shape would leave the revoke unable to parse any key, and its unreadable case
+// deletes, silently revoking the thread's whole queue. The trailing colon is load-bearing: without
+// it thread `…:ci:10`'s prefix also matches `…:ci:100`'s rows.
 export function ingestKeyPrefix(graphThreadId: string): string {
   return `ingest:${graphThreadId}:`;
 }
@@ -220,7 +225,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
     fallback
       ? ingestFallbackKey(armed.graphThreadId, armed.messageId)
-      : ingestDedupeKey(armed.graphThreadId, armed.messageId),
+      : ingestDedupeKey(armed.graphThreadId, armed.messageId, armed.record),
   );
   const payloadSecret = encryptJson(params.text);
   const payload = {
@@ -229,7 +234,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     contactInboxId: params.contactInboxId,
     graphThreadId: params.graphThreadId,
     messageId: params.messageId,
-    role: params.role,
+    role: jobRole(params.role, params.record),
     ...(params.sentAt && Number.isFinite(params.sentAt.getTime())
       ? { sentAt: params.sentAt.toISOString() }
       : {}),
@@ -246,6 +251,9 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
       ? {
           recordDispatchId: params.record.dispatchId,
           recordAnswerUntil: params.record.answerUntil?.toISOString() ?? null,
+          ...(params.record.sensitive === true
+            ? { recordSensitive: true }
+            : {}),
         }
       : {}),
     ...(fallback && params.event !== undefined ? { event: params.event } : {}),
@@ -263,7 +271,7 @@ export async function armIngest(armed: ArmIngestParams): Promise<void> {
     kind: fallback ? "INGEST_FALLBACK" : "INGEST_MESSAGE",
     dedupeKey: fallback
       ? ingestFallbackKey(params.graphThreadId, params.messageId)
-      : ingestDedupeKey(params.graphThreadId, params.messageId),
+      : ingestDedupeKey(params.graphThreadId, params.messageId, params.record),
     // NOTE: The key names ONE message, so a re-arm is that same append being armed again, never a
     // second one. The row is also deleted on DONE (JOB_DELETE_ON_DONE), so a completed ingest
     // leaves nothing for a later arm to inherit in the first place.
@@ -340,7 +348,9 @@ function parsePayload(
     throw new Error("ingest: the job carries no message body");
   }
   const text = decryptJson<string>(payloadSecret);
-  const role = s("role");
+  const jobRoleRaw = s("role");
+  const tap = jobRoleRaw === TAP_RECORD_JOB_ROLE;
+  const role = tap ? "proactive_record" : jobRoleRaw;
   const conversationId = n("conversationId");
   const contactInboxId = n("contactInboxId");
   const messageId = n("messageId");
@@ -379,10 +389,26 @@ function parsePayload(
           record: {
             dispatchId: s("recordDispatchId") ?? "",
             answerUntil: answerUntilOf(s("recordAnswerUntil")),
+            ...(tap ? { tap: true } : {}),
+            ...(payload.recordSensitive === true ? { sensitive: true } : {}),
           },
         }
       : {}),
   };
+}
+
+// The job role of a tap's record (../modules/proactive-messages/tap.ts). Its own role and not
+// `proactive_record` with a flag: a worker of the release before taps reads the three roles it knows
+// and finishes any other job without effect, while it would read a flagged `proactive_record` as the
+// send record of the tapped message's id (written as `ingest:<id>`, which every reader takes for the
+// customer's message, and acknowledged on the dispatch as the send record). Read back here as a
+// `proactive_record` with `tap`.
+const TAP_RECORD_JOB_ROLE = "proactive_tap_record";
+
+function jobRole(role: IngestRole, record?: ProactiveRecordMeta): string {
+  return role === "proactive_record" && record?.tap === true
+    ? TAP_RECORD_JOB_ROLE
+    : role;
 }
 
 function answerUntilOf(raw: string | null): Date | null {
@@ -472,7 +498,8 @@ export async function ingestHandler(
   // A proactive message's send record is done with: the dispatch stops owing it, here and only here,
   // so a job a worker of an earlier release dropped (it cannot read the role) leaves it owed and queued
   // again (docs/proactive-messages.md).
-  const recordDispatch = p.record?.dispatchId ?? "";
+  const recordDispatch =
+    p.record?.tap === true ? "" : (p.record?.dispatchId ?? "");
   if (/^\d+$/.test(recordDispatch))
     await runScopedOn(base, sysCtx(tenantId), (db) =>
       db.proactiveDispatch.updateMany({

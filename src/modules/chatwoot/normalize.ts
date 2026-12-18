@@ -245,6 +245,7 @@ export function normalizeChatwootEvent(
           }))
         : undefined,
       inReplyTo: ca ? num(ca.in_reply_to) : null,
+      buttonReply: buttonReplyOf(ca?.button_reply),
       // NOTE: a reaction (WhatsApp emoji react) arrives as a message with content_attributes.is_reaction.
       // The content is the emoji; in_reply_to points at the message it reacts to.
       isReaction: ca?.is_reaction === true,
@@ -1190,4 +1191,21 @@ const DELIVERY_STATUSES = new Set(["sent", "delivered", "read", "failed"]);
 // A message's delivery status as Chatwoot names it, or null for anything else.
 function deliveryStatusOf(raw: unknown): string | null {
   return typeof raw === "string" && DELIVERY_STATUSES.has(raw) ? raw : null;
+}
+
+// The button a customer tapped, as the fork records it, or null for anything that is not one.
+function buttonReplyOf(
+  raw: unknown,
+): { type: string; id: string; title: string } | null {
+  if (!isRecord(raw)) return null;
+  const type = typeof raw.type === "string" ? raw.type : "";
+  const id =
+    typeof raw.id === "string"
+      ? raw.id
+      : typeof raw.id === "number"
+        ? String(raw.id)
+        : "";
+  const title = typeof raw.title === "string" ? raw.title : "";
+  if (type === "" || (id === "" && title === "")) return null;
+  return { type, id: id || title, title };
 }

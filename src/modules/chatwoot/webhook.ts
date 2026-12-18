@@ -192,8 +192,16 @@ import {
 } from "@/modules/observe/settings";
 import { withdrawReadingCopies } from "@/modules/occurrences/readings";
 import { summaryDedupeKey } from "@/modules/other-inboxes/settings";
+import {
+  chatwootConversationActions,
+  chatwootTapOf,
+} from "@/modules/proactive-messages/chatwoot-channel";
 import { PROACTIVE_SEND_ID_PREFIX } from "@/modules/proactive-messages/definition";
 import { observeProactiveDelivery } from "@/modules/proactive-messages/dispatch";
+import {
+  handleProactiveTap,
+  type TapDeps,
+} from "@/modules/proactive-messages/tap";
 import {
   announceErasedDeaths,
   cancelPendingJob,
@@ -1744,6 +1752,8 @@ export interface ProcessChatwootParams {
   deliveryRowId: bigint;
   agentBotId: number | null;
   normalized: NormalizedChatwootEvent;
+  // A proactive message tap's seams (tests): the tool runner and the clock.
+  tapDeps?: Pick<TapDeps, "runTool" | "now" | "sleep">;
   // Which state the opening CAS claims from. Omitted = "PENDING", a delivery arriving. "DEAD" is a
   // recovery taking back a row the sweep gave up on; see the CAS for why it is one statement.
   claimFrom?: "PENDING" | "DEAD";
@@ -5896,10 +5906,26 @@ async function processDelivery(
         );
       },
     );
+  // A possible tap on an option of a proactive message of ours (docs/proactive-messages.md), read
+  // before the memory-only decision below: whoever holds the conversation, a fixed action runs, so
+  // the duty of this delivery is known only once the tap's verdict is. Not on an observer's route,
+  // which never speaks, nor for a command.
+  const tapCandidate =
+    isNewIncoming &&
+    !observing &&
+    command === null &&
+    rt !== null &&
+    n.conversationId !== null
+      ? chatwootTapOf(n.message ?? null)
+      : null;
   // A new message nobody on this route answers (a person or another bot holds it, no command): no
   // gate runs, so nothing can consume it and nothing hands it to an observer, and the duty is known now.
-  if (isNewIncoming && !act && !commandActive && !observing)
-    await recordOwesMemoryOnly();
+  // For a possible tap it is written after the verdict: written now, a pass that stops before the
+  // verdict would hand the recovery a memory-only duty, and the tap would never run. The tap's own
+  // row keeps that recovery from running an action twice.
+  const owesMemoryOnlyNow =
+    isNewIncoming && !act && !commandActive && !observing;
+  if (owesMemoryOnlyNow && tapCandidate === null) await recordOwesMemoryOnly();
 
   // Who reads this message's media (docs/stt.md, "Who reads a message's media"): each route asks only
   // whether its own agent is the inbox's reader now. A route that is not reads nothing, waits for
@@ -6331,12 +6357,51 @@ async function processDelivery(
   // A verdict from the gate is final; without one the pass asks for itself.
   const admissionFromGate = (): EagerMediaOwner["admission"] =>
     gate.verdict ?? "unverified";
+  // The tap, asked before any model and whoever holds the conversation: a fixed action answers it
+  // here and consumes it, and an option left to the agent queues its record and lets the message on.
+  // Also on a recovery that owes memory only: that duty was decided without the tap's verdict, and
+  // the tap's row answers whether its action already ran.
+  const tap = tapCandidate;
+  if (tap !== null && n.conversationId !== null) {
+    const verdict = await handleProactiveTap({
+      tenantId: params.tenantId,
+      conversation: {
+        chatwootInstanceId: params.instanceId,
+        chatwootConversationId: n.conversationId,
+      },
+      tap,
+      heldByPerson: n.assigneeType === "User",
+      base,
+      deps: {
+        ...params.tapDeps,
+        dispense: dispenseConsumed,
+        actions: (a) =>
+          chatwootConversationActions({
+            ...a,
+            deps: {
+              base,
+              ...(params.deps?.makeClient
+                ? { makeClient: params.deps.makeClient }
+                : {}),
+            },
+          }),
+      },
+    });
+    if (verdict === "consumed") {
+      consumed = true;
+      await dispenseConsumed();
+      if (!owesMemoryOnlyRecorded) await recordOwesMemoryOnly();
+    } else if (owesMemoryOnlyNow && !owesMemoryOnlyRecorded)
+      await recordOwesMemoryOnly();
+  }
+
   // NOTE: `act || commandActive`: a control command is the OPERATOR driving the tooling, so bot
   // ownership is not its business, and a human-held conversation is exactly where /reset must work
   // (with a `User` assignee, `act` alone refuses both commands). The fence stays `commandActive`: for
   // any other agent these are customer text.
 
   if (
+    !consumed &&
     (act || commandActive) &&
     isNewIncoming &&
     !observing &&

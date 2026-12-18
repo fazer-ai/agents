@@ -39,7 +39,11 @@ import {
   readProactiveTemplate,
 } from "./definition";
 import { renderSendRecord } from "./record";
-import { buildProactivePayload, proactiveTemplateProblem } from "./template";
+import {
+  buildProactivePayload,
+  proactiveOptionsProblem,
+  proactiveTemplateProblem,
+} from "./template";
 
 // One proactive message fired by an external system (docs/proactive-messages.md): read on the
 // receptor, answered at once, and sent after the ack. The dispatch row is the record of the event:
@@ -795,6 +799,16 @@ async function dispatchClaimed(
   const defs = await channel.templates(inbox);
   const problem = proactiveTemplateProblem(template, defs);
   if (problem) return end("failed", `template_unusable: ${problem.message}`);
+  // The options against the same templates: a save made while they could not be read went through
+  // unchecked, and a tap on a button whose option reads another button's text would run that one's
+  // action.
+  const optionsProblem = proactiveOptionsProblem(
+    template,
+    readProactiveOptions(def.options),
+    defs,
+  );
+  if (optionsProblem)
+    return end("failed", `template_unusable: ${optionsProblem.message}`);
   const payload = buildProactivePayload(template, p.data, defs);
   if (!payload)
     return end(

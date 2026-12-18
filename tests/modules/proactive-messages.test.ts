@@ -33,6 +33,7 @@ import {
 import { PROACTIVE_PROMPT_SECTION } from "@/modules/proactive-messages/record";
 import {
   createProactiveDefinition,
+  deleteProactiveDefinition,
   listProactiveDispatches,
   updateProactiveDefinition,
 } from "@/modules/proactive-messages/service";
@@ -476,6 +477,173 @@ describe.skipIf(!dbUp)("proactive messages", () => {
     ).rejects.toMatchObject({
       statusCode: 409,
       translationKey: "errors.proactiveKeyTaken",
+    });
+  });
+
+  test("a fixed action on a tool the workspace does not have is refused, and one on a tool it has is saved", async () => {
+    const action = (toolId: string) => ({
+      type: "action" as const,
+      tool: { kind: "http" as const, id: toolId },
+      args: { appointment: "{{data.patient}}" },
+      handoffTeamId: null,
+      labels: [],
+      resolve: false,
+      reply: { success: "Confirmada!", failure: "Não deu.", field: null },
+    });
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({
+          key: "acao-sem-ferramenta",
+          options: [
+            { index: 0, text: "Confirmar", behavior: action("999999") },
+          ],
+        }),
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionToolMissing",
+    });
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "confirmar",
+        label: "Confirmar consulta",
+        method: "POST",
+        urlTemplate: "https://agenda.example/confirm",
+        allowedHosts: ["agenda.example"],
+      },
+    });
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "acao-com-ferramenta",
+        options: [
+          { index: 0, text: "Confirmar", behavior: action(String(tool.id)) },
+        ],
+      }),
+      serviceDeps(),
+    );
+    expect(def.options[0]?.behavior).toEqual(action(String(tool.id)));
+    await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
+  });
+
+  test("moving a definition to another Chatwoot account keeps no team of the old one", async () => {
+    const tool = await suDb.toolDefinition.create({
+      data: {
+        tenantId,
+        name: "confirmar_time",
+        label: "Confirmar consulta",
+        method: "POST",
+        urlTemplate: "https://agenda.example/confirm",
+        allowedHosts: ["agenda.example"],
+      },
+    });
+    const behavior = (team: number | null) => ({
+      type: "action" as const,
+      tool: { kind: "http" as const, id: String(tool.id) },
+      args: {},
+      handoffTeamId: team,
+      labels: [],
+      resolve: false,
+      reply: { success: "Confirmada!", failure: "Não deu.", field: null },
+    });
+    const other = await seedChatwootInstance(suDb, {
+      tenantId,
+      accountId: 2,
+      baseUrl: `https://${SLUG}.test.local`,
+    });
+    const otherAccountInbox = await suDb.inbox.create({
+      data: {
+        tenantId,
+        chatwootInstanceId: other.id,
+        chatwootInboxId: CW_INBOX,
+        name: "Inbox da outra conta",
+        channelType: "Channel::Whatsapp",
+        provider: "whatsapp_cloud",
+        agentId,
+      },
+    });
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "acao-com-time",
+        options: [{ index: 0, text: "Confirmar", behavior: behavior(4) }],
+      }),
+      serviceDeps(),
+    );
+    await expect(
+      updateProactiveDefinition(
+        ctx(),
+        BigInt(def.id),
+        { inboxId: String(otherAccountInbox.id) },
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionTeamOtherAccount",
+    });
+    // The options sent again, without the old team, are what the move needs.
+    const moved = await updateProactiveDefinition(
+      ctx(),
+      BigInt(def.id),
+      {
+        inboxId: String(otherAccountInbox.id),
+        options: [{ index: 0, text: "Confirmar", behavior: behavior(null) }],
+      },
+      serviceDeps(),
+    );
+    expect(moved.inboxId).toBe(String(otherAccountInbox.id));
+    await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
+  });
+
+  test("an option's text is the approved button's at its index, and no two options share one", async () => {
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({
+          key: "trocados",
+          options: [
+            { index: 0, text: "Remarcar", behavior: { type: "agent" } },
+            { index: 1, text: "Confirmar", behavior: { type: "agent" } },
+          ],
+        }),
+        serviceDeps(),
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionTextMismatch",
+    });
+    await expect(
+      createProactiveDefinition(
+        ctx(),
+        agentId,
+        definitionInput({
+          key: "repetidos",
+          options: [
+            { index: 0, text: "Confirmar", behavior: { type: "agent" } },
+            { index: 1, text: " Confirmar ", behavior: { type: "agent" } },
+          ],
+        }),
+        // A channel that cannot read templates now: the uniqueness still holds.
+        {
+          ...serviceDeps(),
+          channel: (a: bigint) => ({
+            ...channelFor({ tenantId, agentId: a }),
+            templates: async () => {
+              throw new Error("down");
+            },
+          }),
+        },
+      ),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      translationKey: "errors.proactiveOptionTextRepeated",
     });
   });
 
@@ -1831,5 +1999,36 @@ describe.skipIf(!dbUp)("proactive messages", () => {
       await Promise.all([at("delivered"), at("read")]);
       expect((await dispatchOf(`ev-race-status-${i}`)).status).toBe("read");
     }
+  });
+  test("options saved unchecked while the templates could not be read are checked again before a send, and a swapped pair is not sent", async () => {
+    cw = fakeChatwoot();
+    const unreadable = {
+      ...serviceDeps(),
+      channel: (a: bigint) => ({
+        ...channelFor({ tenantId, agentId: a }),
+        templates: async () => {
+          throw new Error("down");
+        },
+      }),
+    };
+    const def = await createProactiveDefinition(
+      ctx(),
+      agentId,
+      definitionInput({
+        key: "trocado-sem-checagem",
+        options: [
+          { index: 0, text: "Remarcar", behavior: { type: "agent" } },
+          { index: 1, text: "Confirmar", behavior: { type: "agent" } },
+        ],
+      }),
+      unreadable,
+    );
+    const before = cw.state.sent.length;
+    await fire(event("ev-trocado", { message: "trocado-sem-checagem" }));
+    const row = await dispatchOf("ev-trocado");
+    expect(row.status).toBe("failed");
+    expect(row.reason ?? "").toContain("template_unusable");
+    expect(cw.state.sent.length).toBe(before);
+    await deleteProactiveDefinition(ctx(), BigInt(def.id), appDb);
   });
 });

@@ -8857,6 +8857,96 @@
         ],
         "type": "object"
       },
+      "ProactiveActionBehavior": {
+        "properties": {
+          "args": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "handoffTeamId": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reply": {
+            "properties": {
+              "failure": {
+                "type": "string"
+              },
+              "field": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "success": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "failure",
+              "field",
+              "success"
+            ],
+            "type": "object"
+          },
+          "resolve": {
+            "type": "boolean"
+          },
+          "tool": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "code",
+                  "http"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "type": {
+            "enum": [
+              "action"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "args",
+          "handoffTeamId",
+          "labels",
+          "reply",
+          "resolve",
+          "tool",
+          "type"
+        ],
+        "type": "object"
+      },
       "ProactiveBreakerStatus": {
         "properties": {
           "auto": {
@@ -9146,6 +9236,12 @@
           "status": {
             "type": "string"
           },
+          "taps": {
+            "items": {
+              "$ref": "#/components/schemas/ProactiveTapDto"
+            },
+            "type": "array"
+          },
           "updatedAt": {
             "format": "date-time",
             "type": "string"
@@ -9162,6 +9258,7 @@
           "reason",
           "sentAt",
           "status",
+          "taps",
           "updatedAt"
         ],
         "type": "object"
@@ -9206,18 +9303,7 @@
       "ProactiveOption": {
         "properties": {
           "behavior": {
-            "properties": {
-              "type": {
-                "enum": [
-                  "agent"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
+            "$ref": "#/components/schemas/ProactiveOptionBehavior"
           },
           "index": {
             "type": "number"
@@ -9230,6 +9316,92 @@
           "behavior",
           "index",
           "text"
+        ],
+        "type": "object"
+      },
+      "ProactiveOptionBehavior": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ProactiveActionBehavior"
+          },
+          {
+            "properties": {
+              "type": {
+                "enum": [
+                  "agent"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProactiveTapDto": {
+        "properties": {
+          "behavior": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "optionIndex": {
+            "type": "number"
+          },
+          "optionText": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "replyText": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "toolName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "behavior",
+          "createdAt",
+          "detail",
+          "optionIndex",
+          "optionText",
+          "outcome",
+          "replyText",
+          "sensitive",
+          "toolName"
         ],
         "type": "object"
       },
@@ -33434,18 +33606,128 @@
                           "type": "string"
                         },
                         "behavior": {
-                          "description": "What a tap on this option runs.",
-                          "type": "object",
-                          "required": [
-                            "type"
-                          ],
-                          "properties": {
-                            "type": {
-                              "description": "What a tap runs. `agent`: no fixed action, the tap reaches the agent as the customer's answer.",
-                              "const": "agent",
-                              "type": "string"
+                          "description": "What a tap on this option runs. Default `agent`. Each option runs its action at most once per dispatch.",
+                          "anyOf": [
+                            {
+                              "description": "Left to the agent.",
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "No fixed action: the tap reaches the agent as the customer's answer, with a record of it.",
+                                  "const": "agent",
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            {
+                              "description": "A fixed action.",
+                              "type": "object",
+                              "required": [
+                                "type",
+                                "tool",
+                                "reply"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "A fixed action: the tool runs with no model turn and the customer gets a fixed text back.",
+                                  "const": "action",
+                                  "type": "string"
+                                },
+                                "tool": {
+                                  "description": "The tool the tap runs.",
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "http",
+                                        "code"
+                                      ]
+                                    },
+                                    "id": {
+                                      "description": "The tool's id (BigInt string).",
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "args": {
+                                  "description": "The value of each argument of the tool. `{{data.<field>}}` is replaced by that field of the dispatch data, and a value that is only that placeholder keeps the field's type.",
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(.*)$": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "handoffTeamId": {
+                                  "description": "A Chatwoot team to hand the conversation to after a success. Skipped while a person holds the conversation.",
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "labels": {
+                                  "maxItems": 10,
+                                  "description": "Labels added to the conversation after a success, keeping the ones it has.",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "resolve": {
+                                  "description": "Resolve the conversation after a success.",
+                                  "type": "boolean"
+                                },
+                                "reply": {
+                                  "description": "What the customer receives.",
+                                  "type": "object",
+                                  "required": [
+                                    "success",
+                                    "failure"
+                                  ],
+                                  "properties": {
+                                    "success": {
+                                      "description": "The text the customer gets when the tool succeeds.",
+                                      "type": "string"
+                                    },
+                                    "failure": {
+                                      "description": "The text the customer gets when the tool fails (an error, or an HTTP status outside 2xx).",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "A path into the tool's answer (`a.b.0.c`) whose value is sent instead of the success text. The success text when the field is missing.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
                             }
-                          }
+                          ]
                         }
                       }
                     }
@@ -33578,18 +33860,128 @@
                           "type": "string"
                         },
                         "behavior": {
-                          "description": "What a tap on this option runs.",
-                          "type": "object",
-                          "required": [
-                            "type"
-                          ],
-                          "properties": {
-                            "type": {
-                              "description": "What a tap runs. `agent`: no fixed action, the tap reaches the agent as the customer's answer.",
-                              "const": "agent",
-                              "type": "string"
+                          "description": "What a tap on this option runs. Default `agent`. Each option runs its action at most once per dispatch.",
+                          "anyOf": [
+                            {
+                              "description": "Left to the agent.",
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "No fixed action: the tap reaches the agent as the customer's answer, with a record of it.",
+                                  "const": "agent",
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            {
+                              "description": "A fixed action.",
+                              "type": "object",
+                              "required": [
+                                "type",
+                                "tool",
+                                "reply"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "A fixed action: the tool runs with no model turn and the customer gets a fixed text back.",
+                                  "const": "action",
+                                  "type": "string"
+                                },
+                                "tool": {
+                                  "description": "The tool the tap runs.",
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "http",
+                                        "code"
+                                      ]
+                                    },
+                                    "id": {
+                                      "description": "The tool's id (BigInt string).",
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "args": {
+                                  "description": "The value of each argument of the tool. `{{data.<field>}}` is replaced by that field of the dispatch data, and a value that is only that placeholder keeps the field's type.",
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(.*)$": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "handoffTeamId": {
+                                  "description": "A Chatwoot team to hand the conversation to after a success. Skipped while a person holds the conversation.",
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "labels": {
+                                  "maxItems": 10,
+                                  "description": "Labels added to the conversation after a success, keeping the ones it has.",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "resolve": {
+                                  "description": "Resolve the conversation after a success.",
+                                  "type": "boolean"
+                                },
+                                "reply": {
+                                  "description": "What the customer receives.",
+                                  "type": "object",
+                                  "required": [
+                                    "success",
+                                    "failure"
+                                  ],
+                                  "properties": {
+                                    "success": {
+                                      "description": "The text the customer gets when the tool succeeds.",
+                                      "type": "string"
+                                    },
+                                    "failure": {
+                                      "description": "The text the customer gets when the tool fails (an error, or an HTTP status outside 2xx).",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "A path into the tool's answer (`a.b.0.c`) whose value is sent instead of the success text. The success text when the field is missing.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
                             }
-                          }
+                          ]
                         }
                       }
                     }
@@ -33722,18 +34114,128 @@
                           "type": "string"
                         },
                         "behavior": {
-                          "description": "What a tap on this option runs.",
-                          "type": "object",
-                          "required": [
-                            "type"
-                          ],
-                          "properties": {
-                            "type": {
-                              "description": "What a tap runs. `agent`: no fixed action, the tap reaches the agent as the customer's answer.",
-                              "const": "agent",
-                              "type": "string"
+                          "description": "What a tap on this option runs. Default `agent`. Each option runs its action at most once per dispatch.",
+                          "anyOf": [
+                            {
+                              "description": "Left to the agent.",
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "No fixed action: the tap reaches the agent as the customer's answer, with a record of it.",
+                                  "const": "agent",
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            {
+                              "description": "A fixed action.",
+                              "type": "object",
+                              "required": [
+                                "type",
+                                "tool",
+                                "reply"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "A fixed action: the tool runs with no model turn and the customer gets a fixed text back.",
+                                  "const": "action",
+                                  "type": "string"
+                                },
+                                "tool": {
+                                  "description": "The tool the tap runs.",
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "http",
+                                        "code"
+                                      ]
+                                    },
+                                    "id": {
+                                      "description": "The tool's id (BigInt string).",
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "args": {
+                                  "description": "The value of each argument of the tool. `{{data.<field>}}` is replaced by that field of the dispatch data, and a value that is only that placeholder keeps the field's type.",
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(.*)$": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "handoffTeamId": {
+                                  "description": "A Chatwoot team to hand the conversation to after a success. Skipped while a person holds the conversation.",
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "labels": {
+                                  "maxItems": 10,
+                                  "description": "Labels added to the conversation after a success, keeping the ones it has.",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "resolve": {
+                                  "description": "Resolve the conversation after a success.",
+                                  "type": "boolean"
+                                },
+                                "reply": {
+                                  "description": "What the customer receives.",
+                                  "type": "object",
+                                  "required": [
+                                    "success",
+                                    "failure"
+                                  ],
+                                  "properties": {
+                                    "success": {
+                                      "description": "The text the customer gets when the tool succeeds.",
+                                      "type": "string"
+                                    },
+                                    "failure": {
+                                      "description": "The text the customer gets when the tool fails (an error, or an HTTP status outside 2xx).",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "A path into the tool's answer (`a.b.0.c`) whose value is sent instead of the success text. The success text when the field is missing.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
                             }
-                          }
+                          ]
                         }
                       }
                     }
@@ -34162,18 +34664,128 @@
                           "type": "string"
                         },
                         "behavior": {
-                          "description": "What a tap on this option runs.",
-                          "type": "object",
-                          "required": [
-                            "type"
-                          ],
-                          "properties": {
-                            "type": {
-                              "description": "What a tap runs. `agent`: no fixed action, the tap reaches the agent as the customer's answer.",
-                              "const": "agent",
-                              "type": "string"
+                          "description": "What a tap on this option runs. Default `agent`. Each option runs its action at most once per dispatch.",
+                          "anyOf": [
+                            {
+                              "description": "Left to the agent.",
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "No fixed action: the tap reaches the agent as the customer's answer, with a record of it.",
+                                  "const": "agent",
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            {
+                              "description": "A fixed action.",
+                              "type": "object",
+                              "required": [
+                                "type",
+                                "tool",
+                                "reply"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "A fixed action: the tool runs with no model turn and the customer gets a fixed text back.",
+                                  "const": "action",
+                                  "type": "string"
+                                },
+                                "tool": {
+                                  "description": "The tool the tap runs.",
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "http",
+                                        "code"
+                                      ]
+                                    },
+                                    "id": {
+                                      "description": "The tool's id (BigInt string).",
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "args": {
+                                  "description": "The value of each argument of the tool. `{{data.<field>}}` is replaced by that field of the dispatch data, and a value that is only that placeholder keeps the field's type.",
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(.*)$": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "handoffTeamId": {
+                                  "description": "A Chatwoot team to hand the conversation to after a success. Skipped while a person holds the conversation.",
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "labels": {
+                                  "maxItems": 10,
+                                  "description": "Labels added to the conversation after a success, keeping the ones it has.",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "resolve": {
+                                  "description": "Resolve the conversation after a success.",
+                                  "type": "boolean"
+                                },
+                                "reply": {
+                                  "description": "What the customer receives.",
+                                  "type": "object",
+                                  "required": [
+                                    "success",
+                                    "failure"
+                                  ],
+                                  "properties": {
+                                    "success": {
+                                      "description": "The text the customer gets when the tool succeeds.",
+                                      "type": "string"
+                                    },
+                                    "failure": {
+                                      "description": "The text the customer gets when the tool fails (an error, or an HTTP status outside 2xx).",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "A path into the tool's answer (`a.b.0.c`) whose value is sent instead of the success text. The success text when the field is missing.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
                             }
-                          }
+                          ]
                         }
                       }
                     }
@@ -34295,18 +34907,128 @@
                           "type": "string"
                         },
                         "behavior": {
-                          "description": "What a tap on this option runs.",
-                          "type": "object",
-                          "required": [
-                            "type"
-                          ],
-                          "properties": {
-                            "type": {
-                              "description": "What a tap runs. `agent`: no fixed action, the tap reaches the agent as the customer's answer.",
-                              "const": "agent",
-                              "type": "string"
+                          "description": "What a tap on this option runs. Default `agent`. Each option runs its action at most once per dispatch.",
+                          "anyOf": [
+                            {
+                              "description": "Left to the agent.",
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "No fixed action: the tap reaches the agent as the customer's answer, with a record of it.",
+                                  "const": "agent",
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            {
+                              "description": "A fixed action.",
+                              "type": "object",
+                              "required": [
+                                "type",
+                                "tool",
+                                "reply"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "A fixed action: the tool runs with no model turn and the customer gets a fixed text back.",
+                                  "const": "action",
+                                  "type": "string"
+                                },
+                                "tool": {
+                                  "description": "The tool the tap runs.",
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "http",
+                                        "code"
+                                      ]
+                                    },
+                                    "id": {
+                                      "description": "The tool's id (BigInt string).",
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "args": {
+                                  "description": "The value of each argument of the tool. `{{data.<field>}}` is replaced by that field of the dispatch data, and a value that is only that placeholder keeps the field's type.",
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(.*)$": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "handoffTeamId": {
+                                  "description": "A Chatwoot team to hand the conversation to after a success. Skipped while a person holds the conversation.",
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "labels": {
+                                  "maxItems": 10,
+                                  "description": "Labels added to the conversation after a success, keeping the ones it has.",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "resolve": {
+                                  "description": "Resolve the conversation after a success.",
+                                  "type": "boolean"
+                                },
+                                "reply": {
+                                  "description": "What the customer receives.",
+                                  "type": "object",
+                                  "required": [
+                                    "success",
+                                    "failure"
+                                  ],
+                                  "properties": {
+                                    "success": {
+                                      "description": "The text the customer gets when the tool succeeds.",
+                                      "type": "string"
+                                    },
+                                    "failure": {
+                                      "description": "The text the customer gets when the tool fails (an error, or an HTTP status outside 2xx).",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "A path into the tool's answer (`a.b.0.c`) whose value is sent instead of the success text. The success text when the field is missing.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
                             }
-                          }
+                          ]
                         }
                       }
                     }
@@ -34428,18 +35150,128 @@
                           "type": "string"
                         },
                         "behavior": {
-                          "description": "What a tap on this option runs.",
-                          "type": "object",
-                          "required": [
-                            "type"
-                          ],
-                          "properties": {
-                            "type": {
-                              "description": "What a tap runs. `agent`: no fixed action, the tap reaches the agent as the customer's answer.",
-                              "const": "agent",
-                              "type": "string"
+                          "description": "What a tap on this option runs. Default `agent`. Each option runs its action at most once per dispatch.",
+                          "anyOf": [
+                            {
+                              "description": "Left to the agent.",
+                              "type": "object",
+                              "required": [
+                                "type"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "No fixed action: the tap reaches the agent as the customer's answer, with a record of it.",
+                                  "const": "agent",
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            {
+                              "description": "A fixed action.",
+                              "type": "object",
+                              "required": [
+                                "type",
+                                "tool",
+                                "reply"
+                              ],
+                              "properties": {
+                                "type": {
+                                  "description": "A fixed action: the tool runs with no model turn and the customer gets a fixed text back.",
+                                  "const": "action",
+                                  "type": "string"
+                                },
+                                "tool": {
+                                  "description": "The tool the tap runs.",
+                                  "type": "object",
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "http",
+                                        "code"
+                                      ]
+                                    },
+                                    "id": {
+                                      "description": "The tool's id (BigInt string).",
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "args": {
+                                  "description": "The value of each argument of the tool. `{{data.<field>}}` is replaced by that field of the dispatch data, and a value that is only that placeholder keeps the field's type.",
+                                  "type": "object",
+                                  "patternProperties": {
+                                    "^(.*)$": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "handoffTeamId": {
+                                  "description": "A Chatwoot team to hand the conversation to after a success. Skipped while a person holds the conversation.",
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "anyOf": [
+                                        {
+                                          "format": "integer",
+                                          "default": 0,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "labels": {
+                                  "maxItems": 10,
+                                  "description": "Labels added to the conversation after a success, keeping the ones it has.",
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "resolve": {
+                                  "description": "Resolve the conversation after a success.",
+                                  "type": "boolean"
+                                },
+                                "reply": {
+                                  "description": "What the customer receives.",
+                                  "type": "object",
+                                  "required": [
+                                    "success",
+                                    "failure"
+                                  ],
+                                  "properties": {
+                                    "success": {
+                                      "description": "The text the customer gets when the tool succeeds.",
+                                      "type": "string"
+                                    },
+                                    "failure": {
+                                      "description": "The text the customer gets when the tool fails (an error, or an HTTP status outside 2xx).",
+                                      "type": "string"
+                                    },
+                                    "field": {
+                                      "description": "A path into the tool's answer (`a.b.0.c`) whose value is sent instead of the success text. The success text when the field is missing.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  }
+                                }
+                              }
                             }
-                          }
+                          ]
                         }
                       }
                     }
@@ -34611,7 +35443,7 @@
           "Resources"
         ],
         "summary": "List proactive message dispatches",
-        "description": "The definition's recent dispatches, newest first, with status and the reason one stopped.",
+        "description": "The definition's recent dispatches, newest first, with status, the reason one stopped and each tap on its options with its outcome.",
         "parameters": [
           {
             "name": "id",

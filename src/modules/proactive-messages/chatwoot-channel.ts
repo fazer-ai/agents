@@ -10,12 +10,17 @@ import {
   type LoadChatwootClientDeps,
   loadChatwootClient,
 } from "@/modules/chatwoot/instance";
+import { withConversationLabels } from "@/modules/chatwoot/labels";
+import { parseLiveConversation } from "@/modules/chatwoot/normalize";
+import type { NormalizedChatwootMessage } from "@/modules/chatwoot/types";
 import { findLandedMessage } from "@/modules/split/service";
 import {
   inboxSupportsTemplates,
   type LocatedConversation,
   type ProactiveChannel,
+  type ProactiveConversationActions,
   type ProactiveInbox,
+  type ProactiveTapSignal,
 } from "./channel";
 
 // The Chatwoot side of a proactive message: the contact by phone, the conversation Chatwoot would put
@@ -39,6 +44,26 @@ export function chooseConversation(
   let best: number | null = null;
   for (const c of candidates) if (best === null || c.id > best) best = c.id;
   return best;
+}
+
+// A tap on a button, as the fork records it on the incoming message (`content_attributes.button_reply`
+// beside `in_reply_to`), or null for a typed message, a quote with no tap, or a message that names no
+// quoted one.
+export function chatwootTapOf(
+  message: Pick<
+    NormalizedChatwootMessage,
+    "id" | "messageType" | "private" | "inReplyTo" | "buttonReply"
+  > | null,
+): ProactiveTapSignal | null {
+  if (message?.messageType !== "incoming" || message.private) return null;
+  const button = message.buttonReply;
+  if (!button || message.id === null || message.inReplyTo == null) return null;
+  return {
+    messageId: message.id,
+    inReplyTo: message.inReplyTo,
+    buttonId: button.id,
+    title: button.title,
+  };
 }
 
 export interface ChatwootChannelDeps extends LoadChatwootClientDeps {
@@ -217,23 +242,12 @@ export function chatwootProactiveChannel(p: {
     },
 
     async sendTemplate(conversation, payload, sendId) {
-      const bot = await runScopedOn(base, sysCtx(p.tenantId), (db) =>
-        db.chatwootAgentBot.findFirst({
-          where: {
-            chatwootInstanceId: conversation.chatwootInstanceId,
-            agentId: p.agentId,
-          },
-          select: { accessToken: true },
-        }),
-      );
-      if (!bot)
-        throw new Error(
-          "the agent has no bot on this Chatwoot account to send as",
-        );
-      const client = await loadChatwootClient(
+      const client = await botClient(
+        base,
         p.tenantId,
+        p.agentId,
         conversation.chatwootInstanceId,
-        { ...clientDeps, botToken: decryptJson<string>(bot.accessToken) },
+        clientDeps,
       );
       const res = await client.sendTemplate(
         conversation.chatwootConversationId,
@@ -252,6 +266,96 @@ export function chatwootProactiveChannel(p: {
         null,
       );
       return v.known ? { known: true, id: v.id } : { known: false };
+    },
+  };
+}
+
+// A client acting as the agent's own bot on the account, so what it writes is the agent's and never
+// read as a person taking the conversation.
+async function botClient(
+  base: PrismaClient,
+  tenantId: bigint,
+  agentId: bigint,
+  instanceId: bigint,
+  clientDeps: LoadChatwootClientDeps,
+): Promise<ChatwootClient> {
+  const bot = await runScopedOn(base, sysCtx(tenantId), (db) =>
+    db.chatwootAgentBot.findFirst({
+      where: { chatwootInstanceId: instanceId, agentId },
+      select: { accessToken: true },
+    }),
+  );
+  if (!bot)
+    throw new Error("the agent has no bot on this Chatwoot account to send as");
+  return loadChatwootClient(tenantId, instanceId, {
+    ...clientDeps,
+    botToken: decryptJson<string>(bot.accessToken),
+  });
+}
+
+// A fixed action's writes in the conversation, as the agent's bot.
+export function chatwootConversationActions(p: {
+  tenantId: bigint;
+  agentId: bigint;
+  deps?: ChatwootChannelDeps;
+}): ProactiveConversationActions {
+  const base = p.deps?.base ?? basePrisma;
+  const clientDeps: LoadChatwootClientDeps = {
+    base,
+    ...(p.deps?.makeClient ? { makeClient: p.deps.makeClient } : {}),
+  };
+  const client = (instanceId: bigint) =>
+    botClient(base, p.tenantId, p.agentId, instanceId, clientDeps);
+  return {
+    async reply(conversation, text, sendId) {
+      const c = await client(conversation.chatwootInstanceId);
+      const res = await c.sendMessage(
+        conversation.chatwootConversationId,
+        text,
+        { sendId },
+      );
+      const id = Number((res as { id?: unknown } | null)?.id);
+      return { messageId: Number.isInteger(id) && id > 0 ? id : null };
+    },
+    async handOff(conversation, teamId) {
+      const c = await client(conversation.chatwootInstanceId);
+      await c.assignTeam(conversation.chatwootConversationId, teamId);
+      // NOTE: open is what stops the bot (the attribution gate), as on every hand-over of ours.
+      await c.toggleStatus(conversation.chatwootConversationId, "open");
+    },
+    async addLabels(conversation, labels) {
+      const c = await client(conversation.chatwootInstanceId);
+      // The whole read, merge and write in the conversation's label queue: Chatwoot replaces the set
+      // on every write, so a writer outside it erases what another one added meanwhile.
+      await withConversationLabels(
+        p.tenantId,
+        conversation.chatwootConversationId,
+        async () => {
+          const current = await c.getConversationLabels(
+            conversation.chatwootConversationId,
+          );
+          const next = [...new Set([...current, ...labels])];
+          if (next.length === current.length) return;
+          await c.setConversationLabels(
+            conversation.chatwootConversationId,
+            next,
+          );
+        },
+      );
+    },
+    async heldByPerson(conversation) {
+      const c = await client(conversation.chatwootInstanceId);
+      const live = parseLiveConversation(
+        await c.getConversation(conversation.chatwootConversationId),
+      );
+      // An answer without `meta` says nothing of who holds it, which is no read at all.
+      if (live === null || !live.assigneeStated)
+        throw new Error("the conversation could not be read from Chatwoot");
+      return live.assigneeType === "User";
+    },
+    async resolve(conversation) {
+      const c = await client(conversation.chatwootInstanceId);
+      await c.toggleStatus(conversation.chatwootConversationId, "resolved");
     },
   };
 }

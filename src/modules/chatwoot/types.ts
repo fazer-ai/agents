@@ -69,6 +69,10 @@ export interface NormalizedChatwootMessage {
   // The id of the message this one quotes/replies-to (content_attributes.in_reply_to), so the agent
   // gets the referenced context. Resolved against the conversation history when available.
   inReplyTo?: number | null;
+  // content_attributes.button_reply: the customer tapped a button of the quoted message (a template's
+  // quick reply, an interactive button or a list row) rather than typing. `id` is the button's payload,
+  // which WhatsApp fills with the title when the template set none. Null on a typed message.
+  buttonReply?: { type: string; id: string; title: string } | null;
   // True when this message is an emoji reaction (content_attributes.is_reaction). `content` is the
   // emoji and `inReplyTo` points at the reacted-to message. Rendered as a context marker for the agent.
   isReaction?: boolean;

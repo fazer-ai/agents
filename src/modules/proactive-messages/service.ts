@@ -15,6 +15,7 @@ import {
 } from "./channel";
 import { chatwootProactiveChannel } from "./chatwoot-channel";
 import {
+  optionKey,
   type ProactiveDefinitionInput,
   type ProactiveDefinitionPatch,
   type ProactiveDefinitionWrite,
@@ -25,7 +26,7 @@ import {
   readProactiveOptions,
   readProactiveTemplate,
 } from "./definition";
-import { proactiveTemplateProblem } from "./template";
+import { proactiveOptionsProblem, proactiveTemplateProblem } from "./template";
 
 // The definitions an operator registers on an agent (docs/proactive-messages.md), and the dispatch
 // history the console lists under each. One core for the three transports: the REST routes, the MCP
@@ -47,6 +48,22 @@ export interface ProactiveDefinitionDto {
   updatedAt: Date;
 }
 
+// A customer's tap on one of the dispatch's options, and what came of it.
+export interface ProactiveTapDto {
+  optionIndex: number;
+  optionText: string;
+  behavior: string;
+  // `running`, `succeeded`, `failed`, `repeated`, `repeat_unsent` or `agent`.
+  outcome: string;
+  toolName: string | null;
+  // For a sensitive tool, only a status line or an error class (action.ts).
+  detail: string | null;
+  // Null for a sensitive tool's tap: the text can be a field of its answer.
+  replyText: string | null;
+  sensitive: boolean;
+  createdAt: Date;
+}
+
 export interface ProactiveDispatchDto {
   id: string;
   eventId: string;
@@ -59,6 +76,8 @@ export interface ProactiveDispatchDto {
   sentAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  // Oldest first. Empty on a dispatch nobody answered with a tap.
+  taps: ProactiveTapDto[];
 }
 
 const SELECT = {
@@ -216,26 +235,21 @@ async function assertTemplateUsable(
       problem.params,
       "template",
     );
-  const def = defs.find(
-    (d) =>
-      d.name === template.name &&
-      d.language.toLowerCase() === template.language.toLowerCase(),
-  );
-  for (const o of options) {
-    const button = def?.buttons[o.index];
-    if (def && button?.type !== "QUICK_REPLY")
-      throw new AppError(
-        `option ${o.index + 1} names no quick-reply button of template "${template.name}"`,
-        400,
-        "errors.proactiveOptionNoButton",
-        { index: o.index + 1, name: template.name },
-        "options",
-      );
-  }
+  // The same check the dispatch asks again before a send (template.ts).
+  const optionsProblem = proactiveOptionsProblem(template, options, defs);
+  if (optionsProblem)
+    throw new AppError(
+      optionsProblem.message,
+      400,
+      `errors.${optionsProblem.key}`,
+      optionsProblem.params,
+      "options",
+    );
 }
 
 function assertOptionsDistinct(options: ProactiveOption[]): void {
   const seen = new Set<number>();
+  const texts = new Set<string>();
   for (const o of options) {
     if (seen.has(o.index))
       throw new AppError(
@@ -246,7 +260,81 @@ function assertOptionsDistinct(options: ProactiveOption[]): void {
         "options",
       );
     seen.add(o.index);
+    // Checked whether or not the template can be read now: a tap on a text two options share names
+    // neither.
+    const key = optionKey(o.text);
+    if (texts.has(key))
+      throw new AppError(
+        `two options read "${o.text}"`,
+        400,
+        "errors.proactiveOptionTextRepeated",
+        { text: o.text },
+        "options",
+      );
+    texts.add(key);
   }
+}
+
+// A fixed action names one of the workspace's own tools: a reference to a tool that does not exist
+// is refused at the save, not discovered at the customer's tap.
+async function assertActionToolsExist(
+  db: ScopedDb,
+  options: ProactiveOption[],
+): Promise<void> {
+  for (const o of options) {
+    if (o.behavior.type !== "action") continue;
+    const { kind, id } = o.behavior.tool;
+    // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
+    const where = { id: BigInt(id) };
+    const found =
+      kind === "code"
+        ? await db.codeToolDefinition.findUnique({
+            where,
+            select: { id: true },
+          })
+        : await db.toolDefinition.findUnique({ where, select: { id: true } });
+    if (!found)
+      throw new AppError(
+        `option ${o.index + 1} runs a tool that does not exist in this workspace`,
+        400,
+        "errors.proactiveOptionToolMissing",
+        { index: o.index + 1 },
+        "options",
+      );
+  }
+}
+
+// A Chatwoot team id belongs to one account. A patch that moves the definition to an inbox of another
+// account and leaves `options` as stored would carry the old account's team ids into the new one,
+// where the same number can name another team: refused until the options say again (or drop) the
+// team, as the contact-auth hand-over refuses a team picked in another account (webhook.ts).
+async function assertTeamsStayInAccount(
+  db: ScopedDb,
+  current: ProactiveDefinitionDto,
+  patch: Record<string, unknown>,
+  next: ProactiveInbox,
+): Promise<void> {
+  if (patch.options !== undefined) return;
+  const withTeam = current.options.find(
+    (o) => o.behavior.type === "action" && o.behavior.handoffTeamId !== null,
+  );
+  if (!withTeam) return;
+  const before =
+    current.inboxId === null
+      ? null
+      : await db.inbox.findUnique({
+          // biome-ignore lint/plugin/no-bigint-cast: the definition's own inbox, read back as a string.
+          where: { id: BigInt(current.inboxId) },
+          select: { chatwootInstanceId: true },
+        });
+  if (before?.chatwootInstanceId === next.chatwootInstanceId) return;
+  throw new AppError(
+    `option ${withTeam.index + 1} hands over to a team of another Chatwoot account; send the options again with a team of this inbox's account, or without one`,
+    400,
+    "errors.proactiveOptionTeamOtherAccount",
+    { index: withTeam.index + 1 },
+    "options",
+  );
 }
 
 function definitionChanged(): AppError {
@@ -312,6 +400,7 @@ export async function assertProactiveDefinitionCreatable(
       select: { id: true },
     });
     if (taken) throw keyTaken(data.key);
+    await assertActionToolsExist(db, data.options);
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
     return requireAgentInbox(db, agentId, BigInt(data.inboxId));
   });
@@ -402,8 +491,11 @@ export async function assertProactiveDefinitionUpdatable(
       });
       if (taken) throw keyTaken(merged.key);
     }
+    await assertActionToolsExist(db, merged.options);
     // biome-ignore lint/plugin/no-bigint-cast: the schema admits only digits.
-    return requireAgentInbox(db, agentId, BigInt(merged.inboxId));
+    const next = await requireAgentInbox(db, agentId, BigInt(merged.inboxId));
+    await assertTeamsStayInAccount(db, current, data, next);
+    return next;
   });
   const channel = channelOf(ctx, agentId, deps);
   await assertTemplateUsable(channel, inbox, merged.template, merged.options);
@@ -481,6 +573,7 @@ export async function deleteProactiveDefinition(
 }
 
 export const DISPATCH_LIST_MAX = 100;
+const TAPS_PER_DISPATCH_MAX = 20;
 
 // The definition's recent dispatches, newest first: what the console lists with each one's state and
 // the reason it stopped.
@@ -501,6 +594,12 @@ export async function listProactiveDispatches(
       where: { definitionId },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take,
+      include: {
+        taps: {
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          take: TAPS_PER_DISPATCH_MAX,
+        },
+      },
     });
     return rows.map(dispatchDto);
   });
@@ -518,6 +617,17 @@ export function dispatchDto(r: {
   sentAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  taps?: Array<{
+    optionIndex: number;
+    optionText: string;
+    behavior: string;
+    outcome: string;
+    toolName: string | null;
+    detail: string | null;
+    replyText: string | null;
+    sensitive: boolean;
+    createdAt: Date;
+  }>;
 }): ProactiveDispatchDto {
   return {
     id: String(r.id),
@@ -531,6 +641,17 @@ export function dispatchDto(r: {
     sentAt: r.sentAt,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
+    taps: (r.taps ?? []).map((t) => ({
+      optionIndex: t.optionIndex,
+      optionText: t.optionText,
+      behavior: t.behavior,
+      outcome: t.outcome,
+      toolName: t.toolName,
+      detail: t.detail,
+      replyText: t.sensitive ? null : t.replyText,
+      sensitive: t.sensitive,
+      createdAt: t.createdAt,
+    })),
   };
 }
 

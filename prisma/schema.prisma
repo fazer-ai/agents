@@ -236,6 +236,7 @@ model Tenant {
   occurrenceSweepCursors        OccurrenceSweepCursor[]
   proactiveDefinitions          ProactiveMessageDefinition[]
   proactiveDispatches           ProactiveDispatch[]
+  proactiveTaps                 ProactiveTap[]
   occurrenceFlagEpisodes        OccurrenceFlagEpisode[]
 
   @@map("tenants")
@@ -2539,11 +2540,52 @@ model ProactiveDispatch {
   tenant              Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   integrationInstance IntegrationInstance         @relation(fields: [integrationInstanceId], references: [id], onDelete: Cascade)
   definition          ProactiveMessageDefinition? @relation(fields: [definitionId], references: [id], onDelete: SetNull)
+  taps                ProactiveTap[]
 
   @@unique([tenantId, integrationInstanceId, eventId])
   @@index([definitionId, createdAt])
   @@index([chatwootInstanceId, chatwootMessageId])
   @@map("proactive_dispatches")
+}
+
+// A customer's tap on an option of a proactive message (docs/proactive-messages.md), one row per
+// tapped message, so a second delivery of the same message (Chatwoot sends one per bot route) finds
+// this row and does nothing. `runKey` (`<dispatch id>:<option index>`) is set only on the tap that runs
+// a fixed action, and its uniqueness is what lets each option of a dispatch run at most once: a second
+// tap on the same option cannot take the key and repeats the text the first one sent. `outcome` is
+// `running`, `succeeded`, `failed`, `repeated` or `agent`; `detail` says what the tool answered or why
+// it failed, and `replyText` is the text the customer received.
+model ProactiveTap {
+  id                 BigInt    @id @default(autoincrement())
+  tenantId           BigInt    @map("tenant_id")
+  dispatchId         BigInt    @map("dispatch_id")
+  chatwootInstanceId BigInt    @map("chatwoot_instance_id")
+  chatwootMessageId  Int       @map("chatwoot_message_id")
+  optionIndex        Int       @map("option_index")
+  optionText         String    @map("option_text")
+  behavior           String
+  runKey             String?   @unique @map("run_key")
+  outcome            String
+  toolName           String?   @map("tool_name")
+  detail             String?
+  // The text the customer got for this tap, null when none reached them (or, for a sensitive tool,
+  // when it came from a field of the tool's answer).
+  replyText          String?   @map("reply_text")
+  // The text a later tap on the same option resends, kept whether or not this tap's own send got
+  // through. A sensitive tool's answer field is never kept here: then the fixed success text is.
+  answerText         String?   @map("answer_text")
+  // The tool's `sensitive` switch at the run: the console and the API leave out `detail` and
+  // `replyText` of such a tap, and a later tap's record carries the sensitive mark.
+  sensitive          Boolean   @default(false)
+  createdAt          DateTime  @default(now()) @map("created_at")
+  finishedAt         DateTime? @map("finished_at")
+
+  tenant   Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  dispatch ProactiveDispatch @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, chatwootInstanceId, chatwootMessageId])
+  @@index([dispatchId, createdAt])
+  @@map("proactive_taps")
 }
 
 model ConversionEvent {

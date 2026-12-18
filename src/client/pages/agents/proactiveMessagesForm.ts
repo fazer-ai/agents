@@ -1,6 +1,11 @@
 // The proactive message form's state and what it sends (./ProactiveMessagesTab.tsx). Pure, so the
 // mapping from the template's variables to the body the API takes is testable without a browser.
 
+import type {
+  ProactiveActionBehavior,
+  ProactiveOptionBehavior,
+} from "@/modules/proactive-messages/definition";
+
 export interface ProactiveTemplateDef {
   name: string;
   language: string;
@@ -23,7 +28,17 @@ export interface ProactiveInboxView {
 export interface ProactiveOptionView {
   index: number;
   text: string;
-  behavior: { type: "agent" };
+  behavior: ProactiveOptionBehavior;
+}
+
+// A tool a fixed action can run, as the picker lists it: an HTTP tool or a code tool of the
+// workspace, with the arguments it declares.
+export interface ActionToolView {
+  kind: "http" | "code";
+  id: string;
+  label: string;
+  enabled: boolean;
+  argNames: string[];
 }
 
 export interface ProactiveForm {
@@ -116,7 +131,13 @@ export function formFromTemplate(
     ),
     options: t.buttons.flatMap((b, index) =>
       b.type === "QUICK_REPLY"
-        ? [{ index, text: b.text, behavior: { type: "agent" as const } }]
+        ? [
+            {
+              index,
+              text: b.text,
+              behavior: { type: "agent" } as ProactiveOptionBehavior,
+            },
+          ]
         : [],
     ),
   };
@@ -135,7 +156,11 @@ export function formFromDefinition(d: {
     headerFields: string[];
     buttonFields: string[];
   } | null;
-  options: Array<{ index: number; text: string; behavior: { type: string } }>;
+  options: Array<{
+    index: number;
+    text: string;
+    behavior: ProactiveOptionBehavior;
+  }>;
   answerWindowHours: number;
 }): ProactiveForm {
   return {
@@ -153,7 +178,7 @@ export function formFromDefinition(d: {
     options: d.options.map((o) => ({
       index: o.index,
       text: o.text,
-      behavior: { type: "agent" as const },
+      behavior: o.behavior,
     })),
     answerWindowHours: String(d.answerWindowHours),
   };
@@ -184,7 +209,98 @@ export function proactiveFormReady(
 ): boolean {
   if (!form.key.trim() || !form.name.trim() || !form.inboxId) return false;
   if (!inbox?.supportsTemplates) return false;
+  if (form.options.some((o) => optionProblem(o) !== null)) return false;
   return form.templateKey !== "" && form.templateName !== "";
+}
+
+// The argument names a tool declares: the keys of its field map, less the fields an HTTP tool fills
+// with a fixed value, which the runtime sends without asking for them.
+export function toolArgNames(inputSchema: unknown): string[] {
+  if (!inputSchema || typeof inputSchema !== "object") return [];
+  return Object.entries(inputSchema as Record<string, unknown>)
+    .filter(
+      ([, v]) =>
+        !(
+          v &&
+          typeof v === "object" &&
+          (v as { source?: unknown }).source === "fixed"
+        ),
+    )
+    .map(([k]) => k);
+}
+
+// A fresh fixed action, with no tool picked yet.
+export function emptyActionBehavior(): ProactiveActionBehavior {
+  return {
+    type: "action",
+    tool: { kind: "http", id: "" },
+    args: {},
+    handoffTeamId: null,
+    labels: [],
+    resolve: false,
+    reply: { success: "", failure: "", field: null },
+  };
+}
+
+// The option switched between a fixed action and the agent. Switching back to the agent drops the
+// action's settings, so nothing hidden is saved.
+export function withBehaviorType(
+  option: ProactiveOptionView,
+  type: "agent" | "action",
+): ProactiveOptionView {
+  if (option.behavior.type === type) return option;
+  return {
+    ...option,
+    behavior: type === "agent" ? { type: "agent" } : emptyActionBehavior(),
+  };
+}
+
+// A tool picked for a fixed action: one argument per name it declares, each starting mapped to the
+// data field of the same name, and a value already typed for a name the new tool also has kept.
+export function withActionTool(
+  behavior: ProactiveActionBehavior,
+  tool: Pick<ActionToolView, "kind" | "id" | "argNames"> | null,
+): ProactiveActionBehavior {
+  if (!tool) return { ...behavior, tool: { kind: "http", id: "" }, args: {} };
+  const args: Record<string, string> = {};
+  for (const name of tool.argNames)
+    args[name] = behavior.args[name] ?? `{{data.${name}}}`;
+  return { ...behavior, tool: { kind: tool.kind, id: tool.id }, args };
+}
+
+// Why an option cannot be saved yet, or null: a fixed action needs a tool and both answer texts.
+export function optionProblem(
+  option: ProactiveOptionView,
+): "tool" | "success" | "failure" | null {
+  const b = option.behavior;
+  if (b.type !== "action") return null;
+  if (!b.tool.id) return "tool";
+  if (!b.reply.success.trim()) return "success";
+  if (!b.reply.failure.trim()) return "failure";
+  return null;
+}
+
+export function toolPickerValue(t: { kind: string; id: string }): string {
+  return t.id ? `${t.kind}:${t.id}` : "";
+}
+
+export function tapOutcomeVariant(
+  outcome: string,
+): "success" | "info" | "warning" | "error" | "secondary" {
+  switch (outcome) {
+    case "succeeded":
+      return "success";
+    case "running":
+      return "info";
+    case "repeated":
+      return "warning";
+    case "repeat_unsent":
+      return "error";
+    case "failed":
+      return "error";
+    default:
+      return "secondary";
+  }
 }
 
 // The receptor address shown for the integration picked: only the one fetched FOR it, so a switch
@@ -212,7 +328,29 @@ export function proactiveFormBody(f: ProactiveForm) {
       headerFields: f.headerFields.map((x) => x.trim()),
       buttonFields: f.buttonFields.map((x) => x.trim()),
     },
-    options: f.options,
+    options: f.options.map((o) =>
+      o.behavior.type === "action"
+        ? {
+            ...o,
+            behavior: {
+              ...o.behavior,
+              args: Object.fromEntries(
+                Object.entries(o.behavior.args)
+                  .map(([k, v]) => [k, v.trim()] as const)
+                  .filter(([, v]) => v !== ""),
+              ),
+              labels: o.behavior.labels
+                .map((l) => l.trim())
+                .filter((l) => l !== ""),
+              reply: {
+                success: o.behavior.reply.success.trim(),
+                failure: o.behavior.reply.failure.trim(),
+                field: o.behavior.reply.field?.trim() || null,
+              },
+            },
+          }
+        : o,
+    ),
     answerWindowHours: Number(f.answerWindowHours) || 168,
   };
 }

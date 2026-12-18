@@ -2,14 +2,20 @@ import { describe, expect, test } from "bun:test";
 import {
   emptyProactiveForm,
   examplePayload,
+  formFromDefinition,
   formFromTemplate,
+  optionProblem,
   type ProactiveTemplateDef,
   proactiveFormBody,
   proactiveFormReady,
   receptorUrlFor,
   templateVariables,
+  toolArgNames,
+  withActionTool,
+  withBehaviorType,
   withoutTemplate,
 } from "@/client/pages/agents/proactiveMessagesForm";
+import type { ProactiveActionBehavior } from "@/modules/proactive-messages/definition";
 
 const named: ProactiveTemplateDef = {
   name: "lembrete",
@@ -130,5 +136,120 @@ describe("the receptor address follows the integration picked", () => {
     expect(receptorUrlFor(fetched, "1")).toBe("https://a.test/in/1");
     expect(receptorUrlFor(fetched, "2")).toBeNull();
     expect(receptorUrlFor(null, "2")).toBeNull();
+  });
+});
+
+describe("what a tap on an option does, in the form", () => {
+  const confirm = {
+    index: 0,
+    text: "Confirmar",
+    behavior: { type: "agent" as const },
+  };
+
+  test("a fixed action starts with no tool, and the form waits for a tool and both texts", () => {
+    const inbox = { supportsTemplates: true };
+    const base = {
+      ...formFromTemplate(emptyProactiveForm([]), named),
+      key: "lembrete",
+      name: "Lembrete",
+      inboxId: "1",
+    };
+    const action = withBehaviorType(confirm, "action");
+    expect(optionProblem(action)).toBe("tool");
+    const withTool = {
+      ...action,
+      behavior: withActionTool(action.behavior as ProactiveActionBehavior, {
+        kind: "code",
+        id: "9",
+        argNames: ["appointment_id", "note"],
+      }),
+    };
+    expect(optionProblem(withTool)).toBe("success");
+    expect(proactiveFormReady({ ...base, options: [withTool] }, inbox)).toBe(
+      false,
+    );
+    const done = {
+      ...withTool,
+      behavior: {
+        ...(withTool.behavior as ProactiveActionBehavior),
+        reply: { success: "Confirmada!", failure: "Não deu.", field: null },
+      },
+    };
+    expect(optionProblem(done)).toBeNull();
+    expect(proactiveFormReady({ ...base, options: [done] }, inbox)).toBe(true);
+  });
+
+  test("a picked tool maps each of its arguments to the data field of the same name, keeping what was typed", () => {
+    const b = withActionTool(
+      {
+        ...(withBehaviorType(confirm, "action")
+          .behavior as ProactiveActionBehavior),
+        args: { note: "fixo" },
+      },
+      { kind: "http", id: "3", argNames: ["appointment_id", "note"] },
+    );
+    expect(b.tool).toEqual({ kind: "http", id: "3" });
+    expect(b.args).toEqual({
+      appointment_id: "{{data.appointment_id}}",
+      note: "fixo",
+    });
+  });
+
+  test("an HTTP tool's fixed fields are not arguments to map", () => {
+    expect(
+      toolArgNames({
+        appointment_id: { type: "number", source: "ai" },
+        token: { type: "string", source: "fixed", value: "{{secret}}" },
+        note: { type: "string" },
+      }),
+    ).toEqual(["appointment_id", "note"]);
+  });
+
+  test("switching back to the agent drops the action, and the body sends trimmed settings", () => {
+    const action = {
+      ...confirm,
+      behavior: {
+        ...(withBehaviorType(confirm, "action")
+          .behavior as ProactiveActionBehavior),
+        tool: { kind: "http" as const, id: "3" },
+        args: { appointment_id: " {{data.appointment_id}} ", note: "  " },
+        labels: [" confirmado ", ""],
+        reply: { success: " Ok! ", failure: " Não. ", field: "  " },
+      },
+    };
+    expect(withBehaviorType(action, "agent").behavior).toEqual({
+      type: "agent",
+    });
+    const body = proactiveFormBody({
+      ...emptyProactiveForm([]),
+      options: [action],
+    });
+    expect(body.options[0]?.behavior).toMatchObject({
+      args: { appointment_id: "{{data.appointment_id}}" },
+      labels: ["confirmado"],
+      reply: { success: "Ok!", failure: "Não.", field: null },
+    });
+  });
+
+  test("a saved fixed action comes back into the form as it was", () => {
+    const behavior: ProactiveActionBehavior = {
+      type: "action",
+      tool: { kind: "code", id: "9" },
+      args: { id: "{{data.id}}" },
+      handoffTeamId: 4,
+      labels: ["confirmado"],
+      resolve: true,
+      reply: { success: "Ok", failure: "Não", field: "msg" },
+    };
+    const f = formFromDefinition({
+      key: "k",
+      name: "n",
+      inboxId: "1",
+      description: "",
+      template: null,
+      options: [{ index: 0, text: "Confirmar", behavior }],
+      answerWindowHours: 24,
+    });
+    expect(f.options[0]?.behavior).toEqual(behavior);
   });
 });

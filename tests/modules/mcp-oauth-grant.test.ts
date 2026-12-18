@@ -522,6 +522,60 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     await expect(refresh(c.refreshToken)).rejects.toThrow();
   });
 
+  test("a refresh waits for a disconnect that takes no grant lock but deletes the approval", async () => {
+    const first = await grant();
+    await suDb.mcpOAuthClientApproval.create({
+      data: { userId, clientId: CLIENT, scopes: ["mcp:read"] },
+    });
+    const holder = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: suUrl as string }),
+    });
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    let locked: () => void = () => {};
+    const isLocked = new Promise<void>((r) => {
+      locked = r;
+    });
+    let holderPid = 0;
+    const held = holder.$transaction(async (tx) => {
+      await tx.mcpOAuthClientApproval.deleteMany({
+        where: { userId, clientId: CLIENT },
+      });
+      holderPid = await backendPid(tx);
+      locked();
+      await released;
+      await tx.mcpOAuthRefreshToken.updateMany({
+        where: { userId, clientId: CLIENT, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    });
+    try {
+      await isLocked;
+      let settled = false;
+      const pending = refresh(first.refreshToken).finally(() => {
+        settled = true;
+      });
+      pending.catch(() => {});
+      await until(
+        "the refresh to finish or to wait on the deleted approval",
+        async () => settled || (await blockedBy(holderPid)),
+      );
+      expect(settled).toBe(false);
+      release();
+      await held;
+      await expect(pending).rejects.toThrow();
+    } finally {
+      release();
+      await held.catch(() => {});
+      await holder.$disconnect();
+      await suDb.mcpOAuthClientApproval.deleteMany({
+        where: { userId, clientId: CLIENT },
+      });
+    }
+  });
+
   test("a rotated token whose successor was not derived from it is refused without revoking the live successor", async () => {
     const first = await grant();
     const rotated = await refresh(first.refreshToken);

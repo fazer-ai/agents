@@ -10,7 +10,7 @@ import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
 import { AppError } from "@/lib/errors";
 import { roleIn } from "@/lib/tenancy/role-in";
-import { lockClientShared, lockGrant } from "./grant-lock";
+import { lockApprovalShared, lockClientShared, lockGrant } from "./grant-lock";
 import { mcpResourceId } from "./metadata";
 import { grantableScopes, issueAccessToken } from "./tokens";
 
@@ -276,6 +276,7 @@ export async function refreshAccessToken(
     async (tx): Promise<RefreshOutcome> => {
       await lockClientShared(tx, row.clientId);
       await lockGrant(tx, row.clientId, row.userId);
+      await lockApprovalShared(tx, row.clientId, row.userId);
       // Re-read the token under its row lock: two refreshes with the same token serialize
       // here, and the second one sees the first one's rotation and takes the reuse branch.
       const [held] = await tx.$queryRaw<

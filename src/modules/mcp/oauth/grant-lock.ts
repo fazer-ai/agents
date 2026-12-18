@@ -16,6 +16,18 @@ export async function lockGrant(
     hashtext('mcp-oauth-grant'), hashtext(${clientId} || ':' || ${String(userId)}))`;
 }
 
+// The approval row of the user on the client, read in share mode: a disconnect deletes it first, so
+// one that takes no grant lock (the previous image during a rolling upgrade) still waits for a
+// refresh in flight to commit before it revokes, and then sees what that refresh issued.
+export async function lockApprovalShared(
+  db: LockDb,
+  clientId: string,
+  userId: bigint,
+): Promise<void> {
+  await db.$queryRaw`SELECT 1 FROM mcp_oauth_client_approvals
+     WHERE client_id = ${clientId} AND user_id = ${userId} FOR SHARE`;
+}
+
 // The client row, read in share mode: deleting a client locks it for update, so a refresh holding it
 // finishes before the delete revokes, and one arriving after the delete finds nothing to lock.
 export async function lockClientShared(

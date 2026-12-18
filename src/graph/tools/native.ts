@@ -2875,10 +2875,10 @@ function kanbanMoveTool(ctx: ToolCtx) {
 // what changed. Field set CONFIRMED against the Pro fork chatwoot-pro-main (tasks#update task_params +
 // Task::PRIORITIES). Moving steps, labels, attributes and the monetary `value` have their own tools, so
 // they are deliberately out of scope here. No linked card ⇒ the tool says so and does nothing.
-function updateKanbanTaskTool(ctx: ToolCtx, offers: Offers = everyTool) {
+function updateKanbanTaskTool(ctx: ToolCtx) {
   const k = ctx.kanban;
   const baseDescription = k
-    ? `Change fields of this conversation's kanban card: title, description, priority, start date, due date. The team sees the change on the kanban board. Pass only the fields that change: each one replaces the current value, shown in \`<current_card>\` below.${offers("kanban_move_card") ? " To move the card to another step use kanban_move_card." : " This tool does not move the card to another step."} Labels and custom attributes have their own tools.`
+    ? `Update this conversation's kanban card: its title, description, priority (one of urgent/high/medium/low) and/or scheduled dates. Provide ONLY the fields you want to change; the card's current values are shown in \`<current_card>\` below. Dates are ISO 8601 (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00") and the start date must not be after the due date. To move the card between funnel steps, add a label, set a custom attribute or change the amount, use the dedicated tools instead.`
     : "Change fields of this conversation's kanban card. This conversation has no kanban card, so this tool does nothing.";
   const contextXml = k ? kanbanCardFieldsXml(k) : undefined;
   return nativeTool(
@@ -2938,11 +2938,7 @@ function updateKanbanTaskTool(ctx: ToolCtx, offers: Offers = everyTool) {
           .string()
           .max(5000)
           .optional()
-          .describe(
-            k
-              ? `Replaces the whole card description. The one in \`<current_card>\` may be cut short, so do not rewrite it from that excerpt to add a line${offers("private_note") ? ": leave a private_note instead." : "."}`
-              : "Replaces the whole card description.",
-          ),
+          .describe("New card description."),
         priority: z
           .enum(["urgent", "high", "medium", "low"])
           .optional()
@@ -2950,15 +2946,11 @@ function updateKanbanTaskTool(ctx: ToolCtx, offers: Offers = everyTool) {
         dueDate: z
           .string()
           .optional()
-          .describe(
-            'Due date, ISO 8601 date or date-time (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00"). Not before the start date.',
-          ),
+          .describe("Due date, ISO 8601 (date or datetime)."),
         startDate: z
           .string()
           .optional()
-          .describe(
-            "Start date, same format as the due date. Not after the due date.",
-          ),
+          .describe("Start date, ISO 8601 (date or datetime)."),
       }),
     },
   );
@@ -4530,7 +4522,7 @@ export function buildChannelNativeTools(
     setConversationPriorityTool(ctx),
     resolveConversationTool(ctx),
     kanbanMoveTool(ctx),
-    updateKanbanTaskTool(ctx, offers),
+    updateKanbanTaskTool(ctx),
     setVoicePreferenceTool(ctx),
     reactToMessageTool(ctx),
     quoteMessageTool(ctx),

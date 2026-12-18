@@ -745,7 +745,7 @@ describe("native tools", () => {
     expect(desc).toContain(
       "Operator guidance: Nunca renomeie o card sem confirmação.",
     );
-    const capability = desc.indexOf("Change fields of this conversation");
+    const capability = desc.indexOf("Update this conversation's kanban card");
     expect(capability).toBeGreaterThanOrEqual(0);
     expect(capability).toBeLessThan(desc.indexOf("Operator guidance:"));
   });

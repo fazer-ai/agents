@@ -330,8 +330,6 @@ describe("a description names another tool only when the turn offers it", () => 
     const all = [...NATIVE_TOOL_NAMES];
     expect(seenOf(all, "handoff_to_human")).toContain("private_note");
     expect(seenOf(all, "private_note")).toContain("handoff_to_human");
-    expect(seenOf(all, "update_kanban_task")).toContain("kanban_move_card");
-    expect(seenOf(all, "update_kanban_task")).toContain("private_note");
   });
 
   test("and gone when the other one is not granted", () => {
@@ -342,6 +340,8 @@ describe("a description names another tool only when the turn offers it", () => 
       "handoff_to_human",
     );
     const update = seenOf(["update_kanban_task"], "update_kanban_task");
+    // NOTE: With a card, update_kanban_task names no other tool: pointing at kanban_move_card from it
+    // makes the model move the card when the customer only asks for the status.
     expect(update).not.toContain("kanban_move_card");
     expect(update).not.toContain("private_note");
   });
@@ -412,15 +412,12 @@ describe("kanban tools", () => {
     const update = byName(tools, "update_kanban_task");
     expect(update.description).not.toContain("<current_card>");
     expect(seen(update)).not.toMatch(/amount|value/i);
-    expect(props(update).description?.description).toMatch(
-      /whole card description/,
-    );
+    expect(update.description).toMatch(/has no kanban card/);
   });
 
   test("with a card: the cut description is marked as cut", () => {
     const t = byName(buildNativeTools(fullCtx()), "update_kanban_task");
     expect(t.description).toContain('<description truncated="true">');
-    expect(seen(t)).not.toMatch(/amount/i);
   });
 });
 

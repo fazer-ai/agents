@@ -36,6 +36,9 @@ export interface OutboundHeaderParams {
   rawBody: string;
   // Absent/null → unsigned delivery: no signature and no timestamp go out.
   secret?: string | null;
+  // The subscription's own headers (`resolveWebhookHeaders`). Applied FIRST, so a reserved name that
+  // reached the row another way is overwritten by the delivery's value rather than replacing it.
+  extra?: Record<string, string>;
 }
 
 // Builds the headers of an outbound POST. Every emit site goes through here, so the dual emission
@@ -44,6 +47,7 @@ export function outboundHeaders(
   params: OutboundHeaderParams,
 ): Record<string, string> {
   const headers: Record<string, string> = {
+    ...params.extra,
     "content-type": params.contentType,
     [DELIVERY_HEADER]: params.deliveryId,
     [LEGACY_DELIVERY_HEADER]: params.deliveryId,

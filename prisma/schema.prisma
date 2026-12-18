@@ -2612,6 +2612,9 @@ model WebhookSubscription {
   url       String
   secretRef String?  @map("secret_ref")
   events    String[]
+  // Extra request headers sent on every delivery, [{ name, value } | { name, secretRef }]. A secret
+  // one is a `vault:<id>` reference, read at send time. See src/modules/webhooks/outbound/headers.ts.
+  headers   Json     @default("[]")
   enabled   Boolean  @default(true)
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")

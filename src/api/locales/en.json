@@ -502,6 +502,14 @@
     "voiceInboxNotWhatsapp": "Only a WhatsApp inbox takes calls.",
     "webhookDeliveryNotDead": "Only a dead delivery can be requeued; this one is {{status}}",
     "webhookDeliveryNotFound": "Webhook delivery not found",
+    "webhookHeaderBadName": "\"{{name}}\" is not a valid header name",
+    "webhookHeaderDuplicate": "header \"{{name}}\" is declared twice",
+    "webhookHeaderReserved": "header \"{{name}}\" is set by the delivery itself",
+    "webhookHeadersInvalid": "Invalid headers: {{reason}}.",
+    "webhookHeadersTooMany": "at most {{max}} headers",
+    "webhookHeaderTooLong": "header \"{{name}}\" is longer than {{max}} characters",
+    "webhookHeaderUnsafeCharacter": "header \"{{name}}\" has a character a header cannot carry (printable ASCII only)",
+    "webhookHeaderValueOrSecret": "header \"{{name}}\" needs exactly one of a value or a vault secret",
     "webhookSubscriptionNotFound": "Webhook subscription not found"
   }
 }

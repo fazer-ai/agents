@@ -12874,6 +12874,39 @@
         ],
         "type": "object"
       },
+      "WebhookHeaderDto": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "secretRef": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "secretRef",
+          "value"
+        ],
+        "type": "object"
+      },
       "WebhookSubscriptionDto": {
         "properties": {
           "createdAt": {
@@ -12891,6 +12924,12 @@
           },
           "hasSecret": {
             "type": "boolean"
+          },
+          "headers": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookHeaderDto"
+            },
+            "type": "array"
           },
           "id": {
             "type": "string"
@@ -12918,6 +12957,7 @@
           "enabled",
           "events",
           "hasSecret",
+          "headers",
           "id",
           "secretRef",
           "updatedAt",
@@ -12942,6 +12982,12 @@
           },
           "hasSecret": {
             "type": "boolean"
+          },
+          "headers": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookHeaderDto"
+            },
+            "type": "array"
           },
           "id": {
             "type": "string"
@@ -12979,6 +13025,7 @@
           "enabled",
           "events",
           "hasSecret",
+          "headers",
           "id",
           "secretRef",
           "signingState",
@@ -44585,6 +44632,37 @@
                       "null"
                     ]
                   },
+                  "headers": {
+                    "description": "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
+                    "type": "array",
+                    "items": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "description": "Header name (an HTTP token). `content-type`, `content-length`, `host`, `connection`, `transfer-encoding` and any `x-fazerai-*` or `x-secretaria-*` name are refused: the delivery sets them.",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "Literal value, printable ASCII. Returned on reads; use `secretRef` for anything secret.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "secretRef": {
+                          "description": "Vault reference (`vault:<id>`) whose value is sent as this header. A bearer-token credential is sent as `Bearer <token>`. The value is never returned.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
@@ -44623,6 +44701,37 @@
                       "null"
                     ]
                   },
+                  "headers": {
+                    "description": "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
+                    "type": "array",
+                    "items": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "description": "Header name (an HTTP token). `content-type`, `content-length`, `host`, `connection`, `transfer-encoding` and any `x-fazerai-*` or `x-secretaria-*` name are refused: the delivery sets them.",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "Literal value, printable ASCII. Returned on reads; use `secretRef` for anything secret.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "secretRef": {
+                          "description": "Vault reference (`vault:<id>`) whose value is sent as this header. A bearer-token credential is sent as `Bearer <token>`. The value is never returned.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
@@ -44660,6 +44769,37 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "headers": {
+                    "description": "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
+                    "type": "array",
+                    "items": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "description": "Header name (an HTTP token). `content-type`, `content-length`, `host`, `connection`, `transfer-encoding` and any `x-fazerai-*` or `x-secretaria-*` name are refused: the delivery sets them.",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "Literal value, printable ASCII. Returned on reads; use `secretRef` for anything secret.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "secretRef": {
+                          "description": "Vault reference (`vault:<id>`) whose value is sent as this header. A bearer-token credential is sent as `Bearer <token>`. The value is never returned.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
                   },
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
@@ -44784,6 +44924,37 @@
                       "null"
                     ]
                   },
+                  "headers": {
+                    "description": "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
+                    "type": "array",
+                    "items": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "description": "Header name (an HTTP token). `content-type`, `content-length`, `host`, `connection`, `transfer-encoding` and any `x-fazerai-*` or `x-secretaria-*` name are refused: the delivery sets them.",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "Literal value, printable ASCII. Returned on reads; use `secretRef` for anything secret.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "secretRef": {
+                          "description": "Vault reference (`vault:<id>`) whose value is sent as this header. A bearer-token credential is sent as `Bearer <token>`. The value is never returned.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
@@ -44818,6 +44989,37 @@
                       "null"
                     ]
                   },
+                  "headers": {
+                    "description": "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
+                    "type": "array",
+                    "items": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "description": "Header name (an HTTP token). `content-type`, `content-length`, `host`, `connection`, `transfer-encoding` and any `x-fazerai-*` or `x-secretaria-*` name are refused: the delivery sets them.",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "Literal value, printable ASCII. Returned on reads; use `secretRef` for anything secret.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "secretRef": {
+                          "description": "Vault reference (`vault:<id>`) whose value is sent as this header. A bearer-token credential is sent as `Bearer <token>`. The value is never returned.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",
                     "type": "boolean"
@@ -44851,6 +45053,37 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "headers": {
+                    "description": "Extra request headers sent on every delivery, its retries, a requeue and the test send. Each has `value` or `secretRef`, exactly one. On update the list replaces the stored one; [] clears it.",
+                    "type": "array",
+                    "items": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "description": "Header name (an HTTP token). `content-type`, `content-length`, `host`, `connection`, `transfer-encoding` and any `x-fazerai-*` or `x-secretaria-*` name are refused: the delivery sets them.",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "Literal value, printable ASCII. Returned on reads; use `secretRef` for anything secret.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "secretRef": {
+                          "description": "Vault reference (`vault:<id>`) whose value is sent as this header. A bearer-token credential is sent as `Bearer <token>`. The value is never returned.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
                   },
                   "enabled": {
                     "description": "Whether the subscription receives deliveries.",

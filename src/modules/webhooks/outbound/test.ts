@@ -6,6 +6,7 @@ import { assertSafeOutboundUrl } from "@/lib/ssrf";
 import { runScopedOn, type TenantContext } from "@/lib/tenancy";
 import { resolveSigningSecret } from "@/modules/vault/service";
 import { OUTBOUND_ENVELOPE_VERSION } from "./events";
+import { type ExtraHeadersResult, resolveWebhookHeaders } from "./headers";
 import { outboundHeaders } from "./signing";
 
 // On-demand "send a sample payload" for a subscription (the Test button). Unlike a real emit, this
@@ -65,7 +66,7 @@ export async function sendWebhookTest(
   const sub = await runScopedOn(base, ctx, (db) =>
     db.webhookSubscription.findFirst({
       where: { id },
-      select: { url: true, secretRef: true, events: true },
+      select: { url: true, secretRef: true, events: true, headers: true },
     }),
   );
   if (!sub)
@@ -109,6 +110,24 @@ export async function sendWebhookTest(
     };
   }
 
+  // The subscription's own headers, through the worker's resolver: a receiver that refuses a request
+  // without them would answer the probe with the same refusal the real delivery gets.
+  const extra = await resolveWebhookHeaders(base, tenantId, sub.headers).catch(
+    (err): ExtraHeadersResult => ({
+      ok: false,
+      error: `header credential read failed: ${errMsg(err)}`,
+    }),
+  );
+  if (!extra.ok) {
+    return {
+      ok: false,
+      status: null,
+      error: extra.error,
+      signed: false,
+      warning,
+    };
+  }
+
   const rawBody = JSON.stringify(buildTestEnvelope(tenantId, sub.events));
   const ts = Math.floor(Date.now() / 1000);
   const headers = outboundHeaders({
@@ -117,6 +136,7 @@ export async function sendWebhookTest(
     timestampSeconds: ts,
     rawBody,
     secret,
+    extra: extra.headers,
   });
 
   try {

@@ -129,11 +129,34 @@ TENANT_ADMIN. RLS fences every read/write to the active tenant; the secret value
 
 - `GET /webhooks/events` — the closed `OUTBOUND_EVENTS` set, flat in `events` and grouped in `families` (the console form groups by it).
 - `GET /webhooks/subscriptions` — list this tenant's subscriptions.
-- `POST /webhooks/subscriptions` — create (`url`, `events[]` of names or family wildcards, optional `secretRef`, `enabled`).
-- `PATCH /webhooks/subscriptions/:id` — update any of those (`secretRef: null` clears it).
+- `POST /webhooks/subscriptions` — create (`url`, `events[]` of names or family wildcards, optional `secretRef`, `headers[]`, `enabled`).
+- `PATCH /webhooks/subscriptions/:id` — update any of those (`secretRef: null` clears it, `headers` replaces the whole list and `[]` clears it).
 - `DELETE /webhooks/subscriptions/:id` — delete (clears its deliveries first, in the same scoped transaction).
 
 Validation: each `event` ∈ `OUTBOUND_EVENTS` (unknown → 400 `errors.unknownWebhookEvent`); `url` passes `assertSafeOutboundUrl` (anti-SSRF, https-only) on create/update. A foreign/missing id under RLS yields 404, never a cross-tenant write. UI: the `/webhooks` page (top-level nav, admin-gated).
+
+### Extra request headers (`headers.ts`)
+
+A receiver that sits behind an access gateway (Cloudflare Access, an API gateway) refuses a request without the gateway's own credentials, and many receivers want a bearer token of their own. A subscription carries a list of extra headers for that, sent on **every** POST it gets: the first attempt, each retry, a requeued delivery and the test send. #2062.
+
+Each entry is `{ name, value }` or `{ name, secretRef }`, exactly one of the two:
+
+- **`value`**: a literal, printable ASCII, up to 4096 characters. Shown back on reads, so it is for what is not secret (a gateway client id, an API version).
+- **`secretRef`**: a vault reference (`vault:<id>`, from `GET /v1/vault`), canonicalized and checked against the tenant's vault on write, like the signing secret. The value is read from the vault at send time and goes out as the credential's type sends it in a header: a `bearer_token` as `Bearer <token>`, a `basic_auth` pair as `Basic <pair>`, anything else (`generic`, `header`) as stored. It is never returned: a read shows `{ name, value: null, secretRef }`.
+
+```json
+"headers": [
+  { "name": "CF-Access-Client-Id", "value": "abc123.access" },
+  { "name": "CF-Access-Client-Secret", "secretRef": "vault:41" },
+  { "name": "Authorization", "secretRef": "vault:42" }
+]
+```
+
+Refused on write with 400 `errors.webhookHeadersInvalid` (field `headers`): more than 20 entries, a name that is not an HTTP token, the same name twice in any casing, an entry with both or neither of `value`/`secretRef`, a value with a line break or a character outside printable ASCII, and any name the delivery sets itself (`content-type`, `content-length`, `host`, `connection`, `transfer-encoding`, every `x-fazerai-*` and `x-secretaria-*`). A `secretRef` that names no entry of the tenant is 400 with field `headers.<i>.secretRef`.
+
+**A secret that does not resolve fails the attempt, unlike the signing secret.** A deleted or still-pending credential, or one whose value holds a character a header cannot carry, sends nothing: the attempt goes to retry/backoff (and `DEAD` at the end of the ladder) with `lastError` naming the header, never its value, and the test send answers `ok: false` with the same sentence. The signing secret degrades to an unsigned POST because a receiver that does not verify still takes it. A receiver that asked for these headers refuses the request without them, so sending it anyway only moves the problem into someone else's log.
+
+The value appears in no read, MCP preview or diff, audit row, delivery record or log line. The audit projection carries each header's name and `secretRef`, and the literal values are compared without being carried (`UNDISCLOSED`, `undisclosedChanged: true`), because an operator can type a key into a header not marked secret. Console: the subscription modal on `/webhooks` has an "Extra headers" list, each row a name, a Value / Vault secret switch and the value or a credential picker. MCP: `webhook_create` and `webhook_update` take `headers: [{ name, value } | { name, secret_ref }]`, where `secret_ref` is a vault entry NAME (or `vault:<id>`), resolved the way the signing secret's `secret_ref` is.
 
 ### Delivery ledger — `/api/v1/webhooks/deliveries*` (`deliveries.ts`)
 
@@ -164,7 +187,7 @@ A single-replica tick (`WEBHOOK_WORKER_ENABLED`, `WEBHOOK_WORKER_INTERVAL_MS`) t
 3. For each, **outside any transaction**: `assertSafeOutboundUrl` (anti-SSRF, https-only, no redirects), resolves the per-tenant signing secret via a **tenant-scoped** read (`runScopedOn`, RLS active — least privilege, not the cross-tenant bypass), signs, and POSTs with a timeout.
 4. **Records the outcome** scoped to the row's tenant: `DELIVERED` (2xx); back to `PENDING` with `nextAttemptAt` from full-jitter backoff (`nextBackoffMs`); or `DEAD` after `MAX_ATTEMPTS`. An SSRF-blocked URL goes straight to `DEAD` (it can never succeed).
 
-Headers: `x-fazerai-delivery` (the delivery id — a **stable dedupe key**, so at-least-once retries are safe for receivers), and when a secret is configured `x-fazerai-signature` (`sha256=` + HMAC-SHA256 over `"{timestamp}.{rawBody}"`, hex) + `x-fazerai-timestamp` (unix seconds). Receivers verify the timestamp window (anti-replay) and recompute over the raw body. See `signing.ts` (`signOutbound`/`verifyOutboundSignature`); every emit site builds its headers through `outboundHeaders`.
+Headers: the subscription's extra headers (above), then `x-fazerai-delivery` (the delivery id — a **stable dedupe key**, so at-least-once retries are safe for receivers), and when a secret is configured `x-fazerai-signature` (`sha256=` + HMAC-SHA256 over `"{timestamp}.{rawBody}"`, hex) + `x-fazerai-timestamp` (unix seconds). Receivers verify the timestamp window (anti-replay) and recompute over the raw body. See `signing.ts` (`signOutbound`/`verifyOutboundSignature`); every emit site builds its headers through `outboundHeaders`.
 
 **A configured secret that does not resolve does not stop the delivery.** `resolveSigningSecret` (`src/modules/vault/service.ts`) is the one place that turns a vault state into operator-facing advice for both outbound families; a ref that names nothing comes back with no secret instead of throwing, the POST goes out with no `x-fazerai-signature`, and the reason lands on the row. A read that THROWS is a different thing — the vault is down, the key rotated mid-flight — and that one does fall through to retry/backoff.
 

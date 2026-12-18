@@ -31,6 +31,7 @@ import {
   requeueWebhookDelivery,
 } from "@/modules/webhooks/outbound/deliveries";
 import { isSubscribableEvent } from "@/modules/webhooks/outbound/events";
+import type { WebhookHeaderInput } from "@/modules/webhooks/outbound/headers";
 import {
   assertWebhookSubscriptionCreatable,
   assertWebhookSubscriptionUpdatable,
@@ -67,10 +68,50 @@ function failOf(e: unknown): WriteResult {
 
 // ── outbound webhooks ──
 
+// One extra header as the tool takes it: a literal `value`, or `secret_ref` naming a vault entry
+// (its NAME or `vault:<id>`), whose value the server reads at send time.
+export interface WebhookHeaderArg {
+  name: string;
+  value?: string | null;
+  secret_ref?: string | null;
+}
+
+// The tool's headers in the service's vocabulary: every `secret_ref` resolved to `vault:<id>` the way
+// the signing secret's is, so a name the vault does not hold answers with the same "create it in the
+// console" result.
+async function resolveHeaderArgs(
+  ctx: TenantContext,
+  headers: WebhookHeaderArg[],
+  base: PrismaClient,
+): Promise<{ headers: WebhookHeaderInput[] } | { fail: WriteResult }> {
+  const out: WebhookHeaderInput[] = [];
+  for (const h of headers) {
+    if (h.secret_ref) {
+      const resolved = await resolveSecretRef(ctx, h.secret_ref, base);
+      if ("fail" in resolved) return resolved;
+      out.push({ name: h.name, secretRef: resolved.ref });
+    } else {
+      out.push({ name: h.name, value: h.value });
+    }
+  }
+  return { headers: out };
+}
+
+// What a preview or a diff shows of a header: its name and either the literal value or the vault
+// entry the caller named. Never a vault value, which this tool never reads.
+function headerPreview(headers: WebhookHeaderInput[]) {
+  return headers.map((h) =>
+    h.secretRef
+      ? { name: h.name, value: null, secretRef: h.secretRef }
+      : { name: h.name, value: h.value ?? "", secretRef: null },
+  );
+}
+
 export interface WebhookCreateArgs {
   url: string;
   events: string[];
   secret_ref?: string | null;
+  headers?: WebhookHeaderArg[];
   enabled?: boolean;
   dry_run?: boolean;
 }
@@ -91,6 +132,12 @@ export async function webhookCreate(
     if ("fail" in resolved) return resolved.fail;
     secretRef = resolved.ref;
   }
+  let headers: WebhookHeaderInput[] | undefined;
+  if (args.headers !== undefined) {
+    const resolved = await resolveHeaderArgs(ctx, args.headers, base);
+    if ("fail" in resolved) return resolved.fail;
+    headers = resolved.headers;
+  }
   try {
     if (args.dry_run !== false) {
       // NOTE: the core's own question, asked INSIDE the branch because the apply reaches the core,
@@ -99,6 +146,7 @@ export async function webhookCreate(
         url: args.url,
         events: args.events,
         secretRef,
+        headers,
         enabled: args.enabled,
       });
       return ok({
@@ -109,6 +157,7 @@ export async function webhookCreate(
           url: args.url,
           events: args.events,
           secretRef: args.secret_ref ?? null,
+          headers: headerPreview(headers ?? []),
           enabled: args.enabled ?? true,
         },
       });
@@ -119,6 +168,7 @@ export async function webhookCreate(
         url: args.url,
         events: args.events,
         secretRef,
+        headers,
         enabled: args.enabled,
       },
       base,
@@ -134,6 +184,7 @@ export interface WebhookUpdateArgs {
   url?: string;
   events?: string[];
   secret_ref?: string | null;
+  headers?: WebhookHeaderArg[];
   enabled?: boolean;
   dry_run?: boolean;
 }
@@ -156,6 +207,7 @@ export async function webhookUpdate(
     url?: string;
     events?: string[];
     secretRef?: string | null;
+    headers?: WebhookHeaderInput[];
     enabled?: boolean;
   } = {};
   if (args.url !== undefined) patch.url = args.url;
@@ -170,9 +222,14 @@ export async function webhookUpdate(
       patch.secretRef = resolved.ref;
     }
   }
+  if (args.headers !== undefined) {
+    const resolved = await resolveHeaderArgs(ctx, args.headers, base);
+    if ("fail" in resolved) return resolved.fail;
+    patch.headers = resolved.headers;
+  }
   if (Object.keys(patch).length === 0) {
     return err(
-      "no updatable fields provided (url, events, secret_ref, enabled)",
+      "no updatable fields provided (url, events, secret_ref, headers, enabled)",
     );
   }
   try {
@@ -184,7 +241,8 @@ export async function webhookUpdate(
     const afterProj: Record<string, unknown> = {};
     for (const k of Object.keys(patch) as (keyof typeof patch)[]) {
       beforeProj[k] = (current as unknown as Record<string, unknown>)[k];
-      afterProj[k] = patch[k];
+      afterProj[k] =
+        k === "headers" ? headerPreview(patch.headers ?? []) : patch[k];
     }
     if (args.dry_run !== false) {
       // NOTE: the core's own question, asked INSIDE the branch because the apply reaches the core,

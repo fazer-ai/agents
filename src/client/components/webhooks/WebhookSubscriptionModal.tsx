@@ -16,6 +16,12 @@ import { api } from "@/client/lib/api";
 import { isValidHttpUrl } from "@/client/lib/validation";
 import type { WebhookEventGroup } from "@/client/lib/webhookEventGroups";
 import { WebhookEventPicker } from "./WebhookEventPicker";
+import {
+  type HeaderRow,
+  headersBody,
+  rowsFromHeaders,
+  WebhookHeadersEditor,
+} from "./WebhookHeadersEditor";
 
 // Create/edit modal for an outbound webhook subscription. `events` is chosen per family by
 // `WebhookEventPicker`, over the groups the page fetches once from GET /v1/webhooks/events. `secretRef` is the NAME of a
@@ -36,7 +42,7 @@ export interface WebhookModalPayload {
 
 // The keys of the body this modal writes: the route refuses by them (`refused body.url`) and
 // `requireVaultRef` names `secretRef`.
-const WEBHOOK_FIELDS = ["url", "events", "secretRef"] as const;
+const WEBHOOK_FIELDS = ["url", "events", "secretRef", "headers"] as const;
 
 export function WebhookSubscriptionModal({
   modal,
@@ -60,6 +66,7 @@ export function WebhookSubscriptionModal({
   // entry opens with an empty picker (`readableVaultRef` hides it) and choosing "None" moves nothing.
   const [secretTouched, setSecretTouched] = useState(false);
   const [enabled, setEnabled] = useState(true);
+  const [headerRows, setHeaderRows] = useState<HeaderRow[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   // Remounts the picker on every opening, so its open groups follow the subscription being edited.
@@ -74,6 +81,7 @@ export function WebhookSubscriptionModal({
     setSecretRef(sub?.secretRef ?? "");
     setSecretTouched(false);
     setEnabled(sub?.enabled ?? true);
+    setHeaderRows(rowsFromHeaders(sub?.headers));
     setError("");
     setOpenCount((n) => n + 1);
   });
@@ -84,11 +92,19 @@ export function WebhookSubscriptionModal({
   // to leave alone, so the key always goes.
   const secretRefChanged = editing ? secretTouched : true;
   const sentSecretRef = secretRef.trim() || null;
+  // The whole list replaces the stored one, so an edit sends it only when it moved: a save that meant
+  // to change the url leaves the headers as they are.
+  const sentHeaders = headersBody(headerRows);
+  const headersChanged = editing
+    ? JSON.stringify(sentHeaders) !==
+      JSON.stringify(headersBody(rowsFromHeaders(editing.headers)))
+    : true;
   const current = {
     url,
     events: [...selected],
     enabled,
     ...(secretRefChanged ? { secretRef: sentSecretRef } : {}),
+    ...(headersChanged ? { headers: sentHeaders } : {}),
   };
   // Configured, and not showable — the picker would otherwise read as "None" for a subscription that
   // is signing every delivery.
@@ -119,6 +135,7 @@ export function WebhookSubscriptionModal({
               url,
               events: [...selected],
               secretRef: sentSecretRef,
+              headers: sentHeaders,
               enabled,
             })
           ).error;
@@ -137,7 +154,15 @@ export function WebhookSubscriptionModal({
   };
 
   const urlInvalid = !isValidHttpUrl(url);
-  const canSubmit = url.trim().length > 0 && !urlInvalid && selected.size > 0;
+  // A secret row with a name and no credential has nothing to send.
+  const headerIncomplete = headerRows.some(
+    (r) => r.name.trim() !== "" && r.mode === "secret" && !r.secretRef,
+  );
+  const canSubmit =
+    url.trim().length > 0 &&
+    !urlInvalid &&
+    selected.size > 0 &&
+    !headerIncomplete;
 
   // Dirty = any editable field diverges from its baseline (loaded subscription when editing,
   // empty/defaults when creating). `error`/`loading` are ephemeral and excluded.
@@ -155,7 +180,8 @@ export function WebhookSubscriptionModal({
     !eventsEqual ||
     (secretTouched && secretRef !== baseSecretRef) ||
     (secretTouched && !!editing?.hasSecret && !secretRef) ||
-    enabled !== baseEnabled;
+    enabled !== baseEnabled ||
+    (editing ? headersChanged : sentHeaders.length > 0);
 
   return (
     <Modal
@@ -251,6 +277,22 @@ export function WebhookSubscriptionModal({
             }}
             disabled={loading}
             ariaLabel={t("webhooks.secretRef", "Signing secret (optional)")}
+          />
+        </FormField>
+
+        <FormField
+          label={t("webhooks.headers", "Extra headers (optional)")}
+          group
+          description={t(
+            "webhooks.headersHint",
+            "Sent on every delivery, retry and test. Use a vault secret for a token or a password: its value is never shown again. A literal value is visible to the account's admins.",
+          )}
+          error={refusal.at("headers", current.headers)}
+        >
+          <WebhookHeadersEditor
+            rows={headerRows}
+            onChange={setHeaderRows}
+            disabled={loading}
           />
         </FormField>
 

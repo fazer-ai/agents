@@ -671,6 +671,6 @@ describe("the send_image tool", () => {
         "send_image",
       ]),
     );
-    expect(without?.description).toContain("Nenhum host liberado");
+    expect(without?.description).toContain("No host is allowed yet");
   });
 });

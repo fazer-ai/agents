@@ -3,6 +3,7 @@ import { jwtVerify, SignJWT } from "jose";
 import type { PrismaClient, UserRole } from "@/../generated/prisma/client";
 import basePrisma from "@/api/lib/prisma";
 import config from "@/config";
+import { roleAtLeast } from "@/lib/roles";
 import { roleIn } from "@/lib/tenancy/role-in";
 import type { ApiKeyPrincipal } from "@/modules/api-keys/verify";
 import { mcpResourceId } from "./metadata";
@@ -173,6 +174,22 @@ export function hasScope(verified: VerifiedToken, scope: McpScope): boolean {
 // Scopes granted to an API-key principal on the MCP transport, derived from its fixed role. NEVER
 // returns mcp:admin (SUPER_ADMIN-only; API keys are always TENANT_ADMIN). Stays within MCP_SCOPES, so
 // the existing hasScope gate keeps working unchanged.
+// The scopes of `requested` the role may hold. Applied at /authorize and again whenever a refresh
+// hands out tokens, so a role lowered since the approval narrows what the grant carries.
+export function grantableScopes(
+  requested: readonly string[],
+  role: UserRole,
+): McpScope[] {
+  const out: McpScope[] = [];
+  for (const s of requested) {
+    if (!(MCP_SCOPES as readonly string[]).includes(s)) continue;
+    if (s === "mcp:admin" && role !== "SUPER_ADMIN") continue;
+    if (s === "mcp:write" && !roleAtLeast(role, "TENANT_ADMIN")) continue;
+    out.push(s as McpScope);
+  }
+  return out;
+}
+
 export function scopesForRole(role: UserRole): McpScope[] {
   switch (role) {
     case "SUPER_ADMIN":

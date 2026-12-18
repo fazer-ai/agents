@@ -12,7 +12,7 @@ import { AppError } from "@/lib/errors";
 import { roleIn } from "@/lib/tenancy/role-in";
 import { lockClientShared, lockGrant } from "./grant-lock";
 import { mcpResourceId } from "./metadata";
-import { issueAccessToken } from "./tokens";
+import { grantableScopes, issueAccessToken } from "./tokens";
 
 // OAuth 2.1 grant logic (authorization_code + refresh_token). Security invariants (hardened spec):
 //   - the authorization code is HASHED at rest (never a PK in clear) and SINGLE-USE (CAS consume);
@@ -123,12 +123,13 @@ async function issuePair(
   // role change, or before the person left that tenant, must not grant stale privileges).
   const role = await roleIn(base, args.userId, args.tenantId);
   if (role === null) throw new AppError("user no longer exists", 400);
+  const scopes = grantableScopes(args.scopes, role);
   const access = await issueAccessToken({
     clientId: args.clientId,
     userId: args.userId,
     tenantId: args.tenantId,
     role,
-    scopes: args.scopes,
+    scopes,
     resource: args.resource,
     base,
   });
@@ -142,7 +143,7 @@ async function issuePair(
       clientId: args.clientId,
       userId: args.userId,
       tenantId: args.tenantId,
-      scopes: args.scopes,
+      scopes,
       familyId: args.familyId,
       expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
     },
@@ -151,7 +152,7 @@ async function issuePair(
     accessToken: access.token,
     refreshToken,
     expiresIn: access.expiresIn,
-    scopes: args.scopes,
+    scopes,
     tokenType: "Bearer",
   };
 }
@@ -286,12 +287,15 @@ export async function refreshAccessToken(
       >`SELECT rotated_to, revoked_at, expires_at FROM mcp_oauth_refresh_tokens
          WHERE id = ${row.id} FOR UPDATE`;
       const now = new Date();
-      if (!held || held.expires_at <= now) return { kind: "refused" };
+      if (!held) return { kind: "refused" };
+      // An expired token never gets credentials, but a rotated one is still classified below: an
+      // old ancestor of a live family presented again is a replay like any other.
+      const expired = held.expires_at <= now;
       if (!held.rotated_to) {
         // NOTE: A revoked token (a disconnect, a replay caught earlier) is only refused. Every
         // revocation stamps the whole family, so it belongs to a connection that already ended,
         // and revoking again for it would only reach what the person approved since.
-        if (held.revoked_at) return { kind: "refused" };
+        if (expired || held.revoked_at) return { kind: "refused" };
         const pair = await issuePair(tx, {
           clientId: row.clientId,
           userId: row.userId,
@@ -329,7 +333,7 @@ export async function refreshAccessToken(
       if (!successor.rotated_to) {
         // NOTE: The successor was revoked (a disconnect, a replay caught on another token) or
         // expired: the connection already ended, nothing to answer with and nothing to revoke.
-        if (successor.revoked_at || successor.expires_at <= now)
+        if (expired || successor.revoked_at || successor.expires_at <= now)
           return { kind: "refused" };
         const derived = successorSecret(params.refreshToken);
         // NOTE: An unused successor that is not the one derived from this token (the previous
@@ -339,12 +343,13 @@ export async function refreshAccessToken(
           return { kind: "refused" };
         const role = await roleIn(tx, row.userId, row.tenantId);
         if (role === null) return { kind: "refused" };
+        const scopes = grantableScopes(successor.scopes, role);
         const access = await issueAccessToken({
           clientId: row.clientId,
           userId: row.userId,
           tenantId: row.tenantId,
           role,
-          scopes: successor.scopes,
+          scopes,
           resource: mcpResourceId(),
           notAfter: successor.expires_at,
           base: tx,
@@ -358,7 +363,7 @@ export async function refreshAccessToken(
             accessToken: access.token,
             refreshToken: derived,
             expiresIn: access.expiresIn,
-            scopes: successor.scopes,
+            scopes,
             tokenType: "Bearer",
           },
         };

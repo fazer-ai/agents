@@ -40,13 +40,16 @@ function challenge(verifier: string): string {
   return createHash("sha256").update(verifier).digest("base64url");
 }
 
-async function mintCode(verifier: string): Promise<string> {
+async function mintCode(
+  verifier: string,
+  scopes: string[] = ["mcp:read"],
+): Promise<string> {
   return createAuthorizationCode({
     clientId: CLIENT,
     userId,
     tenantId,
     redirectUri: REDIRECT,
-    scopes: ["mcp:read"],
+    scopes,
     codeChallenge: challenge(verifier),
     codeChallengeMethod: "S256",
     base: suDb,
@@ -157,9 +160,9 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
     ).rejects.toThrow();
   });
 
-  async function grant() {
+  async function grant(scopes?: string[]) {
     const verifier = randomBytes(32).toString("base64url");
-    const code = await mintCode(verifier);
+    const code = await mintCode(verifier, scopes);
     return exchangeAuthorizationCode({
       code,
       clientId: CLIENT,
@@ -467,6 +470,46 @@ describe.skipIf(!dbUp)("mcp oauth grant (PKCE + refresh rotation)", () => {
       await holder.$disconnect();
       await suDb.mcpOAuthClient.deleteMany({ where: { clientId: CLIENT } });
     }
+  });
+
+  test("a refresh after a demotion hands out only the scopes the new role may hold", async () => {
+    const first = await grant(["mcp:read", "mcp:write"]);
+    expect(first.scopes).toEqual(["mcp:read", "mcp:write"]);
+    const rotated = await refresh(first.refreshToken);
+    try {
+      await suDb.tenantUser.updateMany({
+        where: { userId, tenantId },
+        data: { role: "AGENT" },
+      });
+      const retried = await refresh(first.refreshToken);
+      expect(retried.scopes).toEqual(["mcp:read"]);
+      expect(
+        (await verifyAccessToken(retried.accessToken, suDb))?.scopes,
+      ).toEqual(["mcp:read"]);
+      const next = await refresh(rotated.refreshToken);
+      expect(next.scopes).toEqual(["mcp:read"]);
+      expect((await rowOf(next.refreshToken)).scopes).toEqual(["mcp:read"]);
+    } finally {
+      await suDb.tenantUser.updateMany({
+        where: { userId, tenantId },
+        data: { role: "TENANT_ADMIN" },
+      });
+    }
+  });
+
+  test("an expired ancestor behind a used successor is a replay, and an expired one with an unused successor gets nothing", async () => {
+    const a = await grant();
+    const b = await refresh(a.refreshToken);
+    await suDb.mcpOAuthRefreshToken.update({
+      where: { id: (await rowOf(a.refreshToken)).id },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    // B unused: A expired gets nothing, and B keeps working.
+    await expect(refresh(a.refreshToken)).rejects.toThrow();
+    const c = await refresh(b.refreshToken);
+    // B used now: A is two generations behind, a replay.
+    await expect(refresh(a.refreshToken)).rejects.toThrow();
+    await expect(refresh(c.refreshToken)).rejects.toThrow();
   });
 
   test("a rotated token whose successor was not derived from it is refused without revoking the live successor", async () => {

@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { Elysia, t } from "elysia";
-import type { UserRole } from "@/../generated/prisma/client";
 import {
   doc,
   errors,
@@ -15,12 +14,7 @@ import { clientKey } from "@/api/middlewares/rateLimit";
 import { tenancyPlugin } from "@/api/middlewares/tenancy";
 import config from "@/config";
 import { ConflictError, NotFoundError, UnauthorizedError } from "@/lib/errors";
-import {
-  asPrincipalOn,
-  roleAtLeast,
-  runScoped,
-  type TenantContext,
-} from "@/lib/tenancy";
+import { asPrincipalOn, runScoped, type TenantContext } from "@/lib/tenancy";
 import { roleIn } from "@/lib/tenancy/role-in";
 import { auditMutationOn } from "@/modules/audit/service";
 import {
@@ -40,24 +34,16 @@ import {
   type TokenResponse,
 } from "@/modules/mcp/oauth/grant";
 import { issuerUrl, mcpResourceId } from "@/modules/mcp/oauth/metadata";
-import { MCP_SCOPES, type McpScope } from "@/modules/mcp/oauth/tokens";
+import {
+  grantableScopes,
+  MCP_SCOPES,
+  type McpScope,
+} from "@/modules/mcp/oauth/tokens";
 
 // MCP OAuth 2.1 grant endpoints. /authorize is behind the APP session (the user is already logged
 // in) and issues a code only for scopes the principal may hold + a redirect_uri in the client's
 // EXACT allowlist (no open redirect). /token (public; PKCE is the public-client proof) exchanges a
 // code or rotates a refresh token. Clients are pre-registered (DCR is off by default).
-
-// A requested scope is granted only if the principal's role is high enough.
-function filterScopes(requested: string[], role: UserRole): McpScope[] {
-  const out: McpScope[] = [];
-  for (const s of requested) {
-    if (!(MCP_SCOPES as readonly string[]).includes(s)) continue;
-    if (s === "mcp:admin" && role !== "SUPER_ADMIN") continue;
-    if (s === "mcp:write" && !roleAtLeast(role, "TENANT_ADMIN")) continue;
-    out.push(s as McpScope);
-  }
-  return out;
-}
 
 // RFC 8707 §2.2: if the client sends a `resource` indicator, it must designate our canonical MCP
 // resource id (trailing-slash insensitive). Absent → tolerated and assumed canonical (older clients);
@@ -235,7 +221,7 @@ export const mcpOAuthController = new Elysia({
       }
 
       const requested = (query.scope ?? "").split(/\s+/).filter(Boolean);
-      const granted = filterScopes(requested, ctx.role);
+      const granted = grantableScopes(requested, ctx.role);
 
       // Decide whether the consent screen can be skipped: a first-party (trusted) client, or a
       // remembered approval that already covers every scope we would grant (escalation re-prompts).

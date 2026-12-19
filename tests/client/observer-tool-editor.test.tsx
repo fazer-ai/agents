@@ -124,6 +124,8 @@ function Editor({
               setHandoff={noop}
               kanbanInstructions=""
               setKanbanInstructions={noop}
+              kanbanRequireBasis={false}
+              setKanbanRequireBasis={noop}
               customAttributeInstructions=""
               crossInboxCase={{
                 targetInboxId: "",
@@ -347,6 +349,8 @@ function renderToolsTab(
               setHandoff={noop}
               kanbanInstructions=""
               setKanbanInstructions={noop}
+              kanbanRequireBasis={false}
+              setKanbanRequireBasis={noop}
               customAttributeInstructions=""
               crossInboxCase={{
                 targetInboxId: "",

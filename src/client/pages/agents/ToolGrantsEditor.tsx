@@ -185,6 +185,8 @@ interface Props {
   // steps), appended to its model-facing description. Persisted in agent.settings.kanban.instructions.
   kanbanInstructions: string;
   setKanbanInstructions: (v: string) => void;
+  kanbanRequireBasis: boolean;
+  setKanbanRequireBasis: (v: boolean) => void;
   // Operator-authored guidance for set_custom_attribute + set_labels (when to use each scope/label/
   // attribute), appended to their model-facing descriptions. Persisted in agent.settings.toolGuidance.
   customAttributeInstructions: string;
@@ -596,6 +598,8 @@ export function ToolGrantsEditor({
   setHandoff,
   kanbanInstructions,
   setKanbanInstructions,
+  kanbanRequireBasis,
+  setKanbanRequireBasis,
   customAttributeInstructions,
   crossInboxCase,
   setCrossInboxCase,
@@ -756,7 +760,8 @@ export function ToolGrantsEditor({
       (handoff.mode !== "route" ||
         handoff.instructions.trim() !== "" ||
         !transferWithSummary)) ||
-    (kanbanEnabled && kanbanInstructions.trim() !== "") ||
+    (kanbanEnabled &&
+      (kanbanInstructions.trim() !== "" || kanbanRequireBasis)) ||
     (attrEnabled && customAttributeInstructions.trim() !== "") ||
     (labelEnabled &&
       (labelInstructions.trim() !== "" ||
@@ -2105,7 +2110,10 @@ export function ToolGrantsEditor({
             title={nativeToolMeta(KANBAN_TOOL, t).label}
             meta={<ToolTokens tool={{ name: KANBAN_TOOL, kind: "native" }} />}
             description={nativeToolMeta(KANBAN_TOOL, t).description}
-            configured={!decides && kanbanInstructions.trim() !== ""}
+            configured={
+              !decides &&
+              (kanbanInstructions.trim() !== "" || kanbanRequireBasis)
+            }
           >
             {!decides && (
               <FormField
@@ -2133,6 +2141,21 @@ export function ToolGrantsEditor({
                   sentWith="toolDescription"
                 />
               </FormField>
+            )}
+            {/* Asked of a model: questions and rules have none, and no rule moves the card. */}
+            {!decides && (
+              <SwitchField
+                checked={kanbanRequireBasis}
+                onCheckedChange={setKanbanRequireBasis}
+                label={t(
+                  "editor.kanbanRequireBasis",
+                  "Check what the customer said before moving the card",
+                )}
+                help={t(
+                  "editor.kanbanRequireBasisHelp",
+                  "Before moving the card, the AI must pick from a list what the conversation says about the target step. If it marks that the customer is only asking or that the step hasn't happened yet, the card stays put and the AI is told which step it's in.\n\nTurn this on if your agent uses gpt-6-luna and customers often ask about status, deadlines, cancellations or what might happen. In tests, this helped keep the AI from moving the card and telling the customer they'd canceled when they'd only asked about a fee.\n\nWith other models, leave this off by default, as they rarely moved cards by mistake in tests and one stopped recording quoted prices on the card. With it on, even after “go ahead and confirm,” the AI may say it can't confirm the booking and hand off to a human.",
+                )}
+              />
             )}
           </ConfigurableToolCard>
         )}

@@ -2761,6 +2761,8 @@
     "kanbanInstructions": "Funnel guidance",
     "kanbanInstructionsHint": "Optional: describe your funnel and rules for moving the card; the AI already receives its steps and card data.",
     "kanbanInstructionsPlaceholder": "e.g. Move to \"Proposal sent\" only after pricing was shared. Never skip steps.",
+    "kanbanRequireBasis": "Check what the customer said before moving the card",
+    "kanbanRequireBasisHelp": "Before moving the card, the AI must pick from a list what the conversation says about the target step. If it marks that the customer is only asking or that the step hasn't happened yet, the card stays put and the AI is told which step it's in.\n\nTurn this on if your agent uses gpt-6-luna and customers often ask about status, deadlines, cancellations or what might happen. In tests, this helped keep the AI from moving the card and telling the customer they'd canceled when they'd only asked about a fee.\n\nWith other models, leave this off by default, as they rarely moved cards by mistake in tests and one stopped recording quoted prices on the card. With it on, even after “go ahead and confirm,” the AI may say it can't confirm the booking and hand off to a human.",
     "knowledge": {
       "bases": "Knowledge bases",
       "createNew": "New",

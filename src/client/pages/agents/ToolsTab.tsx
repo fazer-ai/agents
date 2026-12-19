@@ -54,6 +54,8 @@ interface ToolsTabProps {
   setHandoff: React.Dispatch<React.SetStateAction<HandoffUiState>>;
   kanbanInstructions: string;
   setKanbanInstructions: (v: string) => void;
+  kanbanRequireBasis: boolean;
+  setKanbanRequireBasis: (v: boolean) => void;
   customAttributeInstructions: string;
   crossInboxCase: CrossInboxCaseState;
   setCrossInboxCase: React.Dispatch<React.SetStateAction<CrossInboxCaseState>>;
@@ -139,6 +141,8 @@ export function ToolsTab({
   setHandoff,
   kanbanInstructions,
   setKanbanInstructions,
+  kanbanRequireBasis,
+  setKanbanRequireBasis,
   customAttributeInstructions,
   crossInboxCase,
   setCrossInboxCase,
@@ -282,6 +286,8 @@ export function ToolsTab({
             setHandoff={setHandoff}
             kanbanInstructions={kanbanInstructions}
             setKanbanInstructions={setKanbanInstructions}
+            kanbanRequireBasis={kanbanRequireBasis}
+            setKanbanRequireBasis={setKanbanRequireBasis}
             customAttributeInstructions={customAttributeInstructions}
             crossInboxCase={crossInboxCase}
             setCrossInboxCase={setCrossInboxCase}

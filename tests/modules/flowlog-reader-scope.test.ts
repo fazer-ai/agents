@@ -154,6 +154,8 @@ const FLOWLOG_READERS: Record<string, number> = {
   "tests/graph/checkpoint-retention.test.ts": 3,
   // NOTE: The clip line a code tool's call wrote, read by the turn that made it.
   "tests/graph/code-tool-clip.test.ts": 1,
+  // NOTE: The `basis_refused` line a refused card move wrote, read by the turn that made it.
+  "tests/graph/declared-basis-flowlog.test.ts": 2,
   "tests/graph/duplicate-tool-name-visible.test.ts": 1,
   // NOTE: The destination line a handoff off the closed list wrote, read by the turn that made it.
   "tests/graph/handoff-destinations-wiring.test.ts": 1,

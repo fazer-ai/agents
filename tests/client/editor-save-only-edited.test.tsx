@@ -320,3 +320,90 @@ describe("Tools writes the blocks the operator edited", () => {
     expect(guidance?.set_labels).toBe("use vip");
   });
 });
+
+// What a model is asked before it moves the card (`kanban.requireBasis`) is a switch in the kanban
+// card. It is one more value of the `kanban` block, written beside the funnel guidance and only
+// when it is on.
+describe("the kanban card's basis switch", () => {
+  const CATALOG = { native: [{ name: "kanban_move_card" }] };
+  const GRANTED = [
+    {
+      source: "NATIVE",
+      enabledTools: ["kanban_move_card"],
+      knowledgeBaseIds: [],
+    },
+  ];
+  const basisSwitch = (): HTMLElement =>
+    screen.getByRole("switch", {
+      name: "Check what the customer said before moving the card",
+    });
+
+  async function openCard(settings: Record<string, unknown>) {
+    const stub = stubEditorApi(
+      { settings },
+      { catalog: CATALOG, grants: GRANTED },
+    );
+    await renderEditor(stub, "tools");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Settings", expanded: false }),
+    );
+    return stub;
+  }
+  async function saved(stub: Awaited<ReturnType<typeof openCard>>) {
+    fireEvent.click(saveButton());
+    await screen.findByText("Agent saved.");
+    return lastSavedSettings(stub);
+  }
+
+  test("off on an agent that never stored it, and Save has nothing to write", async () => {
+    await openCard({ kanban: { instructions: "G1" } });
+    expect(basisSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(saveButton()).toHaveProperty("disabled", true);
+  });
+
+  test("turned on alone, it is written into the kanban block and no other block is", async () => {
+    const stub = await openCard({
+      debounce: { windowSeconds: 15 },
+      kanban: { instructions: "G1" },
+    });
+    fireEvent.click(basisSwitch());
+    expect(basisSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(await saved(stub)).toEqual({
+      debounce: { windowSeconds: 15 },
+      kanban: { instructions: "G1", requireBasis: true },
+    });
+  });
+
+  test("a stored true is shown on, and an edit of the guidance alone keeps it", async () => {
+    const stub = await openCard({
+      kanban: { instructions: "G1", requireBasis: true },
+    });
+    expect(basisSwitch().getAttribute("aria-checked")).toBe("true");
+    const guidance = Array.from(document.querySelectorAll("textarea")).find(
+      (el) => el.value === "G1",
+    );
+    if (!guidance) throw new Error("the funnel guidance is not drawn");
+    change(guidance, "G2");
+    expect((await saved(stub))?.kanban).toEqual({
+      instructions: "G2",
+      requireBasis: true,
+    });
+  });
+
+  test("turned off, the key leaves the block and the guidance stays", async () => {
+    const stub = await openCard({
+      kanban: { instructions: "G1", requireBasis: true },
+    });
+    fireEvent.click(basisSwitch());
+    expect((await saved(stub))?.kanban).toEqual({ instructions: "G1" });
+  });
+
+  test("on and back to the stored value leaves nothing to save", async () => {
+    const stub = await openCard({ kanban: { instructions: "G1" } });
+    fireEvent.click(basisSwitch());
+    await waitFor(() => expect(saveButton()).toHaveProperty("disabled", false));
+    fireEvent.click(basisSwitch());
+    await waitFor(() => expect(saveButton()).toHaveProperty("disabled", true));
+    expect(stub.writes.filter((w) => w.method === "PATCH")).toEqual([]);
+  });
+});

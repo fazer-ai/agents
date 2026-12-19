@@ -318,6 +318,7 @@ import { ToolsTab } from "./ToolsTab";
 import {
   guidanceDraftHidden,
   guidanceToSave,
+  kanbanBlockOf,
   type ToolGuidance,
 } from "./toolGuidance";
 import { readTtsFormState, ttsSettingsFrom } from "./ttsFormState";
@@ -552,6 +553,7 @@ function guidanceOf(b: ReturnType<typeof readBehaviorState>): ToolGuidance {
   return {
     handoffInstructions: b.handoff.instructions,
     kanbanInstructions: b.kanbanInstructions,
+    kanbanRequireBasis: b.kanbanRequireBasis,
     customAttributeInstructions: b.customAttributeInstructions,
     labelInstructions: b.labelInstructions,
     updateKanbanTaskInstructions: b.updateKanbanTaskInstructions,
@@ -585,6 +587,7 @@ function readBehaviorState(a: Agent) {
   return {
     transferWithSummary: a.transferWithSummary,
     kanbanInstructions: str(ka.instructions),
+    kanbanRequireBasis: ka.requireBasis === true,
     customAttributeInstructions: str(tg.set_custom_attribute),
     labelInstructions: str(tg.set_labels),
     // NOTE: Stored as an ARRAY and edited as one line, so the field reads like the rule it is ("these are
@@ -1281,6 +1284,7 @@ function AgentEditor() {
   // Operator funnel guidance for kanban_move_card (Tools-tab config, like handoff). Synced only by
   // syncToolConfig (NOT applyAgent), so a Behavior save never wipes an unsaved edit here.
   const [kanbanInstructions, setKanbanInstructions] = useState("");
+  const [kanbanRequireBasis, setKanbanRequireBasis] = useState(false);
   // Operator usage guidance for set_custom_attribute + set_labels (Tools-tab config, like kanban).
   // Persisted in agent.settings.toolGuidance; synced only by syncToolConfig.
   const [customAttributeInstructions, setCustomAttributeInstructions] =
@@ -1788,6 +1792,7 @@ function AgentEditor() {
     );
     if (!keepGuidance) {
       setKanbanInstructions(b.kanbanInstructions);
+      setKanbanRequireBasis(b.kanbanRequireBasis);
       setCustomAttributeInstructions(b.customAttributeInstructions);
       setLabelInstructions(b.labelInstructions);
       setUpdateKanbanTaskInstructions(b.updateKanbanTaskInstructions);
@@ -2351,6 +2356,7 @@ function AgentEditor() {
   const formGuidance: ToolGuidance = {
     handoffInstructions: handoff.instructions,
     kanbanInstructions,
+    kanbanRequireBasis,
     customAttributeInstructions,
     labelInstructions,
     updateKanbanTaskInstructions,
@@ -2616,6 +2622,7 @@ function AgentEditor() {
         transferWithSummary: guidance.transferWithSummary,
         handoff: { ...f.handoff, instructions: guidance.handoffInstructions },
         kanbanInstructions: guidance.kanbanInstructions,
+        kanbanRequireBasis: guidance.kanbanRequireBasis,
         customAttributeInstructions: guidance.customAttributeInstructions,
         labelInstructions: guidance.labelInstructions,
         protectedLabels: f.protectedLabels,
@@ -3832,9 +3839,7 @@ function AgentEditor() {
         ? { instructions: storedHandoff.instructions as string | null }
         : {}),
     };
-    const kanbanJson = asStored("kanban", {
-      instructions: savedGuidance.kanbanInstructions.trim() || null,
-    });
+    const kanbanJson = asStored("kanban", kanbanBlockOf(savedGuidance));
     const crossInboxCaseJson = asStored(
       "crossInboxCase",
       serializeCrossInboxCase(savedGuidance.crossInboxCase),
@@ -3934,7 +3939,7 @@ function AgentEditor() {
     const g = src.guidance;
     return {
       handoff: [src.handoff, g.handoffInstructions],
-      kanban: g.kanbanInstructions,
+      kanban: [g.kanbanInstructions, g.kanbanRequireBasis],
       toolGuidance: [
         g.customAttributeInstructions,
         g.labelInstructions,
@@ -3982,9 +3987,7 @@ function AgentEditor() {
         ? { instructions: storedHandoff.instructions as string | null }
         : {}),
     };
-    const kanbanJson = asStored("kanban", {
-      instructions: src.guidance.kanbanInstructions.trim() || null,
-    });
+    const kanbanJson = asStored("kanban", kanbanBlockOf(src.guidance));
     const crossInboxCaseJson = asStored(
       "crossInboxCase",
       serializeCrossInboxCase(src.guidance.crossInboxCase),
@@ -5465,6 +5468,8 @@ function AgentEditor() {
                   setHandoff={setHandoff}
                   kanbanInstructions={kanbanInstructions}
                   setKanbanInstructions={setKanbanInstructions}
+                  kanbanRequireBasis={kanbanRequireBasis}
+                  setKanbanRequireBasis={setKanbanRequireBasis}
                   customAttributeInstructions={customAttributeInstructions}
                   setCustomAttributeInstructions={
                     setCustomAttributeInstructions

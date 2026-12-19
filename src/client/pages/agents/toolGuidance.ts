@@ -4,13 +4,15 @@ import type { ResolveConversationState } from "./ResolveConversationFields";
 import type { SendImageState } from "./SendImageFields";
 
 // What the Tools tab sets only for an agent that answers: the text a model reads (transfer
-// instructions, funnel guidance, usage guidance), the summary a model writes before a handoff, and
+// instructions, funnel guidance, usage guidance), what a model is asked before it moves the card,
+// the summary a model writes before a handoff, and
 // the settings of the tools a rule cannot fire (labels on close, the case inbox, image hosts). An agent on questions and rules has no model to read it and does not draw these fields,
 // so its Tools save writes them as stored, and an edit made before the switch stays pending for a
 // switch back, like the instructions and the chat model on General.
 export interface ToolGuidance {
   handoffInstructions: string;
   kanbanInstructions: string;
+  kanbanRequireBasis: boolean;
   customAttributeInstructions: string;
   labelInstructions: string;
   updateKanbanTaskInstructions: string;
@@ -19,6 +21,15 @@ export interface ToolGuidance {
   crossInboxCase: CrossInboxCaseState;
   sendImage: SendImageState;
   conversationPriority: ConversationPriorityState;
+}
+
+// The `kanban` block a Tools save writes. `requireBasis` is written only when on: off is the
+// absent key, so saving an agent that never used it stores the block it had.
+export function kanbanBlockOf(g: ToolGuidance): Record<string, unknown> {
+  return {
+    instructions: g.kanbanInstructions.trim() || null,
+    ...(g.kanbanRequireBasis ? { requireBasis: true } : {}),
+  };
 }
 
 // What a Tools save writes: the form's guidance, or the stored one when `stored` is given (the

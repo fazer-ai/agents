@@ -102,6 +102,8 @@ const everyTool = (): StructuredToolInterface[] => [
   ...buildNativeTools(natives()),
   // The handoff that lets the model pick who takes the case adds `assignTo`.
   ...buildNativeTools(natives({ handoff: { mode: "agent_choice" } })),
+  // The agent that asks what the conversation says before a card move adds `basis`.
+  ...buildNativeTools(natives({ kanbanRequireBasis: true })),
   ...buildSimulatedNativeTools(natives()),
   // Two bases, so the search shows the argument that picks one.
   ...buildRagTools(

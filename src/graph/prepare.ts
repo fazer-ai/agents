@@ -250,6 +250,7 @@ import {
   type PriorityCallReporter,
 } from "./tools/catalog";
 import { buildCodeTools } from "./tools/code";
+import type { BasisRefusalReporter } from "./tools/declared-basis";
 import { buildDocumentTools, type DocumentSelection } from "./tools/documents";
 import { sanitizeToolName } from "./tools/http";
 import {
@@ -1586,6 +1587,7 @@ export interface ToolBuildDeps {
       onPriorityCall?: PriorityCallReporter;
       writableAttributes?: WritableAttribute[];
       onAttributeRefused?: AttributeRefusalReporter;
+      onBasisRefused?: BasisRefusalReporter;
       vocabUnavailable?: boolean;
       expiresOn?: AbortSignal;
       stillWanted?: (asked?: {
@@ -1606,6 +1608,7 @@ export interface ToolBuildDeps {
       fetchImpl?: typeof fetch;
       assertSafe?: ImageFetchDeps["assertSafe"];
       toolInstructions?: Partial<Record<NativeToolName, string>>;
+      kanbanRequireBasis?: boolean;
       onSideEffectError?: SideEffectErrorReporter;
       onNoEffect?: (toolName: string) => void;
       onLabelsWritten?: LabelWriteReporter;
@@ -2117,6 +2120,23 @@ export async function buildToolset(
               }),
           }
         : {}),
+      // NOTE: A call refused on the basis it declared is its own `tool` line at info. The value
+      // always travels: it is one of the tool's own fixed words, never customer text.
+      ...(flow
+        ? {
+            onBasisRefused: (r: Parameters<BasisRefusalReporter>[0]) =>
+              emitFlowEvent(flow, {
+                stage: "tool",
+                level: "info",
+                status: "skipped",
+                detail: {
+                  tool: r.tool,
+                  phase: "basis_refused",
+                  basis: r.basis,
+                },
+              }),
+          }
+        : {}),
       // NOTE: The same fence the ack above asks, handed on to set_labels: its write waits for a queue
       // that `/reset` also uses, and that wait is after the graph's ask at the tool boundary.
       stillWanted: ctx.stillWanted,
@@ -2211,6 +2231,7 @@ export async function buildToolset(
       fetchImpl: ctx.imageDeps?.fetchImpl,
       assertSafe: ctx.imageDeps?.assertSafe,
       toolInstructions,
+      kanbanRequireBasis: cfg.kanbanConfig.requireBasis,
       onSideEffectError,
     },
     cfg.nativeToolsAllow,

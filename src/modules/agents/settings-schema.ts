@@ -1523,6 +1523,12 @@ const kanban = z.looseObject({
     .describe(
       `funnel guidance appended to the kanban_move_card tool description; null clears it. The board itself follows the conversation's linked card. Refused above ${TOOL_INSTRUCTIONS_MAX} characters, not trimmed`,
     ),
+  requireBasis: z
+    .boolean()
+    .optional()
+    .describe(
+      "true: kanban_move_card asks the model what the conversation says about the target step and refuses a move it marks as a question or as still pending. Helps on gpt-6-luna, costs moves on other models (docs/graph.md)",
+    ),
 });
 
 // `__proto__` is refused on the RAW value, before zod's loose-object rebuild silently drops it and the

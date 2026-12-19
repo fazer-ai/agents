@@ -141,6 +141,7 @@ import {
   acted,
   asThisCall,
   didNothing,
+  handedBack,
   type Outcome,
 } from "./call-scope";
 import {
@@ -2768,6 +2769,15 @@ function kanbanMoveContextXml(k: KanbanContext): string {
   return lines.join("\n");
 }
 
+// The longest card description `<current_card>` shows whole. A longer one is shown cut, and
+// update_kanban_task's `description` replaces the whole field, so a rewrite from the cut text would
+// drop the rest: the tool returns the whole description before the first such write of the turn.
+const CARD_DESCRIPTION_SHOWN_MAX = 80;
+
+function descriptionShownCut(description: string): boolean {
+  return description.length > CARD_DESCRIPTION_SHOWN_MAX;
+}
+
 // THIS card's current EDITABLE fields as an XML block for update_kanban_task — the exact set the tool
 // can change, with element names mirroring its args (title/description/priority/startDate/dueDate).
 // Only fields that are set are emitted, so the model patches just what differs without re-dumping the
@@ -2778,8 +2788,8 @@ function kanbanCardFieldsXml(k: KanbanContext): string {
   if (c.title) lines.push(`  <title>${xmlEscape(c.title)}</title>`);
   if (c.description)
     lines.push(
-      c.description.length > 80
-        ? `  <description truncated="true">${xmlEscape(truncate(c.description, 80))}</description>`
+      descriptionShownCut(c.description)
+        ? `  <description truncated="true">${xmlEscape(truncate(c.description, CARD_DESCRIPTION_SHOWN_MAX))}</description>`
         : `  <description>${xmlEscape(c.description)}</description>`,
     );
   if (c.priority) lines.push(`  <priority>${xmlEscape(c.priority)}</priority>`);
@@ -2935,22 +2945,32 @@ function kanbanMoveTool(ctx: ToolCtx) {
 // scheduled dates) BY a partial patch. The card id is resolved at turn prep (ctx.kanban.taskId, never
 // a tool arg) and the card's current values are surfaced (describeCard) so the model can update only
 // what changed. Field set CONFIRMED against the Pro fork chatwoot-pro-main (tasks#update task_params +
-// Task::PRIORITIES). Moving steps, labels, attributes and the monetary `value` have their own tools, so
-// they are deliberately out of scope here. No linked card ⇒ the tool says so and does nothing.
+// Task::PRIORITIES). Steps, labels, attributes and the monetary `value` are out of scope here. No
+// linked card ⇒ the tool says so and does nothing.
 function updateKanbanTaskTool(ctx: ToolCtx) {
   const k = ctx.kanban;
   const baseDescription = k
     ? `Update this conversation's kanban card: its title, description, priority (one of urgent/high/medium/low) and/or scheduled dates. Provide ONLY the fields you want to change; the card's current values are shown in \`<current_card>\` below. Dates are ISO 8601 (e.g. "2026-06-20" or "2026-06-20T14:00:00-03:00") and the start date must not be after the due date. To move the card between funnel steps, add a label, set a custom attribute or change the amount, use the dedicated tools instead.`
     : "Change fields of this conversation's kanban card. This conversation has no kanban card, so this tool does nothing.";
   const contextXml = k ? kanbanCardFieldsXml(k) : undefined;
+  // The graph step whose calls got the whole description back, once one did, and whether a later
+  // step has written since. The tools are built per turn, so each turn refuses its first write of a
+  // description the block showed cut. Every such call of that step is refused: calls written together
+  // were all written from the cut text, and only a step after it can have read the whole one. Called
+  // outside a graph there is no step, and each call is a step of its own.
+  let returnedAtStep: { step: unknown } | null = null;
+  let wholeDescriptionRead = false;
   return nativeTool(
-    async (input: {
-      title?: string;
-      description?: string;
-      priority?: "urgent" | "high" | "medium" | "low";
-      dueDate?: string;
-      startDate?: string;
-    }) => {
+    async (
+      input: {
+        title?: string;
+        description?: string;
+        priority?: "urgent" | "high" | "medium" | "low";
+        dueDate?: string;
+        startDate?: string;
+      },
+      config?: ToolRunnableConfig,
+    ) => {
       if (!ctx.kanban) {
         ctx.onNoEffect?.("update_kanban_task");
         return didNothing(
@@ -2974,6 +2994,26 @@ function updateKanbanTaskTool(ctx: ToolCtx) {
         ctx.onNoEffect?.("update_kanban_task");
         return didNothing(
           "No fields provided. Set at least one of title, description, priority, dueDate or startDate.",
+        );
+      }
+      const current = ctx.kanban.card.description;
+      const step = config?.metadata?.langgraph_step;
+      if (
+        returnedAtStep &&
+        !(step !== undefined && step === returnedAtStep.step)
+      ) {
+        wholeDescriptionRead = true;
+      }
+      if (
+        fields.description !== undefined &&
+        !wholeDescriptionRead &&
+        current &&
+        descriptionShownCut(current)
+      ) {
+        returnedAtStep ??= { step };
+        ctx.onNoEffect?.("update_kanban_task");
+        return handedBack(
+          `Nothing was written. \`<current_card>\` showed only the start of the card description, and \`description\` replaces the whole field. The whole current description is below. To change it, call update_kanban_task again with the whole description it should have.\n<current_description>${xmlEscape(current)}</current_description>`,
         );
       }
       await ctx.client.updateKanbanTask(ctx.kanban.taskId, fields);

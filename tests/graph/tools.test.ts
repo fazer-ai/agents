@@ -750,6 +750,125 @@ describe("native tools", () => {
     expect(capability).toBeLessThan(desc.indexOf("Operator guidance:"));
   });
 
+  describe("update_kanban_task over a description the block shows cut", () => {
+    const withDescription = (description: string) => ({
+      ...kanbanCtx,
+      card: { ...kanbanCtx.card, description },
+    });
+    const long = `${"Entrega em duas etapas, montagem no local. ".repeat(4)}REF-TAIL-7731`;
+
+    test("the first write of description in the turn is refused with the whole description", async () => {
+      const { client, calls } = recordingClient();
+      const tool = byName(
+        buildNativeTools({
+          client,
+          conversationId: 7,
+          kanban: withDescription(long),
+        }),
+        "update_kanban_task",
+      );
+      expect(tool.description).toContain('<description truncated="true">');
+      const refused = String(
+        await tool.invoke({
+          description: `${long.slice(0, 79)} Nota: cliente pediu entrega pela manhã`,
+          priority: "high",
+        }),
+      );
+      expect(calls).toEqual([]);
+      expect(refused).toContain(long);
+      expect(refused).toMatch(/Nothing was written/);
+      const whole = `${long}\nNota: cliente pediu entrega pela manhã`;
+      await tool.invoke({ description: whole, priority: "high" });
+      expect(calls).toEqual([
+        ["updateKanbanTask", [11, { description: whole, priority: "high" }]],
+      ]);
+    });
+
+    test("a write without description is not held back", async () => {
+      const { client, calls } = recordingClient();
+      const tool = byName(
+        buildNativeTools({
+          client,
+          conversationId: 7,
+          kanban: withDescription(long),
+        }),
+        "update_kanban_task",
+      );
+      await tool.invoke({ dueDate: "2026-12-28" });
+      expect(calls).toEqual([
+        ["updateKanbanTask", [11, { dueDate: "2026-12-28" }]],
+      ]);
+    });
+
+    test("a description shown whole writes on the first call, at the 80-character edge", async () => {
+      const { client, calls } = recordingClient();
+      const shown = "y".repeat(80);
+      const tool = byName(
+        buildNativeTools({
+          client,
+          conversationId: 7,
+          kanban: withDescription(shown),
+        }),
+        "update_kanban_task",
+      );
+      expect(tool.description).not.toContain("truncated");
+      await tool.invoke({ description: `${shown} Nota.` });
+      expect(calls).toEqual([
+        ["updateKanbanTask", [11, { description: `${shown} Nota.` }]],
+      ]);
+    });
+
+    test("81 characters count as cut, and each turn refuses its own first write", async () => {
+      const cut = "z".repeat(81);
+      for (const turn of [1, 2]) {
+        const { client, calls } = recordingClient();
+        const tool = byName(
+          buildNativeTools({
+            client,
+            conversationId: 7,
+            kanban: withDescription(cut),
+          }),
+          "update_kanban_task",
+        );
+        const out = String(await tool.invoke({ description: `nota ${turn}` }));
+        expect(calls).toEqual([]);
+        expect(out).toContain(cut);
+      }
+    });
+
+    // Calls written in one batch run in the same graph step, all written from the cut text: the
+    // second is not the rewrite the refusal asks for, since its result had not been read yet.
+    test("every call of the refused step is refused, and a later step writes", async () => {
+      const { client, calls } = recordingClient();
+      const tool = byName(
+        buildNativeTools({
+          client,
+          conversationId: 7,
+          kanban: withDescription(long),
+        }),
+        "update_kanban_task",
+      );
+      const atStep = (step: number) => ({
+        metadata: { langgraph_step: step },
+      });
+      const first = String(
+        await tool.invoke({ description: "nota A" }, atStep(2)),
+      );
+      const second = String(
+        await tool.invoke({ description: "nota B" }, atStep(2)),
+      );
+      expect(calls).toEqual([]);
+      expect(first).toContain(long);
+      expect(second).toContain(long);
+      await tool.invoke({ dueDate: "2026-12-28" }, atStep(2));
+      await tool.invoke({ description: `${long} nota` }, atStep(4));
+      expect(calls).toEqual([
+        ["updateKanbanTask", [11, { dueDate: "2026-12-28" }]],
+        ["updateKanbanTask", [11, { description: `${long} nota` }]],
+      ]);
+    });
+  });
+
   test("set_custom_attribute task scope adds to the linked card's attributes", async () => {
     // tasks#update assigns the whole jsonb, so a write that sent only its own key would leave the
     // card with nothing but the last key written.

@@ -6,7 +6,7 @@ import type { NoEffectReporter } from "./effect-free";
 // call's config (fence-report.ts) and the `onNoEffect` callback (effect-free.ts), which carries the
 // tool's name and no call. The scope ties either one to the invocation it happened in, so the graph
 // can keep the fact on that call's own result, whatever ids the batch carries.
-type CallStore = { didNothing: boolean; failed: boolean };
+type CallStore = { didNothing: boolean; failed: boolean; handedBack: boolean };
 const scope = new AsyncLocalStorage<CallStore>();
 
 // Runs one invocation and says whether the call was reported as having done nothing. `run` gets
@@ -14,14 +14,28 @@ const scope = new AsyncLocalStorage<CallStore>();
 // that one is true wherever it fires, also from another call's context.
 export async function inCallScope<T>(
   run: (didNothing: () => void) => Promise<T>,
-): Promise<{ value: T; didNothing: boolean; failed: boolean }> {
-  const store: CallStore = { didNothing: false, failed: false };
+): Promise<{
+  value: T;
+  didNothing: boolean;
+  failed: boolean;
+  handedBack: boolean;
+}> {
+  const store: CallStore = {
+    didNothing: false,
+    failed: false,
+    handedBack: false,
+  };
   const value = await scope.run(store, () =>
     run(() => {
       store.didNothing = true;
     }),
   );
-  return { value, didNothing: store.didNothing, failed: store.failed };
+  return {
+    value,
+    didNothing: store.didNothing,
+    failed: store.failed,
+    handedBack: store.handedBack,
+  };
 }
 
 // Runs something as the invocation that asked for it. Taken inside a call and used later by
@@ -30,7 +44,11 @@ export async function inCallScope<T>(
 // outside any invocation, what runs in it is heard by nobody.
 export type AsCall = <T>(fn: () => T) => T;
 export function asThisCall(): AsCall {
-  const store = scope.getStore() ?? { didNothing: false, failed: false };
+  const store = scope.getStore() ?? {
+    didNothing: false,
+    failed: false,
+    handedBack: false,
+  };
   return (fn) => scope.run(store, fn);
 }
 
@@ -76,4 +94,13 @@ export function acted(text: string): Outcome {
 export function didNothing(text: string): Outcome {
   noteCallDidNothing();
   return text as Outcome;
+}
+
+// A `didNothing` the model is meant to answer by making the call again with what the text gives it.
+// The graph keeps it out of the turn's tool-call budget (markers.ts, `markedHandedBack`), so the tool
+// that returns it must return it a bounded number of times per turn.
+export function handedBack(text: string): Outcome {
+  const store = scope.getStore();
+  if (store) store.handedBack = true;
+  return didNothing(text);
 }

@@ -145,7 +145,8 @@ const actionBehaviorSchema = z.object({
   handoffTeamId: teamId,
   labels: actionLabels,
   resolve: z.boolean().default(false),
-  // NOTE: an option stored before the retry existed reads back with the default, which is on.
+  // NOTE: an option stored before the retry existed reads back with the default, which is on. One whose
+  // HTTP tool changes data had it written off by 20261219120000_proactive_legacy_write_retry_off.
   retry: z
     .object({
       enabled: z.boolean().default(ACTION_RETRY_DEFAULT.enabled),
